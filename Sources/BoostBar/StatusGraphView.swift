@@ -85,8 +85,6 @@ final class StatusGraphView: NSView {
     var gaugeLabels = false
     /// The single-bar styles' colour when the user picks one (nil = automatic: by load, or by memory pressure).
     var cpuBarColor: NSColor?, gpuBarColor: NSColor?, memBarColor: NSColor?
-    /// Disk lights: false = flat, true = domed and glowing (same size).
-    var led3D = false
     var gpuLevel: Double = 0
     private(set) var gpuRect = NSRect.zero
     static let gpuGraphPoints = 30
@@ -1271,28 +1269,11 @@ final class StatusGraphView: NSView {
         for (i, entry) in ledRects.enumerated() {
             let led = leds[i]
             let on = litKeys.contains(entry.key)
-            let path = NSBezierPath(ovalIn: entry.rect)
-            if led3D { drawDomedLED(entry.rect, color: led.color, on: on); continue }
-            if on {
-                NSGraphicsContext.saveGraphicsState()
-                let glow = NSShadow()
-                glow.shadowColor = led.color.withAlphaComponent(0.9)
-                glow.shadowBlurRadius = 3
-                glow.set()
-                led.color.setFill()
-                path.fill()
-                NSGraphicsContext.restoreGraphicsState()
-            } else {
-                led.color.withAlphaComponent(0.18).setFill()
-                path.fill()
-                label.withAlphaComponent(0.35).setStroke()
-                path.lineWidth = 0.75
-                path.stroke()
-            }
+            drawDomedLED(entry.rect, color: led.color, on: on)
         }
     }
 
-    /// A domed LED the same size as the flat one: lit, it's a bright lens with a hot spot and a wider glow; dark,
+    /// A domed LED: lit, it's a bright lens with a hot spot and a wider glow; dark,
     /// a dim glassy dome with a small highlight.
     private func drawDomedLED(_ r: NSRect, color: NSColor, on: Bool) {
         let base = color.usingColorSpace(.sRGB) ?? color

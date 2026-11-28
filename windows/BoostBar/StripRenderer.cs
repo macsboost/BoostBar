@@ -46,8 +46,8 @@ namespace BoostBar
         /// GPU meter: load over the last half minute (oldest first) with its memory in use beside it (0…1). Style 0 =
         /// chart, 1 = boost gauge.
         public bool ShowGPU; public double[] Gpu = new double[0]; public double GpuMemory; public int GpuStyle; public double GpuLevel;
-        /// Name each boost gauge inside its dial, faintly; and disk lights drawn domed and glowing (same size).
-        public bool GaugeLabels, Led3D;
+        /// Name each boost gauge inside its dial, faintly.
+        public bool GaugeLabels;
         /// The single-bar styles' colour when the user picks one (null = automatic: by load).
         public Color? CpuBarColor, GpuBarColor, MemBarColor;
         public bool ShowMemory; public double[] Memory = new double[0]; public int MemoryPressure = 1; public double MemoryCommit;
@@ -711,25 +711,14 @@ namespace BoostBar
             for (var i = 0; i < Math.Min(ledRects.Count, Leds.Count); i++)
             {
                 var led = Leds[i]; var r = ledRects[i].Rect;
-                if (Led3D) { DrawDomedLed(g, r, led.Color, LitKeys.Contains(ledRects[i].Key)); continue; }
-                if (LitKeys.Contains(ledRects[i].Key))
-                {
-                    using (var glow = new SolidBrush(Color.FromArgb(70, led.Color))) g.FillEllipse(glow, RectangleF.Inflate(r, 1.6f, 1.6f));
-                    using (var glow = new SolidBrush(Color.FromArgb(110, led.Color))) g.FillEllipse(glow, RectangleF.Inflate(r, 0.8f, 0.8f));
-                    using (var b = new SolidBrush(led.Color)) g.FillEllipse(b, r);
-                }
-                else
-                {
-                    using (var b = new SolidBrush(Color.FromArgb(46, led.Color))) g.FillEllipse(b, r);
-                    using (var p = new Pen(A(ink, 0.35), 0.75f)) g.DrawEllipse(p, r);
-                }
+                DrawDomedLed(g, r, led.Color, LitKeys.Contains(ledRects[i].Key));
             }
         }
 
         static Color Mix(Color a, Color b, double f, int alpha = 255) =>
             Color.FromArgb(alpha, (int)(a.R + (b.R - a.R) * f), (int)(a.G + (b.G - a.G) * f), (int)(a.B + (b.B - a.B) * f));
 
-        /// A domed LED the same size as the flat one: lit, it's a bright lens with a hot spot and a wider glow; dark,
+        /// A domed LED: lit, it's a bright lens with a hot spot and a wider glow; dark,
         /// a dim glassy dome with a small highlight.
         void DrawDomedLed(Graphics g, RectangleF r, Color color, bool on)
         {

@@ -410,7 +410,6 @@ namespace BoostBar
             p.Header("Taskbar");
             p.Check("Show disk lights on the taskbar", () => Prefs.ShowDisks, v => Prefs.ShowDisks = v);
             p.Popup("LED size", Prefs.SizeNames, () => Prefs.LedSize, i => Prefs.LedSize = i);
-            p.Popup("LED style", new[] { "Flat", "3D (domed and glowing)" }, () => Prefs.Led3D ? 1 : 0, i => Prefs.Led3D = i == 1);
             p.Popup("Blink duration", Prefs.LedDurations.Select(d => d + " ms").ToArray(), () => Math.Max(0, Array.IndexOf(Prefs.LedDurations, Prefs.LedDurationMs)), i => Prefs.LedDurationMs = Prefs.LedDurations[i]);
             p.Header("Drives");
             var drives = App.Shared?.Disk.Drives ?? new List<DiskMonitor.Drive>();

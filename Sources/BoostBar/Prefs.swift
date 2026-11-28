@@ -225,8 +225,6 @@ enum Prefs {
     }
     /// Name each boost gauge inside its dial (CPU, GPU, MEM…).
     static var gaugeLabels: Bool { get { d.bool(forKey: "gaugeLabels") } set { d.set(newValue, forKey: "gaugeLabels") } }
-    /// Disk lights drawn as domed, glowing LEDs instead of flat ones.
-    static var led3D: Bool { get { d.bool(forKey: "led3D") } set { d.set(newValue, forKey: "led3D") } }
     static var verticalLabels: Bool { get { bool(K.verticalLabels) } set { set(newValue, K.verticalLabels) } }
     static var netSplit: Bool { get { bool(K.netSplit) } set { set(newValue, K.netSplit) } }
     static var shakeEyes: Bool { get { bool(K.shakeEyes) } set { set(newValue, K.shakeEyes) } }

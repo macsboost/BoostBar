@@ -179,7 +179,6 @@ namespace BoostBar
         public static void SetBarColorName(string meter, string name) => SetString(meter + "BarColor", name ?? "");
         public static Color? BarColor(string meter) { var n = BarColorName(meter); return n == "" ? (Color?)null : Palette.Resolve(n, Color.White); }
         public static bool GaugeLabels { get => GetBool("gaugeLabels", false); set => SetBool("gaugeLabels", value); }
-        public static bool Led3D { get => GetBool("led3D", false); set => SetBool("led3D", value); }
         public static bool VerticalLabels { get => GetBool("verticalLabels", false); set => SetBool("verticalLabels", value); }
         /// 0 = on the taskbar, 1 = a floating bar
         public static int Placement { get => GetInt("placement", 0); set => SetInt("placement", value); }
