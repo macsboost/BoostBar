@@ -563,8 +563,8 @@ namespace BoostBar
             if (GaugeLabels && !string.IsNullOrEmpty(name))
             {
                 // what the dial reads: faint, under the arc and behind the needle
-                using (var f = new Font("Segoe UI", 4.6f, FontStyle.Bold, GraphicsUnit.Point))
-                using (var b = new SolidBrush(A(MeterInk, MeterOnLight ? 0.42 : 0.38)))
+                using (var f = new Font("Segoe UI", 4f, FontStyle.Bold, GraphicsUnit.Point))
+                using (var b = new SolidBrush(A(MeterInk, MeterOnLight ? 0.2 : 0.24))     // as the unlit arc)
                 using (var fmt = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Far })
                     g.DrawString(name.Length > 3 ? name.Substring(0, 3) : name, f, b, new RectangleF(c.X - R, c.Y - 12, R * 2, 11.5f), fmt);
             }

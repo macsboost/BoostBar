@@ -932,12 +932,12 @@ final class StatusGraphView: NSView {
             p.fill()
         }
         if gaugeLabels {
-            // what the dial reads: faint, under the arc and behind the needle
+            // what the dial reads: under the arc and behind the needle, in the unlit arc's ink
             let para = NSMutableParagraphStyle()
             para.alignment = .center
             NSAttributedString(string: String(name.prefix(3)), attributes: [
-                .font: NSFont.systemFont(ofSize: 6, weight: .heavy), .kern: 0.2,
-                .foregroundColor: meterInk.withAlphaComponent(light ? 0.42 : 0.38), .paragraphStyle: para,
+                .font: NSFont.systemFont(ofSize: 5.2, weight: .heavy), .kern: 0.2,
+                .foregroundColor: meterInk.withAlphaComponent(light ? 0.2 : 0.24), .paragraphStyle: para,   // as the unlit arc
             ]).draw(in: NSRect(x: c.x - R, y: c.y + 0.5, width: R * 2, height: 8))
         }
         // needle
