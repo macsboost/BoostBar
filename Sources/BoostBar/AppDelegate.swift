@@ -156,6 +156,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var menuIsOpen = false
     private let statusMenu = NSMenu()
     private var mouseMonitor: Any?
+    private var globalMouseMonitor: Any?
+    private var menuClosedAt = Date.distantPast
 
     static let awakeDurations: [(label: String, minutes: Int?)] = [
         ("Indefinitely", nil), ("15 Minutes", 15), ("30 Minutes", 30), ("1 Hour", 60),
@@ -224,6 +226,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                   !e.modifierFlags.contains(.command), !self.menuIsOpen else { return e }
             self.graphView.trackMouse(from: e)
             return nil
+        }
+        // macOS 27 can keep the mouse-down to itself; a press anywhere is checked against the bar's position instead.
+        globalMouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseDown) { [weak self] _ in
+            self?.graphView.pointerPressed()
+        }
+        // The click that closes the open menu must not count as a new press (it would open the menu again).
+        graphView.canBeginPress = { [weak self] in
+            guard let self else { return false }
+            return !self.menuIsOpen && Date().timeIntervalSince(self.menuClosedAt) > 0.3
         }
 
 #if !APPSTORE
@@ -840,6 +851,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func menuDidClose(_ menu: NSMenu) {
         menuIsOpen = false
+        menuClosedAt = Date()
         DispatchQueue.main.async { [weak self] in
             self?.statusItem.menu = nil
             self?.statusItem.button?.action = #selector(AppDelegate.statusButtonDown(_:))

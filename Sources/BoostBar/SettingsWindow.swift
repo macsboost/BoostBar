@@ -110,6 +110,9 @@ private final class Pane: NSViewController {
         onLayout?()
     }
 
+    /// Shows the scroll bar for a moment when the tab is taller than the window.
+    func flashScroller() { (view as? NSScrollView)?.flashScrollers() }
+
     /// The height this tab needs to show everything.
     var fittingHeight: CGFloat {
         _ = view
@@ -430,12 +433,21 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
         guard !fitting, let w = window, let tabs, panes.indices.contains(tabs.selectedTabViewItemIndex) else { return }
         fitting = true; defer { fitting = false }
         let pane = panes[tabs.selectedTabViewItemIndex]
-        let room = (w.screen ?? NSScreen.main)?.visibleFrame.height ?? 900
+        let screen = (w.screen ?? NSScreen.main)?.visibleFrame
+        let room = screen?.height ?? 900
         let chrome = w.frame.height - w.contentLayoutRect.height
-        let h = min(pane.fittingHeight, max(320, room - chrome - 24))
+        let h = min(pane.fittingHeight, max(320, room - chrome - 16))
         var f = w.frameRect(forContentRect: NSRect(x: 0, y: 0, width: Pane.width, height: h))
+        f.size.height = min(f.height, room)
         f.origin = NSPoint(x: w.frame.minX, y: w.frame.maxY - f.height)
-        if f.size != w.frame.size { w.setFrame(f, display: true, animate: animated && w.isVisible) }
+        // Keep the whole window on screen: a tall tab used to grow down past the bottom edge (or under the Dock), which
+        // put its last rows out of reach with nothing to scroll. Now it moves up, and what still doesn't fit scrolls.
+        if let screen {
+            if f.minY < screen.minY { f.origin.y = screen.minY }
+            if f.maxY > screen.maxY { f.origin.y = screen.maxY - f.height }
+        }
+        if f != w.frame { w.setFrame(f, display: true, animate: animated && w.isVisible) }
+        pane.flashScroller()
     }
 
     /// Renders every tab to PNGs in `dir` (run with --snapshot-settings; used to check the layout in CI).

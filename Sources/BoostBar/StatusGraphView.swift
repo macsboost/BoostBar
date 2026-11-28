@@ -414,32 +414,75 @@ final class StatusGraphView: NSView {
     // button never swallows them. Hover tracking areas still work with hitTest = nil.
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
-    /// Runs a click-or-drag tracking loop starting from a mouse-down in this view's window.
-    func trackMouse(from event: NSEvent) {
-        let start = convert(event.locationInWindow, from: nil)
-        let clicked = segment(at: start)
-        let click = { [weak self] in
-            if clicked == .eyes, let open = self?.onEyesClick { open() } else { self?.onClick?() }
-        }
-        guard let seg = clicked, visibleSegmentCount > 1 else { click(); return }
+    // A press is followed by a timer that reads the pointer and the mouse button directly, instead of by a loop that
+    // waits for drag events. macOS 27 manages menu bar items itself and no longer reliably hands a status item its
+    // mouse-down, drag and mouse-up events (a click can arrive only once the button is already up), so nothing here
+    // depends on which of those events turn up, or when.
+    private struct Press { var start: NSPoint; var mouse: NSPoint; var seg: Segment?; var dragged = false }
+    private var press: Press?
+    private var pressTimer: Timer?
+    private var hoverPoll: Timer?
+    private var wasDown = false
+    private var handledUntil = Date.distantPast
+    /// Screen position minus window position, learned from hover events (used if the window's own frame can't be trusted).
+    private var hoverOffset: NSPoint?
+    /// Asked before a press seen by polling starts (the app says no while its menu is open).
+    var canBeginPress: (() -> Bool)?
 
-        var didDrag = false
-        // Follow the pointer itself, not the drag events: on recent macOS the menu bar doesn't always pass a status
-        // item's drag and mouse-up events to the app, which left a drag doing nothing. Events are still drained so
-        // they don't pile up, but the button state and pointer position are read directly.
-        while NSEvent.pressedMouseButtons & 1 != 0 {
-            let e = NSApp.nextEvent(matching: [.leftMouseDragged, .leftMouseUp], until: Date(timeIntervalSinceNow: 1.0 / 60),
-                                    inMode: .eventTracking, dequeue: true)
-            if e?.type == .leftMouseUp { break }
-            guard let w = window else { break }
-            let p = convert(w.convertPoint(fromScreen: NSEvent.mouseLocation), from: nil)
-            if !didDrag, abs(p.x - start.x) > 3 {
-                didDrag = true
+    private var leftDown: Bool { NSEvent.pressedMouseButtons & 1 != 0 }
+
+    /// The pointer in this view's coordinates.
+    private func pointerInView() -> NSPoint? {
+        guard let w = window else { return nil }
+        let m = NSEvent.mouseLocation
+        if let o = hoverOffset { return convert(NSPoint(x: m.x - o.x, y: m.y - o.y), from: nil) }
+        return convert(w.convertPoint(fromScreen: m), from: nil)
+    }
+
+    private func click(_ seg: Segment?) {
+        if seg == .eyes, let open = onEyesClick { open() } else { onClick?() }
+    }
+
+    /// A mouse-down (or, on macOS 27, possibly an already finished click) on the status item, from the app's event
+    /// monitor or the status button's action.
+    func trackMouse(from event: NSEvent) {
+        guard Date() >= handledUntil else { return }          // the timer already dealt with this press
+        guard canBeginPress?() ?? true else { return }
+        let p = convert(event.locationInWindow, from: nil)
+        if leftDown { beginPress(at: p); return }
+        guard press == nil else { return }
+        handledUntil = Date().addingTimeInterval(0.35)
+        click(segment(at: p))
+    }
+
+    /// The button went down over the bar, noticed without an event (see `pollHover` and the app's global monitor).
+    func pointerPressed() {
+        guard press == nil, Date() >= handledUntil, leftDown, !NSEvent.modifierFlags.contains(.command),
+              canBeginPress?() ?? true, let p = pointerInView(), bounds.insetBy(dx: 0, dy: -4).contains(p) else { return }
+        beginPress(at: p)
+    }
+
+    private func beginPress(at p: NSPoint) {
+        guard press == nil else { return }
+        press = Press(start: p, mouse: NSEvent.mouseLocation, seg: segment(at: p))
+        let t = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in self?.tickPress() }
+        RunLoop.main.add(t, forMode: .common)
+        pressTimer = t
+    }
+
+    private func tickPress() {
+        guard var s = press else { pressTimer?.invalidate(); pressTimer = nil; return }
+        if leftDown {
+            // Moved since the press, measured on screen so it holds whatever the status window reports about itself.
+            let p = NSPoint(x: s.start.x + NSEvent.mouseLocation.x - s.mouse.x, y: s.start.y)
+            if !s.dragged, let seg = s.seg, visibleSegmentCount > 1, abs(p.x - s.start.x) > 3 {
+                s.dragged = true
+                press = s
                 dragging = seg
                 onDragBegan?()
                 NSCursor.closedHand.push()
             }
-            guard didDrag else { continue }
+            guard s.dragged, let seg = s.seg else { return }
 
             // Place the dragged piece by the pointer: count how many other visible pieces
             // have their middle to the left of the pointer.
@@ -454,17 +497,41 @@ final class StatusGraphView: NSView {
                 order = newOrder
                 layoutSegments(height: bounds.height)
             }
-            display()   // the tracking loop blocks normal redraws
+            display()   // the status button may be running its own tracking loop, which holds back normal redraws
+            return
         }
 
-        if didDrag {
+        pressTimer?.invalidate(); pressTimer = nil
+        press = nil
+        wasDown = false
+        handledUntil = Date().addingTimeInterval(0.35)   // a click event that arrives late for this press is ignored
+        if s.dragged {
             NSCursor.pop()
             dragging = nil
             display()
             onReorder?(order)
         } else {
-            click()
+            click(s.seg)
         }
+    }
+
+    /// While the pointer is over the bar, watch the button itself: this is what notices a press when no event does.
+    private func watchPointer() {
+        guard hoverPoll == nil else { return }
+        wasDown = leftDown   // a button already held on the way in is not a press on the bar
+        let t = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] _ in self?.pollHover() }
+        RunLoop.main.add(t, forMode: .common)
+        hoverPoll = t
+    }
+
+    private func pollHover() {
+        guard let p = pointerInView(), bounds.insetBy(dx: -6, dy: -6).contains(p) || press != nil else {
+            hoverPoll?.invalidate(); hoverPoll = nil
+            return
+        }
+        let down = leftDown
+        if down, !wasDown { pointerPressed() }
+        wasDown = down
     }
 
     private var visibleSegmentCount: Int { order.filter { !rect(of: $0).isEmpty }.count }
@@ -487,6 +554,12 @@ final class StatusGraphView: NSView {
     override func mouseExited(with event: NSEvent) { onExit?() }
 
     private func report(_ event: NSEvent) {
+        // If the status window's frame doesn't agree with where the pointer really is, go by the events instead.
+        if let w = window {
+            let m = NSEvent.mouseLocation, viaWindow = w.convertPoint(fromScreen: m), l = event.locationInWindow
+            hoverOffset = hypot(viaWindow.x - l.x, viaWindow.y - l.y) > 40 ? NSPoint(x: m.x - l.x, y: m.y - l.y) : nil
+        }
+        watchPointer()
         onHover?(target(at: convert(event.locationInWindow, from: nil)))
     }
 
