@@ -12,7 +12,7 @@ namespace BoostBar
     /// What the strip is pointing at under the mouse.
     class HoverTarget : IEquatable<HoverTarget>
     {
-        public enum K { Network, Battery, Disk, Cpu, Memory, Boost, Alerts }
+        public enum K { Network, Battery, Disk, Cpu, Memory, Boost, Alerts, Gpu }
         public K Kind; public string Id;
         public bool Equals(HoverTarget o) => o != null && o.Kind == Kind && o.Id == Id;
         public override bool Equals(object o) => Equals(o as HoverTarget);
@@ -43,6 +43,9 @@ namespace BoostBar
         public double Cpu; public double[] CpuCores = new double[0]; public int CpuStyle; public double CpuBackdrop; public double[] CpuPeaks = new double[0];
         /// Memory meter: share in use over the last half minute (oldest first), coloured by load (1 normal, 2 elevated,
         /// 4 critical), with the commit charge beside it. Style 0 = chart, 1 = boost gauge, 2 = a slim bar.
+        /// GPU meter: load over the last half minute (oldest first) with its memory in use beside it (0…1). Style 0 =
+        /// chart, 1 = boost gauge.
+        public bool ShowGPU; public double[] Gpu = new double[0]; public double GpuMemory; public int GpuStyle; public double GpuLevel;
         public bool ShowMemory; public double[] Memory = new double[0]; public int MemoryPressure = 1; public double MemoryCommit;
         public int MemoryStyle; public double MemoryLevel;
         /// The extra boost gauge: reads whatever the user picks (Settings ▸ General ▸ Boost Gauge).
@@ -69,7 +72,7 @@ namespace BoostBar
         const float Pad = 3, DotWidth = 6, GraphWidth = 30, LinkIconWidth = 13, IconWidth = 20, GaugeWidth = 27, LabelWidth = 7;
         static readonly float[] LedDiameters = { 7, 11, 15 };
         static readonly SizeF[] EyeSizes = { new SizeF(9, 13), new SizeF(12, 17), new SizeF(15, 20) };
-        public RectangleF NetworkRect, BatteryRect, DiskRect, EyesRect, CpuRect, MemoryRect, BoostRect, AlertRect;
+        public RectangleF NetworkRect, BatteryRect, DiskRect, EyesRect, CpuRect, MemoryRect, BoostRect, AlertRect, GpuRect;
         const float BadgeWidth = 9;
         readonly List<(string Id, RectangleF Rect)> netRowRects = new List<(string, RectangleF)>();
         readonly List<(string Key, RectangleF Rect)> ledRects = new List<(string, RectangleF)>();
@@ -110,7 +113,7 @@ namespace BoostBar
             Awake == AwakeState.LidAwake || (Awake == AwakeState.KeepAwake && !(EyesShowAwake && ShowEyes));
         bool ShowsBattery => ShowBattery && Battery != null;
         bool ShowsDisks => ShowDisks && Leds.Count > 0;
-        bool ShowsAnything => ShowNetwork || ShowsBattery || ShowsDisks || ShowEyes || ShowCPU || ShowMemory || ShowBoost;
+        bool ShowsAnything => ShowNetwork || ShowsBattery || ShowsDisks || ShowEyes || ShowCPU || ShowGPU || ShowMemory || ShowBoost;
         SizeF EyeDims => EyeSizes[Math.Min(Math.Max(EyeSize, 0), 2)];
         float PupilRadius => EyeDims.Width * 0.27f;
         public SizeF PupilTravel => new SizeF(EyeDims.Width / 2 - PupilRadius - 1, EyeDims.Height / 2 - PupilRadius - 1);
@@ -147,7 +150,7 @@ namespace BoostBar
         {
             const float h = BandHeight;
             float x = Pad;
-            NetworkRect = BatteryRect = DiskRect = EyesRect = CpuRect = MemoryRect = BoostRect = AlertRect = RectangleF.Empty;
+            NetworkRect = BatteryRect = DiskRect = EyesRect = CpuRect = MemoryRect = BoostRect = AlertRect = GpuRect = RectangleF.Empty;
             if (AlertBadge) { AlertRect = new RectangleF(x, 0, BadgeWidth, h); x += BadgeWidth + 1; }
             if (ShowsAwakeDot || !ShowsAnything) x += DotWidth;
             netRowRects.Clear(); labelRects.Clear(); ledRects.Clear(); EyeRects.Clear();
@@ -216,6 +219,13 @@ namespace BoostBar
                         CpuRect = new RectangleF(x, 0, w, h);
                         x = CpuRect.Right;
                         break;
+                    case Segment.Gpu:
+                        if (!ShowGPU) break;
+                        Gap(prev == Segment.Disks ? 6 : 5); Label("GPU");
+                        var gn = Math.Max(CpuCores.Length, Environment.ProcessorCount);
+                        GpuRect = new RectangleF(x, 0, GpuStyle == 1 ? GaugeWidth : Math.Max(24, gn * CpuBarPitch(gn) + 1), h);
+                        x = GpuRect.Right;
+                        break;
                     case Segment.Memory:
                         if (!ShowMemory) break;
                         Gap(prev == Segment.Disks ? 6 : 5); Label("MEM");
@@ -232,7 +242,7 @@ namespace BoostBar
                         break;
                     case Segment.Disks:
                         if (!ShowsDisks) break;
-                        Gap(prev == Segment.Cpu || prev == Segment.Memory || prev == Segment.Boost ? 6 : 2); Label("HDD");
+                        Gap(prev == Segment.Cpu || prev == Segment.Gpu || prev == Segment.Memory || prev == Segment.Boost ? 6 : 2); Label("HDD");
                         var dia = LedDiameters[Math.Min(Math.Max(LedSize, 0), 2)];
                         var cell = dia + 2;
                         var rows = LedSize == 0 && Leds.Count > 1 ? 2 : 1;
@@ -261,6 +271,7 @@ namespace BoostBar
                 case Segment.Battery: return BatteryRect;
                 case Segment.Cpu: return CpuRect;
                 case Segment.Memory: return MemoryRect;
+                case Segment.Gpu: return GpuRect;
                 case Segment.Boost: return BoostRect;
                 default: return DiskRect;
             }
@@ -287,6 +298,7 @@ namespace BoostBar
             }
             if (InX(BatteryRect, p, 2)) return new HoverTarget { Kind = HoverTarget.K.Battery };
             if (InX(CpuRect, p, 2)) return new HoverTarget { Kind = HoverTarget.K.Cpu };
+            if (InX(GpuRect, p, 2)) return new HoverTarget { Kind = HoverTarget.K.Gpu };
             if (InX(MemoryRect, p, 2)) return new HoverTarget { Kind = HoverTarget.K.Memory };
             if (InX(BoostRect, p, 2)) return new HoverTarget { Kind = HoverTarget.K.Boost };
             if (InX(AlertRect, p, 2)) return new HoverTarget { Kind = HoverTarget.K.Alerts };
@@ -306,6 +318,7 @@ namespace BoostBar
                 case HoverTarget.K.Battery: return BatteryRect;
                 case HoverTarget.K.Cpu: return CpuRect;
                 case HoverTarget.K.Memory: return MemoryRect;
+                case HoverTarget.K.Gpu: return GpuRect;
                 case HoverTarget.K.Boost: return BoostRect;
                 case HoverTarget.K.Alerts: return AlertRect;
                 default:
@@ -340,6 +353,12 @@ namespace BoostBar
 
             foreach (var l in labelRects) DrawVerticalLabel(g, l.Text, l.Rect, ink);
             if (ShowCPU && !CpuRect.IsEmpty) { if (CpuStyle == 1) DrawCpuBars(g, CpuRect); else DrawGauge(g, CpuRect, Cpu); }
+            if (ShowGPU && !GpuRect.IsEmpty)
+            {
+                if (GpuStyle == 1) DrawGauge(g, GpuRect, GpuLevel);
+                else DrawHistoryChart(g, GpuRect, Gpu, MeterOnLight ? Color.FromArgb(194, 115, 10) : GpuColor, GpuMemory,
+                                      MeterOnLight ? Color.FromArgb(15, 128, 102) : GpuMemoryColor, 0.3);
+            }
             if (ShowMemory && !MemoryRect.IsEmpty)
             {
                 if (MemoryStyle == 1) DrawGauge(g, MemoryRect, MemoryLevel);
@@ -559,10 +578,16 @@ namespace BoostBar
         }
         public static readonly Color CommitColor = Color.FromArgb(184, 133, 250);
 
-        void DrawMemoryChart(Graphics g, RectangleF r)
+        public static readonly Color GpuColor = Color.FromArgb(250, 179, 41), GpuMemoryColor = Color.FromArgb(92, 201, 166);
+
+        void DrawMemoryChart(Graphics g, RectangleF r) =>
+            DrawHistoryChart(g, r, Memory, PressureColor(MemoryPressure, MeterOnLight), MemoryCommit,
+                             MeterOnLight ? Color.FromArgb(115, 64, 204) : CommitColor, 0.5);
+
+        /// A scrolling chart of the last half minute (0…1, oldest first) with a slim strip beside it, like the CPU's
+        /// spectrum analyzer in width so the plates match. Shared by the GPU and memory meters.
+        void DrawHistoryChart(Graphics g, RectangleF r, double[] series, Color fill, double stripValue, Color commitInk, double areaAlpha)
         {
-            var fill = PressureColor(MemoryPressure, MeterOnLight);
-            var commitInk = MeterOnLight ? Color.FromArgb(115, 64, 204) : CommitColor;
             var gr = new RectangleF(r.X, 3, r.Width, r.Height - 6);
             if (CpuBackdrop != 0)
                 using (var b = new SolidBrush(BackdropColor)) FillRound(g, b, RectangleF.Inflate(gr, 1.5f, 1.5f), 3);
@@ -572,7 +597,7 @@ namespace BoostBar
             var chart = new RectangleF(gr.X + 0.5f, gr.Y, strip.X - 1 - (gr.X + 0.5f), gr.Height);
             using (var slot = new SolidBrush(A(MeterInk, 0.14))) { g.FillRectangle(slot, chart); g.FillRectangle(slot, strip); }
             const int count = 30;
-            var vals = Memory.Skip(Math.Max(0, Memory.Length - count)).ToList();
+            var vals = series.Skip(Math.Max(0, series.Length - count)).ToList();
             while (vals.Count < count) vals.Insert(0, vals.Count > 0 ? vals[0] : 0);
             var step = chart.Width / (count - 1);
             var pts = vals.Select((v, i) => new PointF(chart.X + i * step, chart.Bottom - 0.5f - (chart.Height - 1) * (float)Math.Min(1, Math.Max(0, v)))).ToArray();
@@ -584,11 +609,11 @@ namespace BoostBar
                 path.AddLines(pts);
                 path.AddLine(pts[pts.Length - 1].X, pts[pts.Length - 1].Y, chart.Right, chart.Bottom);
                 path.CloseFigure();
-                using (var b = new SolidBrush(A(fill, 0.5))) g.FillPath(b, path);
+                using (var b = new SolidBrush(A(fill, areaAlpha))) g.FillPath(b, path);
             }
             using (var pen = new Pen(fill, 1f) { LineJoin = LineJoin.Round }) g.DrawLines(pen, pts);
             g.Clip = oldClip;
-            var m = (float)Math.Min(1, Math.Max(0, MemoryCommit));
+            var m = (float)Math.Min(1, Math.Max(0, stripValue));
             if (m > 0) using (var b = new SolidBrush(commitInk)) g.FillRectangle(b, strip.X, strip.Bottom - Math.Max(1, strip.Height * m), strip.Width, Math.Max(1, strip.Height * m));
         }
 

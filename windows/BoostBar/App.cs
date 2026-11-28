@@ -19,11 +19,12 @@ namespace BoostBar
         public readonly NetworkMonitor Net = new NetworkMonitor();
         public readonly CpuMonitor Cpu = new CpuMonitor();
         public readonly MemoryMonitor Mem = new MemoryMonitor();
+        public readonly GpuMonitor Gpu = new GpuMonitor();
         readonly ProcessPeek peek = new ProcessPeek();
         public readonly AlertCenter Alerts = new AlertCenter();
         /// The memory gauge's and the extra boost gauge's needles glide to each reading.
         readonly Timer needleTimer = new Timer { Interval = 50 };
-        double memShown, boostShown, boostTarget;
+        double memShown, boostShown, boostTarget, gpuShown;
         (string Name, double Fraction, long Free)? systemDrive;
         double driveCheckedAt = -100;
         public readonly DiskMonitor Disk = new DiskMonitor();
@@ -107,6 +108,7 @@ namespace BoostBar
             renderTimer.Tick += (s, e) => { renderTimer.Stop(); if (dirty) Render(); };
             hoverTimer.Tick += (s, e) => { hoverTimer.Stop(); if (pendingHover == null) HideHover(); else ShowHover(pendingHover); };
             needleTimer.Tick += (s, e) => NeedleStep();
+            Gpu.Ready += () => { try { window.BeginInvoke(new Action(ApplySettings)); } catch { } };
             Alerts.Raised += (k, msg) =>
             {
                 if (AlertInfo.Eyes && Prefs.ShowEyes) eyes.Trigger(AlertInfo.Emotion(k), 6, force: true);
@@ -169,7 +171,8 @@ namespace BoostBar
             strip.ShowMemory = Prefs.ShowMemory; strip.MemoryStyle = Prefs.MemoryStyle;
             strip.ShowBoost = Prefs.ShowBoost; strip.BoostLabel = BoostMetrics.Label(Prefs.BoostMetric);
             strip.AlertBadge = AlertInfo.Badge && Alerts.Active.Count > 0;
-            needleTimer.Enabled = (Prefs.ShowMemory && Prefs.MemoryStyle == 1) || Prefs.ShowBoost;
+            strip.ShowGPU = Prefs.ShowGPU && Gpu.Available; strip.GpuStyle = Prefs.GpuStyle;
+            needleTimer.Enabled = (Prefs.ShowMemory && Prefs.MemoryStyle == 1) || Prefs.ShowBoost || (strip.ShowGPU && Prefs.GpuStyle == 1);
             strip.NetUnit = Prefs.NetUnit;
             strip.NetBits = Prefs.UseBits;
             strip.NetDisplay = Prefs.NetDisplay;
@@ -225,6 +228,10 @@ namespace BoostBar
             strip.MemoryCommit = Mem.CommitFraction;
             if (!(Prefs.ShowMemory && Prefs.MemoryStyle == 1)) memShown = Mem.UsedFraction;
             strip.MemoryLevel = memShown;
+            strip.Gpu = Gpu.History.Suffix(30);
+            strip.GpuMemory = Gpu.MemoryUsed / (double)Math.Max(1, Math.Max(Gpu.MemoryTotal, Gpu.MemoryUsed));
+            if (!(strip.ShowGPU && Prefs.GpuStyle == 1)) gpuShown = Gpu.Utilization;
+            strip.GpuLevel = gpuShown;
             boostTarget = BoostReading();
             if (!Prefs.ShowBoost) boostShown = boostTarget;
             strip.BoostLevel = boostShown;
@@ -241,6 +248,7 @@ namespace BoostBar
                 case BoostMetric.Network: return net;
                 case BoostMetric.Battery: return Math.Min(1, Math.Abs(Battery?.Watts ?? 0) / 100);
                 case BoostMetric.Cpu: return Cpu.Total;
+                case BoostMetric.Gpu: return Gpu.Utilization;
                 default: return Math.Min(1, 0.12 + 0.85 * Math.Max(Math.Max(Cpu.Total, net), Disk.Lit.Count > 0 ? 0.55 : 0));
             }
         }
@@ -248,6 +256,11 @@ namespace BoostBar
         void NeedleStep()
         {
             var moved = false;
+            if (strip.ShowGPU && Prefs.GpuStyle == 1)
+            {
+                var d = Gpu.Utilization - gpuShown;
+                if (Math.Abs(d) > 0.002) { gpuShown += d * 0.14; strip.GpuLevel = gpuShown; moved = true; }
+            }
             if (strip.ShowMemory && Prefs.MemoryStyle == 1)
             {
                 var d = Mem.UsedFraction - memShown;
@@ -303,6 +316,7 @@ namespace BoostBar
             if (BatteryMonitor.HasBattery) { var b = BatteryMonitor.Read(); if (b != null) batteryHistory.Append(b.Watts); }
             if (!Prefs.ShowCPU) Cpu.Sample();                  // the meter's own clock isn't running
             Mem.Sample();
+            if (Prefs.ShowGPU || (Prefs.ShowBoost && Prefs.BoostMetric == BoostMetric.Gpu) || (hoverTarget?.Kind == HoverTarget.K.Gpu)) Gpu.Sample();
             FeedEmotions();
             CheckAlerts();
             if (LidSleep.Available && clock.Elapsed.TotalSeconds % 10 < 1.05) LidDisabled = LidSleep.IsDisabled;
@@ -647,6 +661,21 @@ namespace BoostBar
                         Bottom = new HoverContent.Series { Label = "System", Values = Span(Cpu.SystemHistory), Color = Palette.SystemOrange, Format = pct },
                     };
                 }
+                case HoverTarget.K.Gpu:
+                {
+                    if (!Gpu.Available) return null;
+                    Func<double, string> pct = Fmt.Pct, bytes = v => Fmt.Bytes(v);
+                    var lines = new List<string> { Gpu.Name };
+                    lines.Add("Memory in use: " + bytes(Gpu.Dedicated) + " dedicated" + (Gpu.MemoryTotal > 0 ? " of " + bytes(Gpu.MemoryTotal) : "") + "  ·  " + bytes(Gpu.Shared) + " shared");
+                    lines.Add("Peak in the " + SpanLabel + ": " + pct(Gpu.History.Suffix(SpanSeconds).DefaultIfEmpty(0).Max()));
+                    lines.Add("Load is the busiest engine (3D, video, copy or compute), as in Task Manager.");
+                    return new HoverContent
+                    {
+                        Title = "GPU — " + pct(Gpu.Utilization), Lines = lines.ToArray(), Timespan = SpanLabel,
+                        Top = new HoverContent.Series { Label = "Load", Values = Span(Gpu.History), Color = StripRenderer.GpuColor, Format = pct },
+                        Bottom = new HoverContent.Series { Label = "Memory", Values = Span(Gpu.MemoryHistory), Color = StripRenderer.GpuMemoryColor, Format = bytes },
+                    };
+                }
                 case HoverTarget.K.Memory:
                 {
                     Func<double, string> bytes = v => Fmt.Bytes(v);
@@ -667,6 +696,7 @@ namespace BoostBar
                     switch (Prefs.BoostMetric)
                     {
                         case BoostMetric.Memory: return HoverContentFor(new HoverTarget { Kind = HoverTarget.K.Memory });
+                        case BoostMetric.Gpu: return HoverContentFor(new HoverTarget { Kind = HoverTarget.K.Gpu });
                         case BoostMetric.Network: return HoverContentFor(new HoverTarget { Kind = HoverTarget.K.Network });
                         case BoostMetric.Battery: return HoverContentFor(new HoverTarget { Kind = HoverTarget.K.Battery });
                         default: return HoverContentFor(new HoverTarget { Kind = HoverTarget.K.Cpu });
@@ -721,6 +751,8 @@ namespace BoostBar
                     ("cpu_system_percent", Col(Cpu.SystemHistory), v => (v * 100).ToString("0.0", ci)),
                     ("memory_in_use_bytes", Col(Mem.History), v => v.ToString("0", ci)),
                     ("committed_bytes", Col(Mem.CommitHistory), v => v.ToString("0", ci)),
+                    ("gpu_percent", Col(Gpu.History), v => (v * 100).ToString("0.0", ci)),
+                    ("gpu_memory_bytes", Col(Gpu.MemoryHistory), v => v.ToString("0", ci)),
                     ("net_up_bytes_per_s", Col(Net.LongUp), v => v.ToString("0", ci)),
                     ("net_down_bytes_per_s", Col(Net.LongDown), v => v.ToString("0", ci)),
                     ("battery_watts", Col(batteryHistory), v => v.ToString("0.00", ci)),
@@ -789,6 +821,8 @@ namespace BoostBar
                 };
                 menuCpuTimer.Start();
             }
+            if (!IsSegmentShown(Segment.Gpu) && Gpu.Available)
+                menu.Items.Add(Info("GPU — " + Fmt.Pct(Gpu.Utilization) + "  ·  " + Gpu.Name));
             if (!IsSegmentShown(Segment.Memory))
                 menu.Items.Add(Info("Memory — " + Fmt.Bytes(Mem.Used) + " of " + Fmt.Bytes(Mem.Total) + " in use  ·  load " + Mem.Load + "%"));
             if (!IsSegmentShown(Segment.Disks))
@@ -906,6 +940,7 @@ namespace BoostBar
                 case Segment.Battery: return Prefs.ShowBattery && BatteryMonitor.HasBattery;
                 case Segment.Disks: return Prefs.ShowDisks;
                 case Segment.Memory: return Prefs.ShowMemory;
+                case Segment.Gpu: return Prefs.ShowGPU && Gpu.Available;
                 case Segment.Boost: return Prefs.ShowBoost;
                 default: return Prefs.ShowCPU;
             }

@@ -246,7 +246,7 @@ namespace BoostBar
             p.Check("Label the pieces with stacked text: NET, BAT, CPU, HDD", () => Prefs.VerticalLabels, v => Prefs.VerticalLabels = v);
             p.Note("Order of the pieces — the top of the list is leftmost. Select a row and use Up / Down, or drag a piece along the taskbar itself.");
             var list = new ListBox { Width = 320, Height = 140, Margin = new Padding(2, 2, 0, 2) };
-            var names = new Dictionary<Segment, string> { { Segment.Eyes, "Googly eyes" }, { Segment.Network, "Network graph" }, { Segment.Battery, "Battery watts" }, { Segment.Cpu, "CPU meter" },
+            var names = new Dictionary<Segment, string> { { Segment.Eyes, "Googly eyes" }, { Segment.Network, "Network graph" }, { Segment.Battery, "Battery watts" }, { Segment.Cpu, "CPU meter" }, { Segment.Gpu, "GPU meter" },
                                                           { Segment.Memory, "Memory meter" }, { Segment.Boost, "Boost gauge" }, { Segment.Disks, "Disk lights" } };
             p.Add(list);
             p.Refreshers.Add(() =>
@@ -350,6 +350,12 @@ namespace BoostBar
             p.Note("The meter is green at idle, through yellow and orange, to red at full load. Move it in General ▸ Taskbar Layout.");
             p.Header("Hover Graph");
             p.Note("Hover over the meter for a chart of user and system load — 5 minutes back by default (General ▸ Hover Graphs) — with the busiest processor and the apps using the most CPU (100% = one logical processor flat out). The chart is sampled once a second whatever the update rate.");
+            p.Header("GPU Meter");
+            p.Check("Show GPU meter", () => Prefs.ShowGPU, v => Prefs.ShowGPU = v);
+            p.Popup("Style", new[] { "History chart (with a memory strip)", "Boost gauge (half-round, with a needle)" }, () => Prefs.GpuStyle, i => Prefs.GpuStyle = i);
+            p.Dynamic(() => App.Shared == null ? "" : App.Shared.Gpu.Available ? "Reading: " + App.Shared.Gpu.Name + "." :
+                "This PC doesn't share GPU load (it needs Windows 10 version 1709 or later, and a graphics driver that reports it).");
+            p.Note("The chart shows the last 30 seconds of GPU load — the busiest engine, 3D, video, copy or compute, as in Task Manager — with a strip beside it for the GPU memory in use. It sits on the CPU meter's backdrop. Hover over it for load and memory over time, with the adapter's name and the peak.");
         }
 
         void BuildMemory(Pane p)

@@ -7,7 +7,7 @@ using Microsoft.Win32;
 
 namespace BoostBar
 {
-    enum Segment { Eyes, Network, Battery, Disks, Cpu, Memory, Boost }
+    enum Segment { Eyes, Network, Battery, Disks, Cpu, Memory, Boost, Gpu }
     enum Corner { None = 0, TopLeft, TopRight, BottomLeft, BottomRight }
 
     /// What the extra boost gauge reads (same numbers as the Mac's; temperature and fan aren't readable on Windows).
@@ -15,7 +15,7 @@ namespace BoostBar
 
     static class BoostMetrics
     {
-        public static readonly BoostMetric[] Offered = { BoostMetric.Memory, BoostMetric.Network, BoostMetric.Battery, BoostMetric.Cpu, BoostMetric.Show };
+        public static readonly BoostMetric[] Offered = { BoostMetric.Memory, BoostMetric.Network, BoostMetric.Battery, BoostMetric.Cpu, BoostMetric.Gpu, BoostMetric.Show };
         public static string Title(BoostMetric m)
         {
             switch (m)
@@ -24,6 +24,7 @@ namespace BoostBar
                 case BoostMetric.Network: return "Network (upload + download, 1 KB/s … 1 GB/s)";
                 case BoostMetric.Battery: return "Battery power in or out (0 … 100 W)";
                 case BoostMetric.Cpu: return "CPU load";
+                case BoostMetric.Gpu: return "GPU load";
                 default: return "Just for show (MacsBoost revs with everything)";
             }
         }
@@ -35,6 +36,7 @@ namespace BoostBar
                 case BoostMetric.Network: return "NET";
                 case BoostMetric.Battery: return "PWR";
                 case BoostMetric.Cpu: return "CPU";
+                case BoostMetric.Gpu: return "GPU";
                 default: return "BST";
             }
         }
@@ -112,6 +114,11 @@ namespace BoostBar
         }
         public static double CpuPeakHold { get => Clamp(GetDouble("cpuPeakHoldSeconds", 1.5), 0, 10); set => SetDouble("cpuPeakHoldSeconds", value < 0.2 ? 0 : Math.Min(10, value)); }
 
+        // GPU
+        public static bool ShowGPU { get => GetBool("showGPU", true); set => SetBool("showGPU", value); }
+        /// 0 = history chart with a memory strip, 1 = boost gauge.
+        public static int GpuStyle { get => Math.Min(1, Math.Max(0, GetInt("gpuStyle", 0))); set => SetInt("gpuStyle", value); }
+
         // Memory
         public static bool ShowMemory { get => GetBool("showMemory", true); set => SetBool("showMemory", value); }
         /// 0 = history chart with a commit strip, 1 = boost gauge, 2 = a single slim bar.
@@ -173,7 +180,7 @@ namespace BoostBar
         public static int FloatX { get => GetInt("floatX", int.MinValue); set => SetInt("floatX", value); }
         public static int FloatY { get => GetInt("floatY", int.MinValue); set => SetInt("floatY", value); }
 
-        public static readonly Segment[] DefaultOrder = { Segment.Eyes, Segment.Network, Segment.Battery, Segment.Cpu, Segment.Memory, Segment.Boost, Segment.Disks };
+        public static readonly Segment[] DefaultOrder = { Segment.Eyes, Segment.Network, Segment.Battery, Segment.Cpu, Segment.Gpu, Segment.Memory, Segment.Boost, Segment.Disks };
         public static Segment[] SegmentOrder
         {
             get
