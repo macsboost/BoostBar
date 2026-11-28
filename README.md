@@ -83,7 +83,7 @@ A small native macOS menu bar app from [MacsBoost](https://macsboost.com). It ha
 - **One graph per connection:** with Ethernet and Wi‑Fi (or an iPhone hotspot, USB LAN adapter…) connected at once, each gets its own little graph with an icon, and hovering one shows that connection's 5-minute chart. Prefer one combined graph? Settings ▸ Network ▸ Graphs.
 - **Battery power readout:** shows how many watts are going into the battery (green **IN**) or out of it (orange **OUT**). Hover over it to see the estimated time until full or empty, plus what the power adapter is supplying on Apple Silicon Macs.
 - **Googly eyes:** a pair of eyes (or a single cyclops eye) that follow your mouse from the menu bar, with springy pupils and the occasional blink. Small, medium or large.
-- **Settings window** (⌘, from the menu) with tabs for General, Sleep, Network, Battery, Disks, Eyes and Scrolling. Keep Awake stays in the menu for one-click access.
+- **Settings window** (⌘, from the menu) with tabs for General, Sleep, Network, Battery, CPU, Memory, Sensors, Disks, Eyes, Alerts, Screen Saver and Scrolling. Keep Awake stays in the menu for one-click access.
 - **Rearrange the pieces:** Settings ▸ General ▸ Menu Bar Layout lists the eyes, network graph, battery watts and disk lights — drag the rows or use Left / Right. You can also drag a piece left or right right in the menu bar. Reset Order puts it back.
 - **Choose what's shown:** the network graph and the battery readout can each be turned on or off from the menu.
 - **Reverse mouse scrolling:** flips the wheel direction in every app. You can keep the trackpad's natural scrolling, or reverse it too, plus optional horizontal scrolling.
@@ -170,6 +170,26 @@ Between the battery readout and the disk light sits a **CPU spectrum analyzer**:
 Next to the CPU meter sits its twin for the **GPU**: an amber chart of the last 30 seconds of GPU load on the same plate, with a slim teal strip on its right edge that fills with the memory the GPU has in use — on Apple silicon that's the GPU's share of the Mac's unified memory, on a Mac with a graphics card it's the card's VRAM. Hover over it for a 5-minute chart of load and memory, with the GPU's name and its peak. It is exactly as wide as the CPU's spectrum analyzer, with the memory strip one bar's gap from the chart. Prefer a dial? **Style ▸ Boost gauge** gives the GPU the same half-round gauge as the CPU's. It reads the graphics driver's own figures once a second and needs no permission. Turn it off in **Settings ▸ CPU ▸ GPU Meter**, and move it in General ▸ Menu Bar Layout.
 
 **Backdrops.** The network graph, the CPU meter and the GPU meter all sit on the same rounded plate. Each has a **Backdrop** slider (dark ← off → light) and a **Backdrop tint** to colour it; whatever tint you pick is deepened on the dark side and paled on the light side, so the meter stays readable. The GPU's plate starts out navy to tell it from the CPU's; **Use the CPU meter's backdrop** makes it match, and the network graph follows the CPU's until you untick **Graph uses the CPU meter's backdrop** in Settings ▸ Network.
+
+## Memory meter
+
+Beside the GPU meter sits a **memory meter**: the share of memory in use over the last 30 seconds, coloured by memory pressure — green, yellow, then red, like Activity Monitor's pressure graph — with a purple strip for swap. **Settings ▸ Memory ▸ Style** swaps it for the boost gauge or one slim bar, on its own green plate (or the CPU's). Hover over it for memory in use and swap over time, with app, wired, compressed and cached memory, the pressure level and the apps using the most. On Windows it reads Task Manager's figures: load (green, yellow from 75%, red from 90%) and the commit charge.
+
+## Temperature and fans (Mac)
+
+**Settings ▸ Sensors ▸ Show temperature** adds a two-line readout: the hottest CPU sensor on top — amber past 70 °C, red toward 100 °C — and the fan speed (or the GPU's temperature) underneath, with an optional 30-second sparkline. Hover over it for CPU and GPU temperatures over time, the hottest sensor, each fan's speed and range, and macOS's own thermal state. BoostBar reads the same sensors as Activity Monitor-style tools, with no admin rights: the die and cluster sensors on Apple silicon, the SMC on Intel, and the fans on both. When the CPU reaches the **Running hot** temperature the eyes sweat, and 5 degrees past it they go bloodshot. The App Store edition can't reach these sensors from Apple's sandbox, and Windows doesn't share them without admin rights, so there the eyes go by macOS's thermal state or a minute of flat-out CPU instead.
+
+## Alerts
+
+**Settings ▸ Alerts** watches for the things worth a heads-up: the CPU staying above 90% for a minute, memory pressure turning critical, the Mac running hot, the battery dropping to 15% on battery power, the startup disk down to 10% free, and (off by default) a network spike. Every threshold is adjustable. When one trips, the eyes react — angry, alarmed, sweating, sad or startled — a small red badge sits at the left end of BoostBar until it clears (hover over it, or open the menu, to see what tripped), and you can have macOS or Windows show a notification too, at most once every 15 minutes per alert.
+
+## Boost gauge for anything
+
+**Settings ▸ General ▸ Boost Gauge** adds one more half-round gauge that reads whatever you pick: memory in use, network speed (1 KB/s to 1 GB/s), battery watts in or out, CPU temperature or fan speed (Mac), CPU or GPU load — or **Just for show**, a MacsBoost needle that idles with a little wobble and revs with everything the computer is doing. Hover over it for that reading's graph.
+
+## Longer hover graphs and CSV export
+
+**Settings ▸ General ▸ Hover Graphs ▸ Reach back** sets how far back the hover charts go: 5 minutes, 15 minutes or an hour. The CPU and memory charts also list the apps using the most (turn that off there too). BoostBar keeps the last hour of readings in memory — CPU, GPU, memory, swap, network, battery and temperatures, one a second — and **Export the Last Hour as CSV…** saves them for a spreadsheet. Nothing is written to disk unless you export it.
 
 ## Updates
 
