@@ -163,3 +163,19 @@ jobs:
           else
             echo "Release $TAG already has the Windows installer; bump VERSION to publish a new one."
           fi
+
+      - name: Check the screensaver pack (install BoostBar silently, then let it download the pack from the release)
+        if: github.event_name != 'pull_request'
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $p = Start-Process build/win/out/BoostBar-Setup.exe -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART" -PassThru -Wait
+          Start-Sleep 5
+          Get-Process BoostBar -ErrorAction SilentlyContinue | Stop-Process -Force
+          $dir = "$env:LOCALAPPDATA\Programs\BoostBar"
+          "Installed without the pack: $(-not (Test-Path "$dir\BoostBarSaver.exe"))"
+          $i = Start-Process "$dir\BoostBar.exe" -ArgumentList "--install-savers" -PassThru -Wait
+          "Pack install exit code: $($i.ExitCode)"
+          Get-ChildItem $dir -Recurse -Include *.scr, BoostBarSaver.exe, *.html, pack.version | ForEach-Object { $_.FullName.Substring($dir.Length) }
+          $log = "$env:LOCALAPPDATA\BoostBar\BoostBar.log"
+          if (Test-Path $log) { Get-Content $log | Select-Object -Last 20 }
