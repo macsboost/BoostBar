@@ -566,7 +566,7 @@ namespace BoostBar
                 using (var f = new Font("Segoe UI", 4f, FontStyle.Bold, GraphicsUnit.Point))
                 using (var b = new SolidBrush(A(MeterInk, MeterOnLight ? 0.2 : 0.24)))
                 using (var fmt = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Far })
-                    g.DrawString(name.Length > 3 ? name.Substring(0, 3) : name, f, b, new RectangleF(c.X - R, c.Y - 12, R * 2, 11.5f), fmt);
+                    g.DrawString(name.Length > 3 ? name.Substring(0, 3) : name, f, b, new RectangleF(c.X - R, c.Y - 10, R * 2, 11.5f), fmt);
             }
             var ang = Ang(x) * Math.PI / 180;
             var len = R - 1.5f;

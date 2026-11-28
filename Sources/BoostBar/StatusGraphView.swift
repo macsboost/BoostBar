@@ -938,7 +938,7 @@ final class StatusGraphView: NSView {
             NSAttributedString(string: String(name.prefix(3)), attributes: [
                 .font: NSFont.systemFont(ofSize: 5.2, weight: .heavy), .kern: 0.2,
                 .foregroundColor: meterInk.withAlphaComponent(light ? 0.2 : 0.24), .paragraphStyle: para,   // as the unlit arc
-            ]).draw(in: NSRect(x: c.x - R, y: c.y + 0.5, width: R * 2, height: 8))
+            ]).draw(in: NSRect(x: c.x - R, y: c.y - 1.6, width: R * 2, height: 8))     // low, just above the hub
         }
         // needle
         let a = ang(x) * .pi / 180
