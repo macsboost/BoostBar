@@ -67,6 +67,25 @@ enum Prefs {
         static let boostBackdropSync = "boostGaugeBackdropSameAsCPU"
         static let hoverMinutes = "hoverGraphMinutes"
         static let topApps = "hoverTopApps"
+        static let showWeather = "showWeather"
+        static let weatherUnits = "weatherUnits"
+        static let weatherProvider = "weatherProvider"
+        static let weatherOpenMeteoKey = "weatherOpenMeteoKey"
+        static let weatherManual = "weatherLocationManual"
+        static let weatherPlaceText = "weatherLocationText"
+        static let weatherLat = "weatherLatitude"
+        static let weatherLon = "weatherLongitude"
+        static let weatherPlace = "weatherPlaceName"
+        static let weatherResolved = "weatherLocationResolvedFrom"
+        static let weatherStation = "weatherStation"
+        static let weatherStationHost = "weatherStationHost"
+        static let weatherTempOnly = "weatherTemperatureOnly"
+        static let weatherCycle = "weatherCycleReadings"
+        static let weatherRungsOff = "weatherRungsOff"
+        static let weatherGust = "weatherGustThresholdMph"
+        static let weatherLightning = "weatherLightningMiles"
+        static let weatherPop = "weatherRainChancePercent"
+        static let weatherRadar = "weatherHoverRadar"
     }
 
     static func registerDefaults() {
@@ -126,6 +145,17 @@ enum Prefs {
             K.boostBackdropSync: true,
             K.hoverMinutes: 5,
             K.topApps: true,
+            K.showWeather: false,       // opt-in: it needs a location and the network
+            K.weatherUnits: Locale.current.measurementSystem == .us ? 0 : 1,
+            K.weatherProvider: 0,       // National Weather Service
+            K.weatherManual: false,
+            K.weatherStation: 0,
+            K.weatherTempOnly: false,
+            K.weatherCycle: false,
+            K.weatherGust: 30.0,
+            K.weatherLightning: 10.0,
+            K.weatherPop: 60.0,
+            K.weatherRadar: true,
         ])
     }
 
@@ -266,6 +296,52 @@ enum Prefs {
     static var boostBackdrop: Double { get { level(K.boostBackdrop) } set { setLevel(newValue, K.boostBackdrop) } }
     static var boostBackdropSync: Bool { get { bool(K.boostBackdropSync) } set { set(newValue, K.boostBackdropSync) } }
     static var boostPlate: StatusGraphView.Plate { boostBackdropSync ? cpuPlate : .init(level: boostBackdrop, tint: tint(K.boostBackdropTint)) }
+
+    // Weather gauge
+    static var showWeather: Bool { get { bool(K.showWeather) } set { set(newValue, K.showWeather) } }
+    static var weatherUnits: WeatherUnits {
+        get { WeatherUnits(rawValue: d.integer(forKey: K.weatherUnits)) ?? .us }
+        set { d.set(newValue.rawValue, forKey: K.weatherUnits) }
+    }
+    /// 0 = US National Weather Service, 1 = Open-Meteo.
+    static var weatherProvider: Int { get { min(1, max(0, d.integer(forKey: K.weatherProvider))) } set { d.set(newValue, forKey: K.weatherProvider) } }
+    static var weatherOpenMeteoKey: String { get { d.string(forKey: K.weatherOpenMeteoKey) ?? "" } set { d.set(newValue, forKey: K.weatherOpenMeteoKey) } }
+    /// False = this Mac's location (Location Services); true = the place typed into Settings.
+    static var weatherManual: Bool { get { bool(K.weatherManual) } set { set(newValue, K.weatherManual) } }
+    static var weatherPlaceText: String { get { d.string(forKey: K.weatherPlaceText) ?? "" } set { d.set(newValue, forKey: K.weatherPlaceText) } }
+    /// The manual text the stored coordinate was looked up from (so it's only looked up again when it changes).
+    static var weatherResolved: String { get { d.string(forKey: K.weatherResolved) ?? "" } set { d.set(newValue, forKey: K.weatherResolved) } }
+    static var weatherPlace: String { get { d.string(forKey: K.weatherPlace) ?? "" } set { d.set(newValue, forKey: K.weatherPlace) } }
+    /// Where the weather is for, rounded to about a kilometre; nil until a location is known.
+    static var weatherCoordinate: (lat: Double, lon: Double)? {
+        get {
+            guard d.object(forKey: K.weatherLat) != nil, d.object(forKey: K.weatherLon) != nil else { return nil }
+            return (d.double(forKey: K.weatherLat), d.double(forKey: K.weatherLon))
+        }
+        set {
+            if let c = newValue { d.set((c.lat * 100).rounded() / 100, forKey: K.weatherLat); d.set((c.lon * 100).rounded() / 100, forKey: K.weatherLon) }
+            else { d.removeObject(forKey: K.weatherLat); d.removeObject(forKey: K.weatherLon) }
+        }
+    }
+    static var weatherStation: StationKind {
+        get { StationKind(rawValue: d.integer(forKey: K.weatherStation)) ?? .none }
+        set { d.set(newValue.rawValue, forKey: K.weatherStation) }
+    }
+    static var weatherStationHost: String { get { d.string(forKey: K.weatherStationHost) ?? "" } set { d.set(newValue, forKey: K.weatherStationHost) } }
+    static var weatherTempOnly: Bool { get { bool(K.weatherTempOnly) } set { set(newValue, K.weatherTempOnly) } }
+    static var weatherCycle: Bool { get { bool(K.weatherCycle) } set { set(newValue, K.weatherCycle) } }
+    static var weatherRadar: Bool { get { bool(K.weatherRadar) } set { set(newValue, K.weatherRadar) } }
+    /// Ladder rungs switched off (stored as the list of the ones turned off, so new rungs start on).
+    static var weatherRungsOff: Set<WeatherRung> {
+        get { Set((d.array(forKey: K.weatherRungsOff) as? [Int] ?? []).compactMap(WeatherRung.init(rawValue:))) }
+        set { d.set(newValue.map(\.rawValue).sorted(), forKey: K.weatherRungsOff) }
+    }
+    /// Gusts at or above this many mph take over the tile.
+    static var weatherGust: Double { get { min(80, max(15, d.double(forKey: K.weatherGust))) } set { d.set(newValue, forKey: K.weatherGust) } }
+    /// Lightning inside this many miles takes over the tile.
+    static var weatherLightning: Double { get { min(25, max(3, d.double(forKey: K.weatherLightning))) } set { d.set(newValue, forKey: K.weatherLightning) } }
+    /// A chance of rain in the coming hour at or above this takes over the tile.
+    static var weatherPop: Double { get { min(95, max(30, d.double(forKey: K.weatherPop))) } set { d.set(newValue, forKey: K.weatherPop) } }
 
     /// How far back the hover graphs reach: 5, 15 or 60 minutes (the battery's is 10 at the 5-minute setting).
     static var hoverMinutes: Int {

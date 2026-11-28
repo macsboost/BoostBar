@@ -3,7 +3,8 @@ import CoreWLAN
 
 /// The current Wi‑Fi network name, for the network hover chart. Since macOS 14 the SSID is only
 /// given to apps allowed to use Location Services, so the first time it's needed BoostBar asks once.
-/// BoostBar never starts location updates — the permission just unlocks the network name.
+/// This class never starts location updates — here the permission just unlocks the network name. (The weather
+/// gauge, if it's on, does ask for a coarse location: see WeatherLocation.)
 final class WiFiInfo: NSObject, CLLocationManagerDelegate {
     static let shared = WiFiInfo()
     private let manager = CLLocationManager()

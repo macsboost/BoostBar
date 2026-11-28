@@ -5,11 +5,11 @@ import AppKit
 ///                                ▼ 340 KB/s   OUT   ● ●   ← disk LEDs
 final class StatusGraphView: NSView {
     enum AwakeState { case normal, keepAwake, lidAwake }
-    enum Target: Equatable { case network(String?), battery, disk(String), cpu, gpu, memory, thermal, boost, alerts }
+    enum Target: Equatable { case network(String?), battery, disk(String), cpu, gpu, memory, thermal, boost, alerts, weather }
 
     /// The reorderable pieces of the status item.
-    enum Segment: String, CaseIterable { case eyes, network, battery, disks, cpu, gpu, memory, thermal, boost }
-    static let defaultOrder: [Segment] = [.eyes, .network, .battery, .cpu, .gpu, .memory, .thermal, .boost, .disks]
+    enum Segment: String, CaseIterable { case eyes, network, battery, disks, cpu, gpu, memory, thermal, boost, weather }
+    static let defaultOrder: [Segment] = [.eyes, .network, .battery, .cpu, .gpu, .memory, .thermal, .weather, .boost, .disks]
 
     /// Left-to-right order of the segments (drag one to change it).
     var order: [Segment] = StatusGraphView.defaultOrder
@@ -115,6 +115,19 @@ final class StatusGraphView: NSView {
     var boostPlate = Plate()
     private(set) var boostRect = NSRect.zero
 
+    /// Weather tile: a glyph (an SF Symbol name) and one short reading ("72°", "4mi", "TOR"). The glyph always shows
+    /// the worst thing happening; `weatherDot` marks that something lesser is also active (see the hover panel);
+    /// `weatherDim` greys the tile when its reading is stale. Only urgent rungs carry a tint.
+    var showWeather = false
+    var weatherSymbol = "cloud.fill"
+    var weatherText = "--°"
+    var weatherTint: NSColor?
+    var weatherDot = false
+    var weatherDim = false
+    private(set) var weatherRect = NSRect.zero
+    private static let weatherGlyphWidth: CGFloat = 15
+    private static let weatherFont = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium)
+
     /// A small red badge at the left end while an alert (Settings ▸ Alerts) is tripped.
     var alertBadge = false
     private(set) var alertRect = NSRect.zero
@@ -186,7 +199,7 @@ final class StatusGraphView: NSView {
 
     private var showsBattery: Bool { showBattery && battery != nil }
     private var showsDisks: Bool { showDisks && !leds.isEmpty }
-    private var showsAnything: Bool { showNetwork || showsBattery || showsDisks || showEyes || showCPU || showGPU || showMemory || showThermal || showBoost }
+    private var showsAnything: Bool { showNetwork || showsBattery || showsDisks || showEyes || showCPU || showGPU || showMemory || showThermal || showBoost || showWeather }
 
     /// Segment rects in this view's coordinates.
     private(set) var networkRect = NSRect.zero
@@ -217,7 +230,7 @@ final class StatusGraphView: NSView {
     @discardableResult
     func layoutSegments(height h: CGFloat) -> CGFloat {
         var x = Self.pad
-        alertRect = .zero; memoryRect = .zero; thermalRect = .zero; boostRect = .zero
+        alertRect = .zero; memoryRect = .zero; thermalRect = .zero; boostRect = .zero; weatherRect = .zero
         if alertBadge {
             alertRect = NSRect(x: x, y: 0, width: Self.badgeWidth, height: h)
             x += Self.badgeWidth + 1
@@ -318,6 +331,15 @@ final class StatusGraphView: NSView {
                     thermalRect = NSRect(x: x, y: 0, width: spark + ceil(tw) + 1, height: h)
                     x = thermalRect.maxX
                 }
+            case .weather:
+                if showWeather {
+                    gap(prev == .disks ? 6 : 5)
+                    label("WX")
+                    let tw = max(NSAttributedString(string: weatherText, attributes: [.font: Self.weatherFont]).size().width,
+                                 NSAttributedString(string: "88°", attributes: [.font: Self.weatherFont]).size().width)
+                    weatherRect = NSRect(x: x, y: 0, width: Self.weatherGlyphWidth + 2 + ceil(tw) + 1, height: h)
+                    x = weatherRect.maxX
+                }
             case .boost:
                 if showBoost {
                     gap(prev == .disks ? 6 : 5)
@@ -359,6 +381,7 @@ final class StatusGraphView: NSView {
         if memoryRect.insetBy(dx: -2, dy: 0).contains(p) { return .memory }
         if thermalRect.insetBy(dx: -2, dy: 0).contains(p) { return .thermal }
         if boostRect.insetBy(dx: -2, dy: 0).contains(p) { return .boost }
+        if weatherRect.insetBy(dx: -2, dy: 0).contains(p) { return .weather }
         if alertRect.insetBy(dx: -2, dy: 0).contains(p) { return .alerts }
         if diskRect.insetBy(dx: -2, dy: 0).contains(p) {
             // nearest LED to the pointer
@@ -379,6 +402,7 @@ final class StatusGraphView: NSView {
         case .memory: r = memoryRect
         case .thermal: r = thermalRect
         case .boost: r = boostRect
+        case .weather: r = weatherRect
         case .alerts: r = alertRect
         case .disk(let k): r = ledRects.first(where: { $0.key == k })?.rect.insetBy(dx: -4, dy: -8) ?? diskRect
         }
@@ -397,6 +421,7 @@ final class StatusGraphView: NSView {
         case .memory: return memoryRect
         case .thermal: return thermalRect
         case .boost: return boostRect
+        case .weather: return weatherRect
         }
     }
 
@@ -525,6 +550,7 @@ final class StatusGraphView: NSView {
         }
         if showThermal, !thermalRect.isEmpty { drawThermal(in: thermalRect, label: label, font: font) }
         if showBoost, !boostRect.isEmpty { drawGauge(in: boostRect, value: boostLevel, plate: boostPlate) }
+        if showWeather, !weatherRect.isEmpty { drawWeather(in: weatherRect, label: label) }
         if showNetwork {
             if netRowRects.isEmpty {
                 drawNetwork(in: networkRect, up: up, down: down, upText: upText, downText: downText, label: label, font: font)
@@ -1128,6 +1154,52 @@ final class StatusGraphView: NSView {
         NSAttributedString(string: thermalBottom, attributes: [.font: NSFont.systemFont(ofSize: 8, weight: .heavy),
                                                                .foregroundColor: label.withAlphaComponent(0.85), .paragraphStyle: para])
             .draw(in: NSRect(x: t.minX, y: mid - 11, width: t.width, height: 11))
+    }
+
+    // MARK: Weather
+
+    /// The colour an urgent rung tints the tile, chosen to read on a light or a dark menu bar.
+    func weatherColor(_ t: WeatherTint) -> NSColor? {
+        let light = barIsLight
+        switch t {
+        case .plain: return nil
+        case .red: return light ? NSColor(srgbRed: 0.82, green: 0.08, blue: 0.1, alpha: 1) : NSColor(srgbRed: 1, green: 0.33, blue: 0.3, alpha: 1)
+        case .yellow: return light ? NSColor(srgbRed: 0.72, green: 0.47, blue: 0, alpha: 1) : NSColor(srgbRed: 1, green: 0.84, blue: 0.2, alpha: 1)
+        case .amber: return light ? NSColor(srgbRed: 0.8, green: 0.36, blue: 0, alpha: 1) : NSColor(srgbRed: 1, green: 0.62, blue: 0.2, alpha: 1)
+        case .blue: return light ? NSColor(srgbRed: 0.05, green: 0.38, blue: 0.85, alpha: 1) : NSColor(srgbRed: 0.45, green: 0.75, blue: 1, alpha: 1)
+        }
+    }
+
+    /// The glyph, tinted like the text; the reading beside it; a dot at the glyph's shoulder when more is going on.
+    private func drawWeather(in r: NSRect, label: NSColor) {
+        let fade: CGFloat = weatherDim ? 0.45 : 1
+        let color = (weatherTint ?? label).withAlphaComponent(fade)
+        let g = NSRect(x: r.minX, y: 0, width: Self.weatherGlyphWidth, height: r.height)
+        if let img = NSImage(systemSymbolName: weatherSymbol, accessibilityDescription: nil)
+            ?? NSImage(systemSymbolName: "cloud.fill", accessibilityDescription: nil) {
+            let cfg = NSImage.SymbolConfiguration(pointSize: 11, weight: .medium)
+            let sym = img.withSymbolConfiguration(cfg) ?? img
+            let tinted = NSImage(size: sym.size, flipped: false) { rect in
+                sym.draw(in: rect)
+                color.withAlphaComponent(1).set()
+                rect.fill(using: .sourceAtop)
+                return true
+            }
+            // keep the glyph inside its column whatever the symbol's shape
+            var sz = sym.size
+            let k = min(1, g.width / max(sz.width, 1), (r.height - 4) / max(sz.height, 1))
+            sz = NSSize(width: sz.width * k, height: sz.height * k)
+            tinted.draw(in: NSRect(x: g.midX - sz.width / 2, y: (r.height - sz.height) / 2, width: sz.width, height: sz.height),
+                        from: .zero, operation: .sourceOver, fraction: fade)
+        }
+        if weatherDot {
+            let d = NSRect(x: g.maxX - 4, y: r.height / 2 + 4, width: 4, height: 4)
+            NSColor.systemOrange.setFill()
+            NSBezierPath(ovalIn: d).fill()
+        }
+        let t = NSAttributedString(string: weatherText, attributes: [.font: Self.weatherFont, .foregroundColor: color])
+        let ts = t.size()
+        t.draw(at: NSPoint(x: g.maxX + 2, y: (r.height - ts.height) / 2))
     }
 
     // MARK: Alerts

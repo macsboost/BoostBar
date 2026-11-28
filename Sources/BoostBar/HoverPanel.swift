@@ -16,6 +16,13 @@ struct HoverContent {
     var timespan: String   // e.g. "last 5 min"
     /// False for a text-only panel (the alerts badge).
     var showsChart = true
+    /// An area under the text lines that the owner draws itself (the weather panel's forecast chart and radar).
+    /// `draw` gets its rect in the panel's flipped (origin top-left) coordinates.
+    struct Custom {
+        var height: CGFloat
+        var draw: (NSRect) -> Void
+    }
+    var custom: Custom?
 }
 
 /// Floating, non-activating HUD panel anchored under a status-bar segment.
@@ -96,7 +103,8 @@ final class HoverChartView: NSView {
     private static let lineHeight: CGFloat = 16
 
     static func preferredSize(for c: HoverContent) -> NSSize {
-        NSSize(width: width, height: 14 + 20 + CGFloat(c.lines.count) * lineHeight + (c.showsChart ? 10 + chartHeight + 34 : 0) + 12)
+        NSSize(width: width, height: 14 + 20 + CGFloat(c.lines.count) * lineHeight + (c.showsChart ? 10 + chartHeight + 34 : 0)
+                                     + (c.custom.map { 8 + $0.height } ?? 0) + 12)
     }
 
     override var isFlipped: Bool { true }
@@ -117,6 +125,11 @@ final class HoverChartView: NSView {
                 .font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular), .foregroundColor: dim,
             ]).draw(at: NSPoint(x: 16, y: y))
             y += Self.lineHeight
+        }
+        if let custom = c.custom {
+            y += 8
+            custom.draw(NSRect(x: 16, y: y, width: w - 32, height: custom.height))
+            y += custom.height
         }
         guard c.showsChart else { return }
         y += 10
