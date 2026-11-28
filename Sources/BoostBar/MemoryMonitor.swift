@@ -47,8 +47,8 @@ final class MemoryMonitor {
             var page: vm_size_t = 0
             host_page_size(mach_host_self(), &page)
             let p = Int64(page)
-            let internal = Int64(stats.internal_page_count), purgeable = Int64(stats.purgeable_count)
-            app = max(0, internal - purgeable) * p
+            let anon = Int64(stats.internal_page_count), purgeable = Int64(stats.purgeable_count)
+            app = max(0, anon - purgeable) * p
             wired = Int64(stats.wire_count) * p
             compressed = Int64(stats.compressor_page_count) * p
             cached = (Int64(stats.external_page_count) + purgeable) * p
