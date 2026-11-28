@@ -173,6 +173,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         #if !APPSTORE
         if MoveToApplications.offerIfNeeded() { return }
         DispatchQueue.global(qos: .utility).async { BundledSaver.migrateRenamed() }
+        // the screensaver pack is its own download: offer it once, and keep an installed one at this version
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4) { SaverPack.checkAtLaunch() }
         #endif
 
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)

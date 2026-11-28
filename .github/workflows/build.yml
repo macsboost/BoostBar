@@ -100,11 +100,25 @@ jobs:
           spctl --assess --type execute --verbose=4 dist/BoostBar.app
           rm dist/BoostBar.zip
           (cd dist && ditto -c -k --keepParent BoostBar.app BoostBar.zip)
+          # the screensaver pack: notarize, staple each saver, zip again
+          if [[ -f dist/BoostBar-Screensavers-macOS.zip ]]; then
+            if [[ "$APPLE_API_KEY_P8" == *"BEGIN PRIVATE KEY"* ]]; then printf '%s\n' "$APPLE_API_KEY_P8" > "$KEY"
+            else echo "$APPLE_API_KEY_P8" | base64 --decode > "$KEY"; fi
+            xcrun notarytool submit dist/BoostBar-Screensavers-macOS.zip --key "$KEY" --key-id "$APPLE_API_KEY_ID" \
+              --issuer "$APPLE_API_ISSUER_ID" --wait --timeout 90m --output-format json | tee "$RUNNER_TEMP/notary-pack.json"
+            rm -f "$KEY"
+            grep -q '"status" *: *"Accepted"' "$RUNNER_TEMP/notary-pack.json" || { echo "::error::Screensaver pack notarization not accepted"; exit 1; }
+            for s in dist/Screensavers/*.saver; do xcrun stapler staple "$s" || echo "::warning::couldn't staple $s"; done
+            rm dist/BoostBar-Screensavers-macOS.zip
+            (cd dist/Screensavers && ditto -c -k --sequesterRsrc . ../BoostBar-Screensavers-macOS.zip)
+          fi
 
       - uses: actions/upload-artifact@v4
         with:
           name: BoostBar
-          path: dist/BoostBar.zip
+          path: |
+            dist/BoostBar.zip
+            dist/BoostBar-Screensavers-macOS.zip
 
       - name: Publish GitHub release
         # Releases when a v* tag is pushed, or when main has a VERSION with no release yet
@@ -120,16 +134,18 @@ jobs:
           else
             echo "Not a release ref"; exit 0
           fi
+          FILES=(dist/BoostBar.zip)
+          [[ -f dist/BoostBar-Screensavers-macOS.zip ]] && FILES+=(dist/BoostBar-Screensavers-macOS.zip)
           if gh release view "$TAG" >/dev/null 2>&1; then
             if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
-              gh release upload "$TAG" dist/BoostBar.zip --clobber
+              gh release upload "$TAG" "${FILES[@]}" --clobber
             elif ! gh release view "$TAG" --json assets --jq '.assets[].name' | grep -qx "BoostBar.zip"; then
               # the Windows workflow got there first: add the Mac app to its release
-              gh release upload "$TAG" dist/BoostBar.zip --clobber
+              gh release upload "$TAG" "${FILES[@]}" --clobber
             else
               echo "Release $TAG already exists; bump VERSION to publish a new one."
             fi
           else
-            gh release create "$TAG" dist/BoostBar.zip --target "$GITHUB_SHA" \
+            gh release create "$TAG" "${FILES[@]}" --target "$GITHUB_SHA" \
               --title "BoostBar $TAG" --generate-notes
           fi

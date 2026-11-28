@@ -76,6 +76,24 @@ namespace BoostBar
             catch { }
         }
 
+        /// Whether a screen saver path (long or 8.3 short) is this scene's.
+        public static bool IsPathOf(string path, string scene) => SamePath(path, PathFor(scene)) || SamePath(path, Native.ShortPath(PathFor(scene)));
+
+        /// Turns Windows' screen saver off (after removing ours).
+        public static void TurnOff()
+        {
+            try
+            {
+                using (var k = Registry.CurrentUser.CreateSubKey(DesktopKey))
+                {
+                    k.DeleteValue("SCRNSAVE.EXE", false);
+                    k.SetValue("ScreenSaveActive", "0");
+                }
+                Native.SystemParametersInfo(Native.SPI_SETSCREENSAVEACTIVE, 0, IntPtr.Zero, Native.SPIF_UPDATEINIFILE | Native.SPIF_SENDCHANGE);
+            }
+            catch { }
+        }
+
         static bool SamePath(string a, string b)
         {
             try { return string.Equals(Path.GetFullPath(a), Path.GetFullPath(b), StringComparison.OrdinalIgnoreCase); } catch { return false; }
@@ -83,7 +101,7 @@ namespace BoostBar
 
         public static string Status(string scene)
         {
-            if (!Installed(scene)) return "The screen saver files aren't installed — reinstall BoostBar to get them.";
+            if (!Installed(scene)) return "Not installed yet — it comes with the screensaver pack above.";
             var a = Active;
             if (a != null && (SamePath(a, PathFor(scene)) || SamePath(a, Native.ShortPath(PathFor(scene))))) return "✓ This is your screen saver now.";
             if (a == null) return "No screen saver is turned on in Windows.";
@@ -97,15 +115,23 @@ namespace BoostBar
             Process.Start(new ProcessStartInfo(path, args) { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(path) });
         }
 
+        /// Not on this PC yet: offer the pack, then carry on.
+        static bool Ensure(string scene, Action then)
+        {
+            if (Installed(scene)) return true;
+            SaverPack.Offer(SaverConfig.Title(scene) + " is part of the " + SaverPack.Name + ".", ok => { if (ok) then(); });
+            return false;
+        }
+
         public static void Preview(string scene)
         {
-            if (!Installed(scene)) { Updater.Alert("Screen saver missing", Status(scene)); return; }
+            if (!Ensure(scene, () => Preview(scene))) return;
             try { Launch(PathFor(scene), "/w"); } catch (Exception e) { Updater.Alert("Couldn't start the preview", e.Message); }
         }
 
         public static void Run(string scene)
         {
-            if (!Installed(scene)) { Updater.Alert("Screen saver missing", Status(scene)); return; }
+            if (!Ensure(scene, () => Run(scene))) return;
             try { Launch(PathFor(scene), "/s"); } catch { }
         }
 
@@ -123,7 +149,7 @@ namespace BoostBar
 
         public static void Use(string scene)
         {
-            if (!Installed(scene)) { Updater.Alert("Screen saver missing", Status(scene)); return; }
+            if (!Ensure(scene, () => Use(scene))) return;
             try
             {
                 using (var k = Registry.CurrentUser.CreateSubKey(DesktopKey))

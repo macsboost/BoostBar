@@ -25,6 +25,21 @@ foreach ($scene in "cars", "starships", "starlink", "jetrace") {
   if ($LASTEXITCODE) { throw "scene page $scene failed" }
 }
 
+# The screensaver pack ("Greatest Thing Since Flying Bread Screensaver Pack"): its own download, unpacked next to
+# BoostBar.exe — the saver program under its four .scr names, its WebView2 libraries and the scene pages.
+$P = "$B/pack"
+Remove-Item -Recurse -Force $P -ErrorAction SilentlyContinue
+New-Item -ItemType Directory -Force "$P/savers" | Out-Null
+Get-ChildItem "$B/saver" -Exclude *.pdb | Copy-Item -Destination $P -Recurse -Force
+foreach ($n in "BoostBarFlyingCars", "BoostBarStarships", "BoostBarStarlink", "BoostBarWatercraftRacing") { Copy-Item "$B/saver/BoostBarSaver.exe" "$P/$n.scr" }
+Copy-Item "$B/savers/*.html" "$P/savers/"
+Set-Content -NoNewline -Encoding ascii "$P/savers/pack.version" $Version
+$zip = "$B/out/BoostBar-Screensavers-Windows.zip"
+Compress-Archive -Path "$P/*" -DestinationPath $zip -Force
+$zh = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+"$zh  BoostBar-Screensavers-Windows.zip" | Set-Content -NoNewline -Encoding ascii "$zip.sha256"
+Write-Host "Built $zip ($([math]::Round((Get-Item $zip).Length / 1MB, 1)) MB)"
+
 $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
 if (-not $iscc) { $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
 & $iscc "/DVersion=$Version" "/DBuildDir=$((Resolve-Path $B).Path)" windows/installer/BoostBar.iss

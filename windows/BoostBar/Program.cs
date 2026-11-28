@@ -23,6 +23,9 @@ namespace BoostBar
             Application.ThreadException += (s, e) => Log(e.Exception);
             AppDomain.CurrentDomain.UnhandledException += (s, e) => Log(e.ExceptionObject as Exception);
 
+            // the installer's "install the screensaver pack" (no window, before the single-instance check)
+            if (args.Contains("--install-savers")) return SaverPack.InstallHeadless();
+
             var snap = Array.IndexOf(args, "--snapshot");
             if (snap >= 0 && snap + 1 < args.Length) return Snapshot(args[snap + 1]);
 

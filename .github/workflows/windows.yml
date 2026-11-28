@@ -118,6 +118,8 @@ jobs:
           path: |
             build/win/out/BoostBar-Setup.exe
             build/win/out/BoostBar-Setup.exe.sha256
+            build/win/out/BoostBar-Screensavers-Windows.zip
+            build/win/out/BoostBar-Screensavers-Windows.zip.sha256
 
       - uses: actions/upload-artifact@v4
         if: always()
@@ -148,15 +150,16 @@ jobs:
           elif [[ "$GITHUB_REF_NAME" == "main" ]]; then TAG="v$(tr -d '[:space:]' < VERSION)"
           else echo "Not a release ref"; exit 0; fi
           A=build/win/out/BoostBar-Setup.exe
+          Z=build/win/out/BoostBar-Screensavers-Windows.zip
           # The Mac workflow normally creates the release; give it time, then create it ourselves if it never shows.
           for i in $(seq 1 60); do gh release view "$TAG" >/dev/null 2>&1 && break; sleep 60; done
           if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" "$A" "$A.sha256" --target "$GITHUB_SHA" --title "BoostBar $TAG" --generate-notes \
-              || gh release upload "$TAG" "$A" "$A.sha256" --clobber
+            gh release create "$TAG" "$A" "$A.sha256" "$Z" "$Z.sha256" --target "$GITHUB_SHA" --title "BoostBar $TAG" --generate-notes \
+              || gh release upload "$TAG" "$A" "$A.sha256" "$Z" "$Z.sha256" --clobber
             exit 0
           fi
           if [[ "$GITHUB_REF_TYPE" == "tag" ]] || ! gh release view "$TAG" --json assets --jq '.assets[].name' | grep -qx "BoostBar-Setup.exe"; then
-            gh release upload "$TAG" "$A" "$A.sha256" --clobber
+            gh release upload "$TAG" "$A" "$A.sha256" "$Z" "$Z.sha256" --clobber
           else
             echo "Release $TAG already has the Windows installer; bump VERSION to publish a new one."
           fi

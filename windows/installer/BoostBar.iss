@@ -44,12 +44,8 @@ Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
 
 [Files]
 Source: "{#BuildDir}\app\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "*.pdb"
-Source: "{#BuildDir}\saver\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "*.pdb"
-Source: "{#BuildDir}\saver\BoostBarSaver.exe"; DestDir: "{app}"; DestName: "BoostBarFlyingCars.scr"; Flags: ignoreversion
-Source: "{#BuildDir}\saver\BoostBarSaver.exe"; DestDir: "{app}"; DestName: "BoostBarStarships.scr"; Flags: ignoreversion
-Source: "{#BuildDir}\saver\BoostBarSaver.exe"; DestDir: "{app}"; DestName: "BoostBarStarlink.scr"; Flags: ignoreversion
-Source: "{#BuildDir}\saver\BoostBarSaver.exe"; DestDir: "{app}"; DestName: "BoostBarWatercraftRacing.scr"; Flags: ignoreversion
-Source: "{#BuildDir}\savers\*.html"; DestDir: "{app}\savers"; Flags: ignoreversion
+; The screen savers aren't in here any more: they're the "Greatest Thing Since Flying Bread Screensaver Pack", downloaded
+; on request (see [Code]) by BoostBar.exe --install-savers, which checks the download against its published SHA-256.
 
 [Icons]
 Name: "{userprograms}\BoostBar"; Filename: "{app}\BoostBar.exe"
@@ -73,6 +69,12 @@ Type: files; Name: "{app}\BoostBarJetRacers.scr"
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{localappdata}\BoostBar\WebView2"
+; the screensaver pack, unpacked next to BoostBar.exe
+Type: files; Name: "{app}\*.scr"
+Type: files; Name: "{app}\BoostBarSaver.exe*"
+Type: files; Name: "{app}\Microsoft.Web.WebView2.*.dll"
+Type: filesandordirs; Name: "{app}\runtimes"
+Type: filesandordirs; Name: "{app}\savers"
 
 [Code]
 // Give a running BoostBar (that just launched this updater) a moment to quit, then make sure it's gone.
@@ -88,4 +90,30 @@ begin
   if CheckForMutexes('Local\MacsBoost.BoostBar') then
     Exec(ExpandConstant('{sys}\taskkill.exe'), '/IM BoostBar.exe /F', '', SW_HIDE, ewWaitUntilTerminated, rc);
   Result := True;
+end;
+
+// ---- the screensaver pack ----
+// MessageBoxTimeoutW: a message box that closes itself (returns 32000) after the timeout.
+function MessageBoxTimeout(hWnd: HWND; lpText, lpCaption: String; uType: Cardinal; wLanguageId: Word; dwMilliseconds: Cardinal): Integer;
+  external 'MessageBoxTimeoutW@user32.dll stdcall';
+
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  r, rc: Integer;
+begin
+  if (CurStep <> ssPostInstall) or WizardSilent then exit;
+  // already there (an earlier install, or downloaded from BoostBar): BoostBar keeps it at its own version
+  if FileExists(ExpandConstant('{app}\BoostBarSaver.exe')) then exit;
+  r := MessageBoxTimeout(WizardForm.Handle,
+    'Install the Greatest Thing Since Flying Bread Screensaver Pack?' + #13#10#13#10 +
+    'X1 SkyRacer Flying Cars, Starships, Starlink and Watercraft Racing as real Windows screen savers (a separate download, about 10 MB).' + #13#10#13#10 +
+    'It installs on its own in 10 seconds unless you choose No. You can add or remove it later in BoostBar > Settings > Screen Saver.',
+    'BoostBar', MB_YESNO or MB_ICONQUESTION or $10000, 0, 10000);
+  RegWriteDWordValue(HKEY_CURRENT_USER, 'Software\MacsBoost\BoostBar', 'saverPackAsked', 1);
+  if r = IDNO then exit;
+  WizardForm.StatusLabel.Caption := 'Downloading the Greatest Thing Since Flying Bread Screensaver Pack...';
+  WizardForm.ProgressGauge.Style := npbstMarquee;
+  if not Exec(ExpandConstant('{app}\BoostBar.exe'), '--install-savers', '', SW_HIDE, ewWaitUntilTerminated, rc) or (rc <> 0) then
+    MsgBox('The screensaver pack couldn''t be downloaded right now. You can install it later in BoostBar > Settings > Screen Saver.', mbInformation, MB_OK);
+  WizardForm.ProgressGauge.Style := npbstNormal;
 end;

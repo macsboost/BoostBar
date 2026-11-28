@@ -143,7 +143,9 @@ struct BundledSaver {
         }
     }
 
+    /// The saver's files: the copy installed from the screensaver pack (or, in a development build, one inside the app).
     var bundleURL: URL? {
+        if FileManager.default.fileExists(atPath: installedURL.path) { return installedURL }
         let u = Bundle.main.bundleURL.appendingPathComponent("Contents/Library/Screen Savers/\(name).saver")
         return FileManager.default.fileExists(atPath: u.path) ? u : nil
     }
@@ -160,10 +162,17 @@ struct BundledSaver {
     /// Copies the .saver into ~/Library/Screen Savers (replacing an older copy), saves its options file, and opens
     /// the screen saver picker. macOS has no supported way for an app to choose the screen saver, so that's one click.
     func install() {
-        guard let u = bundleURL else {
-            Updater.alert("Screen saver missing", "This copy of BoostBar doesn't include \(name).")
+        if isInstalled && SaverPack.isInstalled {
+            SaverConfig.save(SaverConfig.options(for: scene), for: scene)
+            Self.openSettings()
             return
         }
+        guard let u = bundleURL else {
+            // not on this Mac yet: offer the pack, then come back here
+            SaverPack.offer(reason: "\(name) is part of the \(SaverPack.name).") { ok in if ok { self.install() } }
+            return
+        }
+        if u == installedURL { SaverConfig.save(SaverConfig.options(for: scene), for: scene); Self.openSettings(); return }
         let fm = FileManager.default
         let dest = installedURL
         try? fm.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -189,12 +198,18 @@ struct BundledSaver {
     /// At launch: a saver installed under its old name is swapped for the renamed one (same options, same scene),
     /// so System Settings lists it once, under the new name.
     static func migrateRenamed() {
+        let fm = FileManager.default
         for s in all where !s.formerNames.isEmpty {
-            let had = s.formerNames.contains { FileManager.default.fileExists(atPath: SaverConfig.realHome.appendingPathComponent("Library/Screen Savers/\($0).saver").path) }
-            guard had, let u = s.bundleURL else { continue }
-            let q = Shell.quote, dest = s.installedURL
-            _ = Shell.run("/bin/sh", ["-c", "rm -rf \(q(dest.path)) && /usr/bin/ditto \(q(u.path)) \(q(dest.path)) && /usr/bin/xattr -dr com.apple.quarantine \(q(dest.path)) || true"])
-            if FileManager.default.fileExists(atPath: dest.path) {
+            let had = s.formerNames.contains { fm.fileExists(atPath: SaverPack.folder.appendingPathComponent("\($0).saver").path) }
+            guard had else { continue }
+            if !fm.fileExists(atPath: s.installedURL.path) {
+                // copy the renamed one in from the app, where an older build still carries it; else the pack update brings it
+                let u = Bundle.main.bundleURL.appendingPathComponent("Contents/Library/Screen Savers/\(s.name).saver")
+                guard fm.fileExists(atPath: u.path) else { continue }
+                let q = Shell.quote, dest = s.installedURL
+                _ = Shell.run("/bin/sh", ["-c", "/usr/bin/ditto \(q(u.path)) \(q(dest.path)) && /usr/bin/xattr -dr com.apple.quarantine \(q(dest.path)) || true"])
+            }
+            if fm.fileExists(atPath: s.installedURL.path) {
                 s.removeFormer()
                 _ = Shell.run("/usr/bin/killall", ["legacyScreenSaver"])
             }
@@ -220,7 +235,10 @@ final class SaverPreviewWindow: NSObject, NSWindowDelegate {
     private var window: NSWindow?
 
     func show(_ which: BundledSaver = .flyingCars) {
-        guard let saver = which.bundleURL else { which.install(); return }
+        guard let saver = which.bundleURL else {
+            SaverPack.offer(reason: "\(which.name) is part of the \(SaverPack.name).") { ok in if ok { self.show(which) } }
+            return
+        }
         let html = saver.appendingPathComponent("Contents/Resources/saver.html")
         window?.close()
         let conf = WKWebViewConfiguration()
@@ -246,6 +264,159 @@ final class SaverPreviewWindow: NSObject, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
         // stop the WebGL scene
         (window?.contentView?.subviews.first as? WKWebView)?.loadHTMLString("", baseURL: nil)
+    }
+}
+// MARK: - The screensaver pack
+
+/// The four screen savers live in their own download, the Greatest Thing Since Flying Bread Screensaver Pack, so
+/// BoostBar itself stays small. It's offered the first time BoostBar runs, installs from Settings ▸ Screen Saver, keeps
+/// itself at BoostBar's version, and one button takes it off the Mac again.
+enum SaverPack {
+    static let name = "Greatest Thing Since Flying Bread Screensaver Pack"
+    static let asset = "BoostBar-Screensavers-macOS.zip"
+    private static let askedKey = "saverPackAsked"
+    private(set) static var busy = false
+
+    static var folder: URL { SaverConfig.realHome.appendingPathComponent("Library/Screen Savers") }
+    static var isInstalled: Bool { BundledSaver.all.allSatisfy { FileManager.default.fileExists(atPath: $0.installedURL.path) } }
+    static var isPartlyInstalled: Bool { BundledSaver.all.contains { FileManager.default.fileExists(atPath: $0.installedURL.path) } }
+
+    /// The oldest installed saver's version, or nil when none is installed.
+    static var installedVersion: String? {
+        let vs = BundledSaver.all.compactMap { s -> String? in
+            Bundle(url: s.installedURL)?.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+        }
+        guard !vs.isEmpty else { return nil }
+        return vs.min { Updater.isVersion($1, newerThan: $0) }
+    }
+
+    static var status: String {
+        if busy { return "Downloading the pack…" }
+        guard isPartlyInstalled else { return "Not installed. The pack has all four: Flying Cars, Starships, Starlink and Watercraft Racing." }
+        let v = installedVersion.map { " (version \($0))" } ?? ""
+        return isInstalled ? "✓ Installed\(v) in your Library ▸ Screen Savers folder." : "Partly installed\(v) — Install again to get all four."
+    }
+
+    /// At launch: the first time, ask; afterwards keep an installed pack at BoostBar's own version, quietly.
+    static func checkAtLaunch() {
+        let d = UserDefaults.standard
+        if isPartlyInstalled {
+            d.set(true, forKey: askedKey)
+            if let v = installedVersion, v != Updater.currentVersion, Updater.isVersion(Updater.currentVersion, newerThan: v) {
+                install(quiet: true) { _ in }
+            }
+            return
+        }
+        guard !d.bool(forKey: askedKey) else { return }
+        d.set(true, forKey: askedKey)
+        offer(reason: "Screensavers not detected.") { _ in }
+    }
+
+    /// "Do you want to download them?" — Download installs the pack (then calls back true).
+    static func offer(reason: String, then done: @escaping (Bool) -> Void) {
+        NSApp.activate(ignoringOtherApps: true)
+        let a = NSAlert()
+        a.messageText = "\(reason) Do you want to download them?"
+        a.informativeText = "The \(name): X1 SkyRacer Flying Cars, Starships, Starlink and Watercraft Racing, as real macOS screen savers. "
+            + "It's a separate download so BoostBar stays small. You can install or remove it any time in Settings ▸ Screen Saver."
+        a.addButton(withTitle: "Download")
+        a.addButton(withTitle: "Not Now")
+        guard a.runModal() == .alertFirstButtonReturn else { done(false); return }
+        install(quiet: false, then: done)
+    }
+
+    /// Downloads the pack for this version of BoostBar, checks every saver is signed by the same team as BoostBar,
+    /// and copies them into ~/Library/Screen Savers.
+    static func install(quiet: Bool, then done: @escaping (Bool) -> Void) {
+        guard !busy else { return }
+        busy = true
+        NotificationCenter.default.post(name: .boostBarStateChanged, object: nil)
+        if !quiet, let screen = NSScreen.main {
+            Toast.shared.show("Downloading the screensaver pack…", symbol: "arrow.down.circle.fill", near: .topRight, on: screen)
+        }
+        let url = URL(string: "https://github.com/\(Updater.repo)/releases/download/v\(Updater.currentVersion)/\(asset)")!
+        URLSession.shared.downloadTask(with: url) { tmp, resp, err in
+            let fm = FileManager.default
+            let work = fm.temporaryDirectory.appendingPathComponent("BoostBarSavers-\(UUID().uuidString)")
+            var problem: String?
+            if let tmp, err == nil, (resp as? HTTPURLResponse)?.statusCode ?? 200 < 400 {
+                do {
+                    try fm.createDirectory(at: work, withIntermediateDirectories: true)
+                    let zip = work.appendingPathComponent(asset)
+                    try fm.moveItem(at: tmp, to: zip)
+                    if Shell.run("/usr/bin/ditto", ["-x", "-k", zip.path, work.path]).status != 0 { problem = "The download couldn't be opened." }
+                    for s in BundledSaver.all where problem == nil {
+                        let b = work.appendingPathComponent("\(s.name).saver")
+                        if !fm.fileExists(atPath: b.path) { problem = "The download is missing \(s.name)." }
+                        else if !trusted(b) { problem = "\(s.name) in the download isn't signed by MacsBoost." }
+                    }
+                    if problem == nil {
+                        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+                        for s in BundledSaver.all {
+                            let q = Shell.quote, src = work.appendingPathComponent("\(s.name).saver"), dest = s.installedURL
+                            let r = Shell.run("/bin/sh", ["-c", "rm -rf \(q(dest.path)) && /usr/bin/ditto \(q(src.path)) \(q(dest.path)) && /usr/bin/xattr -dr com.apple.quarantine \(q(dest.path)) 2>/dev/null; test -d \(q(dest.path))"])
+                            if r.status != 0 { problem = "Couldn't copy \(s.name) into your Screen Savers folder."; break }
+                        }
+                    }
+                } catch { problem = error.localizedDescription }
+            } else {
+                problem = err?.localizedDescription ?? "GitHub didn't have the pack for BoostBar \(Updater.currentVersion) (HTTP \((resp as? HTTPURLResponse)?.statusCode ?? 0))."
+            }
+            try? fm.removeItem(at: work)
+            DispatchQueue.main.async {
+                busy = false
+                if problem == nil {
+                    for s in BundledSaver.all {
+                        for old in s.formerNames { try? fm.removeItem(at: folder.appendingPathComponent("\(old).saver")) }
+                    }
+                    _ = Shell.run("/usr/bin/killall", ["legacyScreenSaver"])     // pick up the new copies
+                    if !quiet, let screen = NSScreen.main {
+                        Toast.shared.show("Screensavers installed", symbol: "checkmark.circle.fill", near: .topRight, on: screen)
+                    }
+                } else if !quiet {
+                    Updater.alert("Couldn't install the screensaver pack", problem! + "\n\nYou can try again in Settings ▸ Screen Saver.")
+                }
+                NotificationCenter.default.post(name: .boostBarStateChanged, object: nil)
+                done(problem == nil)
+            }
+        }.resume()
+    }
+
+    /// Settings ▸ Screen Saver ▸ Remove: takes every BoostBar screen saver (and its options file) off this Mac.
+    static func remove() {
+        NSApp.activate(ignoringOtherApps: true)
+        let a = NSAlert()
+        a.messageText = "Remove the BoostBar screen savers from this Mac?"
+        a.informativeText = "This deletes Flying Cars, Starships, Starlink and Watercraft Racing from your Library ▸ Screen Savers folder, with their options. "
+            + "If one of them is your screen saver, macOS goes back to one of its own. You can download the pack again any time."
+        a.addButton(withTitle: "Remove")
+        a.addButton(withTitle: "Cancel")
+        a.alertStyle = .warning
+        guard a.runModal() == .alertFirstButtonReturn else { return }
+        let fm = FileManager.default
+        for s in BundledSaver.all {
+            for n in [s.name] + s.formerNames { try? fm.removeItem(at: folder.appendingPathComponent("\(n).saver")) }
+        }
+        try? fm.removeItem(at: SaverConfig.url)
+        _ = Shell.run("/usr/bin/killall", ["legacyScreenSaver"])
+        if Prefs.cornerSaver != .none { Prefs.cornerSaver = .none }
+        NotificationCenter.default.post(name: .boostBarStateChanged, object: nil)
+        if let screen = NSScreen.main { Toast.shared.show("Screensavers removed", symbol: "trash.fill", near: .topRight, on: screen) }
+    }
+
+    /// Signed, intact, and by the same team as the running BoostBar (an unsigned development build only checks the seal).
+    private static func trusted(_ b: URL) -> Bool {
+        guard Shell.run("/usr/bin/codesign", ["--verify", "--deep", "--strict", b.path]).status == 0 else { return false }
+        func team(_ u: URL) -> String? {
+            var code: SecStaticCode?
+            guard SecStaticCodeCreateWithPath(u as CFURL, [], &code) == errSecSuccess, let code else { return nil }
+            var info: CFDictionary?
+            guard SecCodeCopySigningInformation(code, SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess,
+                  let d = info as? [String: Any] else { return nil }
+            return d[kSecCodeInfoTeamIdentifier as String] as? String
+        }
+        guard let mine = team(Bundle.main.bundleURL) else { return true }
+        return team(b) == mine
     }
 }
 #endif

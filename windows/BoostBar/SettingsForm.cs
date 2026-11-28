@@ -448,6 +448,10 @@ namespace BoostBar
             var scene = saverScene;
             var o = SaverConfig.Load(scene);
             void Change(Action<SaverOptions> f) { var x = SaverConfig.Load(scene); f(x); SaverConfig.Save(scene, x); }
+            p.Header(SaverPack.Name);
+            p.Dynamic(() => SaverPack.Status);
+            p.Buttons(("Download && Install", () => SaverPack.Install(false, ok => RefreshAll())), ("Remove Screensavers from This PC", SaverPack.Remove));
+            p.Note("BoostBar's four screen savers come as one separate download, so the installer stays small. Once installed they update themselves along with BoostBar.");
             p.Header("Screen Saver");
             p.Popup("Screen saver", SaverConfig.Scenes.Select(SaverConfig.Title).ToArray(), () => Array.IndexOf(SaverConfig.Scenes, saverScene),
                 i => { saverScene = SaverConfig.Scenes[i]; BeginInvoke((Action)(() => Rebuild("Screen Saver"))); });

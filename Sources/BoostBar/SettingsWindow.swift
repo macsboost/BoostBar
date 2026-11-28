@@ -917,15 +917,26 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             func change(_ f: (inout SaverOptions) -> Void) {
                 var x = SaverConfig.options(for: current.scene); f(&x); SaverConfig.save(x, for: current.scene)
             }
+            p.header(SaverPack.name)
+            p.label { SaverPack.status }
+            let installPack = p.makeButton("Download & Install") { SaverPack.install(quiet: false) { _ in p.refresh() }; p.refresh() }
+            let removePack = p.makeButton("Remove Screensavers from This Mac") { SaverPack.remove(); p.refresh() }
+            p.buttons([installPack, removePack])
+            p.addRow(NSView(), onRefresh: {
+                installPack.title = SaverPack.isInstalled ? "Reinstall" : "Download & Install"
+                installPack.isEnabled = !SaverPack.busy
+                removePack.isEnabled = SaverPack.isPartlyInstalled && !SaverPack.busy
+            })
+            p.note("BoostBar's four screen savers come as one separate download, so the app stays small. Once installed they update themselves along with BoostBar.")
             p.header("Screen Saver")
             p.popup("Screen saver", items: BundledSaver.all.map(\.name), get: { BundledSaver.all.firstIndex { $0.scene == current.scene } ?? 0 },
                     set: { current = BundledSaver.all[$0]; p.refresh() })
             p.label { current.about }
             p.buttons([
                 p.makeButton("Preview") { SaverPreviewWindow.shared.show(current) },
-                p.makeButton("Install & Show in System Settings") { current.install(); p.refresh() },
+                p.makeButton("Use in System Settings…") { current.install(); p.refresh() },
             ])
-            p.label { current.isInstalled ? "✓ Installed. To use it: System Settings ▸ Wallpaper ▸ Screen Saver, then pick it under Other (at the end)." : "Not installed yet." }
+            p.label { current.isInstalled ? "✓ Installed. To use it: System Settings ▸ Wallpaper ▸ Screen Saver, then pick it under Other (at the end)." : "Not installed yet — it comes with the screensaver pack above." }
             p.divider()
             p.popup("Hot corner", items: Corner.allCases.map(\.title), get: { Prefs.cornerSaver.rawValue },
                     set: { Prefs.cornerSaver = Corner(rawValue: $0) ?? .none; app.applySettings() })

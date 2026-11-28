@@ -36,9 +36,9 @@
 </p>
 
 1. Download **BoostBar.zip** from [Releases](https://github.com/macsboost/BoostBar/releases), unzip it, and drag BoostBar to Applications.
-2. Click BoostBar in the menu bar ▸ **Settings…** ▸ **Screen Saver** and pick **Watercraft Racing**.
-3. Control the options in BoostBar.
-4. Click **Install & Show in System Settings**, then in Wallpaper click **Screen Saver…** and pick **BoostBar Watercraft Racing** under Other.
+2. The first time BoostBar runs it asks to download the screen savers — click **Download**. (Or later: **Settings…** ▸ **Screen Saver** ▸ **Download & Install**.)
+3. In **Settings ▸ Screen Saver**, pick **Watercraft Racing** and set its options.
+4. Click **Use in System Settings…**, then in Wallpaper click **Screen Saver…** and pick **BoostBar Watercraft Racing** under Other.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/macsboost/BoostBar/counter/odometer.svg" height="96" alt="Visitor counter"><img src="https://komarev.com/ghpvc/?username=macsboost-boostbar&label=visits" width="1" height="1" alt="">
@@ -61,7 +61,7 @@
   <br><sub>Hover any piece for its chart — here the disk light: the drive, free space, and the last minute of reads and writes</sub>
 </p>
 
-<h3 align="center">Three Flying Bread–style screen savers included</h3>
+<h3 align="center">The Greatest Thing Since Flying Bread Screensaver Pack</h3>
 <table align="center">
   <tr>
     <td align="center"><a href="docs/media/flying-cars.mp4"><img src="docs/media/flying-cars.gif" width="280" alt="Flying Cars screen saver"></a><br><b>Flying Cars</b><br><sub>X1 SkyRacers, fans spinning</sub></td>
@@ -103,12 +103,16 @@ The same strip — googly eyes, network graph, battery watts, CPU meter and disk
 - **Stay awake with the lid closed** (laptops) sets the power plan's lid action to *Do nothing*, plugged in and on battery, and puts your old setting back when you turn it off. Like on the Mac it stays on after quitting until you turn it off.
 - **Reverse mouse scrolling** in every app, with no permission needed. (Touchpads keep their own setting in Windows Settings.)
 - **Hot corners** for Keep Awake, Sleep now and the screen saver.
-- **Screen savers:** Flying Cars, Starships, Starlink and Watercraft Racing are installed too. In **Settings ▸ Screen Saver** pick one, set its options, **Preview** it, and click **Use as My Screen Saver** — Windows lets apps set it directly. They need the Microsoft Edge WebView2 Runtime, which is built into Windows 11 and nearly every Windows 10 PC.
+- **Screen savers:** Flying Cars, Starships, Starlink and Watercraft Racing come in the **Greatest Thing Since Flying Bread Screensaver Pack**, a separate download. The installer offers it and installs it on its own after 10 seconds unless you click No; you can add or remove it later in Settings ▸ Screen Saver. In **Settings ▸ Screen Saver** pick one, set its options, **Preview** it, and click **Use as My Screen Saver** — Windows lets apps set it directly. They need the Microsoft Edge WebView2 Runtime, which is built into Windows 11 and nearly every Windows 10 PC.
 - **Updates:** BoostBar checks this page at startup. The download is checked against the SHA-256 checksum published with each release before it installs (silently, if you turn on automatic updates).
 - Settings live in `HKEY_CURRENT_USER\Software\MacsBoost\BoostBar`. Not on Windows: the dizzy (shake) eyes, which need the MacBook's motion sensor.
 - **Eye emotions** work on Windows too (Settings ▸ Eyes ▸ Emotions). Windows has no thermal reading BoostBar can use, so there the eyes sweat after the CPU has run flat out for a minute instead.
 
 Build it yourself on Windows with the .NET SDK, Python 3 and Inno Setup 6: `pwsh windows/build.ps1` → `build/win/out/BoostBar-Setup.exe`. Source is in [`windows/`](windows); GitHub Actions builds it and attaches the installer to each release.
+
+## The Greatest Thing Since Flying Bread Screensaver Pack
+
+The four screen savers — Flying Cars, Starships, Starlink and Watercraft Racing — are their own download, so BoostBar itself stays small. On a Mac, BoostBar asks the first time it runs ("Screensavers not detected. Do you want to download them?"); on Windows the installer asks, and installs the pack on its own after 10 seconds if you don't answer. Either way, **Settings ▸ Screen Saver** has **Download & Install** and **Remove Screensavers from This Mac / PC**, which takes all four (and their options) off the computer in one click. An installed pack updates itself along with BoostBar. Downloads are checked before they're installed: on the Mac every saver must be signed by MacsBoost, on Windows the pack must match its published SHA-256 checksum.
 
 ## Flying Cars screen saver ✈️
 
@@ -117,7 +121,7 @@ Build it yourself on Windows with the .NET SDK, Python 3 and Inno Setup 6: `pwsh
   <br><sub><a href="docs/media/flying-cars.mp4">Watch in full quality (MP4)</a></sub>
 </p>
 
-BoostBar ships with **BoostBar Flying Cars**, a screen saver in the spirit of the classic Flying Bread. X1 SkyRacers fly across the screen in a loose flock with their rotors and thruster fans spinning, painted in MacsBoost, Yonder 01 and XXONE 51 liveries. Open **Settings ▸ Screen Saver** to preview it, install it or start it now. To pick liveries, number of cars, speed and stars, go to System Settings ▸ Screen Saver ▸ BoostBar Flying Cars ▸ Options. (Direct download only.) Tick **Clouds** for a blue daytime sky with puffy clouds drifting by at different depths — some behind the cars, some in front — in the spirit of the old After Dark screen savers.
+The pack starts with **BoostBar Flying Cars**, a screen saver in the spirit of the classic Flying Bread. X1 SkyRacers fly across the screen in a loose flock with their rotors and thruster fans spinning, painted in MacsBoost, Yonder 01 and XXONE 51 liveries. Open **Settings ▸ Screen Saver** to preview it, install it or start it now. To pick liveries, number of cars, speed and stars, go to System Settings ▸ Screen Saver ▸ BoostBar Flying Cars ▸ Options. (Direct download only.) Tick **Clouds** for a blue daytime sky with puffy clouds drifting by at different depths — some behind the cars, some in front — in the spirit of the old After Dark screen savers.
 
 ## Screen saver options
 

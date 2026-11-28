@@ -44,15 +44,21 @@ fi
 
 IDENTITY="${SIGN_IDENTITY:--}"
 
-# Screen savers (direct edition), shipped inside the app and installed from Settings ▸ Screen Saver
+# Screen savers (direct edition): no longer inside the app. They're the "Greatest Thing Since Flying Bread Screensaver
+# Pack", a separate download (dist/BoostBar-Screensavers-macOS.zip) that BoostBar offers and installs on request.
 if [[ "$EDITION" != "appstore" && "${SKIP_SAVER:-0}" != "1" ]]; then
   SAVER_ARGS=(--force --options runtime --sign "$IDENTITY")
   [[ "$IDENTITY" != "-" ]] && SAVER_ARGS+=(--timestamp)
+  PACK="dist/Screensavers"
+  rm -rf "$PACK" dist/BoostBar-Screensavers-macOS.zip
+  mkdir -p "$PACK"
   for pair in "cars:BoostBar Flying Cars" "starships:BoostBar Starships" "starlink:BoostBar Starlink" "jetrace:BoostBar Watercraft Racing"; do
-    SAVER="$APP/Contents/Library/Screen Savers/${pair#*:}.saver"
+    SAVER="$PACK/${pair#*:}.saver"
     ./scripts/build-saver.sh "$SAVER" "$VERSION" "$BUILD" "${pair%%:*}"
     codesign "${SAVER_ARGS[@]}" "$SAVER"
   done
+  (cd "$PACK" && ditto -c -k --sequesterRsrc . ../BoostBar-Screensavers-macOS.zip)
+  echo "Built the screensaver pack dist/BoostBar-Screensavers-macOS.zip"
 fi
 
 if [[ "$EDITION" == "appstore" ]]; then

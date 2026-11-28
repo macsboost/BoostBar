@@ -127,6 +127,10 @@ namespace BoostBar
             MarkDirty();
 
             AboutForm.ShowIfFirstLaunch();
+            // the screensaver pack is its own download: offer it once, and keep an installed one at this version
+            var packTimer = new Timer { Interval = 4000 };
+            packTimer.Tick += (s, e) => { packTimer.Stop(); packTimer.Dispose(); SaverPack.CheckAtLaunch(); };
+            packTimer.Start();
             InstallPing.SendIfNeeded();
             if (Prefs.CheckOnLaunch)
             {
@@ -395,6 +399,13 @@ namespace BoostBar
         public void PreviewEmotion(Emotion e, bool on)
         {
             if (on) { eyes.Trigger(e, 3600, force: true); eyesTimer.Interval = FrameMs; } else eyes.EndPreview(e);
+        }
+
+        /// A short message by the strip (screensaver pack installed or removed, a tip).
+        public void Flash(string text)
+        {
+            var b = window.ScreenBounds;
+            Toast.FlashNear(text, b, !window.TaskbarOnTop && (window.Embedded || b.Y > Screen.FromRectangle(b).Bounds.Height / 2));
         }
 
         /// A tip button in About was clicked: hearts (and dollar signs).
