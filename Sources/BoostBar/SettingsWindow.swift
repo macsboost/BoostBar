@@ -491,6 +491,8 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
                     v.thermalSpark = k == 1 ? (0..<30).map { 0.5 + 0.3 * sin(Double($0) * 0.3) } : []
                     v.showBoost = style == 1; v.boostLevel = 1 - load; v.boostLabel = "NET"; v.boostPlate = v.cpuPlate
                     v.alertBadge = k == 2
+                    v.gaugeLabels = k != 0; v.led3D = k != 0
+                    if k == 2 { v.gpuStyle = 2 }
                     v.verticalLabels = k == 1
                     v.up = (0..<30).map { 2000 + 9000 * abs(sin(Double($0) * 0.4)) }; v.down = (0..<30).map { 40000 * abs(cos(Double($0) * 0.3)) }
                     v.upText = "12 KB/s"; v.downText = "340 KB/s"
@@ -625,6 +627,8 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             p.header("Menu Bar Layout")
             p.check("Label the pieces with stacked text: NET, BAT, HDD", get: { Prefs.verticalLabels },
                     set: { Prefs.verticalLabels = $0; app.applySettings() })
+            p.check("Name the boost gauges inside the dial: CPU, GPU, MEM", get: { Prefs.gaugeLabels },
+                    set: { Prefs.gaugeLabels = $0; app.applySettings() })
             p.divider()
             p.note("Order of the pieces — the top of the list is leftmost. Drag a row, or select it and use Left / Right. You can also drag a piece along the menu bar itself.")
             let editor = OrderEditor(order: { Prefs.segmentOrder }, isShown: { app.isSegmentShown($0) },
@@ -755,7 +759,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             p.note("Hover over the meter for a chart — user load above, system below — with the busiest core and the apps using the most CPU (100% = one core flat out). The chart is sampled once a second whatever the update rate.")
             p.header("GPU Meter")
             p.check("Show GPU meter", get: { Prefs.showGPU }, set: { Prefs.showGPU = $0; app.applySettings() })
-            p.popup("Style", items: ["History chart (with a memory strip)", "Boost gauge (half-round, with a needle)"],
+            p.popup("Style", items: ["History chart (with a memory strip)", "Boost gauge (half-round, with a needle)", "Single bar (slim)"],
                     get: { Prefs.gpuStyle }, set: { Prefs.gpuStyle = $0; app.applySettings() })
             p.check("Use the CPU meter's backdrop", get: { Prefs.gpuBackdropSync }, set: { Prefs.gpuBackdropSync = $0; app.applySettings(); p.refresh() })
             p.backdrop(level: { Prefs.gpuBackdrop }, setLevel: { Prefs.gpuBackdrop = $0 }, tintKey: Prefs.K.gpuBackdropTint,
@@ -802,6 +806,8 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
                     set: { app.diskSettings.showDisks = $0; app.applySettings() })
             p.popup("LED size", items: Prefs.sizeNames,
                     get: { app.diskSettings.ledSize }, set: { app.diskSettings.ledSize = $0; app.applySettings() })
+            p.popup("LED style", items: ["Flat", "3D (domed and glowing)"],
+                    get: { Prefs.led3D ? 1 : 0 }, set: { Prefs.led3D = $0 == 1; app.applySettings() })
             p.popup("Blink duration", items: DiskLightSettings.durations.map { "\($0) ms" },
                     get: { DiskLightSettings.durations.firstIndex(of: app.diskSettings.durationMs) ?? 2 },
                     set: { app.diskSettings.durationMs = DiskLightSettings.durations[$0]; app.applySettings() })

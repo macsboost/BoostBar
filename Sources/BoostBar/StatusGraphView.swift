@@ -81,6 +81,10 @@ final class StatusGraphView: NSView {
     var gpuMemory: Double = 0
     /// 0 = history chart with a memory strip, 1 = the same half-round boost gauge as the CPU's; and the gauge's reading.
     var gpuStyle = 0
+    /// Name each boost gauge inside its dial, faintly: CPU, GPU, MEM, or the extra gauge's reading.
+    var gaugeLabels = false
+    /// Disk lights: false = flat, true = domed and glowing (same size).
+    var led3D = false
     var gpuLevel: Double = 0
     private(set) var gpuRect = NSRect.zero
     static let gpuGraphPoints = 30
@@ -295,7 +299,7 @@ final class StatusGraphView: NSView {
                 if showGPU {
                     gap(prev == .disks ? 6 : 5)
                     label("GPU")
-                    gpuRect = NSRect(x: x, y: 0, width: gpuStyle == 1 ? Self.gaugeWidth : gpuChartWidth, height: h)
+                    gpuRect = NSRect(x: x, y: 0, width: gpuStyle == 1 ? Self.gaugeWidth : gpuStyle == 2 ? 6 : gpuChartWidth, height: h)
                     x = gpuRect.maxX
                 }
             case .memory:
@@ -511,20 +515,24 @@ final class StatusGraphView: NSView {
         let font = NSFont.monospacedDigitSystemFont(ofSize: 9, weight: .medium)
         for (text, r) in labelRects { drawVerticalLabel(text, in: r, color: label) }
         if showCPU, !cpuRect.isEmpty {
-            if cpuStyle == 1 { drawCPUBars(in: cpuRect, label: label) } else { drawGauge(in: cpuRect, value: cpu, plate: cpuPlate) }
+            if cpuStyle == 1 { drawCPUBars(in: cpuRect, label: label) } else { drawGauge(in: cpuRect, value: cpu, plate: cpuPlate, name: "CPU") }
         }
         if showGPU, !gpuRect.isEmpty {
-            if gpuStyle == 1 { drawGauge(in: gpuRect, value: gpuLevel, plate: gpuPlate) } else { drawGPUChart(in: gpuRect) }
+            switch gpuStyle {
+            case 1: drawGauge(in: gpuRect, value: gpuLevel, plate: gpuPlate, name: "GPU")
+            case 2: drawSingleBar(in: gpuRect, value: gpu.last ?? 0, plate: gpuPlate)
+            default: drawGPUChart(in: gpuRect)
+            }
         }
         if showMemory, !memoryRect.isEmpty {
             switch memoryStyle {
-            case 1: drawGauge(in: memoryRect, value: memoryLevel, plate: memPlate)
+            case 1: drawGauge(in: memoryRect, value: memoryLevel, plate: memPlate, name: "MEM")
             case 2: drawMemoryBar(in: memoryRect)
             default: drawMemoryChart(in: memoryRect)
             }
         }
         if showThermal, !thermalRect.isEmpty { drawThermal(in: thermalRect, label: label, font: font) }
-        if showBoost, !boostRect.isEmpty { drawGauge(in: boostRect, value: boostLevel, plate: boostPlate) }
+        if showBoost, !boostRect.isEmpty { drawGauge(in: boostRect, value: boostLevel, plate: boostPlate, name: boostLabel) }
         if showNetwork {
             if netRowRects.isEmpty {
                 drawNetwork(in: networkRect, up: up, down: down, upText: upText, downText: downText, label: label, font: font)
@@ -889,7 +897,7 @@ final class StatusGraphView: NSView {
 
     /// The tiny half-round boost gauge: a crescent that thickens toward full boost, cut by gaps, lit up to the
     /// needle and dim beyond it; the needle and hub take the menu bar's text colour.
-    private func drawGauge(in r: NSRect, value: Double, plate: Plate) {
+    private func drawGauge(in r: NSRect, value: Double, plate: Plate, name: String) {
         let x = min(1, max(0, value))
         let light = onLight(plate), meterInk = ink(plate)
         let c = NSPoint(x: r.midX, y: r.midY - 5.5)
@@ -923,6 +931,15 @@ final class StatusGraphView: NSView {
             if tm <= x + 0.002 { boostColor(tm, onLight: light).setFill() } else { meterInk.withAlphaComponent(light ? 0.2 : 0.24).setFill() }
             p.fill()
         }
+        if gaugeLabels {
+            // what the dial reads: faint, under the arc and behind the needle
+            let para = NSMutableParagraphStyle()
+            para.alignment = .center
+            NSAttributedString(string: String(name.prefix(3)), attributes: [
+                .font: NSFont.systemFont(ofSize: 6, weight: .heavy), .kern: 0.2,
+                .foregroundColor: meterInk.withAlphaComponent(light ? 0.42 : 0.38), .paragraphStyle: para,
+            ]).draw(in: NSRect(x: c.x - R, y: c.y + 0.5, width: R * 2, height: 8))
+        }
         // needle
         let a = ang(x) * .pi / 180
         let len = R - 1.5
@@ -936,6 +953,18 @@ final class StatusGraphView: NSView {
         meterInk.setFill()
         needle.fill()
         NSBezierPath(ovalIn: NSRect(x: c.x - 1.8, y: c.y - 1.8, width: 3.6, height: 3.6)).fill()
+    }
+
+    /// One slim bar in the boost colours (the GPU's single-bar style), the same size as the memory meter's.
+    private func drawSingleBar(in r: NSRect, value: Double, plate: Plate) {
+        let light = onLight(plate), meterInk = ink(plate)
+        let g = NSRect(x: r.minX + 0.5, y: 3, width: r.width - 1, height: r.height - 6)
+        fillPlate(plate, around: g)
+        meterInk.withAlphaComponent(0.14).setFill()
+        NSBezierPath(rect: g).fill()
+        let v = min(1, max(0, value))
+        boostColor(v, onLight: light).setFill()
+        NSBezierPath(rect: NSRect(x: g.minX, y: g.minY, width: g.width, height: max(1, g.height * CGFloat(v)))).fill()
     }
 
     /// One slim vertical bar per core, like TMOG's CPU meter.
@@ -1237,6 +1266,7 @@ final class StatusGraphView: NSView {
             let led = leds[i]
             let on = litKeys.contains(entry.key)
             let path = NSBezierPath(ovalIn: entry.rect)
+            if led3D { drawDomedLED(entry.rect, color: led.color, on: on); continue }
             if on {
                 NSGraphicsContext.saveGraphicsState()
                 let glow = NSShadow()
@@ -1254,5 +1284,38 @@ final class StatusGraphView: NSView {
                 path.stroke()
             }
         }
+    }
+
+    /// A domed LED the same size as the flat one: lit, it's a bright lens with a hot spot and a wider glow; dark,
+    /// a dim glassy dome with a small highlight.
+    private func drawDomedLED(_ r: NSRect, color: NSColor, on: Bool) {
+        let base = color.usingColorSpace(.sRGB) ?? color
+        func mix(_ f: CGFloat, _ other: NSColor) -> NSColor { base.blended(withFraction: f, of: other) ?? base }
+        let path = NSBezierPath(ovalIn: r)
+        let spot = NSPoint(x: -0.3, y: 0.38)                      // the light comes from the upper left
+        if on {
+            NSGraphicsContext.saveGraphicsState()
+            let glow = NSShadow()
+            glow.shadowColor = base.withAlphaComponent(1)
+            glow.shadowBlurRadius = 4.5
+            glow.set()
+            base.setFill()
+            path.fill()
+            path.fill()                                           // twice: a stronger halo
+            NSGraphicsContext.restoreGraphicsState()
+            NSGradient(colorsAndLocations: (mix(0.85, .white), 0), (mix(0.3, .white), 0.3), (base, 0.62), (mix(0.3, .black), 1))?
+                .draw(in: path, relativeCenterPosition: spot)
+        } else {
+            NSGradient(colorsAndLocations: (mix(0.45, .black).withAlphaComponent(0.85), 0), (mix(0.68, .black).withAlphaComponent(0.85), 0.55),
+                       (mix(0.85, .black).withAlphaComponent(0.9), 1))?
+                .draw(in: path, relativeCenterPosition: spot)
+        }
+        NSColor.black.withAlphaComponent(on ? 0.25 : 0.45).setStroke()
+        path.lineWidth = 0.5
+        path.stroke()
+        // the specular highlight on the dome
+        let d = r.width
+        NSColor.white.withAlphaComponent(on ? 0.8 : 0.4).setFill()
+        NSBezierPath(ovalIn: NSRect(x: r.minX + d * 0.22, y: r.minY + d * 0.58, width: d * 0.3, height: d * 0.2)).fill()
     }
 }

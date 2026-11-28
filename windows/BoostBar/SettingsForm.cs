@@ -244,6 +244,7 @@ namespace BoostBar
             p.Note("A newer version found at startup is downloaded, checked against its published SHA-256 checksum, installed and relaunched — no prompt.");
             p.Header("Taskbar Layout");
             p.Check("Label the pieces with stacked text: NET, BAT, CPU, HDD", () => Prefs.VerticalLabels, v => Prefs.VerticalLabels = v);
+            p.Check("Name the boost gauges inside the dial: CPU, GPU, MEM", () => Prefs.GaugeLabels, v => Prefs.GaugeLabels = v);
             p.Note("Order of the pieces — the top of the list is leftmost. Select a row and use Up / Down, or drag a piece along the taskbar itself.");
             var list = new ListBox { Width = 320, Height = 140, Margin = new Padding(2, 2, 0, 2) };
             var names = new Dictionary<Segment, string> { { Segment.Eyes, "Googly eyes" }, { Segment.Network, "Network graph" }, { Segment.Battery, "Battery watts" }, { Segment.Cpu, "CPU meter" }, { Segment.Gpu, "GPU meter" },
@@ -352,7 +353,7 @@ namespace BoostBar
             p.Note("Hover over the meter for a chart of user and system load — 5 minutes back by default (General ▸ Hover Graphs) — with the busiest processor and the apps using the most CPU (100% = one logical processor flat out). The chart is sampled once a second whatever the update rate.");
             p.Header("GPU Meter");
             p.Check("Show GPU meter", () => Prefs.ShowGPU, v => Prefs.ShowGPU = v);
-            p.Popup("Style", new[] { "History chart (with a memory strip)", "Boost gauge (half-round, with a needle)" }, () => Prefs.GpuStyle, i => Prefs.GpuStyle = i);
+            p.Popup("Style", new[] { "History chart (with a memory strip)", "Boost gauge (half-round, with a needle)", "Single bar (slim)" }, () => Prefs.GpuStyle, i => Prefs.GpuStyle = i);
             p.Dynamic(() => App.Shared == null ? "" : App.Shared.Gpu.Available ? "Reading: " + App.Shared.Gpu.Name + "." :
                 "This PC doesn't share GPU load (it needs Windows 10 version 1709 or later, and a graphics driver that reports it).");
             p.Note("The chart shows the last 30 seconds of GPU load — the busiest engine, 3D, video, copy or compute, as in Task Manager — with a strip beside it for the GPU memory in use. It sits on the CPU meter's backdrop. Hover over it for load and memory over time, with the adapter's name and the peak.");
@@ -402,6 +403,7 @@ namespace BoostBar
             p.Header("Taskbar");
             p.Check("Show disk lights on the taskbar", () => Prefs.ShowDisks, v => Prefs.ShowDisks = v);
             p.Popup("LED size", Prefs.SizeNames, () => Prefs.LedSize, i => Prefs.LedSize = i);
+            p.Popup("LED style", new[] { "Flat", "3D (domed and glowing)" }, () => Prefs.Led3D ? 1 : 0, i => Prefs.Led3D = i == 1);
             p.Popup("Blink duration", Prefs.LedDurations.Select(d => d + " ms").ToArray(), () => Math.Max(0, Array.IndexOf(Prefs.LedDurations, Prefs.LedDurationMs)), i => Prefs.LedDurationMs = Prefs.LedDurations[i]);
             p.Header("Drives");
             var drives = App.Shared?.Disk.Drives ?? new List<DiskMonitor.Drive>();

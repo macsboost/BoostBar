@@ -46,6 +46,8 @@ namespace BoostBar
         /// GPU meter: load over the last half minute (oldest first) with its memory in use beside it (0…1). Style 0 =
         /// chart, 1 = boost gauge.
         public bool ShowGPU; public double[] Gpu = new double[0]; public double GpuMemory; public int GpuStyle; public double GpuLevel;
+        /// Name each boost gauge inside its dial, faintly; and disk lights drawn domed and glowing (same size).
+        public bool GaugeLabels, Led3D;
         public bool ShowMemory; public double[] Memory = new double[0]; public int MemoryPressure = 1; public double MemoryCommit;
         public int MemoryStyle; public double MemoryLevel;
         /// The extra boost gauge: reads whatever the user picks (Settings ▸ General ▸ Boost Gauge).
@@ -223,7 +225,7 @@ namespace BoostBar
                         if (!ShowGPU) break;
                         Gap(prev == Segment.Disks ? 6 : 5); Label("GPU");
                         var gn = Math.Max(CpuCores.Length, Environment.ProcessorCount);
-                        GpuRect = new RectangleF(x, 0, GpuStyle == 1 ? GaugeWidth : Math.Max(24, gn * CpuBarPitch(gn) + 1), h);
+                        GpuRect = new RectangleF(x, 0, GpuStyle == 1 ? GaugeWidth : GpuStyle == 2 ? 6 : Math.Max(24, gn * CpuBarPitch(gn) + 1), h);
                         x = GpuRect.Right;
                         break;
                     case Segment.Memory:
@@ -352,20 +354,21 @@ namespace BoostBar
             }
 
             foreach (var l in labelRects) DrawVerticalLabel(g, l.Text, l.Rect, ink);
-            if (ShowCPU && !CpuRect.IsEmpty) { if (CpuStyle == 1) DrawCpuBars(g, CpuRect); else DrawGauge(g, CpuRect, Cpu); }
+            if (ShowCPU && !CpuRect.IsEmpty) { if (CpuStyle == 1) DrawCpuBars(g, CpuRect); else DrawGauge(g, CpuRect, Cpu, "CPU"); }
             if (ShowGPU && !GpuRect.IsEmpty)
             {
-                if (GpuStyle == 1) DrawGauge(g, GpuRect, GpuLevel);
+                if (GpuStyle == 1) DrawGauge(g, GpuRect, GpuLevel, "GPU");
+                else if (GpuStyle == 2) DrawSingleBar(g, GpuRect, Gpu.Length > 0 ? Gpu[Gpu.Length - 1] : 0);
                 else DrawHistoryChart(g, GpuRect, Gpu, MeterOnLight ? Color.FromArgb(194, 115, 10) : GpuColor, GpuMemory,
                                       MeterOnLight ? Color.FromArgb(15, 128, 102) : GpuMemoryColor, 0.3);
             }
             if (ShowMemory && !MemoryRect.IsEmpty)
             {
-                if (MemoryStyle == 1) DrawGauge(g, MemoryRect, MemoryLevel);
+                if (MemoryStyle == 1) DrawGauge(g, MemoryRect, MemoryLevel, "MEM");
                 else if (MemoryStyle == 2) DrawMemoryBar(g, MemoryRect);
                 else DrawMemoryChart(g, MemoryRect);
             }
-            if (ShowBoost && !BoostRect.IsEmpty) DrawGauge(g, BoostRect, BoostLevel);
+            if (ShowBoost && !BoostRect.IsEmpty) DrawGauge(g, BoostRect, BoostLevel, BoostLabel);
             if (ShowNetwork)
             {
                 if (netRowRects.Count == 0) DrawNetwork(g, NetworkRect, Up, Down, UpText, DownText, ink);
@@ -518,7 +521,7 @@ namespace BoostBar
             return Color.FromArgb((int)c[0], (int)c[1], (int)c[2]);
         }
 
-        void DrawGauge(Graphics g, RectangleF r, double value)
+        void DrawGauge(Graphics g, RectangleF r, double value, string name)
         {
             var x = Math.Min(1, Math.Max(0, value));
             var c = new PointF(r.X + r.Width / 2, r.Y + r.Height / 2 + 5.5f);
@@ -556,6 +559,14 @@ namespace BoostBar
                     var col = tm <= x + 0.002 ? BoostColor(tm) : A(MeterInk, MeterOnLight ? 0.2 : 0.24);
                     using (var b = new SolidBrush(col)) g.FillPath(b, p);
                 }
+            }
+            if (GaugeLabels && !string.IsNullOrEmpty(name))
+            {
+                // what the dial reads: faint, under the arc and behind the needle
+                using (var f = new Font("Segoe UI", 4.6f, FontStyle.Bold, GraphicsUnit.Point))
+                using (var b = new SolidBrush(A(MeterInk, MeterOnLight ? 0.42 : 0.38)))
+                using (var fmt = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Far })
+                    g.DrawString(name.Length > 3 ? name.Substring(0, 3) : name, f, b, new RectangleF(c.X - R, c.Y - 12, R * 2, 11.5f), fmt);
             }
             var ang = Ang(x) * Math.PI / 180;
             var len = R - 1.5f;
@@ -615,6 +626,18 @@ namespace BoostBar
             g.Clip = oldClip;
             var m = (float)Math.Min(1, Math.Max(0, stripValue));
             if (m > 0) using (var b = new SolidBrush(commitInk)) g.FillRectangle(b, strip.X, strip.Bottom - Math.Max(1, strip.Height * m), strip.Width, Math.Max(1, strip.Height * m));
+        }
+
+        /// One slim bar in the boost colours (the GPU's single-bar style), the same size as the memory meter's.
+        void DrawSingleBar(Graphics g, RectangleF r, double value)
+        {
+            var gr = new RectangleF(r.X + 0.5f, 3, r.Width - 1, r.Height - 6);
+            if (CpuBackdrop != 0)
+                using (var b = new SolidBrush(BackdropColor)) FillRound(g, b, RectangleF.Inflate(gr, 1.5f, 1.5f), 3);
+            using (var slot = new SolidBrush(A(MeterInk, 0.14))) g.FillRectangle(slot, gr);
+            var v = Math.Min(1, Math.Max(0, value));
+            var hgt = Math.Max(1, gr.Height * (float)v);
+            using (var b = new SolidBrush(BoostColor(v))) g.FillRectangle(b, gr.X, gr.Bottom - hgt, gr.Width, hgt);
         }
 
         void DrawMemoryBar(Graphics g, RectangleF r)
@@ -686,6 +709,7 @@ namespace BoostBar
             for (var i = 0; i < Math.Min(ledRects.Count, Leds.Count); i++)
             {
                 var led = Leds[i]; var r = ledRects[i].Rect;
+                if (Led3D) { DrawDomedLed(g, r, led.Color, LitKeys.Contains(ledRects[i].Key)); continue; }
                 if (LitKeys.Contains(ledRects[i].Key))
                 {
                     using (var glow = new SolidBrush(Color.FromArgb(70, led.Color))) g.FillEllipse(glow, RectangleF.Inflate(r, 1.6f, 1.6f));
@@ -698,6 +722,37 @@ namespace BoostBar
                     using (var p = new Pen(A(ink, 0.35), 0.75f)) g.DrawEllipse(p, r);
                 }
             }
+        }
+
+        static Color Mix(Color a, Color b, double f, int alpha = 255) =>
+            Color.FromArgb(alpha, (int)(a.R + (b.R - a.R) * f), (int)(a.G + (b.G - a.G) * f), (int)(a.B + (b.B - a.B) * f));
+
+        /// A domed LED the same size as the flat one: lit, it's a bright lens with a hot spot and a wider glow; dark,
+        /// a dim glassy dome with a small highlight.
+        void DrawDomedLed(Graphics g, RectangleF r, Color color, bool on)
+        {
+            if (on)
+            {
+                using (var b = new SolidBrush(Color.FromArgb(38, color))) g.FillEllipse(b, RectangleF.Inflate(r, 3.2f, 3.2f));
+                using (var b = new SolidBrush(Color.FromArgb(70, color))) g.FillEllipse(b, RectangleF.Inflate(r, 2.2f, 2.2f));
+                using (var b = new SolidBrush(Color.FromArgb(120, color))) g.FillEllipse(b, RectangleF.Inflate(r, 1.1f, 1.1f));
+            }
+            using (var path = new GraphicsPath())
+            {
+                path.AddEllipse(r);
+                using (var pg = new PathGradientBrush(path))
+                {
+                    pg.CenterPoint = new PointF(r.X + r.Width * 0.35f, r.Y + r.Height * 0.31f);      // the light comes from the upper left
+                    var edge = on ? Mix(color, Color.Black, 0.3) : Mix(color, Color.Black, 0.85, 230);
+                    var mid = on ? color : Mix(color, Color.Black, 0.68, 217);
+                    var hot = on ? Mix(color, Color.White, 0.85) : Mix(color, Color.Black, 0.45, 217);
+                    pg.InterpolationColors = new ColorBlend { Colors = new[] { edge, mid, hot }, Positions = new[] { 0f, 0.42f, 1f } };
+                    g.FillEllipse(pg, r);
+                }
+            }
+            using (var p = new Pen(Color.FromArgb(on ? 64 : 115, 0, 0, 0), 0.5f)) g.DrawEllipse(p, r);
+            using (var b = new SolidBrush(Color.FromArgb(on ? 204 : 102, 255, 255, 255)))
+                g.FillEllipse(b, r.X + r.Width * 0.22f, r.Y + r.Height * 0.2f, r.Width * 0.3f, r.Height * 0.2f);
         }
 
         // ---- eyes ----

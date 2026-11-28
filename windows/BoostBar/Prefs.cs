@@ -117,7 +117,7 @@ namespace BoostBar
         // GPU
         public static bool ShowGPU { get => GetBool("showGPU", true); set => SetBool("showGPU", value); }
         /// 0 = history chart with a memory strip, 1 = boost gauge.
-        public static int GpuStyle { get => Math.Min(1, Math.Max(0, GetInt("gpuStyle", 0))); set => SetInt("gpuStyle", value); }
+        public static int GpuStyle { get => Math.Min(2, Math.Max(0, GetInt("gpuStyle", 0))); set => SetInt("gpuStyle", value); }
 
         // Memory
         public static bool ShowMemory { get => GetBool("showMemory", true); set => SetBool("showMemory", value); }
@@ -174,6 +174,8 @@ namespace BoostBar
         public static readonly string[] SizeNames = { "Small", "Medium", "Large" };
 
         // Layout
+        public static bool GaugeLabels { get => GetBool("gaugeLabels", false); set => SetBool("gaugeLabels", value); }
+        public static bool Led3D { get => GetBool("led3D", false); set => SetBool("led3D", value); }
         public static bool VerticalLabels { get => GetBool("verticalLabels", false); set => SetBool("verticalLabels", value); }
         /// 0 = on the taskbar, 1 = a floating bar
         public static int Placement { get => GetInt("placement", 0); set => SetInt("placement", value); }

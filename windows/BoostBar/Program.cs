@@ -87,7 +87,7 @@ namespace BoostBar
                     PupilOffsets = new[] { new PointF(2, 2.5f), new PointF(-1.5f, 3) },
                 };
                 s.CpuPeaks = s.CpuCores.Select(v => Math.Min(1, v + 0.12)).ToArray();
-                s.ShowGPU = true; s.GpuStyle = variant == 1 ? 1 : 0; s.GpuLevel = 0.55; s.GpuMemory = 0.35;
+                s.ShowGPU = true; s.GpuStyle = variant; s.GaugeLabels = variant != 0; s.Led3D = variant != 0; s.GpuLevel = 0.55; s.GpuMemory = 0.35;
                 s.Gpu = Enumerable.Range(0, 30).Select(i => Math.Max(0, Math.Min(1, 0.3 + 0.25 * Math.Sin(i * 0.5) + 0.1 * variant))).ToArray();
                 s.ShowMemory = true; s.MemoryStyle = variant; s.MemoryPressure = new[] { 1, 2, 4 }[variant]; s.MemoryCommit = new[] { 0.25, 0.5, 0.85 }[variant];
                 s.Memory = Enumerable.Range(0, 30).Select(i => Math.Min(1, 0.4 + 0.25 * variant + 0.05 * Math.Sin(i * 0.4))).ToArray();

@@ -171,7 +171,7 @@ enum Prefs {
     static var showCPU: Bool { get { bool(K.showCPU) } set { set(newValue, K.showCPU) } }
     static var showGPU: Bool { get { bool(K.showGPU) } set { set(newValue, K.showGPU) } }
     /// 0 = history chart with a memory strip, 1 = half-round boost gauge (the CPU's twin).
-    static var gpuStyle: Int { get { min(1, max(0, d.integer(forKey: K.gpuStyle))) } set { d.set(newValue, forKey: K.gpuStyle) } }
+    static var gpuStyle: Int { get { min(2, max(0, d.integer(forKey: K.gpuStyle))) } set { d.set(newValue, forKey: K.gpuStyle) } }
 
     /// Meter backdrops. Each is a level (-1 strong dark … 0 none … +1 strong light) and an optional tint; the GPU
     /// meter and the network graph can instead follow the CPU meter's.
@@ -218,6 +218,10 @@ enum Prefs {
     static var eyeBlink: Bool { get { bool(K.eyeBlink) } set { set(newValue, K.eyeBlink) } }
     /// Each eye aims at the pointer on its own, so they cross when it's between them.
     static var bloodshot: Bool { get { bool(K.bloodshot) } set { set(newValue, K.bloodshot) } }
+    /// Name each boost gauge inside its dial (CPU, GPU, MEM…).
+    static var gaugeLabels: Bool { get { d.bool(forKey: "gaugeLabels") } set { d.set(newValue, forKey: "gaugeLabels") } }
+    /// Disk lights drawn as domed, glowing LEDs instead of flat ones.
+    static var led3D: Bool { get { d.bool(forKey: "led3D") } set { d.set(newValue, forKey: "led3D") } }
     static var verticalLabels: Bool { get { bool(K.verticalLabels) } set { set(newValue, K.verticalLabels) } }
     static var netSplit: Bool { get { bool(K.netSplit) } set { set(newValue, K.netSplit) } }
     static var shakeEyes: Bool { get { bool(K.shakeEyes) } set { set(newValue, K.shakeEyes) } }

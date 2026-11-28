@@ -485,6 +485,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             || (scorching && Prefs.emotions.contains(.sweating))
         graphView.eyesShowAwake = Prefs.bloodshotAwake && !Prefs.bloodshot
         graphView.verticalLabels = Prefs.verticalLabels
+        graphView.gaugeLabels = Prefs.gaugeLabels
+        graphView.led3D = Prefs.led3D
         graphView.pirate = Prefs.pirate
         graphView.lashes = Prefs.lashes
         graphView.ledSize = diskSettings.ledSize
