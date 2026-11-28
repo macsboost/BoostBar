@@ -50,8 +50,10 @@ namespace BoostBar
             Add("Network", BuildNetwork);
             Add("Battery", BuildBattery);
             Add("CPU", BuildCpu);
+            Add("Memory", BuildMemory);
             Add("Disks", BuildDisks);
             Add("Eyes", BuildEyes);
+            Add("Alerts", BuildAlerts);
             Add("Screen Saver", BuildSaver);
             Add("Scrolling", BuildScrolling);
             RefreshAll();
@@ -243,8 +245,9 @@ namespace BoostBar
             p.Header("Taskbar Layout");
             p.Check("Label the pieces with stacked text: NET, BAT, CPU, HDD", () => Prefs.VerticalLabels, v => Prefs.VerticalLabels = v);
             p.Note("Order of the pieces — the top of the list is leftmost. Select a row and use Up / Down, or drag a piece along the taskbar itself.");
-            var list = new ListBox { Width = 320, Height = 110, Margin = new Padding(2, 2, 0, 2) };
-            var names = new Dictionary<Segment, string> { { Segment.Eyes, "Googly eyes" }, { Segment.Network, "Network graph" }, { Segment.Battery, "Battery watts" }, { Segment.Cpu, "CPU meter" }, { Segment.Disks, "Disk lights" } };
+            var list = new ListBox { Width = 320, Height = 140, Margin = new Padding(2, 2, 0, 2) };
+            var names = new Dictionary<Segment, string> { { Segment.Eyes, "Googly eyes" }, { Segment.Network, "Network graph" }, { Segment.Battery, "Battery watts" }, { Segment.Cpu, "CPU meter" },
+                                                          { Segment.Memory, "Memory meter" }, { Segment.Boost, "Boost gauge" }, { Segment.Disks, "Disk lights" } };
             p.Add(list);
             p.Refreshers.Add(() =>
             {
@@ -262,6 +265,17 @@ namespace BoostBar
                 RefreshAll(); list.SelectedIndex = i + d;
             }
             p.Buttons(("Up", () => Move(-1)), ("Down", () => Move(1)), ("Reset Order", () => Prefs.SegmentOrder = Prefs.DefaultOrder));
+            p.Header("Boost Gauge");
+            p.Check("Show an extra boost gauge", () => Prefs.ShowBoost, v => Prefs.ShowBoost = v);
+            p.Popup("Reads", BoostMetrics.Offered.Select(BoostMetrics.Title).ToArray(), () => Array.IndexOf(BoostMetrics.Offered, Prefs.BoostMetric),
+                i => Prefs.BoostMetric = BoostMetrics.Offered[i]);
+            p.Note("The CPU's half-round gauge, reading whatever you pick, on the same backdrop (CPU ▸ Backdrop). Hover over it for that reading's graph.");
+            p.Header("Hover Graphs");
+            p.Popup("Reach back", new[] { "5 minutes (10 for the battery)", "15 minutes", "1 hour" }, () => Array.IndexOf(new[] { 5, 15, 60 }, Prefs.HoverMinutes),
+                i => Prefs.HoverMinutes = new[] { 5, 15, 60 }[i]);
+            p.Check("List the busiest apps in the CPU and memory graphs", () => Prefs.TopApps, v => Prefs.TopApps = v);
+            p.Buttons(("Export the Last Hour as CSV…", () => App.Shared?.ExportHistory()));
+            p.Note("BoostBar keeps the last hour of readings in memory — CPU, memory, network and battery, one a second — and writes nothing to disk unless you export it.");
             p.Header("Privacy");
             p.Check("Share anonymous install count", () => Prefs.ShareInstallCount, v => { Prefs.ShareInstallCount = v; if (v) InstallPing.SendIfNeeded(); });
             p.Note("Sends biz-cord.com a random ID, the BoostBar version, Windows version and CPU type, once per version. No personal info.");
@@ -300,7 +314,7 @@ namespace BoostBar
             p.Popup("Connections", new[] { "Separate (one each for LAN, Wi-Fi, …)", "Combined (all connections together)" }, () => Prefs.NetSplit ? 0 : 1, i => Prefs.NetSplit = i == 0);
             p.Dynamic(() => App.Shared?.NetworkSummary() ?? "");
             p.Header("Hover Graph");
-            p.Note("Hover over the network readout for a 5-minute chart: upload above, download below, with the totals sent and received. With separate connections, each one has its own chart.");
+            p.Note("Hover over the network readout for a chart (5 minutes back by default; General ▸ Hover Graphs): upload above, download below, with the totals sent and received. With separate connections, each one has its own chart.");
             p.Header("Taskbar and Hover Graph");
             p.Check("Show bits per second (Kb/s, Mb/s) instead of bytes", () => Prefs.UseBits, v => Prefs.UseBits = v);
             p.Popup("Preset", Palette.TracePresets.Select(t => t.Name).ToArray(),
@@ -318,7 +332,7 @@ namespace BoostBar
                 p.Check("Show battery power (watts in / out)", () => Prefs.ShowBattery, v => Prefs.ShowBattery = v);
                 p.Note("Green IN = charging, orange OUT = running on battery.");
                 p.Header("Hover Graph");
-                p.Note("Hover over the battery readout for a 10-minute power chart — charging above, discharging below — with the time to full or empty, cycle count and battery health.");
+                p.Note("Hover over the battery readout for a power chart (10 minutes back, or longer under General ▸ Hover Graphs) — charging above, discharging below — with the time to full or empty, cycle count and battery health.");
             }
             else p.Note("No battery found on this PC, so the battery readout is hidden.");
         }
@@ -335,7 +349,46 @@ namespace BoostBar
             p.Note("Damping is automatic: the needle and bars glide between readings, with a longer sweep at slow rates and a quicker one at fast rates. At 20 Hz and above the meter also redraws that often (up to 60 frames a second), which uses a little more power.");
             p.Note("The meter is green at idle, through yellow and orange, to red at full load. Move it in General ▸ Taskbar Layout.");
             p.Header("Hover Graph");
-            p.Note("Hover over the meter for a 5-minute chart of the load. It is sampled once a second whatever the update rate.");
+            p.Note("Hover over the meter for a chart of user and system load — 5 minutes back by default (General ▸ Hover Graphs) — with the busiest processor and the apps using the most CPU (100% = one logical processor flat out). The chart is sampled once a second whatever the update rate.");
+        }
+
+        void BuildMemory(Pane p)
+        {
+            p.Header("Taskbar");
+            p.Check("Show memory meter", () => Prefs.ShowMemory, v => Prefs.ShowMemory = v);
+            p.Popup("Style", new[] { "History chart (with a commit strip)", "Boost gauge (half-round, with a needle)", "Single bar (slim)" }, () => Prefs.MemoryStyle, i => Prefs.MemoryStyle = i);
+            p.Note("The chart shows how much memory is in use over the last 30 seconds — green, then yellow from 75% load and red from 90% — with a purple strip beside it for the commit charge (memory promised to apps, including the page file). The gauge and the bar show memory in use right now. It sits on the CPU meter's backdrop (CPU ▸ Backdrop).");
+            p.Header("Hover Graph");
+            p.Note("Hover over the meter for memory in use above and committed below, with what's available and cached, and the apps using the most (their private working set, as in Task Manager).");
+        }
+
+        void BuildAlerts(Pane p)
+        {
+            p.Header("When an Alert Trips");
+            p.Check("Show a red badge on the strip until it clears", () => AlertInfo.Badge, v => AlertInfo.Badge = v);
+            p.Check("The eyes react (each alert has its own look)", () => AlertInfo.Eyes, v => AlertInfo.Eyes = v);
+            p.Check("Show a Windows notification (at most once every 15 minutes per alert)", () => AlertInfo.Notify, v => AlertInfo.Notify = v);
+            p.Note("Eyes: angry at a busy CPU, alarmed by memory pressure or a full drive, sad at a low battery, startled by a network spike. Hover over the badge, or open the menu, to see what tripped.");
+            p.Header("Alerts");
+            p.Check(AlertInfo.Title(AlertKind.Cpu), () => AlertInfo.On(AlertKind.Cpu), v => AlertInfo.SetOn(AlertKind.Cpu, v));
+            p.Slider("Above", 50, 100, () => AlertInfo.Threshold(AlertKind.Cpu), v => AlertInfo.SetThreshold(AlertKind.Cpu, Math.Round(v / 5) * 5), v => (Math.Round(v / 5) * 5).ToString("0") + "%");
+            var spans = new double[] { 10, 30, 60, 120, 300 };
+            p.Popup("For", new[] { "10 seconds", "30 seconds", "1 minute", "2 minutes", "5 minutes" }, () => Math.Max(0, Array.IndexOf(spans, AlertInfo.CpuSeconds)), i => AlertInfo.CpuSeconds = spans[i]);
+            p.Check(AlertInfo.Title(AlertKind.Memory), () => AlertInfo.On(AlertKind.Memory), v => AlertInfo.SetOn(AlertKind.Memory, v));
+            p.Popup("Level", new[] { "Elevated or critical (75% load or more)", "Critical (90% load or more)" }, () => AlertInfo.Threshold(AlertKind.Memory) < 0.5 ? 0 : 1,
+                i => AlertInfo.SetThreshold(AlertKind.Memory, i));
+            if (BatteryMonitor.HasBattery)
+            {
+                p.Check(AlertInfo.Title(AlertKind.Battery), () => AlertInfo.On(AlertKind.Battery), v => AlertInfo.SetOn(AlertKind.Battery, v));
+                p.Slider("At or below", 5, 50, () => AlertInfo.Threshold(AlertKind.Battery), v => AlertInfo.SetThreshold(AlertKind.Battery, Math.Round(v)), v => Math.Round(v).ToString("0") + "% on battery");
+            }
+            p.Check(AlertInfo.Title(AlertKind.Disk), () => AlertInfo.On(AlertKind.Disk), v => AlertInfo.SetOn(AlertKind.Disk, v));
+            p.Slider("Free space", 2, 30, () => AlertInfo.Threshold(AlertKind.Disk), v => AlertInfo.SetThreshold(AlertKind.Disk, Math.Round(v)), v => Math.Round(v).ToString("0") + "% or less");
+            p.Check(AlertInfo.Title(AlertKind.Network), () => AlertInfo.On(AlertKind.Network), v => AlertInfo.SetOn(AlertKind.Network, v));
+            var rates = new double[] { 1, 5, 10, 25, 50, 100, 250, 500, 1000 };
+            p.Popup("Faster than", rates.Select(r => r >= 1000 ? "1 GB/s" : r + " MB/s").ToArray(), () => Math.Max(0, Array.IndexOf(rates, AlertInfo.Threshold(AlertKind.Network))),
+                i => AlertInfo.SetThreshold(AlertKind.Network, rates[i]));
+            p.Note("Windows doesn't share CPU temperatures without admin rights, so there's no running-hot alert here (the Mac edition has one).", small: true);
         }
 
         void BuildDisks(Pane p)

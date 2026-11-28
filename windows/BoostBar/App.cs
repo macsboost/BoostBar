@@ -18,6 +18,14 @@ namespace BoostBar
 
         public readonly NetworkMonitor Net = new NetworkMonitor();
         public readonly CpuMonitor Cpu = new CpuMonitor();
+        public readonly MemoryMonitor Mem = new MemoryMonitor();
+        readonly ProcessPeek peek = new ProcessPeek();
+        public readonly AlertCenter Alerts = new AlertCenter();
+        /// The memory gauge's and the extra boost gauge's needles glide to each reading.
+        readonly Timer needleTimer = new Timer { Interval = 50 };
+        double memShown, boostShown, boostTarget;
+        (string Name, double Fraction, long Free)? systemDrive;
+        double driveCheckedAt = -100;
         public readonly DiskMonitor Disk = new DiskMonitor();
         public readonly KeepAwake Sleep = new KeepAwake();
         public readonly ScrollReverser Scroll = new ScrollReverser();
@@ -25,7 +33,7 @@ namespace BoostBar
         readonly HotCorners corners = new HotCorners();
         readonly EyesAnimator eyes = new EyesAnimator();
         readonly StripRenderer strip = new StripRenderer();
-        readonly History batteryHistory = new History(600);
+        readonly History batteryHistory = new History(3600);
         public BatteryReading Battery;
         public bool LidDisabled;
 
@@ -98,6 +106,13 @@ namespace BoostBar
             eyesTimer.Tick += (s, e) => EyesStep();
             renderTimer.Tick += (s, e) => { renderTimer.Stop(); if (dirty) Render(); };
             hoverTimer.Tick += (s, e) => { hoverTimer.Stop(); if (pendingHover == null) HideHover(); else ShowHover(pendingHover); };
+            needleTimer.Tick += (s, e) => NeedleStep();
+            Alerts.Raised += (k, msg) =>
+            {
+                if (AlertInfo.Eyes && Prefs.ShowEyes) eyes.Trigger(AlertInfo.Emotion(k), 6, force: true);
+                if (AlertInfo.Notify) Notify(k, msg);
+            };
+            Alerts.Changed += () => { strip.AlertBadge = AlertInfo.Badge && Alerts.Active.Count > 0; MarkDirty(); SettingsForm.RefreshOpen(); };
 
             LidDisabled = LidSleep.Available && LidSleep.IsDisabled;
             if (Prefs.ReverseScroll) Scroll.Start();
@@ -147,6 +162,10 @@ namespace BoostBar
             strip.ShowDisks = Prefs.ShowDisks;
             strip.ShowEyes = Prefs.ShowEyes;
             strip.ShowCPU = Prefs.ShowCPU;
+            strip.ShowMemory = Prefs.ShowMemory; strip.MemoryStyle = Prefs.MemoryStyle;
+            strip.ShowBoost = Prefs.ShowBoost; strip.BoostLabel = BoostMetrics.Label(Prefs.BoostMetric);
+            strip.AlertBadge = AlertInfo.Badge && Alerts.Active.Count > 0;
+            needleTimer.Enabled = (Prefs.ShowMemory && Prefs.MemoryStyle == 1) || Prefs.ShowBoost;
             strip.NetUnit = Prefs.NetUnit;
             strip.NetBits = Prefs.UseBits;
             strip.NetDisplay = Prefs.NetDisplay;
@@ -196,14 +215,92 @@ namespace BoostBar
                 : new List<StripRenderer.NetRow>();
             strip.LitKeys = new HashSet<string>(Disk.Lit);
             strip.LightBar = window.Embedded ? Theme.TaskbarIsLight : false;
+            var total = (double)Math.Max(1, Mem.Total);
+            strip.Memory = Mem.History.Suffix(30).Select(v => v / total).ToArray();
+            strip.MemoryPressure = Mem.Pressure;
+            strip.MemoryCommit = Mem.CommitFraction;
+            if (!(Prefs.ShowMemory && Prefs.MemoryStyle == 1)) memShown = Mem.UsedFraction;
+            strip.MemoryLevel = memShown;
+            boostTarget = BoostReading();
+            if (!Prefs.ShowBoost) boostShown = boostTarget;
+            strip.BoostLevel = boostShown;
             MarkDirty();
+        }
+
+        /// The extra boost gauge's reading, 0…1.
+        double BoostReading()
+        {
+            var net = Math.Min(1, Math.Max(0, Math.Log10(Math.Max(Net.CurrentUp + Net.CurrentDown, 1000) / 1000) / 6));
+            switch (Prefs.BoostMetric)
+            {
+                case BoostMetric.Memory: return Mem.UsedFraction;
+                case BoostMetric.Network: return net;
+                case BoostMetric.Battery: return Math.Min(1, Math.Abs(Battery?.Watts ?? 0) / 100);
+                case BoostMetric.Cpu: return Cpu.Total;
+                default: return Math.Min(1, 0.12 + 0.85 * Math.Max(Math.Max(Cpu.Total, net), Disk.Lit.Count > 0 ? 0.55 : 0));
+            }
+        }
+
+        void NeedleStep()
+        {
+            var moved = false;
+            if (strip.ShowMemory && Prefs.MemoryStyle == 1)
+            {
+                var d = Mem.UsedFraction - memShown;
+                if (Math.Abs(d) > 0.002) { memShown += d * 0.14; strip.MemoryLevel = memShown; moved = true; }
+            }
+            if (strip.ShowBoost)
+            {
+                var target = boostTarget;
+                var show = Prefs.BoostMetric == BoostMetric.Show;
+                if (show) { var t = clock.Elapsed.TotalSeconds; target = Math.Min(1, target + 0.025 * Math.Sin(t * 7.3) + 0.015 * Math.Sin(t * 2.1)); }
+                var d = target - boostShown;
+                if (Math.Abs(d) > 0.002) { boostShown += d * (show ? 0.22 : 0.14); strip.BoostLevel = boostShown; moved = true; }
+            }
+            if (moved) MarkDirty();
+        }
+
+        void CheckAlerts()
+        {
+            var now = clock.Elapsed.TotalSeconds;
+            if (now - driveCheckedAt > 30)
+            {
+                driveCheckedAt = now;
+                try
+                {
+                    var root = System.IO.Path.GetPathRoot(Environment.GetFolderPath(Environment.SpecialFolder.System));
+                    var d = new System.IO.DriveInfo(root);
+                    if (d.IsReady && d.TotalSize > 0)
+                        systemDrive = ((string.IsNullOrEmpty(d.VolumeLabel) ? "System drive" : d.VolumeLabel) + " (" + root.TrimEnd('\\') + ")",
+                                       d.AvailableFreeSpace / (double)d.TotalSize, d.AvailableFreeSpace);
+                }
+                catch { }
+            }
+            Alerts.Evaluate(new AlertInputs
+            {
+                Cpu = Cpu.Total, MemoryPressure = Mem.Pressure, BatteryPercent = Battery?.Percent, OnCharger = Battery?.ExternalConnected ?? true,
+                DiskName = systemDrive?.Name, DiskFreeFraction = systemDrive?.Fraction, DiskFree = systemDrive?.Free ?? 0,
+                NetBytesPerSecond = Net.CurrentUp + Net.CurrentDown,
+            });
+        }
+
+        readonly Dictionary<AlertKind, double> notifiedAt = new Dictionary<AlertKind, double>();
+        void Notify(AlertKind k, string msg)
+        {
+            var now = clock.Elapsed.TotalSeconds;
+            if (notifiedAt.TryGetValue(k, out var t) && now - t < 15 * 60) return;
+            notifiedAt[k] = now;
+            try { tray.ShowBalloonTip(8000, "BoostBar — " + AlertInfo.Title(k), msg, ToolTipIcon.Warning); } catch { }
         }
 
         void Tick()
         {
             Net.Sample();
             if (BatteryMonitor.HasBattery) { var b = BatteryMonitor.Read(); if (b != null) batteryHistory.Append(b.Watts); }
+            if (!Prefs.ShowCPU) Cpu.Sample();                  // the meter's own clock isn't running
+            Mem.Sample();
             FeedEmotions();
+            CheckAlerts();
             if (LidSleep.Available && clock.Elapsed.TotalSeconds % 10 < 1.05) LidDisabled = LidSleep.IsDisabled;
             strip.Awake = LidDisabled ? AwakeState.LidAwake : Sleep.IsPreventing ? AwakeState.KeepAwake : AwakeState.Normal;
             RefreshContent();
@@ -275,7 +372,6 @@ namespace BoostBar
         void FeedEmotions()
         {
             if (!Prefs.ShowEyes) return;
-            if (!Prefs.ShowCPU) Cpu.Sample();                  // the meter's own clock isn't running
             eyes.CpuLoad = Cpu.Total;
             eyes.BatteryPercent = Battery?.Percent;
             var charger = Battery?.ExternalConnected ?? true;
@@ -302,7 +398,13 @@ namespace BoostBar
         }
 
         /// A tip button in About was clicked: hearts (and dollar signs).
-        public void Tipped() => eyes.Trigger(Emotion.Hearts, 5);
+        public void Tipped()
+        {
+            eyes.Trigger(Emotion.Hearts, 5);
+            // and a "Maximum Boost!" banner by the strip
+            var b = window.ScreenBounds;
+            Toast.FlashNear("⚡  Maximum Boost! Thanks", b, !window.TaskbarOnTop && (window.Embedded || b.Y > Screen.FromRectangle(b).Bounds.Height / 2));
+        }
 
         void EyesStep()
         {
@@ -421,15 +523,40 @@ namespace BoostBar
 
         void HideHover()
         {
+            peek.ResetCpu();
             hoverTimer.Stop();
             hoverTarget = null; pendingHover = null;
             if (hover.Visible) hover.Hide();
+        }
+
+        int SpanSeconds => Prefs.HoverMinutes * 60;
+        string SpanLabel => Prefs.HoverMinutes == 60 ? "last hour" : "last " + Prefs.HoverMinutes + " min";
+
+        /// The last `seconds` of a once-a-second history, thinned to at most 360 points (each the highest in its stretch).
+        double[] Span(History h, int? seconds = null)
+        {
+            var s = h.Suffix(seconds ?? SpanSeconds);
+            const int most = 360;
+            if (s.Length <= most) return s;
+            var k = (int)Math.Ceiling(s.Length / (double)most);
+            var outp = new List<double>();
+            for (var i = 0; i < s.Length; i += k) { var m = 0.0; for (var j = i; j < Math.Min(i + k, s.Length); j++) m = Math.Max(m, s[j]); outp.Add(m); }
+            return outp.ToArray();
+        }
+
+        static IEnumerable<string> AppLines(string title, List<ProcessPeek.Entry> list, Func<double, string> fmt)
+        {
+            if (list == null || list.Count == 0) yield break;
+            var items = list.Select(e => (e.Name.Length > 22 ? e.Name.Substring(0, 21) + "…" : e.Name) + " " + fmt(e.Value)).ToList();
+            yield return title + ": " + string.Join("  ·  ", items.Take(3));
+            if (items.Count > 3) yield return "      " + string.Join("  ·  ", items.Skip(3));
         }
 
         HoverContent HoverContentFor(HoverTarget t)
         {
             var bits = Prefs.UseBits;
             Func<double, string> rate = v => Fmt.Rate(v, bits);
+            var spanTitle = char.ToUpper(SpanLabel[0]) + SpanLabel.Substring(1);
             switch (t.Kind)
             {
                 case HoverTarget.K.Network:
@@ -440,21 +567,21 @@ namespace BoostBar
                         var lines = new List<string>
                         {
                             "Upload " + rate(l.CurrentUp) + "  ·  Download " + rate(l.CurrentDown),
-                            "Last 5 min: " + Fmt.Bytes(l.LongUp.Sum) + " sent · " + Fmt.Bytes(l.LongDown.Sum) + " received",
+                            spanTitle + ": " + Fmt.Bytes(l.LongUp.Suffix(SpanSeconds).Sum()) + " sent · " + Fmt.Bytes(l.LongDown.Suffix(SpanSeconds).Sum()) + " received",
                             "All connections: ▲ " + rate(Net.CurrentUp) + "  ▼ " + rate(Net.CurrentDown),
                         };
                         if (l.Kind == NetLink.LinkKind.WiFi) { var w = NetworkMonitor.WiFiLine(); if (w != null) lines.Insert(0, w); }
                         return new HoverContent
                         {
-                            Title = l.Short + " — " + l.Name, Lines = lines.ToArray(), Timespan = "last 5 min",
-                            Top = new HoverContent.Series { Label = "Upload", Values = l.LongUp.Values, Color = Prefs.UpColor, Format = rate },
-                            Bottom = new HoverContent.Series { Label = "Download", Values = l.LongDown.Values, Color = Prefs.DownColor, Format = rate },
+                            Title = l.Short + " — " + l.Name, Lines = lines.ToArray(), Timespan = SpanLabel,
+                            Top = new HoverContent.Series { Label = "Upload", Values = Span(l.LongUp), Color = Prefs.UpColor, Format = rate },
+                            Bottom = new HoverContent.Series { Label = "Download", Values = Span(l.LongDown), Color = Prefs.DownColor, Format = rate },
                         };
                     }
                     var ls = new List<string>
                     {
                         "Upload " + rate(Net.CurrentUp) + "  ·  Download " + rate(Net.CurrentDown),
-                        "Last 5 min: " + Fmt.Bytes(Net.LongUp.Sum) + " sent · " + Fmt.Bytes(Net.LongDown.Sum) + " received",
+                        spanTitle + ": " + Fmt.Bytes(Net.LongUp.Suffix(SpanSeconds).Sum()) + " sent · " + Fmt.Bytes(Net.LongDown.Suffix(SpanSeconds).Sum()) + " received",
                     };
                     var active = Net.ActiveLinks;
                     if (active.Any(a => a.Kind == NetLink.LinkKind.WiFi)) { var w = NetworkMonitor.WiFiLine(); if (w != null) ls.Insert(0, active.Count > 1 ? w.Replace("Network: ", "Wi‑Fi network: ") : w); }
@@ -463,9 +590,9 @@ namespace BoostBar
                     else if (Sleep.IsPreventing) ls.Add("Keeping PC awake");
                     return new HoverContent
                     {
-                        Title = "Network", Lines = ls.ToArray(), Timespan = "last 5 min",
-                        Top = new HoverContent.Series { Label = "Upload", Values = Net.LongUp.Values, Color = Prefs.UpColor, Format = rate },
-                        Bottom = new HoverContent.Series { Label = "Download", Values = Net.LongDown.Values, Color = Prefs.DownColor, Format = rate },
+                        Title = "Network", Lines = ls.ToArray(), Timespan = SpanLabel,
+                        Top = new HoverContent.Series { Label = "Upload", Values = Span(Net.LongUp), Color = Prefs.UpColor, Format = rate },
+                        Bottom = new HoverContent.Series { Label = "Download", Values = Span(Net.LongDown), Color = Prefs.DownColor, Format = rate },
                     };
                 }
                 case HoverTarget.K.Battery:
@@ -477,11 +604,12 @@ namespace BoostBar
                     if (b.CycleCount.HasValue) health.Add("Cycle count: " + b.CycleCount);
                     if (b.HealthPercent.HasValue) health.Add("Health: " + b.HealthPercent + "% of original capacity");
                     if (health.Count > 0) lines.Add(string.Join("  ·  ", health));
-                    var vals = batteryHistory.Values;
+                    var secs = Prefs.HoverMinutes == 5 ? 600 : SpanSeconds;
+                    var vals = Span(batteryHistory, secs);
                     Func<double, string> watts = Fmt.Watts;
                     return new HoverContent
                     {
-                        Title = "Battery" + (b.Percent.HasValue ? " — " + b.Percent + "%" : ""), Lines = lines.ToArray(), Timespan = "last 10 min",
+                        Title = "Battery" + (b.Percent.HasValue ? " — " + b.Percent + "%" : ""), Lines = lines.ToArray(), Timespan = secs == 600 ? "last 10 min" : SpanLabel,
                         Top = new HoverContent.Series { Label = "Charging", Values = vals.Select(v => Math.Max(v, 0)).ToArray(), Color = Palette.SystemGreen, Format = watts },
                         Bottom = new HoverContent.Series { Label = "Discharging", Values = vals.Select(v => Math.Max(-v, 0)).ToArray(), Color = Palette.SystemOrange, Format = watts },
                     };
@@ -495,11 +623,52 @@ namespace BoostBar
                         var i = Array.IndexOf(Cpu.Cores, Cpu.Cores.Max());
                         lines.Add("Busiest: #" + (i + 1) + " at " + pct(Cpu.Cores[i]));
                     }
+                    if (Prefs.TopApps)
+                    {
+                        // 100% = one logical processor flat out
+                        var top = peek.TopCpu();
+                        if (top == null) lines.Add("Top apps: measuring…"); else lines.AddRange(AppLines("Top apps", top, v => (v * 100).ToString("0") + "%"));
+                    }
                     return new HoverContent
                     {
-                        Title = "CPU — " + pct(Cpu.Total), Lines = lines.ToArray(), Timespan = "last 5 min",
-                        Top = new HoverContent.Series { Label = "User", Values = Cpu.UserHistory.Values, Color = Palette.SystemGreen, Format = pct },
-                        Bottom = new HoverContent.Series { Label = "System", Values = Cpu.SystemHistory.Values, Color = Palette.SystemOrange, Format = pct },
+                        Title = "CPU — " + pct(Cpu.Total), Lines = lines.ToArray(), Timespan = SpanLabel,
+                        Top = new HoverContent.Series { Label = "User", Values = Span(Cpu.UserHistory), Color = Palette.SystemGreen, Format = pct },
+                        Bottom = new HoverContent.Series { Label = "System", Values = Span(Cpu.SystemHistory), Color = Palette.SystemOrange, Format = pct },
+                    };
+                }
+                case HoverTarget.K.Memory:
+                {
+                    Func<double, string> bytes = v => Fmt.Bytes(v);
+                    var lines = new List<string>
+                    {
+                        "Load: " + Mem.Load + "% (" + Mem.PressureName.ToLowerInvariant() + ")  ·  Available " + bytes(Mem.Available),
+                        "Cached " + bytes(Mem.Cached) + "  ·  Committed " + bytes(Mem.CommitUsed) + " of " + bytes(Mem.CommitLimit),
+                    };
+                    if (Prefs.TopApps) lines.AddRange(AppLines("Top apps", peek.TopMemory(), bytes));
+                    return new HoverContent
+                    {
+                        Title = "Memory — " + bytes(Mem.Used) + " of " + bytes(Mem.Total) + " in use", Lines = lines.ToArray(), Timespan = SpanLabel,
+                        Top = new HoverContent.Series { Label = "In use", Values = Span(Mem.History), Color = strip.PressureColor(Mem.Pressure, false), Format = bytes },
+                        Bottom = new HoverContent.Series { Label = "Committed", Values = Span(Mem.CommitHistory), Color = StripRenderer.CommitColor, Format = bytes },
+                    };
+                }
+                case HoverTarget.K.Boost:
+                    switch (Prefs.BoostMetric)
+                    {
+                        case BoostMetric.Memory: return HoverContentFor(new HoverTarget { Kind = HoverTarget.K.Memory });
+                        case BoostMetric.Network: return HoverContentFor(new HoverTarget { Kind = HoverTarget.K.Network });
+                        case BoostMetric.Battery: return HoverContentFor(new HoverTarget { Kind = HoverTarget.K.Battery });
+                        default: return HoverContentFor(new HoverTarget { Kind = HoverTarget.K.Cpu });
+                    }
+                case HoverTarget.K.Alerts:
+                {
+                    if (Alerts.Active.Count == 0) return null;
+                    var empty = new HoverContent.Series { Label = "", Values = new double[0], Color = Color.Transparent, Format = v => "" };
+                    return new HoverContent
+                    {
+                        Title = Alerts.Active.Count == 1 ? "Alert" : Alerts.Active.Count + " alerts",
+                        Lines = Alerts.Active.Select(a => "⚠ " + a.Message).Concat(new[] { "Change these in Settings ▸ Alerts." }).ToArray(),
+                        Top = empty, Bottom = empty, Timespan = "", ShowsChart = false,
                     };
                 }
                 default:
@@ -522,6 +691,39 @@ namespace BoostBar
                         Bottom = new HoverContent.Series { Label = "Write", Values = w.Values, Color = Palette.SystemPink, Format = dr },
                     };
                 }
+            }
+        }
+
+        /// Settings ▸ General ▸ Export: the last hour, one row a second, as a CSV file.
+        public void ExportHistory()
+        {
+            using (var dlg = new SaveFileDialog { Filter = "CSV file (*.csv)|*.csv", FileName = "BoostBar history " + DateTime.Now.ToString("yyyy-MM-dd HHmm") + ".csv" })
+            {
+                if (dlg.ShowDialog() != DialogResult.OK) return;
+                const int n = 3600;
+                double[] Col(History h) { var s = h.Suffix(n); return Enumerable.Repeat(double.NaN, n - s.Length).Concat(s).ToArray(); }
+                var ci = System.Globalization.CultureInfo.InvariantCulture;
+                var cols = new (string Name, double[] V, Func<double, string> F)[]
+                {
+                    ("cpu_percent", Col(Cpu.TotalHistory), v => (v * 100).ToString("0.0", ci)),
+                    ("cpu_user_percent", Col(Cpu.UserHistory), v => (v * 100).ToString("0.0", ci)),
+                    ("cpu_system_percent", Col(Cpu.SystemHistory), v => (v * 100).ToString("0.0", ci)),
+                    ("memory_in_use_bytes", Col(Mem.History), v => v.ToString("0", ci)),
+                    ("committed_bytes", Col(Mem.CommitHistory), v => v.ToString("0", ci)),
+                    ("net_up_bytes_per_s", Col(Net.LongUp), v => v.ToString("0", ci)),
+                    ("net_down_bytes_per_s", Col(Net.LongDown), v => v.ToString("0", ci)),
+                    ("battery_watts", Col(batteryHistory), v => v.ToString("0.00", ci)),
+                };
+                var sb = new System.Text.StringBuilder("time," + string.Join(",", cols.Select(c => c.Name)) + "\n");
+                var end = DateTime.Now;
+                for (var i = 0; i < n; i++)
+                {
+                    var row = cols.Select(c => double.IsNaN(c.V[i]) ? "" : c.F(c.V[i])).ToArray();
+                    if (row.All(x => x == "")) continue;
+                    sb.Append(end.AddSeconds(i - n + 1).ToString("yyyy-MM-ddTHH:mm:ss", ci)).Append(',').Append(string.Join(",", row)).Append('\n');
+                }
+                try { System.IO.File.WriteAllText(dlg.FileName, sb.ToString()); }
+                catch (Exception e) { Updater.Alert("Couldn't save the history", e.Message); }
             }
         }
 
@@ -576,6 +778,8 @@ namespace BoostBar
                 };
                 menuCpuTimer.Start();
             }
+            if (!IsSegmentShown(Segment.Memory))
+                menu.Items.Add(Info("Memory — " + Fmt.Bytes(Mem.Used) + " of " + Fmt.Bytes(Mem.Total) + " in use  ·  load " + Mem.Load + "%"));
             if (!IsSegmentShown(Segment.Disks))
             {
                 try
@@ -594,6 +798,8 @@ namespace BoostBar
             menu.Items.Clear();
             LidDisabled = LidSleep.Available && LidSleep.IsDisabled;
             menu.Items.Add(Item("About BoostBar " + Updater.CurrentVersion + "…", AboutForm.ShowShared));
+            foreach (var a in Alerts.Active)
+                menu.Items.Add(new ToolStripMenuItem("⚠  " + a.Message, null, (s, e) => SettingsForm.ShowShared("Alerts")) { ForeColor = Color.Firebrick });
             AddReadouts();
             menu.Items.Add(new ToolStripSeparator());
             var head = new ToolStripMenuItem("KEEP AWAKE") { Enabled = false };
@@ -688,6 +894,8 @@ namespace BoostBar
                 case Segment.Network: return Prefs.ShowNetwork;
                 case Segment.Battery: return Prefs.ShowBattery && BatteryMonitor.HasBattery;
                 case Segment.Disks: return Prefs.ShowDisks;
+                case Segment.Memory: return Prefs.ShowMemory;
+                case Segment.Boost: return Prefs.ShowBoost;
                 default: return Prefs.ShowCPU;
             }
         }

@@ -13,6 +13,8 @@ namespace BoostBar
     {
         public class Series { public string Label; public double[] Values; public Color Color; public Func<double, string> Format; }
         public string Title; public string[] Lines; public Series Top, Bottom; public string Timespan;
+        /// False for a text-only panel (the alerts badge).
+        public bool ShowsChart = true;
     }
 
     /// Dark floating panel above (or below) a strip piece. Never takes focus or the mouse.
@@ -47,7 +49,7 @@ namespace BoostBar
         [DllImport("gdi32.dll")] static extern IntPtr CreateRoundRectRgn(int l, int t, int r, int b, int w, int h);
 
         Size Preferred(HoverContent c) =>
-            new Size((int)(W * scale), (int)((14 + 20 + c.Lines.Length * LineH + 10 + ChartH + 34 + 12) * scale));
+            new Size((int)(W * scale), (int)((14 + 20 + c.Lines.Length * LineH + (c.ShowsChart ? 10 + ChartH + 34 : 0) + 12) * scale));
 
         /// `anchor` is the piece's rect on screen (pixels); `above` puts the panel over it (bottom taskbar).
         public void ShowFor(HoverContent c, Rectangle anchor, bool above, float dpiScale)
@@ -92,6 +94,7 @@ namespace BoostBar
             y += 20;
             using (var b = new SolidBrush(dim))
                 foreach (var line in c.Lines) { g.DrawString(line, LineFont, b, 16, y); y += LineH; }
+            if (!c.ShowsChart) return;
             y += 10;
             var r = new RectangleF(16, y, W - 32, ChartH);
             using (var b = new SolidBrush(Color.FromArgb(15, 255, 255, 255)))

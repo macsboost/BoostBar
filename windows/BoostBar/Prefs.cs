@@ -7,8 +7,38 @@ using Microsoft.Win32;
 
 namespace BoostBar
 {
-    enum Segment { Eyes, Network, Battery, Disks, Cpu }
+    enum Segment { Eyes, Network, Battery, Disks, Cpu, Memory, Boost }
     enum Corner { None = 0, TopLeft, TopRight, BottomLeft, BottomRight }
+
+    /// What the extra boost gauge reads (same numbers as the Mac's; temperature and fan aren't readable on Windows).
+    enum BoostMetric { Memory = 0, Network = 1, Battery = 2, Temperature = 3, Fan = 4, Cpu = 5, Gpu = 6, Show = 7 }
+
+    static class BoostMetrics
+    {
+        public static readonly BoostMetric[] Offered = { BoostMetric.Memory, BoostMetric.Network, BoostMetric.Battery, BoostMetric.Cpu, BoostMetric.Show };
+        public static string Title(BoostMetric m)
+        {
+            switch (m)
+            {
+                case BoostMetric.Memory: return "Memory in use";
+                case BoostMetric.Network: return "Network (upload + download, 1 KB/s … 1 GB/s)";
+                case BoostMetric.Battery: return "Battery power in or out (0 … 100 W)";
+                case BoostMetric.Cpu: return "CPU load";
+                default: return "Just for show (MacsBoost revs with everything)";
+            }
+        }
+        public static string Label(BoostMetric m)
+        {
+            switch (m)
+            {
+                case BoostMetric.Memory: return "MEM";
+                case BoostMetric.Network: return "NET";
+                case BoostMetric.Battery: return "PWR";
+                case BoostMetric.Cpu: return "CPU";
+                default: return "BST";
+            }
+        }
+    }
 
     /// All user settings, kept in HKCU\Software\MacsBoost\BoostBar (same names and defaults as the Mac version).
     static class Prefs
@@ -82,6 +112,24 @@ namespace BoostBar
         }
         public static double CpuPeakHold { get => Clamp(GetDouble("cpuPeakHoldSeconds", 1.5), 0, 10); set => SetDouble("cpuPeakHoldSeconds", value < 0.2 ? 0 : Math.Min(10, value)); }
 
+        // Memory
+        public static bool ShowMemory { get => GetBool("showMemory", true); set => SetBool("showMemory", value); }
+        /// 0 = history chart with a commit strip, 1 = boost gauge, 2 = a single slim bar.
+        public static int MemoryStyle { get => Math.Min(2, Math.Max(0, GetInt("memoryStyle", 0))); set => SetInt("memoryStyle", value); }
+
+        // The extra boost gauge
+        public static bool ShowBoost { get => GetBool("showBoostGauge", false); set => SetBool("showBoostGauge", value); }
+        public static BoostMetric BoostMetric
+        {
+            get { var v = GetInt("boostGaugeReads", 0); return BoostMetrics.Offered.Contains((BoostMetric)v) ? (BoostMetric)v : BoostMetric.Memory; }
+            set => SetInt("boostGaugeReads", (int)value);
+        }
+
+        // Hover graphs
+        /// How far back the hover graphs reach: 5, 15 or 60 minutes (the battery's is 10 at the 5-minute setting).
+        public static int HoverMinutes { get { var m = GetInt("hoverGraphMinutes", 5); return m == 15 || m == 60 ? m : 5; } set => SetInt("hoverGraphMinutes", value); }
+        public static bool TopApps { get => GetBool("hoverTopApps", true); set => SetBool("hoverTopApps", value); }
+
         // Disks
         public static bool ShowDisks { get => GetBool("showDisks", true); set => SetBool("showDisks", value); }
         public static int LedSize { get => Math.Min(2, Math.Max(0, GetInt("ledSize", 0))); set => SetInt("ledSize", value); }
@@ -125,7 +173,7 @@ namespace BoostBar
         public static int FloatX { get => GetInt("floatX", int.MinValue); set => SetInt("floatX", value); }
         public static int FloatY { get => GetInt("floatY", int.MinValue); set => SetInt("floatY", value); }
 
-        public static readonly Segment[] DefaultOrder = { Segment.Eyes, Segment.Network, Segment.Battery, Segment.Cpu, Segment.Disks };
+        public static readonly Segment[] DefaultOrder = { Segment.Eyes, Segment.Network, Segment.Battery, Segment.Cpu, Segment.Memory, Segment.Boost, Segment.Disks };
         public static Segment[] SegmentOrder
         {
             get

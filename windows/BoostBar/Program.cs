@@ -84,6 +84,11 @@ namespace BoostBar
                     PupilOffsets = new[] { new PointF(2, 2.5f), new PointF(-1.5f, 3) },
                 };
                 s.CpuPeaks = s.CpuCores.Select(v => Math.Min(1, v + 0.12)).ToArray();
+                s.ShowMemory = true; s.MemoryStyle = variant; s.MemoryPressure = new[] { 1, 2, 4 }[variant]; s.MemoryCommit = new[] { 0.25, 0.5, 0.85 }[variant];
+                s.Memory = Enumerable.Range(0, 30).Select(i => Math.Min(1, 0.4 + 0.25 * variant + 0.05 * Math.Sin(i * 0.4))).ToArray();
+                s.MemoryLevel = s.Memory[29];
+                s.ShowBoost = variant == 1; s.BoostLevel = 0.4; s.BoostLabel = "NET";
+                s.AlertBadge = variant == 2;
                 s.LitKeys.Add("a");
                 if (variant == 1)
                 {

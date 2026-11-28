@@ -102,6 +102,27 @@ namespace BoostBar
             t.fade.Start();
         }
 
+        /// Beside a piece of the strip (anchor in screen pixels): above it on a bottom taskbar, below it otherwise.
+        public static void FlashNear(string text, Rectangle anchor, bool above)
+        {
+            if (shared == null || shared.IsDisposed) shared = new Toast();
+            var t = shared;
+            t.text = text;
+            using (var g = t.CreateGraphics())
+            using (var f = new Font("Segoe UI Semibold", 11f))
+                t.Width = (int)g.MeasureString(text, f).Width + 36;
+            var a = Screen.FromRectangle(anchor).WorkingArea;
+            var x = Math.Min(Math.Max(anchor.X + anchor.Width / 2 - t.Width / 2, a.Left + 8), a.Right - t.Width - 8);
+            var y = above ? anchor.Top - t.Height - 10 : anchor.Bottom + 10;
+            t.Location = new Point(x, Math.Min(Math.Max(y, a.Top + 8), a.Bottom - t.Height - 8));
+            t.Region = Region.FromHrgn(RoundRect(t.Width, t.Height, 14));
+            t.Opacity = 0.95;
+            t.ticks = -40;      // stays a little longer than a hot-corner badge
+            t.Invalidate();
+            if (!t.Visible) t.Show();
+            t.fade.Start();
+        }
+
         [System.Runtime.InteropServices.DllImport("gdi32.dll")] static extern IntPtr CreateRoundRectRgn(int l, int t, int r, int b, int w, int h);
         static IntPtr RoundRect(int w, int h, int r) => CreateRoundRectRgn(0, 0, w + 1, h + 1, r, r);
 

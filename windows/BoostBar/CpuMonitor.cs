@@ -9,7 +9,7 @@ namespace BoostBar
     {
         public double[] Cores = new double[0];
         public double Total, User, Sys;
-        public readonly History TotalHistory = new History(300), UserHistory = new History(300), SystemHistory = new History(300);
+        public readonly History TotalHistory = new History(3600), UserHistory = new History(3600), SystemHistory = new History(3600);
 
         Native.SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION[] last;
         readonly Stopwatch clock = Stopwatch.StartNew();

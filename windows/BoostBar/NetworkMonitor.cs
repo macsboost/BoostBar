@@ -17,7 +17,7 @@ namespace BoostBar
         public string Name;        // adapter description, e.g. "Intel(R) Wi-Fi 6 AX201"
         public string Short;       // "Wi‑Fi", "LAN", "LAN 2", …
         public History Up = new History(30), Down = new History(30);
-        public History LongUp = new History(300), LongDown = new History(300);
+        public History LongUp = new History(3600), LongDown = new History(3600);
         public bool Active;
         public double CurrentUp => Up.Last;
         public double CurrentDown => Down.Last;
@@ -30,7 +30,7 @@ namespace BoostBar
     class NetworkMonitor
     {
         public readonly History Up = new History(30), Down = new History(30);
-        public readonly History LongUp = new History(300), LongDown = new History(300);
+        public readonly History LongUp = new History(3600), LongDown = new History(3600);
         readonly Dictionary<string, NetLink> table = new Dictionary<string, NetLink>();
         readonly Stopwatch clock = Stopwatch.StartNew();
         double lastT = -1;

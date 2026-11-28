@@ -12,7 +12,7 @@ namespace BoostBar
     /// What the strip is pointing at under the mouse.
     class HoverTarget : IEquatable<HoverTarget>
     {
-        public enum K { Network, Battery, Disk, Cpu }
+        public enum K { Network, Battery, Disk, Cpu, Memory, Boost, Alerts }
         public K Kind; public string Id;
         public bool Equals(HoverTarget o) => o != null && o.Kind == Kind && o.Id == Id;
         public override bool Equals(object o) => Equals(o as HoverTarget);
@@ -41,6 +41,14 @@ namespace BoostBar
         public Color UpColor = Color.White, DownColor = Color.White;
         public bool ShowNetwork = true, ShowBattery, ShowDisks = true, ShowEyes, ShowCPU;
         public double Cpu; public double[] CpuCores = new double[0]; public int CpuStyle; public double CpuBackdrop; public double[] CpuPeaks = new double[0];
+        /// Memory meter: share in use over the last half minute (oldest first), coloured by load (1 normal, 2 elevated,
+        /// 4 critical), with the commit charge beside it. Style 0 = chart, 1 = boost gauge, 2 = a slim bar.
+        public bool ShowMemory; public double[] Memory = new double[0]; public int MemoryPressure = 1; public double MemoryCommit;
+        public int MemoryStyle; public double MemoryLevel;
+        /// The extra boost gauge: reads whatever the user picks (Settings ▸ General ▸ Boost Gauge).
+        public bool ShowBoost; public double BoostLevel; public string BoostLabel = "BST";
+        /// A small red badge at the left end while an alert (Settings ▸ Alerts) is tripped.
+        public bool AlertBadge;
         public int LedSize;
         public int EyeSize = 1; public bool SingleEye, Bloodshot, Pirate;
         /// Eyelashes: 0 none, 1 natural, 2 fake.
@@ -61,7 +69,8 @@ namespace BoostBar
         const float Pad = 3, DotWidth = 6, GraphWidth = 30, LinkIconWidth = 13, IconWidth = 20, GaugeWidth = 27, LabelWidth = 7;
         static readonly float[] LedDiameters = { 7, 11, 15 };
         static readonly SizeF[] EyeSizes = { new SizeF(9, 13), new SizeF(12, 17), new SizeF(15, 20) };
-        public RectangleF NetworkRect, BatteryRect, DiskRect, EyesRect, CpuRect;
+        public RectangleF NetworkRect, BatteryRect, DiskRect, EyesRect, CpuRect, MemoryRect, BoostRect, AlertRect;
+        const float BadgeWidth = 9;
         readonly List<(string Id, RectangleF Rect)> netRowRects = new List<(string, RectangleF)>();
         readonly List<(string Key, RectangleF Rect)> ledRects = new List<(string, RectangleF)>();
         public readonly List<RectangleF> EyeRects = new List<RectangleF>();
@@ -101,7 +110,7 @@ namespace BoostBar
             Awake == AwakeState.LidAwake || (Awake == AwakeState.KeepAwake && !(EyesShowAwake && ShowEyes));
         bool ShowsBattery => ShowBattery && Battery != null;
         bool ShowsDisks => ShowDisks && Leds.Count > 0;
-        bool ShowsAnything => ShowNetwork || ShowsBattery || ShowsDisks || ShowEyes || ShowCPU;
+        bool ShowsAnything => ShowNetwork || ShowsBattery || ShowsDisks || ShowEyes || ShowCPU || ShowMemory || ShowBoost;
         SizeF EyeDims => EyeSizes[Math.Min(Math.Max(EyeSize, 0), 2)];
         float PupilRadius => EyeDims.Width * 0.27f;
         public SizeF PupilTravel => new SizeF(EyeDims.Width / 2 - PupilRadius - 1, EyeDims.Height / 2 - PupilRadius - 1);
@@ -138,9 +147,10 @@ namespace BoostBar
         {
             const float h = BandHeight;
             float x = Pad;
+            NetworkRect = BatteryRect = DiskRect = EyesRect = CpuRect = MemoryRect = BoostRect = AlertRect = RectangleF.Empty;
+            if (AlertBadge) { AlertRect = new RectangleF(x, 0, BadgeWidth, h); x += BadgeWidth + 1; }
             if (ShowsAwakeDot || !ShowsAnything) x += DotWidth;
             netRowRects.Clear(); labelRects.Clear(); ledRects.Clear(); EyeRects.Clear();
-            NetworkRect = BatteryRect = DiskRect = EyesRect = CpuRect = RectangleF.Empty;
             if (!ShowsAnything) return x + IconWidth + Pad;
 
             var first = true;
@@ -206,9 +216,23 @@ namespace BoostBar
                         CpuRect = new RectangleF(x, 0, w, h);
                         x = CpuRect.Right;
                         break;
+                    case Segment.Memory:
+                        if (!ShowMemory) break;
+                        Gap(prev == Segment.Disks ? 6 : 5); Label("MEM");
+                        var cn = Math.Max(CpuCores.Length, Environment.ProcessorCount);
+                        var mw = MemoryStyle == 1 ? GaugeWidth : MemoryStyle == 2 ? 6 : Math.Max(24, cn * CpuBarPitch(cn) + 1);
+                        MemoryRect = new RectangleF(x, 0, mw, h);
+                        x = MemoryRect.Right;
+                        break;
+                    case Segment.Boost:
+                        if (!ShowBoost) break;
+                        Gap(prev == Segment.Disks ? 6 : 5); Label(BoostLabel);
+                        BoostRect = new RectangleF(x, 0, GaugeWidth, h);
+                        x = BoostRect.Right;
+                        break;
                     case Segment.Disks:
                         if (!ShowsDisks) break;
-                        Gap(prev == Segment.Cpu ? 6 : 2); Label("HDD");
+                        Gap(prev == Segment.Cpu || prev == Segment.Memory || prev == Segment.Boost ? 6 : 2); Label("HDD");
                         var dia = LedDiameters[Math.Min(Math.Max(LedSize, 0), 2)];
                         var cell = dia + 2;
                         var rows = LedSize == 0 && Leds.Count > 1 ? 2 : 1;
@@ -236,6 +260,8 @@ namespace BoostBar
                 case Segment.Network: return NetworkRect;
                 case Segment.Battery: return BatteryRect;
                 case Segment.Cpu: return CpuRect;
+                case Segment.Memory: return MemoryRect;
+                case Segment.Boost: return BoostRect;
                 default: return DiskRect;
             }
         }
@@ -261,6 +287,9 @@ namespace BoostBar
             }
             if (InX(BatteryRect, p, 2)) return new HoverTarget { Kind = HoverTarget.K.Battery };
             if (InX(CpuRect, p, 2)) return new HoverTarget { Kind = HoverTarget.K.Cpu };
+            if (InX(MemoryRect, p, 2)) return new HoverTarget { Kind = HoverTarget.K.Memory };
+            if (InX(BoostRect, p, 2)) return new HoverTarget { Kind = HoverTarget.K.Boost };
+            if (InX(AlertRect, p, 2)) return new HoverTarget { Kind = HoverTarget.K.Alerts };
             if (InX(DiskRect, p, 2) && ledRects.Count > 0)
             {
                 var best = ledRects.OrderBy(l => Math.Pow(l.Rect.X + l.Rect.Width / 2 - p.X, 2) + Math.Pow(l.Rect.Y + l.Rect.Height / 2 - p.Y, 2)).First();
@@ -276,6 +305,9 @@ namespace BoostBar
                 case HoverTarget.K.Network: return t.Id != null ? netRowRects.FirstOrDefault(r => r.Id == t.Id).Rect : NetworkRect;
                 case HoverTarget.K.Battery: return BatteryRect;
                 case HoverTarget.K.Cpu: return CpuRect;
+                case HoverTarget.K.Memory: return MemoryRect;
+                case HoverTarget.K.Boost: return BoostRect;
+                case HoverTarget.K.Alerts: return AlertRect;
                 default:
                     var l = ledRects.FirstOrDefault(r => r.Key == t.Id).Rect;
                     return l.IsEmpty ? DiskRect : RectangleF.Inflate(l, 4, 8);
@@ -292,11 +324,13 @@ namespace BoostBar
             const float h = BandHeight, mid = h / 2;
             var ink = Ink;
 
+            var lead = AlertBadge ? BadgeWidth + 1 : 0;
+            if (AlertBadge && !AlertRect.IsEmpty) DrawAlertBadge(g, AlertRect);
             if (ShowsAwakeDot)
                 using (var b = new SolidBrush(Awake == AwakeState.LidAwake ? Palette.SystemOrange : Palette.SystemYellow))
-                    g.FillEllipse(b, Pad, mid - 2, 4, 4);
+                    g.FillEllipse(b, Pad + lead, mid - 2, 4, 4);
 
-            if (!ShowsAnything) { DrawIdleIcon(g, Pad + DotWidth, ink); return; }
+            if (!ShowsAnything) { DrawIdleIcon(g, Pad + lead + DotWidth, ink); return; }
 
             if (Dragging.HasValue)
             {
@@ -305,7 +339,14 @@ namespace BoostBar
             }
 
             foreach (var l in labelRects) DrawVerticalLabel(g, l.Text, l.Rect, ink);
-            if (ShowCPU && !CpuRect.IsEmpty) { if (CpuStyle == 1) DrawCpuBars(g, CpuRect); else DrawCpuGauge(g, CpuRect); }
+            if (ShowCPU && !CpuRect.IsEmpty) { if (CpuStyle == 1) DrawCpuBars(g, CpuRect); else DrawGauge(g, CpuRect, Cpu); }
+            if (ShowMemory && !MemoryRect.IsEmpty)
+            {
+                if (MemoryStyle == 1) DrawGauge(g, MemoryRect, MemoryLevel);
+                else if (MemoryStyle == 2) DrawMemoryBar(g, MemoryRect);
+                else DrawMemoryChart(g, MemoryRect);
+            }
+            if (ShowBoost && !BoostRect.IsEmpty) DrawGauge(g, BoostRect, BoostLevel);
             if (ShowNetwork)
             {
                 if (netRowRects.Count == 0) DrawNetwork(g, NetworkRect, Up, Down, UpText, DownText, ink);
@@ -458,9 +499,9 @@ namespace BoostBar
             return Color.FromArgb((int)c[0], (int)c[1], (int)c[2]);
         }
 
-        void DrawCpuGauge(Graphics g, RectangleF r)
+        void DrawGauge(Graphics g, RectangleF r, double value)
         {
-            var x = Math.Min(1, Math.Max(0, Cpu));
+            var x = Math.Min(1, Math.Max(0, value));
             var c = new PointF(r.X + r.Width / 2, r.Y + r.Height / 2 + 5.5f);
             var R = Math.Min(r.Width / 2 - 0.5f, r.Height - 8);
             if (CpuBackdrop != 0)
@@ -505,6 +546,73 @@ namespace BoostBar
             {
                 g.FillPolygon(b, new[] { new PointF(c.X + side.X, c.Y + side.Y), tip, new PointF(c.X - side.X, c.Y - side.Y) });
                 g.FillEllipse(b, c.X - 1.8f, c.Y - 1.8f, 3.6f, 3.6f);
+            }
+        }
+
+        // ---- memory ----
+        /// Green / yellow / red by load, deepened on a light background.
+        public Color PressureColor(int level, bool onLight)
+        {
+            if (level >= 4) return onLight ? Color.FromArgb(204, 31, 36) : Color.FromArgb(250, 66, 61);
+            if (level >= 2) return onLight ? Color.FromArgb(199, 143, 5) : Color.FromArgb(252, 204, 41);
+            return onLight ? Color.FromArgb(31, 148, 56) : Color.FromArgb(84, 219, 102);
+        }
+        public static readonly Color CommitColor = Color.FromArgb(184, 133, 250);
+
+        void DrawMemoryChart(Graphics g, RectangleF r)
+        {
+            var fill = PressureColor(MemoryPressure, MeterOnLight);
+            var commitInk = MeterOnLight ? Color.FromArgb(115, 64, 204) : CommitColor;
+            var gr = new RectangleF(r.X, 3, r.Width, r.Height - 6);
+            if (CpuBackdrop != 0)
+                using (var b = new SolidBrush(BackdropColor)) FillRound(g, b, RectangleF.Inflate(gr, 1.5f, 1.5f), 3);
+            var cn = Math.Max(CpuCores.Length, Environment.ProcessorCount);
+            var stripW = Math.Max(2, CpuBarPitch(cn) - 1);
+            var strip = new RectangleF(gr.Right - 1.5f - stripW, gr.Y, stripW, gr.Height);
+            var chart = new RectangleF(gr.X + 0.5f, gr.Y, strip.X - 1 - (gr.X + 0.5f), gr.Height);
+            using (var slot = new SolidBrush(A(MeterInk, 0.14))) { g.FillRectangle(slot, chart); g.FillRectangle(slot, strip); }
+            const int count = 30;
+            var vals = Memory.Skip(Math.Max(0, Memory.Length - count)).ToList();
+            while (vals.Count < count) vals.Insert(0, vals.Count > 0 ? vals[0] : 0);
+            var step = chart.Width / (count - 1);
+            var pts = vals.Select((v, i) => new PointF(chart.X + i * step, chart.Bottom - 0.5f - (chart.Height - 1) * (float)Math.Min(1, Math.Max(0, v)))).ToArray();
+            var oldClip = g.Clip;
+            g.SetClip(chart);
+            using (var path = new GraphicsPath())
+            {
+                path.AddLine(chart.X, chart.Bottom, pts[0].X, pts[0].Y);
+                path.AddLines(pts);
+                path.AddLine(pts[pts.Length - 1].X, pts[pts.Length - 1].Y, chart.Right, chart.Bottom);
+                path.CloseFigure();
+                using (var b = new SolidBrush(A(fill, 0.5))) g.FillPath(b, path);
+            }
+            using (var pen = new Pen(fill, 1f) { LineJoin = LineJoin.Round }) g.DrawLines(pen, pts);
+            g.Clip = oldClip;
+            var m = (float)Math.Min(1, Math.Max(0, MemoryCommit));
+            if (m > 0) using (var b = new SolidBrush(commitInk)) g.FillRectangle(b, strip.X, strip.Bottom - Math.Max(1, strip.Height * m), strip.Width, Math.Max(1, strip.Height * m));
+        }
+
+        void DrawMemoryBar(Graphics g, RectangleF r)
+        {
+            var gr = new RectangleF(r.X + 0.5f, 3, r.Width - 1, r.Height - 6);
+            if (CpuBackdrop != 0)
+                using (var b = new SolidBrush(BackdropColor)) FillRound(g, b, RectangleF.Inflate(gr, 1.5f, 1.5f), 3);
+            using (var slot = new SolidBrush(A(MeterInk, 0.14))) g.FillRectangle(slot, gr);
+            var v = (float)Math.Min(1, Math.Max(0, Memory.Length > 0 ? Memory[Memory.Length - 1] : 0));
+            var hgt = Math.Max(1, gr.Height * v);
+            using (var b = new SolidBrush(PressureColor(MemoryPressure, MeterOnLight))) g.FillRectangle(b, gr.X, gr.Bottom - hgt, gr.Width, hgt);
+        }
+
+        // ---- alerts ----
+        void DrawAlertBadge(Graphics g, RectangleF r)
+        {
+            const float d = 9;
+            var c = new RectangleF(r.X + (r.Width - d) / 2, r.Y + (r.Height - d) / 2, d, d);
+            using (var b = new SolidBrush(Color.FromArgb(255, 59, 48))) g.FillEllipse(b, c);
+            using (var w = new SolidBrush(Color.White))
+            {
+                g.FillRectangle(w, c.X + d / 2 - 0.65f, c.Y + 1.8f, 1.3f, 3.6f);
+                g.FillEllipse(w, c.X + d / 2 - 0.75f, c.Y + 6.0f, 1.5f, 1.5f);
             }
         }
 
