@@ -558,6 +558,8 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             window = nil; tabs = nil
             let w = makeWindow(); window = w
             w.makeKeyAndOrderFront(nil)
+            w.layoutIfNeeded()
+            if let tb = w.toolbar { print("settings toolbar: \(tb.visibleItems?.count ?? -1) of \(tb.items.count) items visible") }
             for (i, p) in panes.enumerated() {
                 let screenSaver = p.title == "Screen Saver"
                 if saver > 0 && !screenSaver { continue }
