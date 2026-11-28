@@ -424,10 +424,15 @@ final class StatusGraphView: NSView {
         guard let seg = clicked, visibleSegmentCount > 1 else { click(); return }
 
         var didDrag = false
-        while let e = NSApp.nextEvent(matching: [.leftMouseDragged, .leftMouseUp], until: .distantFuture,
-                                      inMode: .eventTracking, dequeue: true) {
-            if e.type == .leftMouseUp { break }
-            let p = convert(e.locationInWindow, from: nil)
+        // Follow the pointer itself, not the drag events: on recent macOS the menu bar doesn't always pass a status
+        // item's drag and mouse-up events to the app, which left a drag doing nothing. Events are still drained so
+        // they don't pile up, but the button state and pointer position are read directly.
+        while NSEvent.pressedMouseButtons & 1 != 0 {
+            let e = NSApp.nextEvent(matching: [.leftMouseDragged, .leftMouseUp], until: Date(timeIntervalSinceNow: 1.0 / 60),
+                                    inMode: .eventTracking, dequeue: true)
+            if e?.type == .leftMouseUp { break }
+            guard let w = window else { break }
+            let p = convert(w.convertPoint(fromScreen: NSEvent.mouseLocation), from: nil)
             if !didDrag, abs(p.x - start.x) > 3 {
                 didDrag = true
                 dragging = seg
