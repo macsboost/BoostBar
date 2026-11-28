@@ -486,6 +486,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         graphView.eyesShowAwake = Prefs.bloodshotAwake && !Prefs.bloodshot
         graphView.verticalLabels = Prefs.verticalLabels
         graphView.gaugeLabels = Prefs.gaugeLabels
+        graphView.cpuBarColor = Prefs.barColor("cpu"); graphView.gpuBarColor = Prefs.barColor("gpu"); graphView.memBarColor = Prefs.barColor("memory")
         graphView.led3D = Prefs.led3D
         graphView.pirate = Prefs.pirate
         graphView.lashes = Prefs.lashes

@@ -179,7 +179,7 @@ Next to the CPU meter sits its twin for the **GPU**: an amber chart of the last 
 
 Beside the GPU meter sits a **memory meter**: the share of memory in use over the last 30 seconds, coloured by memory pressure — green, yellow, then red, like Activity Monitor's pressure graph — with a purple strip for swap. **Settings ▸ Memory ▸ Style** swaps it for the boost gauge or one slim bar, on its own green plate (or the CPU's). Hover over it for memory in use and swap over time, with app, wired, compressed and cached memory, the pressure level and the apps using the most. On Windows it reads Task Manager's figures: load (green, yellow from 75%, red from 90%) and the commit charge.
 
-Windows has the **GPU meter** too (Settings ▸ CPU ▸ GPU Meter): the last 30 seconds of GPU load — the busiest engine, as in Task Manager — with a strip for GPU memory in use, as a boost gauge, or as one slim bar. It reads Windows' own GPU performance counters (Windows 10 1709 or later), no admin rights needed.
+Windows has the **GPU meter** too (Settings ▸ CPU ▸ GPU Meter): the last 30 seconds of GPU load — the busiest engine, as in Task Manager — with a strip for GPU memory in use, as a boost gauge, or as one slim bar. The CPU, GPU and memory meters all have that single-bar style, and each bar can take a color of your own in place of the automatic green-to-red. It reads Windows' own GPU performance counters (Windows 10 1709 or later), no admin rights needed.
 
 ## Temperature and fans (Mac)
 

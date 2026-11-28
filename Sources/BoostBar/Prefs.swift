@@ -218,6 +218,11 @@ enum Prefs {
     static var eyeBlink: Bool { get { bool(K.eyeBlink) } set { set(newValue, K.eyeBlink) } }
     /// Each eye aims at the pointer on its own, so they cross when it's between them.
     static var bloodshot: Bool { get { bool(K.bloodshot) } set { set(newValue, K.bloodshot) } }
+    /// The single-bar style's own colour for a meter ("cpu", "gpu", "memory"); nil = automatic.
+    static func barColor(_ meter: String) -> NSColor? { tint("\(meter)BarColor") }
+    static func setBarColor(_ meter: String, _ c: NSColor?) {
+        if let c { d.set(c.hexString, forKey: "\(meter)BarColor") } else { d.removeObject(forKey: "\(meter)BarColor") }
+    }
     /// Name each boost gauge inside its dial (CPU, GPU, MEM…).
     static var gaugeLabels: Bool { get { d.bool(forKey: "gaugeLabels") } set { d.set(newValue, forKey: "gaugeLabels") } }
     /// Disk lights drawn as domed, glowing LEDs instead of flat ones.

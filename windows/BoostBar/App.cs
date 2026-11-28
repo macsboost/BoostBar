@@ -181,7 +181,8 @@ namespace BoostBar
             strip.SingleEye = Prefs.SingleEye;
             strip.Bloodshot = Prefs.Bloodshot || (Prefs.BloodshotAwake && (Sleep.IsPreventing || LidDisabled));
             strip.EyesShowAwake = Prefs.BloodshotAwake && !Prefs.Bloodshot;
-            strip.VerticalLabels = Prefs.VerticalLabels; strip.GaugeLabels = Prefs.GaugeLabels; strip.Led3D = Prefs.Led3D;
+            strip.VerticalLabels = Prefs.VerticalLabels; strip.GaugeLabels = Prefs.GaugeLabels;
+            strip.CpuBarColor = Prefs.BarColor("cpu"); strip.GpuBarColor = Prefs.BarColor("gpu"); strip.MemBarColor = Prefs.BarColor("memory"); strip.Led3D = Prefs.Led3D;
             strip.Pirate = Prefs.Pirate; strip.Lashes = Prefs.Lashes;
             strip.LedSize = Prefs.LedSize;
             strip.UpColor = Prefs.UpColor;

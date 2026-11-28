@@ -48,6 +48,8 @@ namespace BoostBar
         public bool ShowGPU; public double[] Gpu = new double[0]; public double GpuMemory; public int GpuStyle; public double GpuLevel;
         /// Name each boost gauge inside its dial, faintly; and disk lights drawn domed and glowing (same size).
         public bool GaugeLabels, Led3D;
+        /// The single-bar styles' colour when the user picks one (null = automatic: by load).
+        public Color? CpuBarColor, GpuBarColor, MemBarColor;
         public bool ShowMemory; public double[] Memory = new double[0]; public int MemoryPressure = 1; public double MemoryCommit;
         public int MemoryStyle; public double MemoryLevel;
         /// The extra boost gauge: reads whatever the user picks (Settings ▸ General ▸ Boost Gauge).
@@ -217,7 +219,7 @@ namespace BoostBar
                         if (!ShowCPU) break;
                         Gap(prev == Segment.Disks ? 6 : 4); Label("CPU");
                         var n = Math.Max(CpuCores.Length, 1);
-                        var w = CpuStyle == 1 ? n * CpuBarPitch(n) + 1 : GaugeWidth;
+                        var w = CpuStyle == 1 ? n * CpuBarPitch(n) + 1 : CpuStyle == 2 ? 6 : GaugeWidth;
                         CpuRect = new RectangleF(x, 0, w, h);
                         x = CpuRect.Right;
                         break;
@@ -354,11 +356,11 @@ namespace BoostBar
             }
 
             foreach (var l in labelRects) DrawVerticalLabel(g, l.Text, l.Rect, ink);
-            if (ShowCPU && !CpuRect.IsEmpty) { if (CpuStyle == 1) DrawCpuBars(g, CpuRect); else DrawGauge(g, CpuRect, Cpu, "CPU"); }
+            if (ShowCPU && !CpuRect.IsEmpty) { if (CpuStyle == 1) DrawCpuBars(g, CpuRect); else if (CpuStyle == 2) DrawSingleBar(g, CpuRect, Cpu, CpuBarColor); else DrawGauge(g, CpuRect, Cpu, "CPU"); }
             if (ShowGPU && !GpuRect.IsEmpty)
             {
                 if (GpuStyle == 1) DrawGauge(g, GpuRect, GpuLevel, "GPU");
-                else if (GpuStyle == 2) DrawSingleBar(g, GpuRect, Gpu.Length > 0 ? Gpu[Gpu.Length - 1] : 0);
+                else if (GpuStyle == 2) DrawSingleBar(g, GpuRect, Gpu.Length > 0 ? Gpu[Gpu.Length - 1] : 0, GpuBarColor);
                 else DrawHistoryChart(g, GpuRect, Gpu, MeterOnLight ? Color.FromArgb(194, 115, 10) : GpuColor, GpuMemory,
                                       MeterOnLight ? Color.FromArgb(15, 128, 102) : GpuMemoryColor, 0.3);
             }
@@ -629,7 +631,7 @@ namespace BoostBar
         }
 
         /// One slim bar in the boost colours (the GPU's single-bar style), the same size as the memory meter's.
-        void DrawSingleBar(Graphics g, RectangleF r, double value)
+        void DrawSingleBar(Graphics g, RectangleF r, double value, Color? color)
         {
             var gr = new RectangleF(r.X + 0.5f, 3, r.Width - 1, r.Height - 6);
             if (CpuBackdrop != 0)
@@ -637,7 +639,7 @@ namespace BoostBar
             using (var slot = new SolidBrush(A(MeterInk, 0.14))) g.FillRectangle(slot, gr);
             var v = Math.Min(1, Math.Max(0, value));
             var hgt = Math.Max(1, gr.Height * (float)v);
-            using (var b = new SolidBrush(BoostColor(v))) g.FillRectangle(b, gr.X, gr.Bottom - hgt, gr.Width, hgt);
+            using (var b = new SolidBrush(color ?? BoostColor(v))) g.FillRectangle(b, gr.X, gr.Bottom - hgt, gr.Width, hgt);
         }
 
         void DrawMemoryBar(Graphics g, RectangleF r)
@@ -648,7 +650,7 @@ namespace BoostBar
             using (var slot = new SolidBrush(A(MeterInk, 0.14))) g.FillRectangle(slot, gr);
             var v = (float)Math.Min(1, Math.Max(0, Memory.Length > 0 ? Memory[Memory.Length - 1] : 0));
             var hgt = Math.Max(1, gr.Height * v);
-            using (var b = new SolidBrush(PressureColor(MemoryPressure, MeterOnLight))) g.FillRectangle(b, gr.X, gr.Bottom - hgt, gr.Width, hgt);
+            using (var b = new SolidBrush(MemBarColor ?? PressureColor(MemoryPressure, MeterOnLight))) g.FillRectangle(b, gr.X, gr.Bottom - hgt, gr.Width, hgt);
         }
 
         // ---- alerts ----

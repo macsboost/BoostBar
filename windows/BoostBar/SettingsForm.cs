@@ -342,7 +342,10 @@ namespace BoostBar
         {
             p.Header("Taskbar");
             p.Check("Show CPU meter", () => Prefs.ShowCPU, v => Prefs.ShowCPU = v);
-            p.Popup("Style", new[] { "Boost gauge (half-round, with a needle)", "Spectrum analyzer (a bar per core)" }, () => Prefs.CpuStyle, i => Prefs.CpuStyle = i);
+            p.Popup("Style", new[] { "Boost gauge (half-round, with a needle)", "Spectrum analyzer (a bar per core)", "Single bar (slim)" }, () => Prefs.CpuStyle, i => Prefs.CpuStyle = i);
+            p.Popup("Bar color", new[] { "Automatic" }.Concat(ColorNames).ToArray(), () => Prefs.BarColorName("cpu") == "" ? 0 : ColorIndex(Prefs.BarColorName("cpu")) + 1,
+                i => Prefs.SetBarColorName("cpu", i == 0 ? "" : Palette.Named[i - 1].Name));
+            p.Note("Bar color applies to the single-bar style. Automatic runs green to red by load.", small: true);
             p.Slider("Update rate", 1, 60, () => Prefs.CpuRate, v => Prefs.CpuRate = v, v => v.ToString("0") + " Hz", log: true);
             p.Slider("Backdrop", -1, 1, () => Prefs.CpuBackdrop, v => Prefs.CpuBackdrop = v,
                 v => Math.Abs(v) < 0.04 ? "Off" : (v < 0 ? "Dark " : "Light ") + (Math.Abs(v) * 100).ToString("0") + "%");
@@ -354,6 +357,8 @@ namespace BoostBar
             p.Header("GPU Meter");
             p.Check("Show GPU meter", () => Prefs.ShowGPU, v => Prefs.ShowGPU = v);
             p.Popup("Style", new[] { "History chart (with a memory strip)", "Boost gauge (half-round, with a needle)", "Single bar (slim)" }, () => Prefs.GpuStyle, i => Prefs.GpuStyle = i);
+            p.Popup("Bar color", new[] { "Automatic" }.Concat(ColorNames).ToArray(), () => Prefs.BarColorName("gpu") == "" ? 0 : ColorIndex(Prefs.BarColorName("gpu")) + 1,
+                i => Prefs.SetBarColorName("gpu", i == 0 ? "" : Palette.Named[i - 1].Name));
             p.Dynamic(() => App.Shared == null ? "" : App.Shared.Gpu.Available ? "Reading: " + App.Shared.Gpu.Name + "." :
                 "This PC doesn't share GPU load (it needs Windows 10 version 1709 or later, and a graphics driver that reports it).");
             p.Note("The chart shows the last 30 seconds of GPU load — the busiest engine, 3D, video, copy or compute, as in Task Manager — with a strip beside it for the GPU memory in use. It sits on the CPU meter's backdrop. Hover over it for load and memory over time, with the adapter's name and the peak.");
@@ -364,6 +369,8 @@ namespace BoostBar
             p.Header("Taskbar");
             p.Check("Show memory meter", () => Prefs.ShowMemory, v => Prefs.ShowMemory = v);
             p.Popup("Style", new[] { "History chart (with a commit strip)", "Boost gauge (half-round, with a needle)", "Single bar (slim)" }, () => Prefs.MemoryStyle, i => Prefs.MemoryStyle = i);
+            p.Popup("Bar color", new[] { "Automatic" }.Concat(ColorNames).ToArray(), () => Prefs.BarColorName("memory") == "" ? 0 : ColorIndex(Prefs.BarColorName("memory")) + 1,
+                i => Prefs.SetBarColorName("memory", i == 0 ? "" : Palette.Named[i - 1].Name));
             p.Note("The chart shows how much memory is in use over the last 30 seconds — green, then yellow from 75% load and red from 90% — with a purple strip beside it for the commit charge (memory promised to apps, including the page file). The gauge and the bar show memory in use right now. It sits on the CPU meter's backdrop (CPU ▸ Backdrop).");
             p.Header("Hover Graph");
             p.Note("Hover over the meter for memory in use above and committed below, with what's available and cached, and the apps using the most (their private working set, as in Task Manager).");

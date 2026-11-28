@@ -94,6 +94,7 @@ namespace BoostBar
                 s.MemoryLevel = s.Memory[29];
                 s.ShowBoost = variant == 1; s.BoostLevel = 0.4; s.BoostLabel = "NET";
                 s.AlertBadge = variant == 2;
+                if (variant == 2 && !light) { s.CpuStyle = 2; s.GpuBarColor = Color.FromArgb(10, 132, 255); s.MemBarColor = Color.FromArgb(191, 90, 242); }
                 s.LitKeys.Add("a");
                 if (variant == 1)
                 {

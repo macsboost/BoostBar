@@ -83,6 +83,8 @@ final class StatusGraphView: NSView {
     var gpuStyle = 0
     /// Name each boost gauge inside its dial, faintly: CPU, GPU, MEM, or the extra gauge's reading.
     var gaugeLabels = false
+    /// The single-bar styles' colour when the user picks one (nil = automatic: by load, or by memory pressure).
+    var cpuBarColor: NSColor?, gpuBarColor: NSColor?, memBarColor: NSColor?
     /// Disk lights: false = flat, true = domed and glowing (same size).
     var led3D = false
     var gpuLevel: Double = 0
@@ -291,7 +293,7 @@ final class StatusGraphView: NSView {
                     gap(prev == .disks ? 6 : 4)    // a little air between an LED and the gauge's rim
                     label("CPU")
                     let n = max(cpuCores.count, 1)
-                    let w = cpuStyle == 1 ? CGFloat(n) * Self.cpuBarPitch(n) + 1 : Self.gaugeWidth
+                    let w = cpuStyle == 1 ? CGFloat(n) * Self.cpuBarPitch(n) + 1 : cpuStyle == 2 ? 6 : Self.gaugeWidth
                     cpuRect = NSRect(x: x, y: 0, width: w, height: h)
                     x = cpuRect.maxX
                 }
@@ -515,12 +517,16 @@ final class StatusGraphView: NSView {
         let font = NSFont.monospacedDigitSystemFont(ofSize: 9, weight: .medium)
         for (text, r) in labelRects { drawVerticalLabel(text, in: r, color: label) }
         if showCPU, !cpuRect.isEmpty {
-            if cpuStyle == 1 { drawCPUBars(in: cpuRect, label: label) } else { drawGauge(in: cpuRect, value: cpu, plate: cpuPlate, name: "CPU") }
+            switch cpuStyle {
+            case 1: drawCPUBars(in: cpuRect, label: label)
+            case 2: drawSingleBar(in: cpuRect, value: cpu, plate: cpuPlate, color: cpuBarColor)
+            default: drawGauge(in: cpuRect, value: cpu, plate: cpuPlate, name: "CPU")
+            }
         }
         if showGPU, !gpuRect.isEmpty {
             switch gpuStyle {
             case 1: drawGauge(in: gpuRect, value: gpuLevel, plate: gpuPlate, name: "GPU")
-            case 2: drawSingleBar(in: gpuRect, value: gpu.last ?? 0, plate: gpuPlate)
+            case 2: drawSingleBar(in: gpuRect, value: gpu.last ?? 0, plate: gpuPlate, color: gpuBarColor)
             default: drawGPUChart(in: gpuRect)
             }
         }
@@ -956,14 +962,14 @@ final class StatusGraphView: NSView {
     }
 
     /// One slim bar in the boost colours (the GPU's single-bar style), the same size as the memory meter's.
-    private func drawSingleBar(in r: NSRect, value: Double, plate: Plate) {
+    private func drawSingleBar(in r: NSRect, value: Double, plate: Plate, color: NSColor?) {
         let light = onLight(plate), meterInk = ink(plate)
         let g = NSRect(x: r.minX + 0.5, y: 3, width: r.width - 1, height: r.height - 6)
         fillPlate(plate, around: g)
         meterInk.withAlphaComponent(0.14).setFill()
         NSBezierPath(rect: g).fill()
         let v = min(1, max(0, value))
-        boostColor(v, onLight: light).setFill()
+        (color ?? boostColor(v, onLight: light)).setFill()
         NSBezierPath(rect: NSRect(x: g.minX, y: g.minY, width: g.width, height: max(1, g.height * CGFloat(v)))).fill()
     }
 
@@ -1114,7 +1120,7 @@ final class StatusGraphView: NSView {
         meterInk.withAlphaComponent(0.14).setFill()
         NSBezierPath(rect: g).fill()
         let v = CGFloat(min(1, max(0, memory.last ?? 0)))
-        pressureColor(memoryPressure, onLight: light).setFill()
+        (memBarColor ?? pressureColor(memoryPressure, onLight: light)).setFill()
         NSBezierPath(rect: NSRect(x: g.minX, y: g.minY, width: g.width, height: max(1, g.height * v))).fill()
     }
 

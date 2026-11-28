@@ -105,7 +105,7 @@ namespace BoostBar
         // CPU
         public static bool ShowCPU { get => GetBool("showCPU", true); set => SetBool("showCPU", value); }
         /// 0 = half-round boost gauge, 1 = a bar per core (spectrum analyzer)
-        public static int CpuStyle { get => GetInt("cpuStyle", 1); set => SetInt("cpuStyle", value); }
+        public static int CpuStyle { get => Math.Min(2, Math.Max(0, GetInt("cpuStyle", 1))); set => SetInt("cpuStyle", value); }
         public static double CpuRate { get => Clamp(GetDouble("cpuUpdatesPerSecond", 5), 1, 60); set => SetDouble("cpuUpdatesPerSecond", Clamp(value, 1, 60)); }
         public static double CpuBackdrop
         {
@@ -174,6 +174,10 @@ namespace BoostBar
         public static readonly string[] SizeNames = { "Small", "Medium", "Large" };
 
         // Layout
+        /// The single-bar style's own colour for a meter ("cpu", "gpu", "memory"), by name; "" = automatic.
+        public static string BarColorName(string meter) => GetString(meter + "BarColor", "");
+        public static void SetBarColorName(string meter, string name) => SetString(meter + "BarColor", name ?? "");
+        public static Color? BarColor(string meter) { var n = BarColorName(meter); return n == "" ? (Color?)null : Palette.Resolve(n, Color.White); }
         public static bool GaugeLabels { get => GetBool("gaugeLabels", false); set => SetBool("gaugeLabels", value); }
         public static bool Led3D { get => GetBool("led3D", false); set => SetBool("led3D", value); }
         public static bool VerticalLabels { get => GetBool("verticalLabels", false); set => SetBool("verticalLabels", value); }

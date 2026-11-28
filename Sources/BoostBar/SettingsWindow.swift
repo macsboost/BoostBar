@@ -492,7 +492,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
                     v.showBoost = style == 1; v.boostLevel = 1 - load; v.boostLabel = "NET"; v.boostPlate = v.cpuPlate
                     v.alertBadge = k == 2
                     v.gaugeLabels = k != 0; v.led3D = k != 0
-                    if k == 2 { v.gpuStyle = 2 }
+                    if k == 2 { v.gpuStyle = 2; v.cpuStyle = 2; v.gpuBarColor = .systemBlue; v.memBarColor = .systemPurple }
                     v.verticalLabels = k == 1
                     v.up = (0..<30).map { 2000 + 9000 * abs(sin(Double($0) * 0.4)) }; v.down = (0..<30).map { 40000 * abs(cos(Double($0) * 0.3)) }
                     v.upText = "12 KB/s"; v.downText = "340 KB/s"
@@ -736,8 +736,13 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
         list.append(Pane(title: "CPU", symbol: "gauge.with.needle") { p in
             p.header("Menu Bar")
             p.check("Show CPU meter", get: { Prefs.showCPU }, set: { Prefs.showCPU = $0; app.applySettings() })
-            p.popup("Style", items: ["Boost gauge (half-round, with a needle)", "Spectrum analyzer (a bar per core)"],
+            p.popup("Style", items: ["Boost gauge (half-round, with a needle)", "Spectrum analyzer (a bar per core)", "Single bar (slim)"],
                     get: { Prefs.cpuStyle }, set: { Prefs.cpuStyle = $0; app.applySettings(); p.refresh() })
+            p.check("Use one color for the bar (otherwise green to red by load)", get: { Prefs.barColor("cpu") != nil },
+                    set: { Prefs.setBarColor("cpu", $0 ? NSColor(hex: "#35C759") : nil); app.applySettings(); p.refresh() },
+                    visible: { Prefs.cpuStyle == 2 })
+            p.color("Bar color", get: { Prefs.barColor("cpu") ?? .systemGreen }, set: { Prefs.setBarColor("cpu", $0); app.applySettings() },
+                    visible: { Prefs.cpuStyle == 2 && Prefs.barColor("cpu") != nil })
             // a logarithmic scale: each step along the slider multiplies the rate, so 1–5 Hz gets as much room as 10–60 Hz
             let lo = 1.0, hi = 60.0
             let fromSlider: (Double) -> Double = { s in
@@ -760,7 +765,12 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             p.header("GPU Meter")
             p.check("Show GPU meter", get: { Prefs.showGPU }, set: { Prefs.showGPU = $0; app.applySettings() })
             p.popup("Style", items: ["History chart (with a memory strip)", "Boost gauge (half-round, with a needle)", "Single bar (slim)"],
-                    get: { Prefs.gpuStyle }, set: { Prefs.gpuStyle = $0; app.applySettings() })
+                    get: { Prefs.gpuStyle }, set: { Prefs.gpuStyle = $0; app.applySettings(); p.refresh() })
+            p.check("Use one color for the bar (otherwise green to red by load)", get: { Prefs.barColor("gpu") != nil },
+                    set: { Prefs.setBarColor("gpu", $0 ? NSColor(hex: "#35C759") : nil); app.applySettings(); p.refresh() },
+                    visible: { Prefs.gpuStyle == 2 })
+            p.color("Bar color", get: { Prefs.barColor("gpu") ?? .systemGreen }, set: { Prefs.setBarColor("gpu", $0); app.applySettings() },
+                    visible: { Prefs.gpuStyle == 2 && Prefs.barColor("gpu") != nil })
             p.check("Use the CPU meter's backdrop", get: { Prefs.gpuBackdropSync }, set: { Prefs.gpuBackdropSync = $0; app.applySettings(); p.refresh() })
             p.backdrop(level: { Prefs.gpuBackdrop }, setLevel: { Prefs.gpuBackdrop = $0 }, tintKey: Prefs.K.gpuBackdropTint,
                        changed: { app.applySettings() }, visible: { !Prefs.gpuBackdropSync })
@@ -772,7 +782,12 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             p.header("Menu Bar")
             p.check("Show memory meter", get: { Prefs.showMemory }, set: { Prefs.showMemory = $0; app.applySettings() })
             p.popup("Style", items: ["History chart (with a swap strip)", "Boost gauge (half-round, with a needle)", "Single bar (slim)"],
-                    get: { Prefs.memoryStyle }, set: { Prefs.memoryStyle = $0; app.applySettings() })
+                    get: { Prefs.memoryStyle }, set: { Prefs.memoryStyle = $0; app.applySettings(); p.refresh() })
+            p.check("Use one color for the bar (otherwise green, yellow or red by pressure)", get: { Prefs.barColor("memory") != nil },
+                    set: { Prefs.setBarColor("memory", $0 ? NSColor(hex: "#35C759") : nil); app.applySettings(); p.refresh() },
+                    visible: { Prefs.memoryStyle == 2 })
+            p.color("Bar color", get: { Prefs.barColor("memory") ?? .systemGreen }, set: { Prefs.setBarColor("memory", $0); app.applySettings() },
+                    visible: { Prefs.memoryStyle == 2 && Prefs.barColor("memory") != nil })
             p.check("Use the CPU meter's backdrop", get: { Prefs.memBackdropSync }, set: { Prefs.memBackdropSync = $0; app.applySettings(); p.refresh() })
             p.backdrop(level: { Prefs.memBackdrop }, setLevel: { Prefs.memBackdrop = $0 }, tintKey: Prefs.K.memBackdropTint,
                        changed: { app.applySettings() }, visible: { !Prefs.memBackdropSync })
