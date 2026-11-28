@@ -15,8 +15,8 @@ final class GPUMonitor {
     private(set) var unifiedMemory = true
     /// False until a driver has reported a utilization figure (a VM, or a very old GPU, may never).
     private(set) var available = false
-    private(set) var history = History(capacity: 300)          // utilization, 5 min at 1 Hz
-    private(set) var memoryHistory = History(capacity: 300)    // bytes in use
+    private(set) var history = History(capacity: 3600)          // utilization, 1 h at 1 Hz
+    private(set) var memoryHistory = History(capacity: 3600)    // bytes in use
 
     var memoryFraction: Double { memoryTotal > 0 ? min(1, max(0, Double(memoryUsed) / Double(memoryTotal))) : 0 }
 

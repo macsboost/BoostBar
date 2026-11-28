@@ -14,6 +14,8 @@ struct HoverContent {
     var top: Series
     var bottom: Series
     var timespan: String   // e.g. "last 5 min"
+    /// False for a text-only panel (the alerts badge).
+    var showsChart = true
 }
 
 /// Floating, non-activating HUD panel anchored under a status-bar segment.
@@ -67,6 +69,15 @@ final class HoverPanel {
     func update(_ content: HoverContent) {
         guard isVisible else { return }
         chart.content = content
+        // a line came or went (the top apps, measured a second later): grow or shrink, keeping the top edge
+        let size = HoverChartView.preferredSize(for: content)
+        var f = panel.frame
+        if abs(f.height - size.height) > 0.5 {
+            f.origin.y += f.height - size.height
+            f.size.height = size.height
+            panel.setFrame(f, display: true)
+            chart.frame = NSRect(origin: .zero, size: size)
+        }
         chart.needsDisplay = true
     }
 
@@ -85,7 +96,7 @@ final class HoverChartView: NSView {
     private static let lineHeight: CGFloat = 16
 
     static func preferredSize(for c: HoverContent) -> NSSize {
-        NSSize(width: width, height: 14 + 20 + CGFloat(c.lines.count) * lineHeight + 10 + chartHeight + 34 + 12)
+        NSSize(width: width, height: 14 + 20 + CGFloat(c.lines.count) * lineHeight + (c.showsChart ? 10 + chartHeight + 34 : 0) + 12)
     }
 
     override var isFlipped: Bool { true }
@@ -107,6 +118,7 @@ final class HoverChartView: NSView {
             ]).draw(at: NSPoint(x: 16, y: y))
             y += Self.lineHeight
         }
+        guard c.showsChart else { return }
         y += 10
 
         // Chart

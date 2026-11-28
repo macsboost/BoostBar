@@ -7,6 +7,9 @@
     <!-- Install count ping + App Store tip jar -->
     <key>com.apple.security.network.client</key>
     <true/>
+    <!-- Settings ▸ General ▸ Export the Last Hour as CSV… (saves where the user picks) -->
+    <key>com.apple.security.files.user-selected.read-write</key>
+    <true/>
     <!-- macOS only reveals the Wi‑Fi network name (SSID) to apps allowed to use Location Services. -->
     <key>com.apple.security.personal-information.location</key>
     <true/>

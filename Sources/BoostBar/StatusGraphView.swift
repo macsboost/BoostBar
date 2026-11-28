@@ -5,11 +5,11 @@ import AppKit
 ///                                ▼ 340 KB/s   OUT   ● ●   ← disk LEDs
 final class StatusGraphView: NSView {
     enum AwakeState { case normal, keepAwake, lidAwake }
-    enum Target: Equatable { case network(String?), battery, disk(String), cpu, gpu }
+    enum Target: Equatable { case network(String?), battery, disk(String), cpu, gpu, memory, thermal, boost, alerts }
 
     /// The reorderable pieces of the status item.
-    enum Segment: String, CaseIterable { case eyes, network, battery, disks, cpu, gpu }
-    static let defaultOrder: [Segment] = [.eyes, .network, .battery, .cpu, .gpu, .disks]
+    enum Segment: String, CaseIterable { case eyes, network, battery, disks, cpu, gpu, memory, thermal, boost }
+    static let defaultOrder: [Segment] = [.eyes, .network, .battery, .cpu, .gpu, .memory, .thermal, .boost, .disks]
 
     /// Left-to-right order of the segments (drag one to change it).
     var order: [Segment] = StatusGraphView.defaultOrder
@@ -85,6 +85,41 @@ final class StatusGraphView: NSView {
     private(set) var gpuRect = NSRect.zero
     static let gpuGraphPoints = 30
 
+    /// Memory tile: the share of memory in use over the last half minute (oldest first), coloured by the kernel's
+    /// pressure level (1 normal, 2 elevated, 4 critical), with swap in use beside it.
+    var showMemory = false
+    var memory: [Double] = []
+    var memoryPressure = 1
+    var memorySwap: Double = 0
+    /// 0 = history chart with a swap strip, 1 = boost gauge, 2 = a single slim bar; and the gauge's reading.
+    var memoryStyle = 0
+    var memoryLevel: Double = 0
+    var memPlate = Plate()
+    private(set) var memoryRect = NSRect.zero
+
+    /// Temperature readout: two short lines ("62°" over "2.4k" fan, "GPU 55°" or "CPU"), coloured by heat (0…1),
+    /// and an optional sparkline of the last half minute (0…1).
+    var showThermal = false
+    var thermalTop = "--°"
+    var thermalBottom = "CPU"
+    var thermalHeat: Double = 0
+    var thermalSpark: [Double] = []
+    private(set) var thermalRect = NSRect.zero
+    private static let sparkWidth: CGFloat = 16
+
+    /// The extra boost gauge: reads whatever the user picks (memory, network, battery watts, temperature, fan,
+    /// CPU, GPU, or just for show); its short name for the stacked label.
+    var showBoost = false
+    var boostLevel: Double = 0
+    var boostLabel = "BST"
+    var boostPlate = Plate()
+    private(set) var boostRect = NSRect.zero
+
+    /// A small red badge at the left end while an alert (Settings ▸ Alerts) is tripped.
+    var alertBadge = false
+    private(set) var alertRect = NSRect.zero
+    private static let badgeWidth: CGFloat = 9
+
     /// Disk LED size: 0 = small (two rows), 1 = medium, 2 = large
     var ledSize = 0
 
@@ -151,7 +186,7 @@ final class StatusGraphView: NSView {
 
     private var showsBattery: Bool { showBattery && battery != nil }
     private var showsDisks: Bool { showDisks && !leds.isEmpty }
-    private var showsAnything: Bool { showNetwork || showsBattery || showsDisks || showEyes || showCPU || showGPU }
+    private var showsAnything: Bool { showNetwork || showsBattery || showsDisks || showEyes || showCPU || showGPU || showMemory || showThermal || showBoost }
 
     /// Segment rects in this view's coordinates.
     private(set) var networkRect = NSRect.zero
@@ -182,6 +217,11 @@ final class StatusGraphView: NSView {
     @discardableResult
     func layoutSegments(height h: CGFloat) -> CGFloat {
         var x = Self.pad
+        alertRect = .zero; memoryRect = .zero; thermalRect = .zero; boostRect = .zero
+        if alertBadge {
+            alertRect = NSRect(x: x, y: 0, width: Self.badgeWidth, height: h)
+            x += Self.badgeWidth + 1
+        }
         if showsAwakeDot || !showsAnything { x += Self.dotWidth }
         netRowRects = []
         labelRects = []
@@ -258,9 +298,36 @@ final class StatusGraphView: NSView {
                     gpuRect = NSRect(x: x, y: 0, width: gpuStyle == 1 ? Self.gaugeWidth : gpuChartWidth, height: h)
                     x = gpuRect.maxX
                 }
+            case .memory:
+                if showMemory {
+                    gap(prev == .disks ? 6 : 5)
+                    label("MEM")
+                    let w: CGFloat = memoryStyle == 1 ? Self.gaugeWidth : memoryStyle == 2 ? 6 : gpuChartWidth
+                    memoryRect = NSRect(x: x, y: 0, width: w, height: h)
+                    x = memoryRect.maxX
+                }
+            case .thermal:
+                if showThermal {
+                    gap(4)
+                    label("TMP")
+                    let f = NSFont.monospacedDigitSystemFont(ofSize: 9, weight: .medium)
+                    let tw = max(NSAttributedString(string: thermalTop, attributes: [.font: f]).size().width,
+                                 NSAttributedString(string: thermalBottom, attributes: [.font: NSFont.systemFont(ofSize: 8, weight: .heavy)]).size().width,
+                                 NSAttributedString(string: "88°", attributes: [.font: f]).size().width)
+                    let spark = thermalSpark.isEmpty ? 0 : Self.sparkWidth + 3
+                    thermalRect = NSRect(x: x, y: 0, width: spark + ceil(tw) + 1, height: h)
+                    x = thermalRect.maxX
+                }
+            case .boost:
+                if showBoost {
+                    gap(prev == .disks ? 6 : 5)
+                    label(boostLabel)
+                    boostRect = NSRect(x: x, y: 0, width: Self.gaugeWidth, height: h)
+                    x = boostRect.maxX
+                }
             case .disks:
                 if showsDisks {
-                    gap(prev == .cpu || prev == .gpu ? 6 : 2)
+                    gap(prev == .cpu || prev == .gpu || prev == .memory || prev == .boost ? 6 : 2)
                     label("HDD")
                     // Small LEDs stack in two rows when there are several drives; medium/large use one row.
                     let dia = Self.ledDiameters[min(max(ledSize, 0), 2)]
@@ -289,6 +356,10 @@ final class StatusGraphView: NSView {
         if batteryRect.insetBy(dx: -2, dy: 0).contains(p) { return .battery }
         if cpuRect.insetBy(dx: -2, dy: 0).contains(p) { return .cpu }
         if gpuRect.insetBy(dx: -2, dy: 0).contains(p) { return .gpu }
+        if memoryRect.insetBy(dx: -2, dy: 0).contains(p) { return .memory }
+        if thermalRect.insetBy(dx: -2, dy: 0).contains(p) { return .thermal }
+        if boostRect.insetBy(dx: -2, dy: 0).contains(p) { return .boost }
+        if alertRect.insetBy(dx: -2, dy: 0).contains(p) { return .alerts }
         if diskRect.insetBy(dx: -2, dy: 0).contains(p) {
             // nearest LED to the pointer
             return ledRects.min(by: { hypot($0.rect.midX - p.x, $0.rect.midY - p.y) < hypot($1.rect.midX - p.x, $1.rect.midY - p.y) })
@@ -305,6 +376,10 @@ final class StatusGraphView: NSView {
         case .battery: r = batteryRect
         case .cpu: r = cpuRect
         case .gpu: r = gpuRect
+        case .memory: r = memoryRect
+        case .thermal: r = thermalRect
+        case .boost: r = boostRect
+        case .alerts: r = alertRect
         case .disk(let k): r = ledRects.first(where: { $0.key == k })?.rect.insetBy(dx: -4, dy: -8) ?? diskRect
         }
         guard !r.isEmpty, let win = window else { return nil }
@@ -319,6 +394,9 @@ final class StatusGraphView: NSView {
         case .disks: return diskRect
         case .cpu: return cpuRect
         case .gpu: return gpuRect
+        case .memory: return memoryRect
+        case .thermal: return thermalRect
+        case .boost: return boostRect
         }
     }
 
@@ -411,14 +489,16 @@ final class StatusGraphView: NSView {
         let label = NSColor.labelColor
         let mid = h / 2
 
+        let lead = alertBadge ? Self.badgeWidth + 1 : 0
+        if alertBadge, !alertRect.isEmpty { drawAlertBadge(in: alertRect) }
         if showsAwakeDot {
             let color: NSColor = (awake == .lidAwake) ? .systemOrange : .systemYellow
             color.setFill()
-            NSBezierPath(ovalIn: NSRect(x: Self.pad, y: mid - 2, width: 4, height: 4)).fill()
+            NSBezierPath(ovalIn: NSRect(x: Self.pad + lead, y: mid - 2, width: 4, height: 4)).fill()
         }
 
         if !showsAnything {
-            drawIdleIcon(x: Self.pad + Self.dotWidth, h: h, label: label)
+            drawIdleIcon(x: Self.pad + lead + Self.dotWidth, h: h, label: label)
             return
         }
 
@@ -436,6 +516,15 @@ final class StatusGraphView: NSView {
         if showGPU, !gpuRect.isEmpty {
             if gpuStyle == 1 { drawGauge(in: gpuRect, value: gpuLevel, plate: gpuPlate) } else { drawGPUChart(in: gpuRect) }
         }
+        if showMemory, !memoryRect.isEmpty {
+            switch memoryStyle {
+            case 1: drawGauge(in: memoryRect, value: memoryLevel, plate: memPlate)
+            case 2: drawMemoryBar(in: memoryRect)
+            default: drawMemoryChart(in: memoryRect)
+            }
+        }
+        if showThermal, !thermalRect.isEmpty { drawThermal(in: thermalRect, label: label, font: font) }
+        if showBoost, !boostRect.isEmpty { drawGauge(in: boostRect, value: boostLevel, plate: boostPlate) }
         if showNetwork {
             if netRowRects.isEmpty {
                 drawNetwork(in: networkRect, up: up, down: down, upText: upText, downText: downText, label: label, font: font)
@@ -929,6 +1018,130 @@ final class StatusGraphView: NSView {
             memInk.setFill()
             NSBezierPath(rect: NSRect(x: strip.minX, y: strip.minY, width: strip.width, height: max(1, strip.height * m))).fill()
         }
+    }
+
+    // MARK: Memory
+
+    /// Green / yellow / red, like Activity Monitor's memory-pressure graph; deepened on a light background.
+    func pressureColor(_ level: Int, onLight light: Bool) -> NSColor {
+        switch level {
+        case 4...: return light ? NSColor(srgbRed: 0.80, green: 0.12, blue: 0.14, alpha: 1) : NSColor(srgbRed: 0.98, green: 0.26, blue: 0.24, alpha: 1)
+        case 2...3: return light ? NSColor(srgbRed: 0.78, green: 0.56, blue: 0.02, alpha: 1) : NSColor(srgbRed: 0.99, green: 0.80, blue: 0.16, alpha: 1)
+        default: return light ? NSColor(srgbRed: 0.12, green: 0.58, blue: 0.22, alpha: 1) : NSColor(srgbRed: 0.33, green: 0.86, blue: 0.40, alpha: 1)
+        }
+    }
+    static let swapColor = NSColor(srgbRed: 0.72, green: 0.52, blue: 0.98, alpha: 1)
+
+    /// The GPU chart's twin: memory in use over the last half minute, coloured by pressure, with swap beside it.
+    private func drawMemoryChart(in r: NSRect) {
+        let light = onLight(memPlate), meterInk = ink(memPlate)
+        let fill = pressureColor(memoryPressure, onLight: light)
+        let swapInk = light ? NSColor(srgbRed: 0.45, green: 0.25, blue: 0.80, alpha: 1) : Self.swapColor
+        let g = NSRect(x: r.minX, y: 3, width: r.width, height: r.height - 6)
+        fillPlate(memPlate, around: g)
+        let n = cpuCores.isEmpty ? ProcessInfo.processInfo.activeProcessorCount : cpuCores.count
+        let stripW = max(2, Self.cpuBarPitch(n) - 1)
+        let strip = NSRect(x: g.maxX - 1.5 - stripW, y: g.minY, width: stripW, height: g.height)
+        let chart = NSRect(x: g.minX + 0.5, y: g.minY, width: strip.minX - 1 - (g.minX + 0.5), height: g.height)
+        meterInk.withAlphaComponent(0.14).setFill()
+        NSBezierPath(rect: chart).fill()
+        NSBezierPath(rect: strip).fill()
+        let count = Self.gpuGraphPoints
+        var vals = Array(memory.suffix(count))
+        if vals.count < count { vals = Array(repeating: vals.first ?? 0, count: count - vals.count) + vals }
+        let step = chart.width / CGFloat(count - 1)
+        let pts = vals.enumerated().map { i, v in
+            NSPoint(x: chart.minX + CGFloat(i) * step, y: chart.minY + (chart.height - 1) * CGFloat(min(1, max(0, v))) + 0.5)
+        }
+        let area = NSBezierPath()
+        area.move(to: NSPoint(x: chart.minX, y: chart.minY))
+        pts.forEach { area.line(to: $0) }
+        area.line(to: NSPoint(x: chart.maxX, y: chart.minY))
+        area.close()
+        fill.withAlphaComponent(0.5).setFill()
+        area.fill()
+        let line = NSBezierPath()
+        line.move(to: pts[0])
+        pts.dropFirst().forEach { line.line(to: $0) }
+        line.lineWidth = 1
+        line.lineJoinStyle = .round
+        fill.setStroke()
+        NSGraphicsContext.saveGraphicsState()
+        NSBezierPath(rect: chart).addClip()
+        line.stroke()
+        NSGraphicsContext.restoreGraphicsState()
+        let m = CGFloat(min(1, max(0, memorySwap)))
+        if m > 0 {
+            swapInk.setFill()
+            NSBezierPath(rect: NSRect(x: strip.minX, y: strip.minY, width: strip.width, height: max(1, strip.height * m))).fill()
+        }
+    }
+
+    /// One slim bar: memory in use, coloured by pressure.
+    private func drawMemoryBar(in r: NSRect) {
+        let light = onLight(memPlate), meterInk = ink(memPlate)
+        let g = NSRect(x: r.minX + 0.5, y: 3, width: r.width - 1, height: r.height - 6)
+        fillPlate(memPlate, around: g)
+        meterInk.withAlphaComponent(0.14).setFill()
+        NSBezierPath(rect: g).fill()
+        let v = CGFloat(min(1, max(0, memory.last ?? 0)))
+        pressureColor(memoryPressure, onLight: light).setFill()
+        NSBezierPath(rect: NSRect(x: g.minX, y: g.minY, width: g.width, height: max(1, g.height * v))).fill()
+    }
+
+    // MARK: Temperature
+
+    /// Label colour up to 70 °C-ish, then warming through amber to red (heat is 0…1 over 70…100 °C).
+    private func heatColor(_ x: Double, base: NSColor) -> NSColor {
+        if x <= 0 { return base }
+        return boostColor(0.45 + 0.55 * min(1, x), onLight: barIsLight)
+    }
+
+    private func drawThermal(in r: NSRect, label: NSColor, font: NSFont) {
+        var t = r
+        let color = heatColor(thermalHeat, base: label)
+        if !thermalSpark.isEmpty {
+            let s = NSRect(x: r.minX, y: 4, width: Self.sparkWidth, height: r.height - 8)
+            label.withAlphaComponent(0.12).setFill()
+            NSBezierPath(roundedRect: s.insetBy(dx: -1, dy: -1), xRadius: 2, yRadius: 2).fill()
+            let vals = thermalSpark.suffix(30)
+            if vals.count > 1 {
+                let step = s.width / CGFloat(vals.count - 1)
+                let p = NSBezierPath()
+                for (i, v) in vals.enumerated() {
+                    let pt = NSPoint(x: s.minX + CGFloat(i) * step, y: s.minY + s.height * CGFloat(min(1, max(0, v))))
+                    i == 0 ? p.move(to: pt) : p.line(to: pt)
+                }
+                p.lineWidth = 1
+                p.lineJoinStyle = .round
+                color.setStroke()
+                p.stroke()
+            }
+            t.origin.x += Self.sparkWidth + 3
+            t.size.width -= Self.sparkWidth + 3
+        }
+        let mid = r.height / 2
+        let para = NSMutableParagraphStyle()
+        para.alignment = .center
+        NSAttributedString(string: thermalTop, attributes: [.font: font, .foregroundColor: color, .paragraphStyle: para])
+            .draw(in: NSRect(x: t.minX, y: mid - 0.5, width: t.width, height: 11))
+        NSAttributedString(string: thermalBottom, attributes: [.font: NSFont.systemFont(ofSize: 8, weight: .heavy),
+                                                               .foregroundColor: label.withAlphaComponent(0.85), .paragraphStyle: para])
+            .draw(in: NSRect(x: t.minX, y: mid - 11, width: t.width, height: 11))
+    }
+
+    // MARK: Alerts
+
+    private func drawAlertBadge(in r: NSRect) {
+        let d: CGFloat = 9
+        let c = NSRect(x: r.midX - d / 2, y: r.midY - d / 2, width: d, height: d)
+        NSColor.systemRed.setFill()
+        NSBezierPath(ovalIn: c).fill()
+        let para = NSMutableParagraphStyle()
+        para.alignment = .center
+        NSAttributedString(string: "!", attributes: [.font: NSFont.systemFont(ofSize: 7.5, weight: .black), .foregroundColor: NSColor.white,
+                                                     .paragraphStyle: para])
+            .draw(in: NSRect(x: c.minX, y: c.minY + 0.2, width: c.width, height: c.height))
     }
 
     /// Letters stacked top to bottom, centred in the column, like TMOG's "CPU".

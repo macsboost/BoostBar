@@ -26,7 +26,7 @@ enum Emotion: String, CaseIterable {
         case .sleepy: return "Lids droop the longer the Mac sits idle (from 3 minutes)."
         case .alarmed: return "Wide eyes, tiny pupils: CPU pegged, or battery at 10% and unplugged."
         case .angry: return "Slanted lids when the CPU has been in the red for 20 seconds."
-        case .sweating: return "A squint and a sweat drop when the Mac is running hot."
+        case .sweating: return "A squint and a sweat drop when the Mac is running hot (the Running hot temperature in Settings ▸ Alerts, or when macOS slows things down to cool off)."
         case .happy: return "Smiling eyes for a few seconds when the charger is plugged in or a big download finishes."
         case .sad: return "Droopy eyes when the network is down, or the battery is at 15% and unplugged."
         case .suspicious: return "A narrow side-eye when the pointer lingers right by the eyes."
@@ -109,6 +109,9 @@ final class EyesAnimator {
     var cpuLoad = 0.0
     var batteryPercent: Int?
     var onCharger = true
+    /// The hottest CPU sensor (°C) where the Mac shares it, and the heat that counts as hot (Settings ▸ Alerts).
+    var cpuTemp: Double?
+    var hotAt = 95.0
     private var face = EyeFace()
     private var triggered: (emotion: Emotion, from: TimeInterval, until: TimeInterval)?
     private var cpuPeggedSince: TimeInterval?, cpuHighSince: TimeInterval?
@@ -175,7 +178,8 @@ final class EyesAnimator {
             if let p = cpuPeggedSince, now - p < 6 { return (.alarmed, 1) }
             if !onCharger, pct <= 10, now.truncatingRemainder(dividingBy: 60) < 6 { return (.alarmed, 1) }   // a reminder each minute
         }
-        if on(.sweating), ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue { return (.sweating, 1) }
+        if on(.sweating), ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue
+            || (cpuTemp ?? 0) >= hotAt { return (.sweating, 1) }
         if on(.angry), let h = cpuHighSince, now - h > 20 { return (.angry, 1) }
         if on(.sad), netDown || (!onCharger && pct <= 15) { return (.sad, 1) }
         let near = abs(mouse.x - mid.x) < halfSpan + 10 && abs(mid.y - mouse.y) < 14

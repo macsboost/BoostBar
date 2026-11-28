@@ -51,6 +51,22 @@ enum Prefs {
         static let cornerAwake = "hotCornerKeepAwake"
         static let cornerSleep = "hotCornerSleepNow"
         static let cornerSaver = "hotCornerScreenSaver"
+        static let showMemory = "showMemory"
+        static let memoryStyle = "memoryStyle"
+        static let memBackdrop = "memoryBackdrop"
+        static let memBackdropTint = "memoryBackdropTint"
+        static let memBackdropSync = "memoryBackdropSameAsCPU"
+        static let showThermal = "showTemperature"
+        static let thermalSecond = "temperatureSecondLine"
+        static let thermalSpark = "temperatureSparkline"
+        static let fahrenheit = "temperatureFahrenheit"
+        static let showBoost = "showBoostGauge"
+        static let boostMetric = "boostGaugeReads"
+        static let boostBackdrop = "boostGaugeBackdrop"
+        static let boostBackdropTint = "boostGaugeBackdropTint"
+        static let boostBackdropSync = "boostGaugeBackdropSameAsCPU"
+        static let hoverMinutes = "hoverGraphMinutes"
+        static let topApps = "hoverTopApps"
     }
 
     static func registerDefaults() {
@@ -95,6 +111,21 @@ enum Prefs {
             K.shakeEyes: true,
             K.netSplit: true,
             K.pirate: false,
+            K.showMemory: true,
+            K.memoryStyle: 0,           // history chart with a swap strip
+            K.memBackdrop: -0.6,
+            K.memBackdropTint: "#2E9E5B",   // a green plate
+            K.memBackdropSync: false,
+            K.showThermal: false,
+            K.thermalSecond: 0,         // fan speed (the label on fanless Macs)
+            K.thermalSpark: false,
+            K.fahrenheit: Locale.current.measurementSystem == .us,
+            K.showBoost: false,
+            K.boostMetric: 0,
+            K.boostBackdrop: -0.6,
+            K.boostBackdropSync: true,
+            K.hoverMinutes: 5,
+            K.topApps: true,
         ])
     }
 
@@ -210,6 +241,40 @@ enum Prefs {
 
     static let sizeNames = ["Small", "Medium", "Large"]
 
+    // Memory meter
+    static var showMemory: Bool { get { bool(K.showMemory) } set { set(newValue, K.showMemory) } }
+    /// 0 = history chart with a swap strip, 1 = boost gauge, 2 = a single slim bar.
+    static var memoryStyle: Int { get { min(2, max(0, d.integer(forKey: K.memoryStyle))) } set { d.set(newValue, forKey: K.memoryStyle) } }
+    static var memBackdrop: Double { get { level(K.memBackdrop) } set { setLevel(newValue, K.memBackdrop) } }
+    static var memBackdropSync: Bool { get { bool(K.memBackdropSync) } set { set(newValue, K.memBackdropSync) } }
+    static var memPlate: StatusGraphView.Plate { memBackdropSync ? cpuPlate : .init(level: memBackdrop, tint: tint(K.memBackdropTint)) }
+
+    // Temperature readout
+    static var showThermal: Bool { get { bool(K.showThermal) } set { set(newValue, K.showThermal) } }
+    /// Second line: 0 = fan speed (or "CPU" on a fanless Mac), 1 = GPU temperature, 2 = just "CPU".
+    static var thermalSecond: Int { get { min(2, max(0, d.integer(forKey: K.thermalSecond))) } set { d.set(newValue, forKey: K.thermalSecond) } }
+    static var thermalSpark: Bool { get { bool(K.thermalSpark) } set { set(newValue, K.thermalSpark) } }
+    static var fahrenheit: Bool { get { bool(K.fahrenheit) } set { set(newValue, K.fahrenheit) } }
+
+    // The extra boost gauge
+    static var showBoost: Bool { get { bool(K.showBoost) } set { set(newValue, K.showBoost) } }
+    /// What it reads; see BoostMetric.
+    static var boostMetric: BoostMetric {
+        get { BoostMetric(rawValue: d.integer(forKey: K.boostMetric)) ?? .memory }
+        set { d.set(newValue.rawValue, forKey: K.boostMetric) }
+    }
+    static var boostBackdrop: Double { get { level(K.boostBackdrop) } set { setLevel(newValue, K.boostBackdrop) } }
+    static var boostBackdropSync: Bool { get { bool(K.boostBackdropSync) } set { set(newValue, K.boostBackdropSync) } }
+    static var boostPlate: StatusGraphView.Plate { boostBackdropSync ? cpuPlate : .init(level: boostBackdrop, tint: tint(K.boostBackdropTint)) }
+
+    /// How far back the hover graphs reach: 5, 15 or 60 minutes (the battery's is 10 at the 5-minute setting).
+    static var hoverMinutes: Int {
+        get { [5, 15, 60].contains(d.integer(forKey: K.hoverMinutes)) ? d.integer(forKey: K.hoverMinutes) : 5 }
+        set { d.set(newValue, forKey: K.hoverMinutes) }
+    }
+    /// List the busiest apps in the CPU and memory hover panels.
+    static var topApps: Bool { get { bool(K.topApps) } set { set(newValue, K.topApps) } }
+
     /// Left-to-right order of the menu bar pieces (eyes, network, battery, disks).
     static var segmentOrder: [StatusGraphView.Segment] {
         get {
@@ -231,4 +296,45 @@ extension Notification.Name {
     /// Posted whenever app state changes outside the Settings window (menu toggles, timers, etc.).
     static let boostBarStateChanged = Notification.Name("BoostBarStateChanged")
     static let boostBarTipClicked = Notification.Name("BoostBarTipClicked")
+}
+
+/// What the extra boost gauge (Settings ▸ General ▸ Boost Gauge) reads.
+enum BoostMetric: Int, CaseIterable {
+    case memory, network, battery, temperature, fan, cpu, gpu, show
+
+    var title: String {
+        switch self {
+        case .memory: return "Memory in use"
+        case .network: return "Network (upload + download, 1 KB/s … 1 GB/s)"
+        case .battery: return "Battery power in or out (0 … 100 W)"
+        case .temperature: return "CPU temperature (30 … 105 °C)"
+        case .fan: return "Fan speed"
+        case .cpu: return "CPU load"
+        case .gpu: return "GPU load"
+        case .show: return "Just for show (MacsBoost revs with everything)"
+        }
+    }
+
+    /// The stacked label (Settings ▸ General ▸ Menu Bar Layout ▸ stacked text).
+    var label: String {
+        switch self {
+        case .memory: return "MEM"
+        case .network: return "NET"
+        case .battery: return "PWR"
+        case .temperature: return "TMP"
+        case .fan: return "FAN"
+        case .cpu: return "CPU"
+        case .gpu: return "GPU"
+        case .show: return "BST"
+        }
+    }
+
+    /// The readings this edition can offer (the App Store edition can't read temperatures or fans).
+    static var offered: [BoostMetric] {
+        #if APPSTORE
+        return allCases.filter { $0 != .temperature && $0 != .fan }
+        #else
+        return allCases
+        #endif
+    }
 }

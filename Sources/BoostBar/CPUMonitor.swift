@@ -8,9 +8,9 @@ final class CPUMonitor {
     /// user / system share of the total (0…1 each).
     private(set) var user: Double = 0
     private(set) var system: Double = 0
-    private(set) var history = History(capacity: 300)    // total, 5 min at 1 Hz
-    private(set) var userHistory = History(capacity: 300)
-    private(set) var systemHistory = History(capacity: 300)
+    private(set) var history = History(capacity: 3600)    // total, 1 h at 1 Hz
+    private(set) var userHistory = History(capacity: 3600)
+    private(set) var systemHistory = History(capacity: 3600)
     private var last: [[UInt32]] = []
 
     private func ticks() -> [[UInt32]]? {

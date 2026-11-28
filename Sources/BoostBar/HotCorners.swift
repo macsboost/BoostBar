@@ -81,7 +81,24 @@ final class Toast {
         let v = screen.visibleFrame, inset: CGFloat = 18
         let x = (corner == .topLeft || corner == .bottomLeft) ? v.minX + inset : v.maxX - size.width - inset
         let y = (corner == .topLeft || corner == .topRight) ? v.maxY - size.height - inset : v.minY + inset
-        p.setFrame(NSRect(origin: NSPoint(x: x, y: y), size: size), display: true)
+        present(p, at: NSPoint(x: x, y: y), seconds: 1.4)
+    }
+
+    /// Just under a menu bar item (anchor in screen coordinates), kept on its screen.
+    func show(_ text: String, symbol: String, under anchor: NSRect, seconds: Double = 2.4) {
+        let p = panel ?? makePanel()
+        panel = p
+        (p.contentView?.viewWithTag(1) as? NSTextField)?.stringValue = text
+        (p.contentView?.viewWithTag(2) as? NSImageView)?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 22, weight: .semibold))
+        let size = NSSize(width: 260, height: 56)
+        let v = (NSScreen.screens.first { $0.frame.intersects(anchor) } ?? NSScreen.main)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let x = min(max(anchor.midX - size.width / 2, v.minX + 8), v.maxX - size.width - 8)
+        present(p, at: NSPoint(x: x, y: anchor.minY - 8 - size.height), seconds: seconds)
+    }
+
+    private func present(_ p: NSPanel, at origin: NSPoint, seconds: Double) {
+        p.setFrame(NSRect(origin: origin, size: NSSize(width: 260, height: 56)), display: true)
         p.alphaValue = 1
         p.orderFrontRegardless()
         hideWork?.cancel()
@@ -89,7 +106,7 @@ final class Toast {
             NSAnimationContext.runAnimationGroup({ $0.duration = 0.4; p?.animator().alphaValue = 0 }) { p?.orderOut(nil) }
         }
         hideWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.4, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: work)
     }
 
     private func makePanel() -> NSPanel {

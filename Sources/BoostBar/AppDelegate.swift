@@ -1,5 +1,6 @@
 import AppKit
 import ServiceManagement
+import UniformTypeIdentifiers
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusItem: NSStatusItem!
@@ -7,6 +8,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let net = NetworkMonitor(capacity: 30)
     private let cpu = CPUMonitor()
     private let gpu = GPUMonitor()
+    private let memory = MemoryMonitor()
+    private let thermal = ThermalMonitor()
+    private let peek = ProcessPeek()
+    let alerts = AlertCenter()
+    /// The memory gauge's and the extra boost gauge's needles glide to each reading like the GPU's.
+    private var needleTimer: Timer?
+    private var memShown = 0.0, boostShown = 0.0, boostTarget = 0.0
+    private var startupDisk: (name: String, freeFraction: Double, free: Int64)?
+    private var diskCheckedAt: TimeInterval = -100
     /// The CPU meter runs on its own fast clock: load is sampled Prefs.cpuRate times a second and the needle and bars
     /// glide toward each reading at 20 frames a second, redrawing only the meter (and only while something moves).
     /// The damping is automatic: the glide's time constant follows the update rate (slow updates get a long, smooth
@@ -51,6 +61,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         t.tolerance = 0.02
         RunLoop.main.add(t, forMode: .common)
         gpuTimer = t
+    }
+
+    private func setNeedlesRunning(_ on: Bool) {
+        if !on { needleTimer?.invalidate(); needleTimer = nil; return }
+        guard needleTimer == nil else { return }
+        let t = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            if self.graphView.showMemory, Prefs.memoryStyle == 1 {
+                let d = self.memory.usedFraction - self.memShown
+                if abs(d) > 0.002 {
+                    self.memShown += d * 0.14
+                    self.graphView.memoryLevel = self.memShown
+                    self.graphView.setNeedsDisplay(self.graphView.memoryRect.insetBy(dx: -2, dy: 0))
+                }
+            }
+            if self.graphView.showBoost {
+                var target = self.boostTarget
+                if Prefs.boostMetric == .show {
+                    // just for show: a lively idle with a little wobble, revving up with whatever the Mac is doing
+                    let t = ProcessInfo.processInfo.systemUptime
+                    target = min(1, target + 0.025 * sin(t * 7.3) + 0.015 * sin(t * 2.1))
+                }
+                let d = target - self.boostShown
+                if abs(d) > 0.002 {
+                    self.boostShown += d * (Prefs.boostMetric == .show ? 0.22 : 0.14)
+                    self.graphView.boostLevel = self.boostShown
+                    self.graphView.setNeedsDisplay(self.graphView.boostRect.insetBy(dx: -2, dy: 0))
+                }
+            }
+        }
+        t.tolerance = 0.02
+        RunLoop.main.add(t, forMode: .common)
+        needleTimer = t
     }
 
     private func cpuStep() {
@@ -103,7 +146,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private(set) var lidSleepDisabled = false
 
     private var battery: BatteryReading?
-    private var batteryHistory = History(capacity: 600)   // watts, 10 min at 1 Hz
+    private var batteryHistory = History(capacity: 3600)   // watts, 1 h at 1 Hz
     private var lastLayoutKey = ""
 
     private lazy var settingsWindow = SettingsWindow(app: self)
@@ -153,6 +196,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         eyes.view = graphView
         NotificationCenter.default.addObserver(forName: .boostBarTipClicked, object: nil, queue: .main) { [weak self] _ in
             self?.eyes.trigger(.hearts, for: 5)
+            self?.maximumBoost()
+        }
+        alerts.onRaise = { [weak self] k in
+            guard let self, Prefs.alertEyes, Prefs.showEyes else { return }
+            self.eyes.trigger(k.emotion, for: 6, force: true)
+        }
+        alerts.onChange = { [weak self] in
+            self?.refreshStatus()
+            NotificationCenter.default.post(name: .boostBarStateChanged, object: nil)
         }
         #if !APPSTORE
         shake.onShake = { [weak self] on in self?.eyes.shaking = on }
@@ -297,8 +349,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if BatteryMonitor.hasBattery, let b = BatteryMonitor.read() {
             batteryHistory.append(b.watts)
         }
-        if Prefs.showGPU { gpu.sample() }
+        if !Prefs.showCPU { cpu.sample() }                     // the meter's own clock isn't running
+        if Prefs.showGPU || (Prefs.showBoost && Prefs.boostMetric == .gpu) || hoverTarget == .gpu { gpu.sample() }
+        memory.sample()
+        if needsThermal { thermal.sample() }
         feedEmotions()
+        checkAlerts()
         refreshStatus()
         if HoverPanel.shared.isVisible, let t = hoverTarget, let c = hoverContent(for: t) {
             HoverPanel.shared.update(c)
@@ -310,10 +366,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var knownDrives: Int?
     private var fastDownloadSeconds = 0
 
+    /// Temperatures are read only while something uses them.
+    private var needsThermal: Bool {
+        Prefs.showThermal || Prefs.alertOn(.heat) || hoverTarget == .thermal
+            || (Prefs.showBoost && [.temperature, .fan].contains(Prefs.boostMetric))
+            || (Prefs.showEyes && Prefs.emotions.contains(.sweating))
+    }
+
+    private func checkAlerts() {
+        let now = ProcessInfo.processInfo.systemUptime
+        if now - diskCheckedAt > 30 {
+            diskCheckedAt = now
+            let keys: Set<URLResourceKey> = [.volumeNameKey, .volumeAvailableCapacityForImportantUsageKey, .volumeTotalCapacityKey]
+            if let v = try? URL(fileURLWithPath: "/").resourceValues(forKeys: keys),
+               let free = v.volumeAvailableCapacityForImportantUsage, let total = v.volumeTotalCapacity, total > 0 {
+                startupDisk = (name: v.volumeName ?? "Startup disk", freeFraction: Double(free) / Double(total), free: free)
+            }
+        }
+        let b = battery
+        alerts.evaluate(AlertInputs(cpu: cpu.total, memory: memory.pressure, cpuTemp: thermal.cpu, batteryPercent: b?.percent,
+                                    onCharger: b?.externalConnected ?? true, disk: startupDisk,
+                                    netBytesPerSecond: net.currentUp + net.currentDown))
+    }
+
+    /// A tip: hearts in the eyes and a "Maximum Boost!" banner under the menu bar item.
+    private func maximumBoost() {
+        guard let b = statusItem.button, let w = b.window else { return }
+        let anchor = w.convertToScreen(b.convert(b.bounds, to: nil))
+        Toast.shared.show("Maximum Boost! Thanks ⚡", symbol: "bolt.heart.fill", under: anchor, seconds: 3)
+    }
+
     private func feedEmotions() {
         guard Prefs.showEyes else { return }
-        if !Prefs.showCPU { cpu.sample() }                     // the meter's own clock isn't running
         eyes.cpuLoad = cpu.total
+        eyes.cpuTemp = thermal.cpu
+        eyes.hotAt = Prefs.alertThreshold(.heat)
         let b = battery
         eyes.batteryPercent = b?.percent
         let charger = b?.externalConnected ?? true
@@ -366,9 +453,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if !gpuGauge { gpuShown = gpu.utilization }
         graphView.gpuLevel = gpuShown
         setGPUGaugeRunning(gpuGauge)
+        // memory
+        graphView.showMemory = Prefs.showMemory
+        graphView.memoryStyle = Prefs.memoryStyle
+        graphView.memPlate = Prefs.memPlate
+        let total = Double(max(memory.total, 1))
+        graphView.memory = memory.history.suffix(StatusGraphView.gpuGraphPoints).map { $0 / total }
+        graphView.memoryPressure = memory.pressure.rawValue
+        graphView.memorySwap = memory.swapFraction
+        if !(Prefs.showMemory && Prefs.memoryStyle == 1) { memShown = memory.usedFraction }
+        graphView.memoryLevel = memShown
+        // temperature
+        graphView.showThermal = Prefs.showThermal && thermal.available
+        if graphView.showThermal { setThermalText() }
+        // the extra boost gauge
+        graphView.showBoost = Prefs.showBoost
+        graphView.boostLabel = Prefs.boostMetric.label
+        graphView.boostPlate = Prefs.boostPlate
+        boostTarget = boostReading()
+        if !Prefs.showBoost { boostShown = boostTarget }
+        graphView.boostLevel = boostShown
+        setNeedlesRunning((Prefs.showMemory && Prefs.memoryStyle == 1) || Prefs.showBoost)
+        // alerts
+        graphView.alertBadge = Prefs.alertBadge && !alerts.isEmpty
         graphView.eyeSize = Prefs.eyeSize
         graphView.singleEye = Prefs.singleEye
+        let scorching = (thermal.cpu ?? 0) >= Prefs.alertThreshold(.heat) + 5 || ProcessInfo.processInfo.thermalState == .critical
         graphView.bloodshot = Prefs.bloodshot || (Prefs.bloodshotAwake && (sleep.isPreventing || lidSleepDisabled))
+            || (scorching && Prefs.emotions.contains(.sweating))
         graphView.eyesShowAwake = Prefs.bloodshotAwake && !Prefs.bloodshot
         graphView.verticalLabels = Prefs.verticalLabels
         graphView.pirate = Prefs.pirate
@@ -393,13 +505,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         let h = statusItem.button?.bounds.height ?? NSStatusBar.system.thickness
         let width = graphView.layoutSegments(height: h)
-        let layoutKey = "\(width)|\(graphView.networkRect)|\(graphView.batteryRect)|\(graphView.diskRect)|\(graphView.eyesRect)|\(graphView.cpuRect)|\(graphView.gpuRect)|\(Prefs.netUnit.rawValue)"
+        let layoutKey = "\(width)|\(graphView.networkRect)|\(graphView.batteryRect)|\(graphView.diskRect)|\(graphView.eyesRect)|\(graphView.cpuRect)|\(graphView.gpuRect)|\(graphView.memoryRect)|\(graphView.thermalRect)|\(graphView.boostRect)|\(graphView.alertRect)|\(Prefs.netUnit.rawValue)"
         if layoutKey != lastLayoutKey {
             lastLayoutKey = layoutKey
             statusItem.length = width
             statusItem.button?.toolTip = nil
         }
         graphView.needsDisplay = true
+    }
+
+    /// "62°" over the fan, the GPU or "CPU", for the temperature readout.
+    private func setThermalText() {
+        func deg(_ c: Double) -> String { String(format: "%.0f°", Prefs.fahrenheit ? c * 9 / 5 + 32 : c) }
+        graphView.thermalTop = thermal.cpu.map(deg) ?? "--°"
+        switch Prefs.thermalSecond {
+        case 0 where thermal.hasFans:
+            let rpm = thermal.fanRPM ?? 0
+            graphView.thermalBottom = rpm < 50 ? "FAN OFF" : rpm < 1000 ? String(format: "%.0f rpm", rpm) : String(format: "%.1fk rpm", rpm / 1000)
+        case 1 where thermal.gpu != nil: graphView.thermalBottom = "GPU " + deg(thermal.gpu!)
+        default: graphView.thermalBottom = "CPU"
+        }
+        graphView.thermalHeat = thermal.cpu.map { min(1, max(0, ($0 - 70) / 30)) } ?? 0
+        graphView.thermalSpark = Prefs.thermalSpark ? thermal.cpuHistory.suffix(30).map { min(1, max(0, ($0 - 30) / 75)) } : []
+    }
+
+    /// The extra boost gauge's reading, 0…1.
+    private func boostReading() -> Double {
+        switch Prefs.boostMetric {
+        case .memory: return memory.usedFraction
+        case .network: return min(1, max(0, log10(max(net.currentUp + net.currentDown, 1000) / 1000) / 6))
+        case .battery: return min(1, abs(battery?.watts ?? 0) / 100)
+        case .temperature: return thermal.cpu.map { min(1, max(0, ($0 - 30) / 75)) } ?? 0
+        case .fan: return thermal.fanFraction ?? 0
+        case .cpu: return cpu.total
+        case .gpu: return gpu.utilization
+        case .show:
+            let busy = max(cpu.total, gpu.utilization, min(1, log10(max(net.currentUp + net.currentDown, 1000) / 1000) / 6),
+                           disk.lit.isEmpty ? 0 : 0.55)
+            return min(1, 0.12 + 0.85 * busy)
+        }
     }
 
     // MARK: - Hover panel
@@ -427,33 +571,61 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func hideHover() {
         hoverTimer?.invalidate()
         hoverTarget = nil
+        peek.resetCPU()
         HoverPanel.shared.hide()
+    }
+
+    /// How far back the hover graphs reach, and the label under them.
+    private var spanSeconds: Int { Prefs.hoverMinutes * 60 }
+    private var spanLabel: String { Prefs.hoverMinutes == 60 ? "last hour" : "last \(Prefs.hoverMinutes) min" }
+
+    /// The last `seconds` of a once-a-second history, thinned to at most 360 points for the chart (each point the
+    /// highest in its stretch, so no peak is lost).
+    private func span(_ v: [Double], seconds: Int? = nil) -> [Double] {
+        let s = Array(v.suffix(seconds ?? spanSeconds))
+        let most = 360
+        guard s.count > most else { return s }
+        let k = Int((Double(s.count) / Double(most)).rounded(.up))
+        return stride(from: 0, to: s.count, by: k).map { s[$0..<min($0 + k, s.count)].max() ?? 0 }
+    }
+
+    private static func pct(_ x: Double) -> String { String(format: "%.0f%%", x * 100) }
+    private static func bytes(_ x: Double) -> String { DiskMonitor.formatBytes(Int64(x)) }
+    private static func deg(_ c: Double) -> String { AlertCenter.temperatureText(c) }
+
+    /// "Top apps: Safari 1.8 GB · Xcode 1.2 GB · Mail 420 MB" — wrapped to two lines when long.
+    private func appLines(_ title: String, _ list: [ProcessPeek.Entry], _ format: (Double) -> String) -> [String] {
+        guard !list.isEmpty else { return [] }
+        let items = list.map { "\($0.name.count > 22 ? String($0.name.prefix(21)) + "…" : $0.name) \(format($0.value))" }
+        let first = items.prefix(3).joined(separator: "  ·  "), rest = items.dropFirst(3).joined(separator: "  ·  ")
+        return ["\(title): \(first)"] + (rest.isEmpty ? [] : ["      \(rest)"])
     }
 
     private func hoverContent(for t: StatusGraphView.Target) -> HoverContent? {
         let bits = Prefs.useBits
         let rate: (Double) -> String = { NetworkMonitor.format($0, bits: bits) }
+        let pct = Self.pct, bytes = Self.bytes
         switch t {
         case .network(let id):
             if let id, let l = net.link(id) {
-                let sent = l.longUp.values.reduce(0, +), received = l.longDown.values.reduce(0, +)
+                let sent = l.longUp.values.suffix(spanSeconds).reduce(0, +), received = l.longDown.values.suffix(spanSeconds).reduce(0, +)
                 var lines = [
                     "Upload \(rate(l.currentUp))  ·  Download \(rate(l.currentDown))",
-                    "Last 5 min: \(DiskMonitor.formatBytes(Int64(sent))) sent · \(DiskMonitor.formatBytes(Int64(received))) received",
+                    "\(spanLabel.prefix(1).uppercased() + spanLabel.dropFirst()): \(bytes(sent)) sent · \(bytes(received)) received",
                     "All connections: ▲ \(rate(net.currentUp))  ▼ \(rate(net.currentDown))",
                 ]
                 if l.kind == .wifi, let w = WiFiInfo.shared.line(for: l.id) { lines.insert(w, at: 0) }
                 return HoverContent(
                     title: "\(l.short) — \(l.name) (\(l.id))",
                     lines: lines,
-                    top: .init(label: "Upload", values: l.longUp.values, color: Prefs.upColor, format: rate),
-                    bottom: .init(label: "Download", values: l.longDown.values, color: Prefs.downColor, format: rate),
-                    timespan: "last 5 min")
+                    top: .init(label: "Upload", values: span(l.longUp.values), color: Prefs.upColor, format: rate),
+                    bottom: .init(label: "Download", values: span(l.longDown.values), color: Prefs.downColor, format: rate),
+                    timespan: spanLabel)
             }
-            let sent = net.longUp.values.reduce(0, +), received = net.longDown.values.reduce(0, +)
+            let sent = net.longUp.values.suffix(spanSeconds).reduce(0, +), received = net.longDown.values.suffix(spanSeconds).reduce(0, +)
             var lines = [
                 "Upload \(rate(net.currentUp))  ·  Download \(rate(net.currentDown))",
-                "Last 5 min: \(DiskMonitor.formatBytes(Int64(sent))) sent · \(DiskMonitor.formatBytes(Int64(received))) received",
+                "\(spanLabel.prefix(1).uppercased() + spanLabel.dropFirst()): \(bytes(sent)) sent · \(bytes(received)) received",
             ]
             let active = net.activeLinks
             if let wifi = active.first(where: { $0.kind == .wifi }), let w = WiFiInfo.shared.line(for: wifi.id) {
@@ -467,14 +639,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return HoverContent(
                 title: "Network",
                 lines: lines,
-                top: .init(label: "Upload", values: net.longUp.values, color: Prefs.upColor, format: rate),
-                bottom: .init(label: "Download", values: net.longDown.values, color: Prefs.downColor, format: rate),
-                timespan: "last 5 min")
+                top: .init(label: "Upload", values: span(net.longUp.values), color: Prefs.upColor, format: rate),
+                bottom: .init(label: "Download", values: span(net.longDown.values), color: Prefs.downColor, format: rate),
+                timespan: spanLabel)
 
         case .battery:
             guard let b = battery ?? BatteryMonitor.read() else { return nil }
             let watts: (Double) -> String = { BatteryMonitor.formatWatts($0) }
-            let vals = batteryHistory.values
+            let secs = Prefs.hoverMinutes == 5 ? 600 : spanSeconds
+            let vals = span(batteryHistory.values, seconds: secs)
             var lines = BatteryMonitor.describe(b).split(separator: "\n").map(String.init)
             var health: [String] = []
             if let c = b.cycleCount { health.append("Cycle count: \(c)") }
@@ -485,38 +658,99 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 lines: lines,
                 top: .init(label: "Charging", values: vals.map { max($0, 0) }, color: StatusGraphView.chargeColor, format: watts),
                 bottom: .init(label: "Discharging", values: vals.map { max(-$0, 0) }, color: StatusGraphView.dischargeColor, format: watts),
-                timespan: "last 10 min")
+                timespan: secs == 600 ? "last 10 min" : spanLabel)
 
         case .cpu:
-            let pct: (Double) -> String = { String(format: "%.0f%%", $0 * 100) }
             var lines = ["User \(pct(cpu.user))  ·  System \(pct(cpu.system))  ·  \(cpu.cores.count) cores"]
             if !cpu.cores.isEmpty {
                 let busiest = cpu.cores.enumerated().max { $0.element < $1.element }!
                 lines.append("Busiest core: #\(busiest.offset + 1) at \(pct(busiest.element))")
             }
+            if Prefs.topApps {
+                // 100% = one core flat out, as in Activity Monitor
+                if let top = peek.topCPU() { lines += appLines("Top apps", top, { String(format: "%.0f%%", $0 * 100) }) }
+                else { lines.append("Top apps: measuring…") }
+            }
+            if let c = thermal.cpu, thermal.available { lines.append("Temperature: \(Self.deg(c))") }
             return HoverContent(
                 title: "CPU — \(pct(cpu.total))",
                 lines: lines,
-                top: .init(label: "User", values: cpu.userHistory.values, color: .systemGreen, format: pct),
-                bottom: .init(label: "System", values: cpu.systemHistory.values, color: .systemOrange, format: pct),
-                timespan: "last 5 min")
+                top: .init(label: "User", values: span(cpu.userHistory.values), color: .systemGreen, format: pct),
+                bottom: .init(label: "System", values: span(cpu.systemHistory.values), color: .systemOrange, format: pct),
+                timespan: spanLabel)
 
         case .gpu:
             guard gpu.available else { return nil }
-            let pct: (Double) -> String = { String(format: "%.0f%%", $0 * 100) }
-            let bytes: (Double) -> String = { DiskMonitor.formatBytes(Int64($0)) }
             var lines = [gpu.name]
             if gpu.memoryTotal > 0 {
                 lines.append("Memory in use: \(bytes(Double(gpu.memoryUsed))) of \(bytes(Double(gpu.memoryTotal)))"
                              + (gpu.unifiedMemory ? " shared with the Mac" : " VRAM"))
             }
-            lines.append("Peak in the last 5 min: \(pct(gpu.history.peak))")
+            lines.append("Peak in the \(spanLabel): \(pct(gpu.history.values.suffix(spanSeconds).max() ?? 0))")
+            if let g = thermal.gpu, thermal.available { lines.append("Temperature: \(Self.deg(g))") }
             return HoverContent(
                 title: "GPU — \(pct(gpu.utilization))",
                 lines: lines,
-                top: .init(label: "Load", values: gpu.history.values, color: StatusGraphView.gpuColor, format: pct),
-                bottom: .init(label: "Memory", values: gpu.memoryHistory.values, color: StatusGraphView.gpuMemoryColor, format: bytes),
-                timespan: "last 5 min")
+                top: .init(label: "Load", values: span(gpu.history.values), color: StatusGraphView.gpuColor, format: pct),
+                bottom: .init(label: "Memory", values: span(gpu.memoryHistory.values), color: StatusGraphView.gpuMemoryColor, format: bytes),
+                timespan: spanLabel)
+
+        case .memory:
+            let m = memory
+            var lines = [
+                "Pressure: \(m.pressure.name)  ·  \(m.availableLevel)% available to apps",
+                "App \(bytes(Double(m.app)))  ·  Wired \(bytes(Double(m.wired)))  ·  Compressed \(bytes(Double(m.compressed)))",
+                "Cached files \(bytes(Double(m.cached)))  ·  Free \(bytes(Double(m.free)))",
+                m.swapTotal > 0 ? "Swap: \(bytes(Double(m.swapUsed))) used of \(bytes(Double(m.swapTotal)))" : "Swap: none in use",
+            ]
+            if Prefs.topApps { lines += appLines("Top apps", peek.topMemory(), bytes) }
+            return HoverContent(
+                title: "Memory — \(bytes(Double(m.used))) of \(bytes(Double(m.total))) used",
+                lines: lines,
+                top: .init(label: "Used", values: span(m.history.values), color: graphView.pressureColor(m.pressure.rawValue, onLight: false), format: bytes),
+                bottom: .init(label: "Swap", values: span(m.swapHistory.values), color: StatusGraphView.swapColor, format: bytes),
+                timespan: spanLabel)
+
+        case .thermal:
+            guard thermal.available else { return nil }
+            var lines: [String] = []
+            if let c = thermal.cpu { lines.append("CPU: \(Self.deg(c))" + (thermal.gpu.map { "  ·  GPU: \(Self.deg($0))" } ?? "")) }
+            if let h = thermal.hottest, h.name != "CPU" { lines.append("Hottest sensor: \(h.name) at \(Self.deg(h.value))") }
+            if thermal.fans.isEmpty { lines.append("No fans (or they aren't shared)") }
+            for f in thermal.fans {
+                lines.append("Fan \(f.index + 1): " + (f.rpm < 50 ? "off" : String(format: "%.0f rpm", f.rpm))
+                             + (f.max > 0 ? String(format: " (%.0f–%.0f)", f.min, f.max) : ""))
+            }
+            lines.append("macOS thermal state: \(ThermalMonitor.thermalStateName)")
+            let hasGPU = thermal.gpu != nil
+            let fanFormat: (Double) -> String = { String(format: "%.0f rpm", $0) }
+            return HoverContent(
+                title: "Temperature" + (thermal.cpu.map { " — \(Self.deg($0))" } ?? ""),
+                lines: lines,
+                top: .init(label: "CPU", values: span(thermal.cpuHistory.values), color: .systemOrange, format: Self.deg),
+                bottom: hasGPU || thermal.fans.isEmpty
+                    ? HoverContent.Series(label: "GPU", values: span(thermal.gpuHistory.values), color: StatusGraphView.gpuColor, format: Self.deg)
+                    : HoverContent.Series(label: "Fan", values: span(thermal.fanHistory.values), color: .systemTeal, format: fanFormat),
+                timespan: spanLabel)
+
+        case .boost:
+            switch Prefs.boostMetric {
+            case .memory: return hoverContent(for: .memory)
+            case .network: return hoverContent(for: .network(nil))
+            case .battery: return hoverContent(for: .battery)
+            case .temperature, .fan: return hoverContent(for: .thermal)
+            case .gpu: return hoverContent(for: .gpu)
+            case .cpu, .show: return hoverContent(for: .cpu)
+            }
+
+        case .alerts:
+            guard !alerts.isEmpty else { return nil }
+            var c = HoverContent(title: alerts.active.count == 1 ? "Alert" : "\(alerts.active.count) alerts",
+                                 lines: alerts.active.map { "⚠︎ \($0.message)" } + ["Change these in Settings ▸ Alerts."],
+                                 top: .init(label: "", values: [], color: .clear, format: { _ in "" }),
+                                 bottom: .init(label: "", values: [], color: .clear, format: { _ in "" }), timespan: "")
+            c.showsChart = false
+            return c
 
         case .disk(let key):
             guard let d = disk.drives.first(where: { $0.key == key }) else { return nil }
@@ -580,6 +814,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 _ = info(t)
             }
         }
+        if !isSegmentShown(.memory) {
+            _ = info("Memory — \(Self.bytes(Double(memory.used))) of \(Self.bytes(Double(memory.total))) used  ·  pressure \(memory.pressure.name.lowercased())")
+        }
+        if !isSegmentShown(.thermal), thermal.available, Prefs.showThermal || needsThermal {
+            var t = thermal.cpu.map { "CPU \(Self.deg($0))" } ?? "Temperature"
+            if let rpm = thermal.fanRPM { t += rpm < 50 ? "  ·  fan off" : String(format: "  ·  fan %.0f rpm", rpm) }
+            _ = info(t)
+        }
         if !isSegmentShown(.disks),
            let v = try? URL(fileURLWithPath: "/").resourceValues(forKeys: [.volumeNameKey, .volumeAvailableCapacityForImportantUsageKey, .volumeTotalCapacityKey]),
            let free = v.volumeAvailableCapacityForImportantUsage, let total = v.volumeTotalCapacity {
@@ -635,7 +877,77 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .disks: return diskSettings.showDisks
         case .cpu: return Prefs.showCPU
         case .gpu: return Prefs.showGPU && gpu.available
+        case .memory: return Prefs.showMemory
+        case .thermal: return Prefs.showThermal && thermal.available
+        case .boost: return Prefs.showBoost
         }
+    }
+
+    /// Whether this Mac shares any temperature or fan reading (Settings ▸ Sensors).
+    var thermalAvailable: Bool { thermal.available }
+    var thermalSummary: String {
+        guard thermal.available else {
+            #if APPSTORE
+            return "The App Store edition can't read temperatures or fans (Apple's sandbox keeps them out of reach). The direct download from GitHub can."
+            #else
+            return "This Mac doesn't share its temperatures or fan speeds (a virtual machine, or a model BoostBar doesn't know yet)."
+            #endif
+        }
+        var parts: [String] = []
+        if let c = thermal.cpu { parts.append("CPU \(AlertCenter.temperatureText(c))") }
+        if let g = thermal.gpu { parts.append("GPU \(AlertCenter.temperatureText(g))") }
+        parts.append(thermal.fans.isEmpty ? "no fans" : thermal.fans.count == 1 ? "1 fan" : "\(thermal.fans.count) fans")
+        return "Reading now: " + parts.joined(separator: " · ") + "."
+    }
+
+    /// Settings ▸ Alerts ▸ Notify: ask macOS first; if it says no, the switch goes back off.
+    func setAlertNotify(_ on: Bool, done: @escaping () -> Void) {
+        guard on else { Prefs.alertNotify = false; done(); return }
+        alerts.requestPermission { ok in
+            Prefs.alertNotify = ok
+            if !ok {
+                Updater.alert("Notifications are off for BoostBar",
+                              "Turn them on in System Settings ▸ Notifications ▸ BoostBar, then try again.")
+            }
+            done()
+        }
+    }
+
+    /// Settings ▸ General ▸ Export History: the last hour, one row a second, as a CSV file.
+    func exportHistory() {
+        let panel = NSSavePanel()
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd HHmm"
+        panel.nameFieldStringValue = "BoostBar history \(f.string(from: Date())).csv"
+        panel.allowedContentTypes = [.commaSeparatedText]
+        NSApp.activate(ignoringOtherApps: true)
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let n = 3600
+        func col(_ v: [Double]) -> [Double] { let s = Array(v.suffix(n)); return Array(repeating: .nan, count: n - s.count) + s }
+        let cols: [(String, [Double], (Double) -> String)] = [
+            ("cpu_percent", col(cpu.history.values), { String(format: "%.1f", $0 * 100) }),
+            ("cpu_user_percent", col(cpu.userHistory.values), { String(format: "%.1f", $0 * 100) }),
+            ("cpu_system_percent", col(cpu.systemHistory.values), { String(format: "%.1f", $0 * 100) }),
+            ("gpu_percent", col(gpu.history.values), { String(format: "%.1f", $0 * 100) }),
+            ("memory_used_bytes", col(memory.history.values), { String(format: "%.0f", $0) }),
+            ("swap_used_bytes", col(memory.swapHistory.values), { String(format: "%.0f", $0) }),
+            ("net_up_bytes_per_s", col(net.longUp.values), { String(format: "%.0f", $0) }),
+            ("net_down_bytes_per_s", col(net.longDown.values), { String(format: "%.0f", $0) }),
+            ("battery_watts", col(batteryHistory.values), { String(format: "%.2f", $0) }),
+            ("cpu_temp_c", col(thermal.cpuHistory.values), { $0 > 0 ? String(format: "%.1f", $0) : "" }),
+            ("gpu_temp_c", col(thermal.gpuHistory.values), { $0 > 0 ? String(format: "%.1f", $0) : "" }),
+            ("fan_rpm", col(thermal.fanHistory.values), { String(format: "%.0f", $0) }),
+        ]
+        let iso = ISO8601DateFormatter()
+        let end = Date()
+        var out = "time," + cols.map { $0.0 }.joined(separator: ",") + "\n"
+        for i in 0..<n {
+            let row = cols.map { c -> String in let v = c.1[i]; return v.isNaN ? "" : c.2(v) }
+            if row.allSatisfy(\.isEmpty) { continue }       // before BoostBar started
+            out += iso.string(from: end.addingTimeInterval(Double(i - n + 1))) + "," + row.joined(separator: ",") + "\n"
+        }
+        do { try out.write(to: url, atomically: true, encoding: .utf8) }
+        catch { Updater.alert("Couldn't save the history", error.localizedDescription) }
     }
 
     /// Fallback path: if the local event monitor didn't see the mouse-down (it can miss status-bar
@@ -654,6 +966,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.removeAllItems()
 
         menu.addItem(item("About BoostBar \(Updater.currentVersion)…", #selector(showAbout), on: false))
+        for a in alerts.active {
+            let i = NSMenuItem(title: a.message, action: #selector(openAlertSettings), keyEquivalent: "")
+            i.target = self
+            i.image = NSImage(systemSymbolName: "exclamationmark.triangle.fill", accessibilityDescription: "Alert")?
+                .withSymbolConfiguration(.init(paletteColors: [.systemRed]))
+            menu.addItem(i)
+        }
         addReadouts(to: menu)
 
         // Keep awake stays one click away
@@ -709,6 +1028,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // MARK: - Actions (menu + Settings)
 
     @objc func openSettings() { settingsWindow.show() }
+    @objc private func openAlertSettings() { settingsWindow.show(tab: "Alerts") }
 
     @objc func toggleKeepAwake() {
         sleep.isPreventing ? sleep.allow() : sleep.prevent(for: nil)

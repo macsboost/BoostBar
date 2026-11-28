@@ -18,7 +18,7 @@ final class OrderEditor: NSView, NSTableViewDataSource, NSTableViewDelegate {
         self.order = order
         self.isShown = isShown
         self.onChange = onChange
-        super.init(frame: NSRect(x: 0, y: 0, width: 420, height: 132))
+        super.init(frame: NSRect(x: 0, y: 0, width: 420, height: 240))
 
         let col = NSTableColumn(identifier: .init("seg"))
         col.width = 300
@@ -33,7 +33,7 @@ final class OrderEditor: NSView, NSTableViewDataSource, NSTableViewDelegate {
         table.draggingDestinationFeedbackStyle = .gap
         table.setDraggingSourceOperationMask(.move, forLocal: true)
 
-        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 320, height: 132))
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 320, height: 240))
         scroll.documentView = table
         scroll.hasVerticalScroller = false
         scroll.borderType = .bezelBorder
@@ -50,8 +50,8 @@ final class OrderEditor: NSView, NSTableViewDataSource, NSTableViewDelegate {
             b.action = sel
             addSubview(b)
         }
-        upButton.frame = NSRect(x: 332, y: 100, width: 90, height: 28)
-        downButton.frame = NSRect(x: 332, y: 68, width: 90, height: 28)
+        upButton.frame = NSRect(x: 332, y: 208, width: 90, height: 28)
+        downButton.frame = NSRect(x: 332, y: 176, width: 90, height: 28)
         reload()
     }
 
@@ -142,6 +142,9 @@ final class OrderEditor: NSView, NSTableViewDataSource, NSTableViewDelegate {
         case .disks: return "Disk lights"
         case .cpu: return "CPU meter"
         case .gpu: return "GPU meter"
+        case .memory: return "Memory meter"
+        case .thermal: return "Temperature"
+        case .boost: return "Boost gauge"
         }
     }
 
@@ -152,7 +155,10 @@ final class OrderEditor: NSView, NSTableViewDataSource, NSTableViewDelegate {
         case .battery: return "bolt.fill"
         case .disks: return "internaldrive"
         case .cpu: return "gauge.with.needle"
-        case .gpu: return "memorychip"
+        case .gpu: return "cpu"
+        case .memory: return "memorychip"
+        case .thermal: return "thermometer.medium"
+        case .boost: return "gauge.open.with.lines.needle.33percent"
         }
     }
 }

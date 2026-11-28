@@ -12,8 +12,8 @@ struct NetLink {
     var symbol: String      // SF Symbol for the menu bar
     var up: [Double]
     var down: [Double]
-    var longUp = History(capacity: 300)
-    var longDown = History(capacity: 300)
+    var longUp = History(capacity: 3600)
+    var longDown = History(capacity: 3600)
     var active = false
     var currentUp: Double { up.last ?? 0 }
     var currentDown: Double { down.last ?? 0 }
@@ -26,8 +26,8 @@ final class NetworkMonitor {
     private(set) var upHistory: [Double]     // bytes per second, oldest first
     private(set) var downHistory: [Double]
     /// Longer history (5 minutes at 1 Hz) for the hover chart.
-    private(set) var longUp = History(capacity: 300)
-    private(set) var longDown = History(capacity: 300)
+    private(set) var longUp = History(capacity: 3600)
+    private(set) var longDown = History(capacity: 3600)
     var onUpdate: (() -> Void)?
 
     private var last: (rx: UInt64, tx: UInt64, t: TimeInterval)?
