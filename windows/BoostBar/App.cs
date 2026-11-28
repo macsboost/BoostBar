@@ -108,7 +108,6 @@ namespace BoostBar
             renderTimer.Tick += (s, e) => { renderTimer.Stop(); if (dirty) Render(); };
             hoverTimer.Tick += (s, e) => { hoverTimer.Stop(); if (pendingHover == null) HideHover(); else ShowHover(pendingHover); };
             needleTimer.Tick += (s, e) => NeedleStep();
-            Gpu.Ready += () => { try { window.BeginInvoke(new Action(ApplySettings)); } catch { } };
             Alerts.Raised += (k, msg) =>
             {
                 if (AlertInfo.Eyes && Prefs.ShowEyes) eyes.Trigger(AlertInfo.Emotion(k), 6, force: true);
@@ -316,6 +315,7 @@ namespace BoostBar
             if (BatteryMonitor.HasBattery) { var b = BatteryMonitor.Read(); if (b != null) batteryHistory.Append(b.Watts); }
             if (!Prefs.ShowCPU) Cpu.Sample();                  // the meter's own clock isn't running
             Mem.Sample();
+            if (strip.ShowGPU != (Prefs.ShowGPU && Gpu.Available)) ApplySettings();      // the GPU counters turned up
             if (Prefs.ShowGPU || (Prefs.ShowBoost && Prefs.BoostMetric == BoostMetric.Gpu) || (hoverTarget?.Kind == HoverTarget.K.Gpu)) Gpu.Sample();
             FeedEmotions();
             CheckAlerts();
