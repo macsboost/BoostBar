@@ -111,6 +111,8 @@ jobs:
             for s in dist/Screensavers/*.saver; do xcrun stapler staple "$s" || echo "::warning::couldn't staple $s"; done
             rm dist/BoostBar-Screensavers-macOS.zip
             (cd dist/Screensavers && ditto -c -k --sequesterRsrc . ../BoostBar-Screensavers-macOS.zip)
+            # published under another extension: Macs on 1.3.114 and earlier update from the first ".zip" in a release
+            mv dist/BoostBar-Screensavers-macOS.zip dist/BoostBar-Screensavers-macOS.saverpack
           fi
 
       - uses: actions/upload-artifact@v4
@@ -118,7 +120,7 @@ jobs:
           name: BoostBar
           path: |
             dist/BoostBar.zip
-            dist/BoostBar-Screensavers-macOS.zip
+            dist/BoostBar-Screensavers-macOS.saverpack
 
       - name: Publish GitHub release
         # Releases when a v* tag is pushed, or when main has a VERSION with no release yet
@@ -135,7 +137,7 @@ jobs:
             echo "Not a release ref"; exit 0
           fi
           FILES=(dist/BoostBar.zip)
-          [[ -f dist/BoostBar-Screensavers-macOS.zip ]] && FILES+=(dist/BoostBar-Screensavers-macOS.zip)
+          [[ -f dist/BoostBar-Screensavers-macOS.saverpack ]] && FILES+=(dist/BoostBar-Screensavers-macOS.saverpack)
           if gh release view "$TAG" >/dev/null 2>&1; then
             if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
               gh release upload "$TAG" "${FILES[@]}" --clobber

@@ -66,7 +66,7 @@ final class Updater {
             return
         }
 
-        let asset = release.assets.first(where: { $0.name.hasSuffix(".zip") })
+        let asset = release.assets.first(where: { $0.name == "BoostBar.zip" })
         let canInstall = asset != nil && Self.canReplaceSelf
 
         if !userInitiated, Prefs.autoUpdate, canInstall, let asset, let url = URL(string: asset.browser_download_url) {

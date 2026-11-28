@@ -273,7 +273,9 @@ final class SaverPreviewWindow: NSObject, NSWindowDelegate {
 /// itself at BoostBar's version, and one button takes it off the Mac again.
 enum SaverPack {
     static let name = "Greatest Thing Since Flying Bread Screensaver Pack"
-    static let asset = "BoostBar-Screensavers-macOS.zip"
+    /// A zip archive under another extension: Macs on 1.3.114 and earlier update from the first ".zip" in a release, so
+    /// BoostBar.zip has to be the only one.
+    static let asset = "BoostBar-Screensavers-macOS.saverpack"
     private static let askedKey = "saverPackAsked"
     private(set) static var busy = false
 

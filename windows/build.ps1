@@ -36,8 +36,12 @@ Copy-Item "$B/savers/*.html" "$P/savers/"
 Set-Content -NoNewline -Encoding ascii "$P/savers/pack.version" $Version
 $zip = "$B/out/BoostBar-Screensavers-Windows.zip"
 Compress-Archive -Path "$P/*" -DestinationPath $zip -Force
+# published as .saverpack (still a zip): Macs on 1.3.114 and earlier update from the first ".zip" in a release
+$pack = "$B/out/BoostBar-Screensavers-Windows.saverpack"
+Move-Item -Force $zip $pack
+$zip = $pack
 $zh = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
-"$zh  BoostBar-Screensavers-Windows.zip" | Set-Content -NoNewline -Encoding ascii "$zip.sha256"
+"$zh  BoostBar-Screensavers-Windows.saverpack" | Set-Content -NoNewline -Encoding ascii "$zip.sha256"
 Write-Host "Built $zip ($([math]::Round((Get-Item $zip).Length / 1MB, 1)) MB)"
 
 $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source

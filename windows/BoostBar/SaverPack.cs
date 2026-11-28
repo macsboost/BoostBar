@@ -20,7 +20,7 @@ namespace BoostBar
     static class SaverPack
     {
         public const string Name = "Greatest Thing Since Flying Bread Screensaver Pack";
-        public const string Asset = "BoostBar-Screensavers-Windows.zip";
+        public const string Asset = "BoostBar-Screensavers-Windows.saverpack";     // a zip archive
         const string AskedKey = "saverPackAsked";
         public static bool Busy { get; private set; }
 
