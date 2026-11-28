@@ -47,7 +47,7 @@ private final class IndentRow: NSStackView {}
 
 /// One settings tab: titled cards of controls, each control with a refresher that re-reads its state.
 private final class Pane: NSViewController {
-    static let width: CGFloat = 760
+    static let width: CGFloat = 830      // wide enough for every tab in the toolbar (13 with Weather)
     private static let margin: CGFloat = 24
     private static let cardPad: CGFloat = 14
     private static let labelWidth: CGFloat = 124
