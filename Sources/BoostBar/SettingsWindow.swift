@@ -540,6 +540,27 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
                 }
             }
         }
+        // the weather hover panel (a made-up storm; the radar shows its placeholder), at 2x on the panel's dark backing
+        do {
+            let c = WeatherCenter.sampleHover()
+            let size = HoverChartView.preferredSize(for: c)
+            let v = HoverChartView(frame: NSRect(origin: .zero, size: size))
+            v.appearance = NSAppearance(named: .darkAqua)
+            v.content = c
+            if let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(size.width) * 2, pixelsHigh: Int(size.height) * 2, bitsPerSample: 8,
+                                          samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) {
+                rep.size = size
+                if let ctx = NSGraphicsContext(bitmapImageRep: rep) {
+                    NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = ctx
+                    NSColor(white: 0.14, alpha: 1).setFill(); v.bounds.fill()
+                    NSGraphicsContext.restoreGraphicsState()
+                }
+                v.cacheDisplay(in: v.bounds, to: rep)
+                if let png = rep.representation(using: .png, properties: [:]) {
+                    try? png.write(to: URL(fileURLWithPath: dir).appendingPathComponent("weather_hover.png"))
+                }
+            }
+        }
         // every emotion, large eyes at 6x, on a dark and a light bar
         for lash in 0...2 { for dark in [true, false] {
             let faces: [(String, EyeFace, Bool)] = [("plain", EyeFace(), false)] + Emotion.allCases.flatMap { e -> [(String, EyeFace, Bool)] in

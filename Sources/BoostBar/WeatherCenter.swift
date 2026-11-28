@@ -452,6 +452,38 @@ final class WeatherCenter {
         return c
     }
 
+    /// A made-up stormy afternoon, for the Settings snapshots (`--snapshot-settings`) that check the panel's layout.
+    static func sampleHover() -> HoverContent {
+        let f = WeatherFormat(units: .us)
+        let start = Date(timeIntervalSince1970: 1_795_878_000)
+        let hours = (0..<25).map { i -> WeatherHour in
+            let x = Double(i)
+            return WeatherHour(time: start.addingTimeInterval(x * 3600), tempC: 22 + 6 * sin((x - 3) / 24 * 2 * .pi),
+                               pop: max(0, 85 - abs(x - 5) * 22), sky: .rain)
+        }
+        let radar = WeatherRadar()
+        let credits = ["Now: your Tempest station", "Forecast and alerts: US National Weather Service", WeatherRadar.attribution]
+        var c = HoverContent(title: "Weather — 74° Thunderstorm  ·  Myrtle Beach, SC",
+                             lines: ["Showing lightning: 4 mi, 3 min ago", "• Rain likely within the hour: 80%", "• Wind Advisory",
+                                     "Feels 77°  ·  Humidity 78%  ·  Wind SW 14 mph, gusts 26", "Pressure 29.71 inHg falling  ·  Today 0.12 in"],
+                             top: .init(label: "", values: [], color: .clear, format: { _ in "" }),
+                             bottom: .init(label: "", values: [], color: .clear, format: { _ in "" }), timespan: "")
+        c.showsChart = false
+        c.custom = .init(height: 92 + WeatherRadar.size.height + 8 + CGFloat(credits.count) * 12 + 4) { r in
+            var y = r.minY
+            drawForecast(hours, in: NSRect(x: r.minX, y: y, width: r.width, height: 84), format: f)
+            y += 92
+            radar.draw(in: NSRect(x: r.minX, y: y, width: r.width, height: WeatherRadar.size.height), frame: 0)
+            y += WeatherRadar.size.height + 8
+            let small: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 9), .foregroundColor: NSColor.white.withAlphaComponent(0.45)]
+            for line in credits {
+                (line as NSString).draw(at: NSPoint(x: r.minX, y: y + 2), withAttributes: small)
+                y += 12
+            }
+        }
+        return c
+    }
+
     /// The next 24 hours: the temperature as a line, the chance of rain as bars behind it. Drawn in a flipped view.
     static func drawForecast(_ hours: [WeatherHour], in r: NSRect, format f: WeatherFormat) {
         NSColor.white.withAlphaComponent(0.06).setFill()
