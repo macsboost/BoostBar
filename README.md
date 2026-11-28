@@ -185,6 +185,32 @@ Windows has the **GPU meter** too (Settings ▸ CPU ▸ GPU Meter): the last 30 
 
 **Settings ▸ Sensors ▸ Show temperature** adds a two-line readout: the hottest CPU sensor on top — amber past 70 °C, red toward 100 °C — and the fan speed (or the GPU's temperature) underneath, with an optional 30-second sparkline. Hover over it for CPU and GPU temperatures over time, the hottest sensor, each fan's speed and range, and macOS's own thermal state. BoostBar reads the same sensors as Activity Monitor-style tools, with no admin rights: the die and cluster sensors on Apple silicon, the SMC on Intel, and the fans on both. When the CPU reaches the **Running hot** temperature the eyes sweat, and 5 degrees past it they go bloodshot. The App Store edition can't reach these sensors from Apple's sandbox, and Windows doesn't share them without admin rights, so there the eyes go by macOS's thermal state or a minute of flat-out CPU instead.
 
+## Weather (Mac)
+
+**Settings ▸ Weather ▸ Show the weather** adds a glyph and one number: the sky and the temperature (`☀ 72°`), as small as the other meters. When the weather turns, the tile switches to whatever matters most. The glyph always shows the worst thing happening; the number only gives up the temperature for one worth acting on. The most urgent of these wins:
+
+1. **A life-safety warning** — tornado, severe thunderstorm, flash flood, hurricane: `⚠ TOR`, in red, until it expires.
+2. **Lightning nearby** — a strike within 10 miles: `⚡ 4mi`, the closest in the last 10 minutes, held for 30 minutes after the last one. Needs a weather station with a lightning sensor.
+3. **Heavy rain right now** — the rate per hour. Light rain only changes the glyph.
+4. **Strong gusts** — 30 mph and up.
+5. **Rain on the way** — a 60% chance or more in the coming hour, or a minutes countdown with Open-Meteo.
+6. **Dangerous temperature** — a heat index of 100 °F, a wind chill of 20 °F, or a freeze: the feels-like figure, in amber or blue.
+7. **Watches and advisories** — a dot on the glyph; the number stays the temperature.
+
+A reading takes the tile the moment it trips and lets go only after things have stayed calm for a while, so it never flickers at a threshold. Whatever is outranked becomes a dot on the glyph. The tile greys out after 20 minutes without a fresh reading and shows `--°` after an hour. Every rung can be switched off, the thresholds are adjustable, and **Always show the temperature** pins it.
+
+**Hover** over the tile and the first line says why it shows what it shows, followed by everything else going on, the wind, humidity, pressure trend and rain, the next 24 hours (temperature as a line, chance of rain as bars) and a loop of the last 50 minutes of **radar** around you.
+
+**Where the data comes from.** The forecast and the alerts come from the US **National Weather Service** — public-domain data, no key, United States only. **Open-Meteo** covers the rest of the world: without a key its free service is for non-commercial use only, and with a key from an Open-Meteo subscription BoostBar uses your account. The radar is NEXRAD from the Iowa Environmental Mesonet over an Apple Maps picture (contiguous US), downloaded only while the hover panel is open. BoostBar asks macOS for your location to the nearest kilometre and sends it only to the source you chose — or type a ZIP code, a town or a latitude and longitude instead.
+
+**Weather stations.** A station on your own network takes over the "right now" readings, while the forecast, alerts and radar still come from the source above; if it falls silent for three minutes the tile falls back. Choose one in **Settings ▸ Weather ▸ Weather Station**:
+
+- **Tempest** — found automatically (it broadcasts on UDP port 50222), including its lightning sensor.
+- **Ecowitt** gateways and consoles (also sold as Ambient Weather and Froggit) — type the gateway's address; BoostBar reads its local live-data page.
+- **Davis WeatherLink Live** — type its address.
+
+macOS asks once to let BoostBar find devices on your local network. `BoostBar --weather-selftest` checks the ladder and the parsers from a terminal.
+
 ## Alerts
 
 **Settings ▸ Alerts** watches for the things worth a heads-up: the CPU staying above 90% for a minute, memory pressure turning critical, the Mac running hot, the battery dropping to 15% on battery power, the startup disk down to 10% free, and (off by default) a network spike. Every threshold is adjustable. When one trips, the eyes react — angry, alarmed, sweating, sad or startled — a small red badge sits at the left end of BoostBar until it clears (hover over it, or open the menu, to see what tripped), and you can have macOS or Windows show a notification too, at most once every 15 minutes per alert.
@@ -236,6 +262,7 @@ Keep the app in /Applications. Launch at login and in-place updates need it ther
 - **Reverse scrolling** needs **System Settings ▸ Privacy & Security ▸ Accessibility ▸ BoostBar**. Whenever reverse scrolling is on but this permission is off (first run, after an update, or if it gets switched off), BoostBar shows a guide picture of exactly which switch to turn on, with a button that opens that settings page. The guide closes itself once the permission is on.
   Because builds are ad-hoc signed, macOS may forget this permission after an update. If scrolling stops reversing, toggle BoostBar off and on in that list, or remove it and add it again.
 - **Lid-closed sleep** asks for your admin password each time unless the password-free rule is installed.
+- **Weather** asks for **Location Services** the first time you turn it on (or type a place instead), and for **Local Network** access if you choose a weather station.
 
 ## Notes
 

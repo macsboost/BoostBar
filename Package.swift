@@ -17,6 +17,7 @@ let package = Package(
                 .linkedFramework("SystemConfiguration"),
                 .linkedFramework("CoreWLAN"),
                 .linkedFramework("CoreLocation"),
+                .linkedFramework("MapKit"),
             ]
         )
     ]

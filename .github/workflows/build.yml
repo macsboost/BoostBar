@@ -77,6 +77,11 @@ jobs:
           lipo -info dist/BoostBar.app/Contents/MacOS/BoostBar
           codesign -dvv dist/BoostBar.app 2>&1 | grep -E "Authority|TeamIdentifier|Signature" || true
 
+      - name: Weather gauge self-test
+        # the ladder, the parsers and the unit maths; then a real forecast, alerts and a radar tile (reported, not failed)
+        run: |
+          dist/BoostBar.app/Contents/MacOS/BoostBar --weather-selftest --live
+
       - name: Notarize & staple
         if: steps.cert.outputs.identity != '-'
         env:

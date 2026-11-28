@@ -10,6 +10,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let gpu = GPUMonitor()
     private let memory = MemoryMonitor()
     private let thermal = ThermalMonitor()
+    let weather = WeatherCenter()
     private let peek = ProcessPeek()
     let alerts = AlertCenter()
     /// The memory gauge's and the extra boost gauge's needles glide to each reading like the GPU's.
@@ -214,6 +215,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         shake.onShake = { [weak self] on in self?.eyes.shaking = on }
         #endif
         corners.onCorner = { [weak self] c, screen in self?.hotCorner(c, screen) }
+        weather.onChange = { [weak self] in
+            self?.refreshStatus()
+            NotificationCenter.default.post(name: .boostBarStateChanged, object: nil)
+        }
+        weather.onHoverFrame = { [weak self] in
+            // the radar loop stepped (or finished loading): redraw the open panel
+            guard let self, self.hoverTarget == .weather, HoverPanel.shared.isVisible, let c = self.weather.hoverContent() else { return }
+            HoverPanel.shared.update(c)
+        }
 
         // The menu is attached only while it's open, so a drag on the bar can reorder pieces instead.
         statusMenu.delegate = self
@@ -319,6 +329,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         watch.insert(Prefs.cornerSaver)
         #endif
         corners.watched = watch
+        weather.applySettings()
 
         if statusItem != nil { refreshStatus() }
     }
@@ -366,6 +377,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if Prefs.showGPU || (Prefs.showBoost && Prefs.boostMetric == .gpu) || hoverTarget == .gpu { gpu.sample() }
         memory.sample()
         if needsThermal { thermal.sample() }
+        weather.tick()
         feedEmotions()
         checkAlerts()
         refreshStatus()
@@ -479,6 +491,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // temperature
         graphView.showThermal = Prefs.showThermal && thermal.available
         if graphView.showThermal { setThermalText() }
+        // weather
+        graphView.showWeather = Prefs.showWeather
+        if graphView.showWeather {
+            let t = weather.tile
+            graphView.weatherSymbol = t.symbol
+            graphView.weatherText = t.text
+            graphView.weatherTint = graphView.weatherColor(t.tint)
+            graphView.weatherDot = t.dot
+            graphView.weatherDim = t.dim
+        }
         // the extra boost gauge
         graphView.showBoost = Prefs.showBoost
         graphView.boostLabel = Prefs.boostMetric.label
@@ -520,7 +542,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         let h = statusItem.button?.bounds.height ?? NSStatusBar.system.thickness
         let width = graphView.layoutSegments(height: h)
-        let layoutKey = "\(width)|\(graphView.networkRect)|\(graphView.batteryRect)|\(graphView.diskRect)|\(graphView.eyesRect)|\(graphView.cpuRect)|\(graphView.gpuRect)|\(graphView.memoryRect)|\(graphView.thermalRect)|\(graphView.boostRect)|\(graphView.alertRect)|\(Prefs.netUnit.rawValue)"
+        let layoutKey = "\(width)|\(graphView.networkRect)|\(graphView.batteryRect)|\(graphView.diskRect)|\(graphView.eyesRect)|\(graphView.cpuRect)|\(graphView.gpuRect)|\(graphView.memoryRect)|\(graphView.thermalRect)|\(graphView.boostRect)|\(graphView.weatherRect)|\(graphView.alertRect)|\(Prefs.netUnit.rawValue)"
         if layoutKey != lastLayoutKey {
             lastLayoutKey = layoutKey
             statusItem.length = width
@@ -579,6 +601,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func showHover(_ t: StatusGraphView.Target) {
+        if t == .weather { weather.hoverBegan() } else { weather.hoverEnded() }
         guard !menuIsOpen, hoverTarget == t, let c = hoverContent(for: t), let anchor = graphView.screenRect(for: t) else { return }
         HoverPanel.shared.show(c, below: anchor)
     }
@@ -587,6 +610,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         hoverTimer?.invalidate()
         hoverTarget = nil
         peek.resetCPU()
+        weather.hoverEnded()
         HoverPanel.shared.hide()
     }
 
@@ -758,6 +782,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             case .cpu, .show: return hoverContent(for: .cpu)
             }
 
+        case .weather:
+            return weather.hoverContent()
+
         case .alerts:
             guard !alerts.isEmpty else { return nil }
             var c = HoverContent(title: alerts.active.count == 1 ? "Alert" : "\(alerts.active.count) alerts",
@@ -896,6 +923,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .memory: return Prefs.showMemory
         case .thermal: return Prefs.showThermal && thermal.available
         case .boost: return Prefs.showBoost
+        case .weather: return Prefs.showWeather
         }
     }
 

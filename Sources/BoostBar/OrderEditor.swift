@@ -145,6 +145,7 @@ final class OrderEditor: NSView, NSTableViewDataSource, NSTableViewDelegate {
         case .memory: return "Memory meter"
         case .thermal: return "Temperature"
         case .boost: return "Boost gauge"
+        case .weather: return "Weather"
         }
     }
 
@@ -159,6 +160,7 @@ final class OrderEditor: NSView, NSTableViewDataSource, NSTableViewDelegate {
         case .memory: return "memorychip"
         case .thermal: return "thermometer.medium"
         case .boost: return "gauge.open.with.lines.needle.33percent"
+        case .weather: return "cloud.sun"
         }
     }
 }

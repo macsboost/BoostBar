@@ -47,7 +47,7 @@ private final class IndentRow: NSStackView {}
 
 /// One settings tab: titled cards of controls, each control with a refresher that re-reads its state.
 private final class Pane: NSViewController {
-    static let width: CGFloat = 760
+    static let width: CGFloat = 830      // wide enough for every tab in the toolbar (13 with Weather)
     private static let margin: CGFloat = 24
     private static let cardPad: CGFloat = 14
     private static let labelWidth: CGFloat = 124
@@ -307,6 +307,29 @@ private final class Pane: NSViewController {
               set: { Prefs.setTint($0, tintKey); changed() }, trailing: plain, visible: visible)
     }
 
+    /// A labelled one-line text field; `set` runs when editing ends (Return, Tab, or a click elsewhere).
+    func text(_ label: String, placeholder: String = "", width: CGFloat = 300,
+              get: @escaping () -> String, set: @escaping (String) -> Void,
+              enabled: (() -> Bool)? = nil, visible: (() -> Bool)? = nil) {
+        let l = fieldLabel(label)
+        let t = NSTextField(string: "")
+        t.placeholderString = placeholder
+        t.widthAnchor.constraint(equalToConstant: width).isActive = true
+        t.lineBreakMode = .byTruncatingTail
+        t.usesSingleLineMode = true
+        (t.cell as? NSTextFieldCell)?.sendsActionOnEndEditing = true
+        let bx = box { [weak t] _ in if let t { set(t.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)) } }
+        t.target = bx; t.action = #selector(ActionBox.run(_:))
+        let r = row([l, t])
+        refreshers.append { [weak self, weak t, weak r] in
+            guard let t else { return }
+            if t.currentEditor() == nil { t.stringValue = get() }       // never yank text from under the cursor
+            if let enabled { t.isEnabled = enabled() }
+            if let visible, let r { self?.setHidden(r, !visible()) }
+        }
+        add(r, indent: false)
+    }
+
     @discardableResult
     func button(_ title: String, indent: Bool = false, action: @escaping () -> Void) -> NSButton {
         let b = makeButton(title, action: action)
@@ -502,6 +525,12 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
                     v.thermalHeat = [0, 0.47, 0.97][k]
                     v.thermalSpark = k == 1 ? (0..<30).map { 0.5 + 0.3 * sin(Double($0) * 0.3) } : []
                     v.showBoost = style == 1; v.boostLevel = 1 - load; v.boostLabel = "NET"; v.boostPlate = v.cpuPlate
+                    // the weather tile on three rungs of its ladder: plain, lightning (tinted, with a dot), a warning
+                    v.showWeather = true
+                    v.weatherSymbol = [style == 1 ? "moon.stars.fill" : "cloud.sun.fill", "bolt.fill", "tornado"][k]
+                    v.weatherText = ["72°", "4mi", "TOR"][k]
+                    v.weatherTint = v.weatherColor(([.plain, .yellow, .red] as [WeatherTint])[k])
+                    v.weatherDot = k == 1; v.weatherDim = k == 0 && style == 1
                     v.alertBadge = k == 2
                     v.gaugeLabels = k != 0
                     if k == 2 { v.gpuStyle = 2; v.cpuStyle = 2; v.gpuBarColor = .systemBlue; v.memBarColor = .systemPurple }
@@ -522,6 +551,27 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
                     if let png = rep.representation(using: .png, properties: [:]) {
                         try? png.write(to: URL(fileURLWithPath: dir).appendingPathComponent("\(name)_\(k)_\(style).png"))
                     }
+                }
+            }
+        }
+        // the weather hover panel (a made-up storm; the radar shows its placeholder), at 2x on the panel's dark backing
+        do {
+            let c = WeatherCenter.sampleHover()
+            let size = HoverChartView.preferredSize(for: c)
+            let v = HoverChartView(frame: NSRect(origin: .zero, size: size))
+            v.appearance = NSAppearance(named: .darkAqua)
+            v.content = c
+            if let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(size.width) * 2, pixelsHigh: Int(size.height) * 2, bitsPerSample: 8,
+                                          samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) {
+                rep.size = size
+                if let ctx = NSGraphicsContext(bitmapImageRep: rep) {
+                    NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = ctx
+                    NSColor(white: 0.14, alpha: 1).setFill(); v.bounds.fill()
+                    NSGraphicsContext.restoreGraphicsState()
+                }
+                v.cacheDisplay(in: v.bounds, to: rep)
+                if let png = rep.representation(using: .png, properties: [:]) {
+                    try? png.write(to: URL(fileURLWithPath: dir).appendingPathComponent("weather_hover.png"))
                 }
             }
         }
@@ -594,7 +644,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
         let symbols: [String: String] = [
             "General": "gearshape", "CPU": "gauge.with.needle", "Sleep": "moon.zzz", "Network": "network", "Battery": "battery.75percent",
             "Disks": "internaldrive", "Eyes": "eyes", "Screen Saver": "airplane", "Scrolling": "computermouse",
-            "Memory": "memorychip", "Sensors": "thermometer.medium", "Alerts": "bell.badge",
+            "Memory": "memorychip", "Sensors": "thermometer.medium", "Alerts": "bell.badge", "Weather": "cloud.sun",
         ]
         tabs.onSelect = { [weak self] in self?.fit(animated: true) }
         for p in panes {
@@ -823,6 +873,69 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             p.note("The top line is the hottest CPU sensor: amber past 70 °C, red toward 100 °C. At the Running hot temperature (Settings ▸ Alerts) the eyes start to sweat; 5 degrees past it they go bloodshot.")
             p.header("Hover Graph")
             p.note("Hover over the readout for the CPU and GPU temperatures (or the fan) over time, the hottest sensor, each fan's speed and range, and macOS's own thermal state.")
+        })
+
+        // Weather
+        list.append(Pane(title: "Weather", symbol: "cloud.sun") { p in
+            let on: () -> Bool = { Prefs.showWeather }
+            p.header("Menu Bar")
+            p.check("Show the weather", get: on, set: { Prefs.showWeather = $0; app.applySettings(); p.refresh() })
+            p.popup("Units", items: ["°F, mph, inches, miles", "°C, km/h, millimetres, kilometres"],
+                    get: { Prefs.weatherUnits.rawValue }, set: { Prefs.weatherUnits = WeatherUnits(rawValue: $0) ?? .us; app.applySettings(); p.refresh() })
+            p.label { app.weather.summary }
+            p.note("A glyph and one number: the sky and the temperature. When the weather turns, the glyph shows the worst thing happening and the number becomes the one worth acting on — see What Takes Over the Tile below. The tile greys out after 20 minutes without a fresh reading. Move it in General ▸ Menu Bar Layout.")
+
+            p.header("Location")
+            p.popup("Weather for", items: ["This Mac's location", "A place I type in"],
+                    get: { Prefs.weatherManual ? 1 : 0 }, set: { Prefs.weatherManual = $0 == 1; app.applySettings(); p.refresh() })
+            p.text("Place", placeholder: "ZIP code, town, or latitude, longitude",
+                   get: { Prefs.weatherPlaceText }, set: { Prefs.weatherPlaceText = $0; app.applySettings(); p.refresh() },
+                   visible: { Prefs.weatherManual })
+            p.label { on() ? app.weather.location.status : "" }
+            p.note("BoostBar asks macOS for a location to the nearest kilometre, keeps only that, and sends it to the forecast source below and nowhere else. A place you type is looked up with Apple's geocoder.")
+
+            p.header("Forecast")
+            p.popup("Source", items: ["US National Weather Service (United States only)", "Open-Meteo (worldwide)"],
+                    get: { Prefs.weatherProvider }, set: { Prefs.weatherProvider = $0; app.applySettings(); p.refresh() })
+            p.text("Open-Meteo key", placeholder: "optional — from an Open-Meteo subscription",
+                   get: { Prefs.weatherOpenMeteoKey }, set: { Prefs.weatherOpenMeteoKey = $0; app.applySettings() },
+                   visible: { Prefs.weatherProvider == 1 })
+            p.note("The Weather Service is public-domain data and needs no key. Open-Meteo covers the whole world and adds a minutes-until-rain countdown; without a key its free service is for non-commercial use only (see open-meteo.com/en/terms), and with a key from one of its subscriptions BoostBar uses your account instead. Severe-weather alerts and the radar come from US sources whichever you choose.")
+
+            p.header("Weather Station")
+            let kinds = StationKind.allCases
+            p.popup("Station", items: kinds.map(\.title), get: { kinds.firstIndex(of: Prefs.weatherStation) ?? 0 },
+                    set: { Prefs.weatherStation = kinds[$0]; app.applySettings(); p.refresh() })
+            p.text("Address", placeholder: "the station's address on your network, e.g. 192.168.1.50", width: 340,
+                   get: { Prefs.weatherStationHost }, set: { Prefs.weatherStationHost = $0; app.applySettings(); p.refresh() },
+                   visible: { Prefs.weatherStation.needsHost })
+            p.label { app.weather.stationStatus }
+            p.note("A station on your own network supplies what's happening right now — temperature, wind, rain and (Tempest, or Ecowitt with its lightning sensor) lightning — while the forecast, alerts and radar still come from the source above. If the station falls silent for three minutes the tile goes back to the forecast source. macOS asks once to let BoostBar find devices on your local network.")
+
+            p.header("What Takes Over the Tile")
+            p.check("Always show the temperature", get: { Prefs.weatherTempOnly },
+                    set: { Prefs.weatherTempOnly = $0; app.applySettings(); p.refresh() })
+            p.note("Otherwise the most urgent of these that is happening takes the tile, top first. Anything outranked shows as a dot on the glyph, and the hover panel lists it all.")
+            for rung in WeatherRung.optional {
+                p.check(rung.title, indent: true, get: { !Prefs.weatherRungsOff.contains(rung) },
+                        set: { var off = Prefs.weatherRungsOff; if $0 { off.remove(rung) } else { off.insert(rung) }; Prefs.weatherRungsOff = off; app.applySettings() },
+                        enabled: { !Prefs.weatherTempOnly || rung == .advisory })
+            }
+            p.divider()
+            let metric: () -> Bool = { Prefs.weatherUnits == .metric }
+            p.slider("Gusts from", min: 15, max: 80, get: { Prefs.weatherGust }, set: { Prefs.weatherGust = ($0 / 5).rounded() * 5; app.applySettings() },
+                     value: { metric() ? String(format: "%.0f km/h", ($0 / 5).rounded() * 5 * 1.609) : String(format: "%.0f mph", ($0 / 5).rounded() * 5) })
+            p.slider("Lightning within", min: 3, max: 25, get: { Prefs.weatherLightning }, set: { Prefs.weatherLightning = $0.rounded(); app.applySettings() },
+                     value: { metric() ? String(format: "%.0f km", $0.rounded() * 1.609) : String(format: "%.0f mi", $0.rounded()) })
+            p.slider("Rain chance from", min: 30, max: 95, get: { Prefs.weatherPop }, set: { Prefs.weatherPop = ($0 / 5).rounded() * 5; app.applySettings() },
+                     value: { String(format: "%.0f%%", ($0 / 5).rounded() * 5) }, caption: "in the coming hour")
+            p.check("Alternate an urgent reading with the temperature every few seconds", get: { Prefs.weatherCycle },
+                    set: { Prefs.weatherCycle = $0; app.applySettings() })
+            p.note("A reading takes the tile the moment it trips and lets go only after things have stayed calm for a while (30 minutes after the last lightning strike, 10 for wind and temperature, 5 for rain), so the tile never flickers at a threshold. Heavy rain is 0.3 inches (7.6 mm) an hour; dangerous temperatures are a heat index of 100 °F, a wind chill of 20 °F, or a freeze.")
+
+            p.header("Hover Panel")
+            p.check("Show the radar loop (contiguous United States)", get: { Prefs.weatherRadar }, set: { Prefs.weatherRadar = $0 })
+            p.note("Hover over the tile for why it shows what it shows, wind, humidity, pressure and rain, the next 24 hours (temperature as a line, chance of rain as bars) and the last 50 minutes of radar around you. Radar is NEXRAD from the Iowa Environmental Mesonet over an Apple Maps picture; it's only downloaded while the panel is open.")
         })
 
         // Disks
