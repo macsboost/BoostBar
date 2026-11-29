@@ -41,14 +41,23 @@ final class StatusGraphView: NSView {
     /// Where the alert badge and the keep-awake dot end (they sit ahead of the first piece).
     private(set) var leadEnd: CGFloat = 0
 
-    /// The spans to cut the strip into when every piece is its own menu bar item, keyed by name. The badge and the
-    /// dot get an item of their own ("lead"); with nothing switched on there is just the idle icon.
-    func slots(totalWidth: CGFloat) -> [(id: String, minX: CGFloat, maxX: CGFloat)] {
-        if extents.isEmpty { return [("lead", 0, totalWidth)] }
-        var out = extents.map { (id: $0.seg.rawValue, minX: $0.minX, maxX: $0.maxX) }
-        // last, so its item is made first and sits at the right-hand end: the last thing macOS would hide
-        if leadEnd > Self.pad { out.append(("lead", Self.pad, leadEnd - 1)) }
-        return out
+    typealias Span = (minX: CGFloat, maxX: CGFloat)
+
+    /// The strip cut in two for a split bar, left to right: the break falls between two pieces, as near the middle
+    /// as it can. The alert badge and the keep-awake dot ride at the front of the right-hand half, the half macOS
+    /// hides last. With a single piece (or nothing switched on) there is only a right-hand half.
+    func slots(totalWidth: CGFloat) -> [(id: String, spans: [Span])] {
+        guard let first = extents.first, let last = extents.last else { return [("right", [(0, totalWidth)])] }
+        let lead: [Span] = leadEnd > Self.pad ? [(Self.pad, leadEnd - 1)] : []
+        guard extents.count > 1 else { return [("right", lead + [(first.minX, last.maxX)])] }
+        let leadWidth = lead.first.map { $0.maxX - $0.minX } ?? 0
+        var cut = 1
+        var best = CGFloat.greatestFiniteMagnitude
+        for i in 1..<extents.count {
+            let left = extents[i - 1].maxX - first.minX, right = last.maxX - extents[i].minX + leadWidth
+            if abs(left - right) < best { best = abs(left - right); cut = i }
+        }
+        return [("left", [(first.minX, extents[cut - 1].maxX)]), ("right", lead + [(extents[cut].minX, last.maxX)])]
     }
 
     /// When the view isn't in a window itself (it is being drawn in slices), these stand in for it.

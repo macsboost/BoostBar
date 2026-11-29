@@ -149,7 +149,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var battery: BatteryReading?
     private var batteryHistory = History(capacity: 3600)   // watts, 1 h at 1 Hz
     private var lastLayoutKey = ""
-    // the bar as separate menu bar items (Settings ▸ Menu Bar ▸ Split…): one per piece, keyed by the piece's name
+    // the bar as two menu bar items (Settings ▸ Menu Bar ▸ Split…), keyed "left" and "right"
     private var slices: [String: (item: NSStatusItem, view: BarSliceView)] = [:]
     private var splitActive = false
     private weak var menuHost: NSStatusItem?
@@ -555,7 +555,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let width = graphView.layoutSegments(height: h)
         let split = Prefs.splitBar
         let slots = split ? graphView.slots(totalWidth: width) : []
-        let layoutKey = "\(split)|\(graphView.compact)|\(slots.map { "\($0.id):\($0.minX)-\($0.maxX)" }.joined(separator: ","))|\(width)|\(graphView.networkRect)|\(graphView.batteryRect)|\(graphView.diskRect)|\(graphView.eyesRect)|\(graphView.cpuRect)|\(graphView.gpuRect)|\(graphView.memoryRect)|\(graphView.thermalRect)|\(graphView.boostRect)|\(graphView.weatherRect)|\(graphView.alertRect)|\(Prefs.netUnit.rawValue)"
+        let layoutKey = "\(split)|\(graphView.compact)|\(slots.map { "\($0.id):\($0.spans)" }.joined(separator: ","))|\(width)|\(graphView.networkRect)|\(graphView.batteryRect)|\(graphView.diskRect)|\(graphView.eyesRect)|\(graphView.cpuRect)|\(graphView.gpuRect)|\(graphView.memoryRect)|\(graphView.thermalRect)|\(graphView.boostRect)|\(graphView.weatherRect)|\(graphView.alertRect)|\(Prefs.netUnit.rawValue)"
         if layoutKey != lastLayoutKey {
             lastLayoutKey = layoutKey
             if split { showSplit(slots, width: width, height: h) } else { showSingle(width: width) }
@@ -566,10 +566,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // MARK: - The bar as separate menu bar items
 
-    /// macOS hides whole menu bar items when there's no room beside the notch, leftmost first. Split up, only the
-    /// pieces that don't fit go, instead of the whole bar. Each piece keeps its own item (named for it), so ⌘-dragging
-    /// one along the menu bar rearranges them and macOS remembers where they were put.
-    private func showSplit(_ slots: [(id: String, minX: CGFloat, maxX: CGFloat)], width: CGFloat, height: CGFloat) {
+    /// macOS hides whole menu bar items when there's no room beside the notch, leftmost first. In two halves, the
+    /// right-hand one stays when the whole bar wouldn't fit. Two items rather than one per piece keeps the bar as
+    /// tight as it is in one piece (macOS spaces separate items apart).
+    private func showSplit(_ slots: [(id: String, spans: [StatusGraphView.Span])], width: CGFloat, height: CGFloat) {
         if !splitActive {
             splitActive = true
             graphView.removeFromSuperview()
@@ -582,7 +582,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             graphView.onInvalidate = { [weak self] r in
                 guard let self else { return }
                 for s in self.slices.values where s.item.isVisible {
-                    if let r, r.maxX < s.view.range.minX || r.minX > s.view.range.maxX { continue }
+                    if let r, !s.view.shows(r) { continue }
                     s.view.needsDisplay = true
                 }
             }
@@ -590,7 +590,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         graphView.frame = NSRect(x: 0, y: 0, width: width, height: height)
         // new items appear to the left of the ones already there, so make the missing ones from the right end first
         for slot in slots.reversed() where slices[slot.id] == nil {
-            let item = NSStatusBar.system.statusItem(withLength: BarSliceView.length(for: (slot.minX, slot.maxX)))
+            let item = NSStatusBar.system.statusItem(withLength: BarSliceView.length(for: slot.spans))
             item.autosaveName = "BoostBar-\(slot.id)"
             let view = BarSliceView(frame: item.button?.bounds ?? .zero)
             view.master = graphView
@@ -608,8 +608,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         for (id, s) in slices where !showing.contains(id) && s.item.isVisible { s.item.isVisible = false }
         for slot in slots {
             guard let s = slices[slot.id] else { continue }
-            s.view.range = (slot.minX, slot.maxX)
-            s.item.length = BarSliceView.length(for: (slot.minX, slot.maxX))
+            s.view.spans = slot.spans
+            s.item.length = BarSliceView.length(for: slot.spans)
             if !s.item.isVisible { s.item.isVisible = true }
         }
     }
@@ -647,14 +647,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func sliceDown(_ sender: Any?) {
         guard !menuIsOpen, let button = sender as? NSStatusBarButton,
               let hit = slices.first(where: { $0.value.item.button === button }) else { return }
-        if hit.key == StatusGraphView.Segment.eyes.rawValue, NSApp.currentEvent?.type != .rightMouseDown {
+        // a click on the eyes opens About, as it does on the one-piece bar
+        if let e = NSApp.currentEvent, e.type == .leftMouseDown, e.window === button.window,
+           let p = hit.value.view.masterPoint(hit.value.view.convert(e.locationInWindow, from: nil)), graphView.segment(at: p) == .eyes {
             hideHover(); showAbout()
             return
         }
         openMenu(on: hit.value.item)
     }
 
-    /// Puts the pieces back in the order set for the one-piece bar (forgetting where they were ⌘-dragged to).
+    /// Puts the two halves back side by side (forgetting where they were ⌘-dragged to).
     private func resetSplitPositions() {
         guard !slices.isEmpty else { return }
         for (id, s) in slices {
@@ -675,10 +677,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         fitTimer = t
     }
 
-    /// The most the bar may be squeezed: labels and slim bars always; hiding pieces is left to macOS when it's split.
-    private var compactLimit: Int {
-        StatusGraphView.compactStyleSteps + (Prefs.splitBar ? 0 : max(0, graphView.enabledSegmentCount - 1))
-    }
+    /// The most the bar may be squeezed: labels, slim bars, then every piece but one.
+    private var compactLimit: Int { StatusGraphView.compactStyleSteps + max(0, graphView.enabledSegmentCount - 1) }
 
     /// Once a second while "fit" is on: if macOS has put the bar (or a piece of it) away for want of room, squeeze a
     /// step; if there is clear room to undo the last squeeze, undo it. Only on a display with a notch.

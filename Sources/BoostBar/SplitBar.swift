@@ -1,41 +1,58 @@
 import AppKit
 
-/// One menu bar item's worth of the strip, when the bar is split into separate items. It paints its span of the
-/// `StatusGraphView` (which holds all the state and does all the drawing) and passes the pointer on to it.
+/// One of the two menu bar items a split bar is shown as. It paints its spans of the `StatusGraphView` (which holds
+/// all the state and does all the drawing) side by side, and passes the pointer on to it.
 ///
 /// Why split at all: when the menu bar runs out of room beside a notch, macOS hides whole items, leftmost first.
-/// As one wide item the bar vanishes entirely; as several, only the pieces that don't fit go.
+/// As one wide item the bar vanishes entirely; in two, the right-hand half stays.
 final class BarSliceView: NSView {
     static let pad: CGFloat = 3
+    static let gap: CGFloat = 3
     weak var master: StatusGraphView?
-    /// The span of the master strip shown here.
-    var range: (minX: CGFloat, maxX: CGFloat) = (0, 0) { didSet { needsDisplay = true } }
+    /// The spans of the master strip shown here, in the order they are laid out.
+    var spans: [StatusGraphView.Span] = [] { didSet { needsDisplay = true } }
     private var tracking: NSTrackingArea?
 
-    static func length(for range: (minX: CGFloat, maxX: CGFloat)) -> CGFloat { ceil(range.maxX - range.minX) + pad * 2 }
+    static func length(for spans: [StatusGraphView.Span]) -> CGFloat {
+        ceil(spans.reduce(0) { $0 + $1.maxX - $1.minX }) + gap * CGFloat(max(0, spans.count - 1)) + pad * 2
+    }
 
     // The status button takes the clicks; this view only draws and follows the pointer.
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
-    private var offset: CGFloat { Self.pad - range.minX }
+    /// Each span with where its left edge sits in this view.
+    private var placed: [(span: StatusGraphView.Span, x: CGFloat)] {
+        var x = Self.pad
+        return spans.map { s in defer { x += s.maxX - s.minX + Self.gap }; return (s, x) }
+    }
+
+    func shows(_ r: NSRect) -> Bool { spans.contains { r.maxX >= $0.minX && r.minX <= $0.maxX } }
 
     override func draw(_ dirtyRect: NSRect) {
         guard let m = master, let ctx = NSGraphicsContext.current?.cgContext else { return }
         // the master isn't in a window, so it takes the menu bar's light or dark look from here
         if m.appearance?.name != effectiveAppearance.name { m.appearance = effectiveAppearance }
-        ctx.saveGState()
-        ctx.clip(to: bounds)
-        ctx.translateBy(x: offset, y: 0)
-        m.drawRange = range.minX...max(range.minX, range.maxX)
-        m.draw(NSRect(x: range.minX, y: 0, width: range.maxX - range.minX, height: bounds.height))
-        m.drawRange = nil
-        ctx.restoreGState()
+        for p in placed {
+            ctx.saveGState()
+            ctx.clip(to: NSRect(x: p.x - 1, y: 0, width: p.span.maxX - p.span.minX + 2, height: bounds.height))
+            ctx.translateBy(x: p.x - p.span.minX, y: 0)
+            m.drawRange = p.span.minX...max(p.span.minX, p.span.maxX)
+            m.draw(NSRect(x: p.span.minX, y: 0, width: p.span.maxX - p.span.minX, height: bounds.height))
+            m.drawRange = nil
+            ctx.restoreGState()
+        }
     }
 
-    /// A rect on the master strip, in screen coordinates (nil when it isn't in this slice or the slice isn't on screen).
+    /// A rect on the master strip, in screen coordinates (nil when it isn't in this item or the item isn't on screen).
     func screenRect(forMaster r: NSRect) -> NSRect? {
-        guard let w = window, r.midX >= range.minX - 1, r.midX <= range.maxX + 1 else { return nil }
-        return w.convertToScreen(convert(r.offsetBy(dx: offset, dy: 0), to: nil))
+        guard let w = window, let p = placed.first(where: { r.midX >= $0.span.minX - 1 && r.midX <= $0.span.maxX + 1 }) else { return nil }
+        return w.convertToScreen(convert(r.offsetBy(dx: p.x - p.span.minX, dy: 0), to: nil))
+    }
+
+    /// A point in this view, on the master strip (nil in the padding between spans).
+    func masterPoint(_ q: NSPoint) -> NSPoint? {
+        guard let p = placed.first(where: { q.x >= $0.x - 2 && q.x <= $0.x + $0.span.maxX - $0.span.minX + 2 }) else { return nil }
+        return NSPoint(x: q.x - p.x + p.span.minX, y: q.y)
     }
 
     override func updateTrackingAreas() {
@@ -47,8 +64,7 @@ final class BarSliceView: NSView {
     }
 
     private func report(_ e: NSEvent) {
-        let p = convert(e.locationInWindow, from: nil)
-        master?.hover(at: NSPoint(x: p.x - offset, y: p.y))
+        if let p = masterPoint(convert(e.locationInWindow, from: nil)) { master?.hover(at: p) } else { master?.hover(at: NSPoint(x: -100, y: 0)) }
     }
     override func mouseEntered(with event: NSEvent) { report(event) }
     override func mouseMoved(with event: NSEvent) { report(event) }
