@@ -26,11 +26,11 @@ enum TileMath {
 final class WeatherRadar {
     static let size = NSSize(width: 368, height: 172)
     static let attribution = "Radar: NEXRAD via Iowa Environmental Mesonet"
-    /// How much ground the picture spans, side to side. `auto` is the regional view, closing in when it's wet or stormy.
+    /// How much ground the picture spans, side to side. `auto` is the regional view, closing in as rain gets nearer.
     enum Span: Int, CaseIterable {
-        case auto = 0, wide, regional, local, close
+        case auto = 0, wide, regional, local, close, tight
 
-        /// Metres across (nil for auto, which picks between regional and local).
+        /// Metres across (nil for auto, which picks by the weather).
         var meters: Double? {
             switch self {
             case .auto: return nil
@@ -38,19 +38,29 @@ final class WeatherRadar {
             case .regional: return 420_000
             case .local: return 161_000
             case .close: return 80_500
+            case .tight: return 40_250
             }
         }
         var title: String {
             switch self {
-            case .auto: return "Automatic: 260 miles, closing to 100 when it's raining or stormy"
+            case .auto: return "Automatic: 260 miles, 100 with rain in the forecast, 50 when it's raining"
             case .wide: return "500 miles across (800 km)"
             case .regional: return "260 miles across (420 km)"
             case .local: return "100 miles across (160 km)"
             case .close: return "50 miles across (80 km)"
+            case .tight: return "25 miles across (40 km)"
             }
         }
-        static func width(_ span: Span, stormy: Bool) -> Double {
-            span.meters ?? (stormy ? Span.local.meters! : Span.regional.meters!)
+        /// What the sky is doing, as far as the automatic view cares.
+        enum Outlook { case clear, rainForecast, raining }
+
+        static func width(_ span: Span, outlook: Outlook) -> Double {
+            if let m = span.meters { return m }
+            switch outlook {
+            case .clear: return Span.regional.meters!
+            case .rainForecast: return Span.local.meters!
+            case .raining: return Span.close.meters!
+            }
         }
     }
 

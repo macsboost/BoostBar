@@ -50,8 +50,9 @@ enum WeatherSelfTest {
               c.lat > 33.69, c2.lat < 33.69, c.lon < -78.89, c2.lon > -78.89), "\(t) \(c) \(c2)")
         check("radar zoom", all(WeatherRadar.zoom(widthMeters: 420_000, lat: 33.69) == 7, WeatherRadar.zoom(widthMeters: 420_000, lat: 48) == 7,
               WeatherRadar.zoom(widthMeters: 161_000, lat: 33.69) == 8, WeatherRadar.zoom(widthMeters: 80_500, lat: 33.69) == 9,
-              WeatherRadar.zoom(widthMeters: 805_000, lat: 33.69) == 6, WeatherRadar.Span.width(.auto, stormy: true) == 161_000,
-              WeatherRadar.Span.width(.auto, stormy: false) == 420_000, WeatherRadar.Span.width(.close, stormy: false) == 80_500))
+              WeatherRadar.zoom(widthMeters: 805_000, lat: 33.69) == 6, WeatherRadar.zoom(widthMeters: 40_250, lat: 33.69) == 10,
+              WeatherRadar.Span.width(.auto, outlook: .clear) == 420_000, WeatherRadar.Span.width(.auto, outlook: .rainForecast) == 161_000,
+              WeatherRadar.Span.width(.auto, outlook: .raining) == 80_500, WeatherRadar.Span.width(.tight, outlook: .clear) == 40_250))
         check("radar coverage", WeatherRadar.covers(lat: 33.69, lon: -78.89) && !WeatherRadar.covers(lat: 51.5, lon: -0.1))
         check("typed coordinates", WeatherLocation.parseCoordinate("33.69, -78.89").map { near($0.lat, 33.69) && near($0.lon, -78.89) } ?? false)
         check("a ZIP code is not a coordinate", WeatherLocation.parseCoordinate("29577") == nil && WeatherLocation.parseCoordinate("Cornelius, NC") == nil)

@@ -371,16 +371,19 @@ final class WeatherCenter {
         return lines.isEmpty ? "" : "Receiving from your \(s.name):\n" + lines.joined(separator: "\n")
     }
 
-    /// Raining, snowing or storming here: what makes the automatic radar view close in.
-    private var stormy: Bool {
-        if fullTile.active.contains(where: { $0.rung == .warning || $0.rung == .lightning || $0.rung == .heavyRain }) { return true }
-        guard let c = current else { return false }
-        return c.sky.isWet || (c.rainRateMMH ?? 0) > 0.1
+    /// What makes the automatic radar view close in: raining, snowing or storming here now, or rain on the way
+    /// (an even chance or better, or a wet sky, in any of the next twelve hours).
+    private var outlook: WeatherRadar.Span.Outlook {
+        if fullTile.active.contains(where: { $0.rung == .warning || $0.rung == .lightning || $0.rung == .heavyRain }) { return .raining }
+        if let c = current, c.sky.isWet || (c.rainRateMMH ?? 0) > 0.1 { return .raining }
+        let now = Date()
+        let ahead = (report?.hours ?? []).filter { $0.time.addingTimeInterval(3600) > now && $0.time <= now.addingTimeInterval(12 * 3600) }
+        return ahead.contains { ($0.pop ?? 0) >= 50 || $0.sky.isWet } ? .rainForecast : .clear
     }
 
     private func refreshRadar() {
         guard Prefs.weatherRadar, let c = Prefs.weatherCoordinate else { return }
-        radar.refreshIfNeeded(lat: c.lat, lon: c.lon, widthMeters: WeatherRadar.Span.width(Prefs.weatherRadarSpan, stormy: stormy))
+        radar.refreshIfNeeded(lat: c.lat, lon: c.lon, widthMeters: WeatherRadar.Span.width(Prefs.weatherRadarSpan, outlook: outlook))
     }
 
     private var sourceName: String {
