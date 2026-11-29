@@ -52,7 +52,7 @@ Name: "{userprograms}\BoostBar"; Filename: "{app}\BoostBar.exe"
 Name: "{userdesktop}\BoostBar"; Filename: "{app}\BoostBar.exe"; Tasks: desktopicon
 
 [Registry]
-; first install only: a silent update keeps whatever the user chose in Settings ▸ General
+; first install only: a silent update keeps whatever the user chose in Settings ▸ General ▸ Startup
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "BoostBar"; \
   ValueData: """{app}\BoostBar.exe"" --login"; Tasks: startup; Flags: uninsdeletevalue; Check: not WizardSilent
 

@@ -389,7 +389,7 @@ extension Notification.Name {
     static let boostBarTipClicked = Notification.Name("BoostBarTipClicked")
 }
 
-/// What the extra boost gauge (Settings ▸ General ▸ Boost Gauge) reads.
+/// What the extra boost gauge (Settings ▸ Menu Bar ▸ Extra Boost Gauge) reads.
 enum BoostMetric: Int, CaseIterable {
     case memory, network, battery, temperature, fan, cpu, gpu, show
 
@@ -406,7 +406,7 @@ enum BoostMetric: Int, CaseIterable {
         }
     }
 
-    /// The stacked label (Settings ▸ General ▸ Menu Bar Layout ▸ stacked text).
+    /// The stacked label (Settings ▸ Menu Bar ▸ Layout ▸ stacked text).
     var label: String {
         switch self {
         case .memory: return "MEM"

@@ -1,6 +1,6 @@
 import AppKit
 
-/// Settings ▸ General ▸ Menu Bar Layout: a list of BoostBar's pieces, top = leftmost in the
+/// Settings ▸ Menu Bar ▸ Layout: a list of BoostBar's pieces, top = leftmost in the
 /// menu bar. Drag rows, or select one and use the arrow buttons.
 final class OrderEditor: NSView, NSTableViewDataSource, NSTableViewDelegate {
     var order: () -> [StatusGraphView.Segment]

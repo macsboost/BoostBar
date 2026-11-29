@@ -736,7 +736,7 @@ namespace BoostBar
             }
         }
 
-        /// Settings ▸ General ▸ Export: the last hour, one row a second, as a CSV file.
+        /// Settings ▸ Taskbar ▸ Hover Graphs ▸ Export: the last hour, one row a second, as a CSV file.
         public void ExportHistory()
         {
             using (var dlg = new SaveFileDialog { Filter = "CSV file (*.csv)|*.csv", FileName = "BoostBar history " + DateTime.Now.ToString("yyyy-MM-dd HHmm") + ".csv" })

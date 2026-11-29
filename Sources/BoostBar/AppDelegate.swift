@@ -904,7 +904,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NotificationCenter.default.post(name: .boostBarStateChanged, object: nil)
     }
 
-    /// "Connected now: LAN (en7), Wi‑Fi (en0)" for Settings ▸ Network.
+    /// "Connected now: LAN (en7), Wi‑Fi (en0)" for Settings ▸ Network & Disks.
     func networkSummary() -> String {
         let l = net.activeLinks
         if l.isEmpty { return "No active connections right now." }
@@ -928,7 +928,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    /// Whether this Mac shares any temperature or fan reading (Settings ▸ Sensors).
+    /// Whether this Mac shares any temperature or fan reading (Settings ▸ System).
     var thermalAvailable: Bool { thermal.available }
     var thermalSummary: String {
         guard thermal.available else {
@@ -958,7 +958,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    /// Settings ▸ General ▸ Export History: the last hour, one row a second, as a CSV file.
+    /// Settings ▸ Menu Bar ▸ Hover Graphs ▸ Export: the last hour, one row a second, as a CSV file.
     func exportHistory() {
         let panel = NSSavePanel()
         let f = DateFormatter()
@@ -1101,7 +1101,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
             Don’t put a running Mac in a bag with this on; it can overheat and drain the battery.
 
-            macOS will ask for your admin password (turn on “Toggle lid mode without a password” in Settings ▸ Sleep to skip that).
+            macOS will ask for your admin password (turn on “Toggle lid mode without a password” in Settings ▸ \(SettingsWindow.sleepTab) to skip that).
             """
             a.addButton(withTitle: "Disable Sleep")
             a.addButton(withTitle: "Cancel")

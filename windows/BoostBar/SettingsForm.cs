@@ -6,7 +6,7 @@ using System.Windows.Forms;
 
 namespace BoostBar
 {
-    /// BoostBar ▸ Settings… — every option, grouped in tabs (same tabs as the Mac version).
+    /// BoostBar ▸ Settings… — every option, grouped in tabs (the same grouping as the Mac version).
     class SettingsForm : Form
     {
         static SettingsForm shared;
@@ -17,6 +17,7 @@ namespace BoostBar
         bool loading;
         string saverScene = "cars";
         string diskKeys = "";
+        const string DisksTab = "Network & Disks";
 
         public static void ShowShared(string tab)
         {
@@ -32,7 +33,7 @@ namespace BoostBar
 
         public void Select(string tab)
         {
-            foreach (TabPage p in tabs.TabPages) if (p.Text == tab) tabs.SelectedTab = p;
+            foreach (TabPage p in tabs.TabPages) if (p.Name == tab) tabs.SelectedTab = p;
         }
 
         public SettingsForm(bool forSnapshot = false)
@@ -45,23 +46,22 @@ namespace BoostBar
             MinimumSize = new Size(640, 420);
             StartPosition = FormStartPosition.CenterScreen;
             Controls.Add(tabs);
+            // by what you'd go looking for: the app itself, the strip as a whole, each group of meters, then the extras
             Add("General", BuildGeneral);
-            Add("Sleep", BuildSleep);
-            Add("Network", BuildNetwork);
-            Add("Battery", BuildBattery);
-            Add("CPU", BuildCpu);
-            Add("Memory", BuildMemory);
-            Add("Disks", BuildDisks);
-            Add("Eyes", BuildEyes);
+            Add("Taskbar", BuildTaskbar);
+            Add("CPU & GPU", BuildCpu);
+            Add("System", p => { BuildMemory(p); BuildBattery(p); });
+            Add(DisksTab, p => { BuildNetwork(p); BuildDisks(p); });
             Add("Alerts", BuildAlerts);
+            Add("Eyes", BuildEyes);
             Add("Screen Saver", BuildSaver);
-            Add("Scrolling", BuildScrolling);
+            Add("Sleep & Scrolling", p => { BuildSleep(p); BuildScrolling(p); });
             RefreshAll();
         }
 
         void Add(string title, Action<Pane> build)
         {
-            var page = new TabPage(title) { BackColor = SystemColors.Window, Padding = new Padding(0) };
+            var page = new TabPage(title.Replace("&", "&&")) { Name = title, BackColor = SystemColors.Window, Padding = new Padding(0) };
             var pane = new Pane(this, page);
             builders[title] = build;
             panes[title] = pane;
@@ -80,7 +80,7 @@ namespace BoostBar
         void RefreshAll()
         {
             var keys = string.Join(",", App.Shared?.Disk.Drives.Select(d => d.Key) ?? new string[0]);
-            if (keys != diskKeys && panes.ContainsKey("Disks")) { diskKeys = keys; var p = panes["Disks"]; p.Clear(); BuildDisks(p); }
+            if (keys != diskKeys && panes.ContainsKey(DisksTab)) { diskKeys = keys; var p = panes[DisksTab]; p.Clear(); builders[DisksTab](p); }
             loading = true;
             try { foreach (var p in panes.Values) foreach (var r in p.Refreshers) r(); }
             finally { loading = false; }
@@ -122,14 +122,14 @@ namespace BoostBar
             {
                 Flow.Controls.Add(new Label
                 {
-                    Text = text, AutoSize = true, MaximumSize = new Size(Width, 0), ForeColor = SystemColors.GrayText,
+                    Text = text, AutoSize = true, MaximumSize = new Size(Width, 0), ForeColor = SystemColors.GrayText, UseMnemonic = false,
                     Font = small ? new Font("Segoe UI", 8.5f) : null, Margin = new Padding(2, 2, 0, 6),
                 });
             }
 
             public Label Dynamic(Func<string> text)
             {
-                var l = new Label { AutoSize = true, MaximumSize = new Size(Width, 0), ForeColor = SystemColors.GrayText, Margin = new Padding(2, 2, 0, 6) };
+                var l = new Label { AutoSize = true, MaximumSize = new Size(Width, 0), ForeColor = SystemColors.GrayText, UseMnemonic = false, Margin = new Padding(2, 2, 0, 6) };
                 Flow.Controls.Add(l);
                 Refreshers.Add(() => l.Text = text());
                 return l;
@@ -235,17 +235,27 @@ namespace BoostBar
         {
             p.Header("Startup");
             p.Check("Launch BoostBar when I sign in", () => LoginItem.IsEnabled, LoginItem.Set);
-            p.Header("Placement");
-            p.Popup("Show BoostBar", new[] { "On the taskbar", "As a floating bar" }, () => Prefs.Placement, i => Prefs.Placement = i);
-            p.Note("On the taskbar it sits just left of the clock and tray icons. A floating bar can be dragged anywhere and stays on top (it hides over full-screen apps). Right-click either one for the menu.");
             p.Header("Updates");
             p.Check("Check for updates when BoostBar starts", () => Prefs.CheckOnLaunch, v => Prefs.CheckOnLaunch = v);
             p.Check("Install updates automatically", () => Prefs.AutoUpdate, v => Prefs.AutoUpdate = v);
             p.Note("A newer version found at startup is downloaded, checked against its published SHA-256 checksum, installed and relaunched — no prompt.");
-            p.Header("Taskbar Layout");
+            p.Header("Privacy");
+            p.Check("Share anonymous install count", () => Prefs.ShareInstallCount, v => { Prefs.ShareInstallCount = v; if (v) InstallPing.SendIfNeeded(); });
+            p.Note("Sends biz-cord.com a random ID, the BoostBar version, Windows version and CPU type, once per version. No personal info.");
+            p.Header("About");
+            p.Dynamic(() => "BoostBar " + Updater.CurrentVersion + " for Windows · by Mac McAlpine · MacsBoost");
+            p.Buttons(("About BoostBar…", AboutForm.ShowShared), ("Check for Updates…", () => App.Shared?.Updater.Check(true)), ("GitHub", () => Shell.Open(Updater.RepoPage)));
+        }
+
+        void BuildTaskbar(Pane p)
+        {
+            p.Header("Placement");
+            p.Popup("Show BoostBar", new[] { "On the taskbar", "As a floating bar" }, () => Prefs.Placement, i => Prefs.Placement = i);
+            p.Note("On the taskbar it sits just left of the clock and tray icons. A floating bar can be dragged anywhere and stays on top (it hides over full-screen apps). Right-click either one for the menu.");
+            p.Header("Layout");
             p.Check("Label the pieces with stacked text: NET, BAT, CPU, HDD", () => Prefs.VerticalLabels, v => Prefs.VerticalLabels = v);
             p.Check("Name the boost gauges inside the dial: CPU, GPU, MEM", () => Prefs.GaugeLabels, v => Prefs.GaugeLabels = v);
-            p.Note("Order of the pieces — the top of the list is leftmost. Select a row and use Up / Down, or drag a piece along the taskbar itself.");
+            p.Note("Order of the pieces — the top of the list is leftmost. Select a row and use Up / Down, or drag a piece along the taskbar itself. Each piece is switched on in its own tab.");
             var list = new ListBox { Width = 320, Height = 140, Margin = new Padding(2, 2, 0, 2) };
             var names = new Dictionary<Segment, string> { { Segment.Eyes, "Googly eyes" }, { Segment.Network, "Network graph" }, { Segment.Battery, "Battery watts" }, { Segment.Cpu, "CPU meter" }, { Segment.Gpu, "GPU meter" },
                                                           { Segment.Memory, "Memory meter" }, { Segment.Boost, "Boost gauge" }, { Segment.Disks, "Disk lights" } };
@@ -266,23 +276,17 @@ namespace BoostBar
                 RefreshAll(); list.SelectedIndex = i + d;
             }
             p.Buttons(("Up", () => Move(-1)), ("Down", () => Move(1)), ("Reset Order", () => Prefs.SegmentOrder = Prefs.DefaultOrder));
-            p.Header("Boost Gauge");
+            p.Header("Extra Boost Gauge");
             p.Check("Show an extra boost gauge", () => Prefs.ShowBoost, v => Prefs.ShowBoost = v);
             p.Popup("Reads", BoostMetrics.Offered.Select(BoostMetrics.Title).ToArray(), () => Array.IndexOf(BoostMetrics.Offered, Prefs.BoostMetric),
                 i => Prefs.BoostMetric = BoostMetrics.Offered[i]);
-            p.Note("The CPU's half-round gauge, reading whatever you pick, on the same backdrop (CPU ▸ Backdrop). Hover over it for that reading's graph.");
+            p.Note("The CPU's half-round gauge, reading whatever you pick, on the same backdrop (CPU & GPU ▸ Backdrop). Hover over it for that reading's graph.");
             p.Header("Hover Graphs");
             p.Popup("Reach back", new[] { "5 minutes (10 for the battery)", "15 minutes", "1 hour" }, () => Array.IndexOf(new[] { 5, 15, 60 }, Prefs.HoverMinutes),
                 i => Prefs.HoverMinutes = new[] { 5, 15, 60 }[i]);
             p.Check("List the busiest apps in the CPU and memory graphs", () => Prefs.TopApps, v => Prefs.TopApps = v);
             p.Buttons(("Export the Last Hour as CSV…", () => App.Shared?.ExportHistory()));
-            p.Note("BoostBar keeps the last hour of readings in memory — CPU, memory, network and battery, one a second — and writes nothing to disk unless you export it.");
-            p.Header("Privacy");
-            p.Check("Share anonymous install count", () => Prefs.ShareInstallCount, v => { Prefs.ShareInstallCount = v; if (v) InstallPing.SendIfNeeded(); });
-            p.Note("Sends biz-cord.com a random ID, the BoostBar version, Windows version and CPU type, once per version. No personal info.");
-            p.Header("About");
-            p.Dynamic(() => "BoostBar " + Updater.CurrentVersion + " for Windows · by Mac McAlpine · MacsBoost");
-            p.Buttons(("About BoostBar…", AboutForm.ShowShared), ("Check for Updates…", () => App.Shared?.Updater.Check(true)), ("GitHub", () => Shell.Open(Updater.RepoPage)));
+            p.Note("Hover over any piece for its graph. BoostBar keeps the last hour of readings in memory — CPU, memory, network and battery, one a second — and writes nothing to disk unless you export it.");
         }
 
         void BuildSleep(Pane p)
@@ -303,21 +307,21 @@ namespace BoostBar
             p.Header("Hot Corners");
             p.Popup("Toggle Keep Awake", CornerNames, () => (int)Prefs.CornerAwake, i => Prefs.CornerAwake = (Corner)i);
             p.Popup("Sleep now", CornerNames, () => (int)Prefs.CornerSleep, i => Prefs.CornerSleep = (Corner)i);
-            p.Note("Rest the pointer in the corner for a moment. A small badge confirms the action.");
+            p.Popup("Start screen saver", CornerNames, () => (int)Prefs.CornerSaver, i => Prefs.CornerSaver = (Corner)i);
+            p.Note("Rest the pointer in the corner for a moment; give each action its own corner. A small badge confirms the action.");
         }
 
         void BuildNetwork(Pane p)
         {
-            p.Header("Taskbar");
+            p.Header("Network Speed");
             p.Check("Show network speed", () => Prefs.ShowNetwork, v => Prefs.ShowNetwork = v);
             p.Popup("Display", new[] { "Graph and numbers", "Graph only", "Numbers only" }, () => Prefs.NetDisplay, i => Prefs.NetDisplay = i);
             p.Popup("Smallest unit", new[] { "KB/s and up", "MB/s and up" }, () => Prefs.NetUnit == Fmt.NetUnit.Mega ? 1 : 0, i => Prefs.NetUnit = i == 1 ? Fmt.NetUnit.Mega : Fmt.NetUnit.Auto);
             p.Popup("Connections", new[] { "Separate (one each for LAN, Wi-Fi, …)", "Combined (all connections together)" }, () => Prefs.NetSplit ? 0 : 1, i => Prefs.NetSplit = i == 0);
-            p.Dynamic(() => App.Shared?.NetworkSummary() ?? "");
-            p.Header("Hover Graph");
-            p.Note("Hover over the network readout for a chart (5 minutes back by default; General ▸ Hover Graphs): upload above, download below, with the totals sent and received. With separate connections, each one has its own chart.");
-            p.Header("Taskbar and Hover Graph");
             p.Check("Show bits per second (Kb/s, Mb/s) instead of bytes", () => Prefs.UseBits, v => Prefs.UseBits = v);
+            p.Dynamic(() => App.Shared?.NetworkSummary() ?? "");
+            p.Note("Hover over the readout for a chart: upload above, download below, with the totals sent and received. With separate connections, each one has its own chart.");
+            p.Header("Network Colors");
             p.Popup("Preset", Palette.TracePresets.Select(t => t.Name).ToArray(),
                 () => Array.FindIndex(Palette.TracePresets, t => t.Up == Prefs.UpColorName && t.Down == Prefs.DownColorName),
                 i => { Prefs.UpColorName = Palette.TracePresets[i].Up; Prefs.DownColorName = Palette.TracePresets[i].Down; });
@@ -327,20 +331,18 @@ namespace BoostBar
 
         void BuildBattery(Pane p)
         {
-            p.Header("Taskbar");
+            p.Header("Battery");
             if (BatteryMonitor.HasBattery)
             {
                 p.Check("Show battery power (watts in / out)", () => Prefs.ShowBattery, v => Prefs.ShowBattery = v);
-                p.Note("Green IN = charging, orange OUT = running on battery.");
-                p.Header("Hover Graph");
-                p.Note("Hover over the battery readout for a power chart (10 minutes back, or longer under General ▸ Hover Graphs) — charging above, discharging below — with the time to full or empty, cycle count and battery health.");
+                p.Note("Green IN = charging, orange OUT = running on battery. Hover over the readout for a power chart — charging above, discharging below — with the time to full or empty, cycle count and battery health.");
             }
             else p.Note("No battery found on this PC, so the battery readout is hidden.");
         }
 
         void BuildCpu(Pane p)
         {
-            p.Header("Taskbar");
+            p.Header("CPU Meter");
             p.Check("Show CPU meter", () => Prefs.ShowCPU, v => Prefs.ShowCPU = v);
             p.Popup("Style", new[] { "Boost gauge (half-round, with a needle)", "Spectrum analyzer (a bar per core)", "Single bar (slim)" }, () => Prefs.CpuStyle, i => Prefs.CpuStyle = i);
             p.Popup("Bar color", new[] { "Automatic" }.Concat(ColorNames).ToArray(), () => Prefs.BarColorName("cpu") == "" ? 0 : ColorIndex(Prefs.BarColorName("cpu")) + 1,
@@ -351,9 +353,7 @@ namespace BoostBar
                 v => Math.Abs(v) < 0.04 ? "Off" : (v < 0 ? "Dark " : "Light ") + (Math.Abs(v) * 100).ToString("0") + "%");
             p.Slider("Peak hold", 0, 10, () => Prefs.CpuPeakHold, v => Prefs.CpuPeakHold = v, v => v < 0.2 ? "Off" : v.ToString("0.0") + " s");
             p.Note("Damping is automatic: the needle and bars glide between readings, with a longer sweep at slow rates and a quicker one at fast rates. At 20 Hz and above the meter also redraws that often (up to 60 frames a second), which uses a little more power.");
-            p.Note("The meter is green at idle, through yellow and orange, to red at full load. Move it in General ▸ Taskbar Layout.");
-            p.Header("Hover Graph");
-            p.Note("Hover over the meter for a chart of user and system load — 5 minutes back by default (General ▸ Hover Graphs) — with the busiest processor and the apps using the most CPU (100% = one logical processor flat out). The chart is sampled once a second whatever the update rate.");
+            p.Note("The meter is green at idle, through yellow and orange, to red at full load. Hover over it for a chart of user and system load, with the busiest processor and the apps using the most CPU (100% = one logical processor flat out). The chart is sampled once a second whatever the update rate.");
             p.Header("GPU Meter");
             p.Check("Show GPU meter", () => Prefs.ShowGPU, v => Prefs.ShowGPU = v);
             p.Popup("Style", new[] { "History chart (with a memory strip)", "Boost gauge (half-round, with a needle)", "Single bar (slim)" }, () => Prefs.GpuStyle, i => Prefs.GpuStyle = i);
@@ -366,13 +366,12 @@ namespace BoostBar
 
         void BuildMemory(Pane p)
         {
-            p.Header("Taskbar");
+            p.Header("Memory Meter");
             p.Check("Show memory meter", () => Prefs.ShowMemory, v => Prefs.ShowMemory = v);
             p.Popup("Style", new[] { "History chart (with a commit strip)", "Boost gauge (half-round, with a needle)", "Single bar (slim)" }, () => Prefs.MemoryStyle, i => Prefs.MemoryStyle = i);
             p.Popup("Bar color", new[] { "Automatic" }.Concat(ColorNames).ToArray(), () => Prefs.BarColorName("memory") == "" ? 0 : ColorIndex(Prefs.BarColorName("memory")) + 1,
                 i => Prefs.SetBarColorName("memory", i == 0 ? "" : Palette.Named[i - 1].Name));
-            p.Note("The chart shows how much memory is in use over the last 30 seconds — green, then yellow from 75% load and red from 90% — with a purple strip beside it for the commit charge (memory promised to apps, including the page file). The gauge and the bar show memory in use right now. It sits on the CPU meter's backdrop (CPU ▸ Backdrop).");
-            p.Header("Hover Graph");
+            p.Note("The chart shows how much memory is in use over the last 30 seconds — green, then yellow from 75% load and red from 90% — with a purple strip beside it for the commit charge (memory promised to apps, including the page file). The gauge and the bar show memory in use right now. It sits on the CPU meter's backdrop (CPU & GPU ▸ Backdrop).");
             p.Note("Hover over the meter for memory in use above and committed below, with what's available and cached, and the apps using the most (their private working set, as in Task Manager).");
         }
 
@@ -407,11 +406,10 @@ namespace BoostBar
 
         void BuildDisks(Pane p)
         {
-            p.Header("Taskbar");
+            p.Header("Disk Lights");
             p.Check("Show disk lights on the taskbar", () => Prefs.ShowDisks, v => Prefs.ShowDisks = v);
             p.Popup("LED size", Prefs.SizeNames, () => Prefs.LedSize, i => Prefs.LedSize = i);
             p.Popup("Blink duration", Prefs.LedDurations.Select(d => d + " ms").ToArray(), () => Math.Max(0, Array.IndexOf(Prefs.LedDurations, Prefs.LedDurationMs)), i => Prefs.LedDurationMs = Prefs.LedDurations[i]);
-            p.Header("Drives");
             var drives = App.Shared?.Disk.Drives ?? new List<DiskMonitor.Drive>();
             if (drives.Count == 0) p.Note("No drives found yet.");
             foreach (var d in drives)
@@ -427,9 +425,7 @@ namespace BoostBar
                 p.Add(row);
                 p.Refreshers.Add(() => { c.Checked = Prefs.DiskEnabled(key); col.SelectedIndex = ColorIndex(Prefs.DiskColorName(key, isInternal)); });
             }
-            p.Note("USB flash drives and SD cards appear here when plugged in.");
-            p.Header("Hover Graph");
-            p.Note("Hover over a light for that drive's volumes, free space and read/write speed.");
+            p.Note("One light per drive you tick; USB flash drives and SD cards appear here when plugged in. Hover over a light for that drive's volumes, free space and read/write speed.");
         }
 
         void BuildEyes(Pane p)
@@ -473,8 +469,7 @@ namespace BoostBar
             p.Dynamic(() => ScreenSavers.Status(scene));
             p.Buttons(("Preview", () => ScreenSavers.Preview(scene)), ("Use as My Screen Saver", () => ScreenSavers.Use(scene)),
                       ("Start Now", () => ScreenSavers.Run(scene)), ("Screen Saver Settings…", ScreenSavers.OpenWindowsSettings));
-            p.Popup("Hot corner", CornerNames, () => (int)Prefs.CornerSaver, i => Prefs.CornerSaver = (Corner)i);
-            p.Note("Rest the pointer there to start your screen saver. Pick a corner Keep Awake and Sleep now don't use.");
+            p.Note("A hot corner can start your screen saver: Sleep & Scrolling ▸ Hot Corners.", small: true);
             if (scene == "jetrace")
             {
                 void Choice(string label, (string Id, string Name)[] list, Func<SaverOptions, string> get, Action<SaverOptions, string> set) =>
@@ -549,7 +544,7 @@ namespace BoostBar
             Show();
             foreach (TabPage page in tabs.TabPages)
             {
-                var scenes = page.Text == "Screen Saver" ? SaverConfig.Scenes : new[] { "" };
+                var scenes = page.Name == "Screen Saver" ? SaverConfig.Scenes : new[] { "" };
                 foreach (var s in scenes)
                 {
                     if (s != "") { saverScene = s; Rebuild("Screen Saver"); }
@@ -563,7 +558,7 @@ namespace BoostBar
                     using (var bmp = new Bitmap(Width, Height))
                     {
                         DrawToBitmap(bmp, new Rectangle(0, 0, Width, Height));
-                        bmp.Save(System.IO.Path.Combine(dir, "settings_" + page.Text.Replace(" ", "") + (s != "" ? "_" + s : "") + ".png"));
+                        bmp.Save(System.IO.Path.Combine(dir, "settings_" + page.Name.Replace(" ", "").Replace("&", "") + (s != "" ? "_" + s : "") + ".png"));
                     }
                     ClientSize = old;
                 }

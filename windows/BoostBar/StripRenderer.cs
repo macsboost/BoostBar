@@ -52,7 +52,7 @@ namespace BoostBar
         public Color? CpuBarColor, GpuBarColor, MemBarColor;
         public bool ShowMemory; public double[] Memory = new double[0]; public int MemoryPressure = 1; public double MemoryCommit;
         public int MemoryStyle; public double MemoryLevel;
-        /// The extra boost gauge: reads whatever the user picks (Settings ▸ General ▸ Boost Gauge).
+        /// The extra boost gauge: reads whatever the user picks (Settings ▸ Taskbar ▸ Extra Boost Gauge).
         public bool ShowBoost; public double BoostLevel; public string BoostLabel = "BST";
         /// A small red badge at the left end while an alert (Settings ▸ Alerts) is tripped.
         public bool AlertBadge;
