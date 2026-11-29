@@ -141,9 +141,10 @@ private final class Pane: NSViewController {
         sectionVisible = visible
         let t = NSTextField(labelWithString: text)
         t.font = .systemFont(ofSize: 13, weight: .semibold)
-        if let last = stack.arrangedSubviews.last { stack.setCustomSpacing(18, after: last) }
         let r = NSStackView(views: [t])
-        r.edgeInsets = NSEdgeInsets(top: 0, left: 4, bottom: 0, right: 0)
+        // the gap above a title is part of its own row: spacing set after the row before it is lost when that row is
+        // hidden (a closed fold, a section that doesn't apply)
+        r.edgeInsets = NSEdgeInsets(top: stack.arrangedSubviews.isEmpty ? 0 : 10, left: 4, bottom: 0, right: 0)
         stack.addArrangedSubview(r)
         stack.setCustomSpacing(6, after: r)
         if let visible { refreshers.append { [weak r] in r?.isHidden = !visible() } }
@@ -160,7 +161,7 @@ private final class Pane: NSViewController {
         let b = NSButton(title: "▸ " + text, target: nil, action: nil)
         b.isBordered = false
         b.setButtonType(.momentaryChange)
-        b.font = .systemFont(ofSize: 12, weight: .medium)
+        b.font = .systemFont(ofSize: 13, weight: .medium)
         b.contentTintColor = .secondaryLabelColor
         b.toolTip = "Show or hide these options"
         let bx = box { [weak self] _ in
