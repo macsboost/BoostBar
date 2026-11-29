@@ -58,6 +58,15 @@ jobs:
           $p = Start-Process -FilePath build/win/app/BoostBar.exe -ArgumentList "--snapshot", "$PWD\snapshots" -PassThru
           if (-not $p.WaitForExit(180000)) { $p.Kill(); Write-Warning "snapshot timed out" }
           Get-ChildItem snapshots | Format-Table Name, Length
+          # the Settings tabs go into the log too (as JPEG, wrapped: very long log lines get dropped), to check them without the artifact
+          Add-Type -AssemblyName System.Drawing
+          Get-ChildItem snapshots -Filter settings_*.png | ForEach-Object {
+            $img = [System.Drawing.Image]::FromFile($_.FullName); $ms = New-Object System.IO.MemoryStream
+            $img.Save($ms, [System.Drawing.Imaging.ImageFormat]::Jpeg); $img.Dispose()
+            Write-Output "IMG_BEGIN $($_.BaseName).jpg"
+            [Convert]::ToBase64String($ms.ToArray()) -split '(.{4000})' | Where-Object { $_ } | ForEach-Object { Write-Output $_ }
+            Write-Output "IMG_END"
+          }
 
       - name: Smoke test (run the app and a screen saver, screenshot the desktop)
         shell: pwsh

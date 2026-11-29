@@ -18,6 +18,10 @@ namespace BoostBar
         string saverScene = "cars";
         string diskKeys = "";
         const string DisksTab = "Network & Disks";
+        /// Folds (see Pane.Fold) the user has opened; kept here so they stay open when a tab is rebuilt.
+        readonly HashSet<string> openFolds = new HashSet<string>();
+        /// Shows every fold open (the settings snapshots, to check what's inside them).
+        static bool expandAll;
 
         public static void ShowShared(string tab)
         {
@@ -63,9 +67,9 @@ namespace BoostBar
         {
             var page = new TabPage(title.Replace("&", "&&")) { Name = title, BackColor = SystemColors.Window, Padding = new Padding(0) };
             var pane = new Pane(this, page);
-            builders[title] = build;
+            builders[title] = p => { build(p); p.EndFold(); };
             panes[title] = pane;
-            build(pane);
+            builders[title](pane);
             tabs.TabPages.Add(page);
         }
 
@@ -106,11 +110,47 @@ namespace BoostBar
                 page.Controls.Add(Flow);
             }
 
-            public void Clear() { Flow.Controls.Clear(); Refreshers.Clear(); }
+            public void Clear() { Flow.Controls.Clear(); Refreshers.Clear(); foldLabel = null; HasFolds = false; }
             bool Loading => form.loading;
+
+            Label foldLabel; string foldText; int foldStart;
+            public bool HasFolds;
+
+            /// Everything added from here to the next header (or the end of the tab) stays folded away under this title
+            /// until the title is clicked: for the options that are rarely changed, as on the Mac.
+            public void Fold(string text)
+            {
+                EndFold();
+                foldLabel = new Label
+                {
+                    AutoSize = true, UseMnemonic = false, Cursor = Cursors.Hand, ForeColor = SystemColors.GrayText,
+                    Font = new Font("Segoe UI Semibold", 9.5f), Margin = new Padding(0, 8, 0, 2),
+                };
+                Flow.Controls.Add(foldLabel);
+                foldText = text; foldStart = Flow.Controls.Count; HasFolds = true;
+            }
+
+            public void EndFold()
+            {
+                if (foldLabel == null) return;
+                var label = foldLabel; var text = foldText; var f = form;
+                var members = new List<Control>();
+                for (var i = foldStart; i < Flow.Controls.Count; i++) members.Add(Flow.Controls[i]);
+                foldLabel = null;
+                Action apply = () =>
+                {
+                    var open = expandAll || f.openFolds.Contains(text);
+                    label.Text = (open ? "▾ " : "▸ ") + text;
+                    foreach (var m in members) m.Visible = open;
+                };
+                label.Click += (s, e) => { if (!f.openFolds.Remove(text)) f.openFolds.Add(text); apply(); };
+                apply();
+                Refreshers.Add(apply);
+            }
 
             public void Header(string text)
             {
+                EndFold();
                 Flow.Controls.Add(new Label
                 {
                     Text = text, AutoSize = true, Font = new Font("Segoe UI Semibold", 10.5f),
@@ -255,7 +295,9 @@ namespace BoostBar
             p.Header("Layout");
             p.Check("Label the pieces with stacked text: NET, BAT, CPU, HDD", () => Prefs.VerticalLabels, v => Prefs.VerticalLabels = v);
             p.Check("Name the boost gauges inside the dial: CPU, GPU, MEM", () => Prefs.GaugeLabels, v => Prefs.GaugeLabels = v);
-            p.Note("Order of the pieces — the top of the list is leftmost. Select a row and use Up / Down, or drag a piece along the taskbar itself. Each piece is switched on in its own tab.");
+            p.Note("To rearrange the pieces, drag one left or right along the taskbar itself (a floating bar moves as a whole when dragged: use the list below). Each piece is switched on in its own tab.");
+            p.Fold("Order of the Pieces");
+            p.Note("The top of the list is leftmost. Select a row and use Up / Down.");
             var list = new ListBox { Width = 320, Height = 140, Margin = new Padding(2, 2, 0, 2) };
             var names = new Dictionary<Segment, string> { { Segment.Eyes, "Googly eyes" }, { Segment.Network, "Network graph" }, { Segment.Battery, "Battery watts" }, { Segment.Cpu, "CPU meter" }, { Segment.Gpu, "GPU meter" },
                                                           { Segment.Memory, "Memory meter" }, { Segment.Boost, "Boost gauge" }, { Segment.Disks, "Disk lights" } };
@@ -321,7 +363,7 @@ namespace BoostBar
             p.Check("Show bits per second (Kb/s, Mb/s) instead of bytes", () => Prefs.UseBits, v => Prefs.UseBits = v);
             p.Dynamic(() => App.Shared?.NetworkSummary() ?? "");
             p.Note("Hover over the readout for a chart: upload above, download below, with the totals sent and received. With separate connections, each one has its own chart.");
-            p.Header("Network Colors");
+            p.Fold("Network Colors");
             p.Popup("Preset", Palette.TracePresets.Select(t => t.Name).ToArray(),
                 () => Array.FindIndex(Palette.TracePresets, t => t.Up == Prefs.UpColorName && t.Down == Prefs.DownColorName),
                 i => { Prefs.UpColorName = Palette.TracePresets[i].Up; Prefs.DownColorName = Palette.TracePresets[i].Down; });
@@ -345,23 +387,26 @@ namespace BoostBar
             p.Header("CPU Meter");
             p.Check("Show CPU meter", () => Prefs.ShowCPU, v => Prefs.ShowCPU = v);
             p.Popup("Style", new[] { "Boost gauge (half-round, with a needle)", "Spectrum analyzer (a bar per core)", "Single bar (slim)" }, () => Prefs.CpuStyle, i => Prefs.CpuStyle = i);
-            p.Popup("Bar color", new[] { "Automatic" }.Concat(ColorNames).ToArray(), () => Prefs.BarColorName("cpu") == "" ? 0 : ColorIndex(Prefs.BarColorName("cpu")) + 1,
-                i => Prefs.SetBarColorName("cpu", i == 0 ? "" : Palette.Named[i - 1].Name));
-            p.Note("Bar color applies to the single-bar style. Automatic runs green to red by load.", small: true);
             p.Slider("Update rate", 1, 60, () => Prefs.CpuRate, v => Prefs.CpuRate = v, v => v.ToString("0") + " Hz", log: true);
-            p.Slider("Backdrop", -1, 1, () => Prefs.CpuBackdrop, v => Prefs.CpuBackdrop = v,
-                v => Math.Abs(v) < 0.04 ? "Off" : (v < 0 ? "Dark " : "Light ") + (Math.Abs(v) * 100).ToString("0") + "%");
             p.Slider("Peak hold", 0, 10, () => Prefs.CpuPeakHold, v => Prefs.CpuPeakHold = v, v => v < 0.2 ? "Off" : v.ToString("0.0") + " s");
             p.Note("Damping is automatic: the needle and bars glide between readings, with a longer sweep at slow rates and a quicker one at fast rates. At 20 Hz and above the meter also redraws that often (up to 60 frames a second), which uses a little more power.");
             p.Note("The meter is green at idle, through yellow and orange, to red at full load. Hover over it for a chart of user and system load, with the busiest processor and the apps using the most CPU (100% = one logical processor flat out). The chart is sampled once a second whatever the update rate.");
+            p.Fold("CPU Colors & Backdrop");
+            p.Popup("Bar color", new[] { "Automatic" }.Concat(ColorNames).ToArray(), () => Prefs.BarColorName("cpu") == "" ? 0 : ColorIndex(Prefs.BarColorName("cpu")) + 1,
+                i => Prefs.SetBarColorName("cpu", i == 0 ? "" : Palette.Named[i - 1].Name));
+            p.Note("Bar color applies to the single-bar style. Automatic runs green to red by load.", small: true);
+            p.Slider("Backdrop", -1, 1, () => Prefs.CpuBackdrop, v => Prefs.CpuBackdrop = v,
+                v => Math.Abs(v) < 0.04 ? "Off" : (v < 0 ? "Dark " : "Light ") + (Math.Abs(v) * 100).ToString("0") + "%");
             p.Header("GPU Meter");
             p.Check("Show GPU meter", () => Prefs.ShowGPU, v => Prefs.ShowGPU = v);
             p.Popup("Style", new[] { "History chart (with a memory strip)", "Boost gauge (half-round, with a needle)", "Single bar (slim)" }, () => Prefs.GpuStyle, i => Prefs.GpuStyle = i);
-            p.Popup("Bar color", new[] { "Automatic" }.Concat(ColorNames).ToArray(), () => Prefs.BarColorName("gpu") == "" ? 0 : ColorIndex(Prefs.BarColorName("gpu")) + 1,
-                i => Prefs.SetBarColorName("gpu", i == 0 ? "" : Palette.Named[i - 1].Name));
             p.Dynamic(() => App.Shared == null ? "" : App.Shared.Gpu.Available ? "Reading: " + App.Shared.Gpu.Name + "." :
                 "This PC doesn't share GPU load (it needs Windows 10 version 1709 or later, and a graphics driver that reports it).");
             p.Note("The chart shows the last 30 seconds of GPU load — the busiest engine, 3D, video, copy or compute, as in Task Manager — with a strip beside it for the GPU memory in use. It sits on the CPU meter's backdrop. Hover over it for load and memory over time, with the adapter's name and the peak.");
+            p.Fold("GPU Colors");
+            p.Popup("Bar color", new[] { "Automatic" }.Concat(ColorNames).ToArray(), () => Prefs.BarColorName("gpu") == "" ? 0 : ColorIndex(Prefs.BarColorName("gpu")) + 1,
+                i => Prefs.SetBarColorName("gpu", i == 0 ? "" : Palette.Named[i - 1].Name));
+            p.Note("The bar color applies to the single-bar style. Automatic runs green to red by load.", small: true);
         }
 
         void BuildMemory(Pane p)
@@ -369,10 +414,12 @@ namespace BoostBar
             p.Header("Memory Meter");
             p.Check("Show memory meter", () => Prefs.ShowMemory, v => Prefs.ShowMemory = v);
             p.Popup("Style", new[] { "History chart (with a commit strip)", "Boost gauge (half-round, with a needle)", "Single bar (slim)" }, () => Prefs.MemoryStyle, i => Prefs.MemoryStyle = i);
-            p.Popup("Bar color", new[] { "Automatic" }.Concat(ColorNames).ToArray(), () => Prefs.BarColorName("memory") == "" ? 0 : ColorIndex(Prefs.BarColorName("memory")) + 1,
-                i => Prefs.SetBarColorName("memory", i == 0 ? "" : Palette.Named[i - 1].Name));
             p.Note("The chart shows how much memory is in use over the last 30 seconds — green, then yellow from 75% load and red from 90% — with a purple strip beside it for the commit charge (memory promised to apps, including the page file). The gauge and the bar show memory in use right now. It sits on the CPU meter's backdrop (CPU & GPU ▸ Backdrop).");
             p.Note("Hover over the meter for memory in use above and committed below, with what's available and cached, and the apps using the most (their private working set, as in Task Manager).");
+            p.Fold("Memory Colors");
+            p.Popup("Bar color", new[] { "Automatic" }.Concat(ColorNames).ToArray(), () => Prefs.BarColorName("memory") == "" ? 0 : ColorIndex(Prefs.BarColorName("memory")) + 1,
+                i => Prefs.SetBarColorName("memory", i == 0 ? "" : Palette.Named[i - 1].Name));
+            p.Note("The bar color applies to the single-bar style. Automatic runs green, yellow, then red by load.", small: true);
         }
 
         void BuildAlerts(Pane p)
@@ -549,18 +596,23 @@ namespace BoostBar
                 {
                     if (s != "") { saverScene = s; Rebuild("Screen Saver"); }
                     tabs.SelectedTab = page;
-                    Application.DoEvents();
                     var flow = (FlowLayoutPanel)page.Controls[0];
-                    var h = Math.Max(ClientSize.Height, flow.DisplayRectangle.Height + 60);
-                    var old = ClientSize;
-                    ClientSize = new Size(old.Width, Math.Min(h, 1400));
-                    Application.DoEvents();
-                    using (var bmp = new Bitmap(Width, Height))
+                    void Shoot(string suffix)
                     {
-                        DrawToBitmap(bmp, new Rectangle(0, 0, Width, Height));
-                        bmp.Save(System.IO.Path.Combine(dir, "settings_" + page.Name.Replace(" ", "").Replace("&", "") + (s != "" ? "_" + s : "") + ".png"));
+                        Application.DoEvents();
+                        var h = Math.Max(ClientSize.Height, flow.DisplayRectangle.Height + 60);
+                        var old = ClientSize;
+                        ClientSize = new Size(old.Width, Math.Min(h, 1400));
+                        Application.DoEvents();
+                        using (var bmp = new Bitmap(Width, Height))
+                        {
+                            DrawToBitmap(bmp, new Rectangle(0, 0, Width, Height));
+                            bmp.Save(System.IO.Path.Combine(dir, "settings_" + page.Name.Replace(" ", "").Replace("&", "") + (s != "" ? "_" + s : "") + suffix + ".png"));
+                        }
+                        ClientSize = old;
                     }
-                    ClientSize = old;
+                    Shoot("");
+                    if (panes[page.Name].HasFolds) { expandAll = true; RefreshAll(); Shoot("_open"); expandAll = false; RefreshAll(); }
                 }
             }
             Hide();
