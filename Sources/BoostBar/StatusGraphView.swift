@@ -43,19 +43,37 @@ final class StatusGraphView: NSView {
 
     typealias Span = (minX: CGFloat, maxX: CGFloat)
 
-    /// The strip cut in two for a split bar, left to right: the break falls between two pieces, as near the middle
-    /// as it can. The alert badge and the keep-awake dot ride at the front of the right-hand half, the half macOS
-    /// hides last. With a single piece (or nothing switched on) there is only a right-hand half.
+    /// How wide the right-hand half of a split bar may be: the room from its right edge to the notch. Nil when
+    /// that isn't known yet; infinite on a display without a notch.
+    var splitBudget: CGFloat?
+
+    /// The strip cut in two for a split bar, left to right. The break falls between two pieces, as far left as the
+    /// room beside the notch allows, so the right-hand half (the one macOS keeps) holds all it can and the left
+    /// only the overflow; when everything fits there is no left half. Until the room is known, it breaks near the
+    /// middle. The alert badge and the keep-awake dot ride at the front of the right-hand half.
     func slots(totalWidth: CGFloat) -> [(id: String, spans: [Span])] {
         guard let first = extents.first, let last = extents.last else { return [("right", [(0, totalWidth)])] }
         let lead: [Span] = leadEnd > Self.pad ? [(Self.pad, leadEnd - 1)] : []
         guard extents.count > 1 else { return [("right", lead + [(first.minX, last.maxX)])] }
         let leadWidth = lead.first.map { $0.maxX - $0.minX } ?? 0
         var cut = 1
-        var best = CGFloat.greatestFiniteMagnitude
-        for i in 1..<extents.count {
-            let left = extents[i - 1].maxX - first.minX, right = last.maxX - extents[i].minX + leadWidth
-            if abs(left - right) < best { best = abs(left - right); cut = i }
+        if let budget = splitBudget {
+            // what the right-hand item would measure holding pieces i… (see BarSliceView.length)
+            func rightLength(_ i: Int) -> CGFloat {
+                ceil(last.maxX - extents[i].minX + leadWidth) + (lead.isEmpty ? 0 : BarSliceView.gap) + BarSliceView.pad * 2
+            }
+            guard let fits = (0..<extents.count).first(where: { rightLength($0) <= budget }) else {
+                // not even the last piece fits: it still gets the right-hand half to itself
+                return [("left", [(first.minX, extents[extents.count - 2].maxX)]), ("right", lead + [(last.minX, last.maxX)])]
+            }
+            if fits == 0 { return [("right", lead + [(first.minX, last.maxX)])] }
+            cut = fits
+        } else {
+            var best = CGFloat.greatestFiniteMagnitude
+            for i in 1..<extents.count {
+                let left = extents[i - 1].maxX - first.minX, right = last.maxX - extents[i].minX + leadWidth
+                if abs(left - right) < best { best = abs(left - right); cut = i }
+            }
         }
         return [("left", [(first.minX, extents[cut - 1].maxX)]), ("right", lead + [(extents[cut].minX, last.maxX)])]
     }

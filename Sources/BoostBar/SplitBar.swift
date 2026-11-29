@@ -82,16 +82,21 @@ struct BarFit {
     var spare: CGFloat
 
     /// Measures the given status-item windows. Nil when there is nothing to fit against (no notch on that display).
-    /// `missing` counts items that should be showing but have no window at all (macOS has taken them away).
-    static func measure(_ windows: [NSWindow], missing: Int = 0) -> BarFit? {
-        guard !windows.isEmpty || missing > 0 else { return nil }
+    /// Where the notch ends on the display these windows are on (screen x); nil if that display has no notch.
+    static func notchEdge(for windows: [NSWindow]) -> (screen: NSScreen, x: CGFloat)? {
         let notched = NSScreen.screens.filter { $0.auxiliaryTopRightArea != nil }
         guard !notched.isEmpty else { return nil }
-        // the display the bar is on; an item macOS has put away may report no screen at all, so fall back to the notched one
+        // an item macOS has put away may report no screen at all, so fall back to the notched display
         let screen = windows.compactMap(\.screen).first ?? notched[0]
         guard let area = screen.auxiliaryTopRightArea else { return nil }
         // the area is given in the screen's own space on some systems and in global space on others: accept either
-        let limit = area.minX >= screen.frame.minX + 1 ? area.minX : area.minX + screen.frame.minX
+        return (screen, area.minX >= screen.frame.minX + 1 ? area.minX : area.minX + screen.frame.minX)
+    }
+
+    /// `missing` counts items that should be showing but have no window at all (macOS has taken them away).
+    static func measure(_ windows: [NSWindow], missing: Int = 0) -> BarFit? {
+        guard !windows.isEmpty || missing > 0 else { return nil }
+        guard let (screen, limit) = notchEdge(for: windows) else { return nil }
         var hidden = missing > 0
         var left = CGFloat.greatestFiniteMagnitude
         for w in windows {

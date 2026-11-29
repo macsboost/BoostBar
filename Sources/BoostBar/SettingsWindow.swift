@@ -623,21 +623,26 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
                                 try? png.write(to: URL(fileURLWithPath: dir).appendingPathComponent(file + ".png"))
                             }
                         }
-                        let box = NSView(frame: .zero)
-                        box.appearance = v.appearance
-                        var x: CGFloat = 0
                         v.alertBadge = true
                         let sw = v.layoutSegments(height: 22)
                         v.frame = NSRect(x: 0, y: 0, width: sw, height: 22)
-                        for slot in v.slots(totalWidth: sw) {
-                            let piece = BarSliceView(frame: NSRect(x: x, y: 0, width: BarSliceView.length(for: slot.spans), height: 22))
-                            piece.master = v
-                            piece.spans = slot.spans
-                            box.addSubview(piece)
-                            x = piece.frame.maxX + 8
+                        // before the room beside the notch is known (a break near the middle), then with 260 and 120 points of it
+                        for (budget, file) in [(nil, "split"), (260, "split260"), (120, "split120")] as [(CGFloat?, String)] {
+                            v.splitBudget = budget
+                            let box = NSView(frame: .zero)
+                            box.appearance = v.appearance
+                            var x: CGFloat = 0
+                            for slot in v.slots(totalWidth: sw) {
+                                let piece = BarSliceView(frame: NSRect(x: x, y: 0, width: BarSliceView.length(for: slot.spans), height: 22))
+                                piece.master = v
+                                piece.spans = slot.spans
+                                box.addSubview(piece)
+                                x = piece.frame.maxX + 8
+                            }
+                            box.frame = NSRect(x: 0, y: 0, width: max(1, x - 8), height: 22)
+                            save(box, "\(name)_\(file)")
                         }
-                        box.frame = NSRect(x: 0, y: 0, width: max(1, x - 8), height: 22)
-                        save(box, "\(name)_split")
+                        v.splitBudget = nil
                         v.alertBadge = false
                         for c in [1, 2, 5] {
                             v.compact = c
@@ -815,7 +820,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             p.divider()
             p.check("Split the bar into two menu bar items", get: { Prefs.splitBar },
                     set: { Prefs.splitBar = $0; app.applySettings(); p.refresh() })
-            p.note("When the menu bar runs out of room beside the notch, macOS hides whole items, starting from the left. As one item, BoostBar disappears completely; in two halves, the right-hand half stays — so keep what matters most on the right. The break falls between two pieces near the middle, and the alert badge and keep-awake dot move to the right-hand half. To rearrange the pieces, switch this off, drag them, and switch it back on.", indent: true)
+            p.note("When the menu bar runs out of room beside the notch, macOS hides whole items, starting from the left. As one item, BoostBar disappears completely; in two, the right-hand item stays — so keep what matters most on the right. The right-hand item holds every piece that fits between it and the notch and the left one only the overflow (when everything fits there is just one item); the alert badge and keep-awake dot ride on the right. To rearrange the pieces, switch this off, drag them, and switch it back on.", indent: true)
             p.check("Squeeze the bar to fit beside the notch", get: { Prefs.fitBar },
                     set: { Prefs.fitBar = $0; app.applySettings(); p.refresh() })
             p.note("When macOS hides BoostBar for want of room, it shrinks a step at a time until it shows again: first the stacked labels go, then dials and charts become slim bars, then pieces are put away from the left. It grows back when there is clear room, such as on an external display.", indent: true)

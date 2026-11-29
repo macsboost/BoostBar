@@ -554,6 +554,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if !Prefs.fitBar { graphView.compact = 0 }
         let width = graphView.layoutSegments(height: h)
         let split = Prefs.splitBar
+        if split { updateSplitBudget() } else { graphView.splitBudget = nil }
         let slots = split ? graphView.slots(totalWidth: width) : []
         let layoutKey = "\(split)|\(graphView.compact)|\(slots.map { "\($0.id):\($0.spans)" }.joined(separator: ","))|\(width)|\(graphView.networkRect)|\(graphView.batteryRect)|\(graphView.diskRect)|\(graphView.eyesRect)|\(graphView.cpuRect)|\(graphView.gpuRect)|\(graphView.memoryRect)|\(graphView.thermalRect)|\(graphView.boostRect)|\(graphView.weatherRect)|\(graphView.alertRect)|\(Prefs.netUnit.rawValue)"
         if layoutKey != lastLayoutKey {
@@ -612,6 +613,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             s.item.length = BarSliceView.length(for: slot.spans)
             if !s.item.isVisible { s.item.isVisible = true }
         }
+    }
+
+    /// How much room the right-hand half has: from its own right edge (which stays put, since items grow leftwards)
+    /// to the notch, less a little air. Kept as it was while the item isn't somewhere sensible (not placed yet, or
+    /// put away by macOS).
+    private func updateSplitBudget() {
+        guard let w = slices["right"]?.item.button?.window, slices["right"]?.item.isVisible == true else { return }
+        guard let (screen, edge) = BarFit.notchEdge(for: [w]) else {
+            if w.screen != nil { graphView.splitBudget = .infinity }      // no notch on this display: nothing to make way for
+            return
+        }
+        let right = w.frame.maxX
+        guard right > edge + 20, right <= screen.frame.maxX + 1 else { return }
+        let budget = (right - edge - 6).rounded(.down)
+        // ignore a point or two of jitter so the break doesn't hop
+        if let was = graphView.splitBudget, abs(was - budget) < 3 { return }
+        graphView.splitBudget = budget
     }
 
     private func showSingle(width: CGFloat) {
