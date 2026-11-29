@@ -79,12 +79,12 @@ A small native macOS menu bar app from [MacsBoost](https://macsboost.com). It ha
    ▕▁▁▁▁▁▁▁▁▁▁▏ ▼ 1.3 MB/s
 ```
 
-- **Live bandwidth graph:** the last 30 seconds of traffic in one box. Upload grows up from the center line and download grows down, in MacsBoost green and lime by default (Settings ▸ Network ▸ Trace Colors has white, red/blue and any color you like). The current rates sit beside the graph. You can switch between KB/s and Kb/s.
+- **Live bandwidth graph:** the last 30 seconds of traffic in one box. Upload grows up from the center line and download grows down, in MacsBoost green and lime by default (Settings ▸ Network & Disks ▸ Network Colors has white, red/blue and any color you like). The current rates sit beside the graph. You can switch between KB/s and Kb/s.
 - **One graph per connection:** with Ethernet and Wi‑Fi (or an iPhone hotspot, USB LAN adapter…) connected at once, each gets its own little graph with an icon, and hovering one shows that connection's 5-minute chart. Prefer one combined graph? Settings ▸ Network ▸ Graphs.
 - **Battery power readout:** shows how many watts are going into the battery (green **IN**) or out of it (orange **OUT**). Hover over it to see the estimated time until full or empty, plus what the power adapter is supplying on Apple Silicon Macs.
 - **Googly eyes:** a pair of eyes (or a single cyclops eye) that follow your mouse from the menu bar, with springy pupils and the occasional blink. Small, medium or large.
 - **Settings window** (⌘, from the menu) with tabs for General, Sleep, Network, Battery, CPU, Memory, Sensors, Disks, Eyes, Alerts, Screen Saver and Scrolling. Keep Awake stays in the menu for one-click access.
-- **Rearrange the pieces:** Settings ▸ General ▸ Menu Bar Layout lists the eyes, network graph, battery watts and disk lights — drag the rows or use Left / Right. You can also drag a piece left or right right in the menu bar. Reset Order puts it back.
+- **Rearrange the pieces:** drag a piece left or right right in the menu bar. Settings ▸ Menu Bar ▸ Layout ▸ Reset Order puts it back. (On Windows a floating bar moves as a whole when dragged: hold Shift to rearrange its pieces.)
 - **Choose what's shown:** the network graph and the battery readout can each be turned on or off from the menu.
 - **Reverse mouse scrolling:** flips the wheel direction in every app. You can keep the trackpad's natural scrolling, or reverse it too, plus optional horizontal scrolling.
 - **Keep Mac awake:** one click (⌘K in the menu) keeps the Mac awake indefinitely, or pick 15 min to 8 h. You can keep the display on too. No admin rights needed. The googly eyes turn bloodshot while it's on.
@@ -96,7 +96,7 @@ The googly eyes go **bloodshot** while BoostBar is keeping your Mac awake, so yo
 
 ## BoostBar for Windows 🪟
 
-The same strip — googly eyes, network graph, battery watts, CPU meter and disk lights — sits **on the Windows taskbar**, just left of the clock and tray icons. It follows the taskbar's light or dark theme, hovering any piece opens its chart, left-click opens the menu (click the eyes for About), and you can drag a piece along the taskbar to reorder it. Prefer it elsewhere? **Settings ▸ General ▸ Show BoostBar ▸ As a floating bar** gives a bar you can drag anywhere. There's also a tray icon with the same menu.
+The same strip — googly eyes, network graph, battery watts, CPU meter and disk lights — sits **on the Windows taskbar**, just left of the clock and tray icons. It follows the taskbar's light or dark theme, hovering any piece opens its chart, left-click opens the menu (click the eyes for About), and you can drag a piece along the taskbar to reorder it. Prefer it elsewhere? **Settings ▸ Taskbar ▸ Show BoostBar ▸ As a floating bar** gives a bar you can drag anywhere (hold Shift while dragging to rearrange its pieces instead). There's also a tray icon with the same menu.
 
 - **Install:** download [BoostBar-Setup.exe](https://github.com/macsboost/BoostBar/releases/latest/download/BoostBar-Setup.exe) and run it. It installs just for you in `%LOCALAPPDATA%\Programs\BoostBar` — no admin prompt — and can start BoostBar when you sign in. The installer isn't code-signed, so Windows SmartScreen may say it "protected your PC": click **More info ▸ Run anyway**.
 - **Keep Awake** keeps the PC (and optionally the display) awake, indefinitely or for 15 min to 8 h.
@@ -106,7 +106,9 @@ The same strip — googly eyes, network graph, battery watts, CPU meter and disk
 - **Screen savers:** Flying Cars, Starships, Starlink and Watercraft Racing come in the **Greatest Thing Since Flying Bread Screensaver Pack**, a separate download. The installer offers it and installs it on its own after 10 seconds unless you click No; you can add or remove it later in Settings ▸ Screen Saver. In **Settings ▸ Screen Saver** pick one, set its options, **Preview** it, and click **Use as My Screen Saver** — Windows lets apps set it directly. They need the Microsoft Edge WebView2 Runtime, which is built into Windows 11 and nearly every Windows 10 PC.
 - **Updates:** BoostBar checks this page at startup. The download is checked against the SHA-256 checksum published with each release before it installs (silently, if you turn on automatic updates).
 - Settings live in `HKEY_CURRENT_USER\Software\MacsBoost\BoostBar`. Not on Windows: the dizzy (shake) eyes, which need the MacBook's motion sensor.
-- **Eye emotions** work on Windows too (Settings ▸ Eyes ▸ Emotions). Windows has no thermal reading BoostBar can use, so there the eyes sweat after the CPU has run flat out for a minute instead.
+- **Eye emotions** work on Windows too (Settings ▸ Eyes ▸ Emotions). There the eyes sweat after the CPU has run flat out for a minute, rather than by temperature.
+- **Temperature and fan** (Settings ▸ System ▸ Show temperature): the hottest reading Windows shares without admin rights — the PC's own thermal zone, usually at or near the CPU, or the graphics card — with the graphics card's fan speed or temperature underneath. CPU and case fan speeds aren't readable without a driver, and a PC that shares no temperature at all keeps the readout hidden.
+- **Weather** (Settings ▸ Weather): the same tile, priority ladder, hover panel, radar loop and weather stations as the Mac — see Weather below. Two differences: a typed place is looked up with Open-Meteo's place search (Windows has no geocoder of its own for apps), and the radar is drawn over state and county lines from the Iowa Environmental Mesonet rather than a map picture.
 
 Build it yourself on Windows with the .NET SDK, Python 3 and Inno Setup 6: `pwsh windows/build.ps1` → `build/win/out/BoostBar-Setup.exe`. Source is in [`windows/`](windows); GitHub Actions builds it and attaches the installer to each release.
 
@@ -166,26 +168,26 @@ Its options, in **BoostBar ▸ Settings ▸ Screen Saver** (and in the saver's o
 
 ## CPU spectrum analyzer and boost gauge
 
-Between the battery readout and the disk light sits a **CPU spectrum analyzer**: every core gets its own slim bar, bouncing like an equalizer on a dark plate, coloured green through yellow and orange to red — on Apple silicon you can watch the efficiency and performance cores trade the load. **Peak hold** leaves a thin cap at the top of each core's last surge (1.5 s by default, up to 10 s) before it falls. Prefer a dial? **Settings ▸ CPU ▸ Style ▸ Boost gauge** swaps in a tiny half-round gauge for all cores together: a crescent that thickens toward full boost, lit up to the needle, like the gauge on the [X1 SkyRacer sim](https://x1racing.com/sim)'s loading screen. The **Backdrop** slider sets the translucent dark or light plate behind either style (or turns it off). The colours adjust for a light or dark menu bar, hovering shows a 5-minute chart, and **Update rate** sets how often it reads the CPU, from once a second to 60 times a second on a logarithmic slider — the damping follows it automatically.
+Between the battery readout and the disk light sits a **CPU spectrum analyzer**: every core gets its own slim bar, bouncing like an equalizer on a dark plate, coloured green through yellow and orange to red — on Apple silicon you can watch the efficiency and performance cores trade the load. **Peak hold** leaves a thin cap at the top of each core's last surge (1.5 s by default, up to 10 s) before it falls. Prefer a dial? **Settings ▸ CPU ▸ Style ▸ Boost gauge** swaps in a tiny half-round gauge for all cores together: a crescent that thickens toward full boost, lit up to the needle, like the gauge on the [X1 SkyRacer sim](https://x1racing.com/sim)'s loading screen. The plate behind it is the shared gauge backdrop (see Backdrop below). The colours adjust for a light or dark menu bar, hovering shows a 5-minute chart, and **Update rate** sets how often it reads the CPU, from once a second to 60 times a second on a logarithmic slider — the damping follows it automatically.
 
 
 ## GPU meter
 
 Next to the CPU meter sits its twin for the **GPU**: an amber chart of the last 30 seconds of GPU load on the same plate, with a slim teal strip on its right edge that fills with the memory the GPU has in use — on Apple silicon that's the GPU's share of the Mac's unified memory, on a Mac with a graphics card it's the card's VRAM. Hover over it for a 5-minute chart of load and memory, with the GPU's name and its peak. It is exactly as wide as the CPU's spectrum analyzer, with the memory strip one bar's gap from the chart. Prefer a dial? **Style ▸ Boost gauge** gives the GPU the same half-round gauge as the CPU's. It reads the graphics driver's own figures once a second and needs no permission. Turn it off in **Settings ▸ CPU ▸ GPU Meter**, and move it in General ▸ Menu Bar Layout.
 
-**Backdrops.** The network graph, the CPU meter and the GPU meter all sit on the same rounded plate. Each has a **Backdrop** slider (dark ← off → light) and a **Backdrop tint** to colour it; whatever tint you pick is deepened on the dark side and paled on the light side, so the meter stays readable. The GPU's plate starts out navy to tell it from the CPU's; **Use the CPU meter's backdrop** makes it match, and the network graph follows the CPU's until you untick **Graph uses the CPU meter's backdrop** in Settings ▸ Network.
+**Backdrop.** Every gauge and chart — the network graph, the CPU, GPU and memory meters and the extra boost gauge — sits on the same rounded plate, set once in **Settings ▸ Menu Bar ▸ Gauge Backdrop** (Taskbar ▸ Gauge Backdrop on Windows): a **Backdrop** slider (dark ← off → light) and a **Backdrop tint** to colour it. Whatever tint you pick is deepened on the dark side and paled on the light side, so the meters stay readable. (Before 1.3.121 each meter had its own; they now all follow the one that was the CPU meter's.)
 
 ## Memory meter
 
 Beside the GPU meter sits a **memory meter**: the share of memory in use over the last 30 seconds, coloured by memory pressure — green, yellow, then red, like Activity Monitor's pressure graph — with a purple strip for swap. **Settings ▸ Memory ▸ Style** swaps it for the boost gauge or one slim bar, on its own green plate (or the CPU's). Hover over it for memory in use and swap over time, with app, wired, compressed and cached memory, the pressure level and the apps using the most. On Windows it reads Task Manager's figures: load (green, yellow from 75%, red from 90%) and the commit charge.
 
-Windows has the **GPU meter** too (Settings ▸ CPU ▸ GPU Meter): the last 30 seconds of GPU load — the busiest engine, as in Task Manager — with a strip for GPU memory in use, as a boost gauge, or as one slim bar. The CPU, GPU and memory meters all have that single-bar style, and each bar can take a color of your own in place of the automatic green-to-red. It reads Windows' own GPU performance counters (Windows 10 1709 or later), no admin rights needed.
+Windows has the **GPU meter** too (Settings ▸ CPU & GPU ▸ GPU Meter): the last 30 seconds of GPU load — the busiest engine, as in Task Manager — with a strip for GPU memory in use, as a boost gauge, or as one slim bar. The CPU, GPU and memory meters all have that single-bar style, and each bar can take a color of your own in place of the automatic green-to-red. It reads Windows' own GPU performance counters (Windows 10 1709 or later), no admin rights needed.
 
-## Temperature and fans (Mac)
+## Temperature and fans
 
-**Settings ▸ Sensors ▸ Show temperature** adds a two-line readout: the hottest CPU sensor on top — amber past 70 °C, red toward 100 °C — and the fan speed (or the GPU's temperature) underneath, with an optional 30-second sparkline. Hover over it for CPU and GPU temperatures over time, the hottest sensor, each fan's speed and range, and macOS's own thermal state. BoostBar reads the same sensors as Activity Monitor-style tools, with no admin rights: the die and cluster sensors on Apple silicon, the SMC on Intel, and the fans on both. When the CPU reaches the **Running hot** temperature the eyes sweat, and 5 degrees past it they go bloodshot. The App Store edition can't reach these sensors from Apple's sandbox, and Windows doesn't share them without admin rights, so there the eyes go by macOS's thermal state or a minute of flat-out CPU instead.
+**Settings ▸ System ▸ Show temperature** adds a two-line readout: the hottest CPU sensor on top — amber past 70 °C, red toward 100 °C — and the fan speed (or the GPU's temperature) underneath, with an optional 30-second sparkline. Hover over it for CPU and GPU temperatures over time, the hottest sensor, each fan's speed and range, and macOS's own thermal state. BoostBar reads the same sensors as Activity Monitor-style tools, with no admin rights: the die and cluster sensors on Apple silicon, the SMC on Intel, and the fans on both. When the CPU reaches the **Running hot** temperature the eyes sweat, and 5 degrees past it they go bloodshot. The App Store edition can't reach these sensors from Apple's sandbox, and Windows doesn't share them without admin rights, so there the eyes go by macOS's thermal state or a minute of flat-out CPU instead.
 
-## Weather (Mac)
+## Weather
 
 **Settings ▸ Weather ▸ Show the weather** adds a glyph and one number: the sky and the temperature (`☀ 72°`), as small as the other meters. When the weather turns, the tile switches to whatever matters most. The glyph always shows the worst thing happening; the number only gives up the temperature for one worth acting on. The most urgent of these wins:
 
@@ -217,11 +219,11 @@ macOS asks once to let BoostBar find devices on your local network. `BoostBar --
 
 ## Boost gauge for anything
 
-**Settings ▸ General ▸ Boost Gauge** adds one more half-round gauge that reads whatever you pick: memory in use, network speed (1 KB/s to 1 GB/s), battery watts in or out, CPU temperature or fan speed (Mac), CPU or GPU load — or **Just for show**, a MacsBoost needle that idles with a little wobble and revs with everything the computer is doing. Hover over it for that reading's graph.
+**Settings ▸ Menu Bar ▸ Extra Boost Gauge** (Taskbar ▸ Extra Boost Gauge on Windows) adds one more half-round gauge that reads whatever you pick: memory in use, network speed (1 KB/s to 1 GB/s), battery watts in or out, CPU temperature or fan speed (Mac), CPU or GPU load — or **Just for show**, a MacsBoost needle that idles with a little wobble and revs with everything the computer is doing. Hover over it for that reading's graph.
 
 ## Longer hover graphs and CSV export
 
-**Settings ▸ General ▸ Hover Graphs ▸ Reach back** sets how far back the hover charts go: 5 minutes, 15 minutes or an hour. The CPU and memory charts also list the apps using the most (turn that off there too). BoostBar keeps the last hour of readings in memory — CPU, GPU, memory, swap, network, battery and temperatures, one a second — and **Export the Last Hour as CSV…** saves them for a spreadsheet. Nothing is written to disk unless you export it.
+**Settings ▸ Menu Bar ▸ Hover Graphs ▸ Reach back** (Taskbar ▸ Hover Graphs on Windows) sets how far back the hover charts go: 5 minutes, 15 minutes or an hour. The CPU and memory charts also list the apps using the most (turn that off there too). BoostBar keeps the last hour of readings in memory — CPU, GPU, memory, swap, network, battery and temperatures, one a second — and **Export the Last Hour as CSV…** saves them for a spreadsheet. Nothing is written to disk unless you export it.
 
 ## Updates
 
@@ -241,7 +243,7 @@ On MacBooks with Apple silicon, give the Mac a few firm shakes: the googly eyes 
 
 ## Hot corners
 
-In **Settings ▸ Sleep ▸ Hot Corners**, choose a screen corner to toggle **Keep Awake** and one to **Sleep now**. Rest the pointer in the corner for a moment, and a small badge confirms the action.
+In **Settings ▸ Sleep & Scrolling ▸ Hot Corners**, choose a screen corner to toggle **Keep Awake**, one to **Sleep now** and one to **start the screen saver**. Rest the pointer in the corner for a moment, and a small badge confirms the action.
 
 ## Install
 

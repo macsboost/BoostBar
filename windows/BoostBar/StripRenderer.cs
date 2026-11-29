@@ -12,7 +12,7 @@ namespace BoostBar
     /// What the strip is pointing at under the mouse.
     class HoverTarget : IEquatable<HoverTarget>
     {
-        public enum K { Network, Battery, Disk, Cpu, Memory, Boost, Alerts, Gpu }
+        public enum K { Network, Battery, Disk, Cpu, Memory, Boost, Alerts, Gpu, Thermal, Weather }
         public K Kind; public string Id;
         public bool Equals(HoverTarget o) => o != null && o.Kind == Kind && o.Id == Id;
         public override bool Equals(object o) => Equals(o as HoverTarget);
@@ -40,7 +40,17 @@ namespace BoostBar
         public HashSet<string> LitKeys = new HashSet<string>();
         public Color UpColor = Color.White, DownColor = Color.White;
         public bool ShowNetwork = true, ShowBattery, ShowDisks = true, ShowEyes, ShowCPU;
-        public double Cpu; public double[] CpuCores = new double[0]; public int CpuStyle; public double CpuBackdrop; public double[] CpuPeaks = new double[0];
+        public double Cpu; public double[] CpuCores = new double[0]; public int CpuStyle; public double[] CpuPeaks = new double[0];
+        /// The plate every gauge and chart sits on, so they stand out on a busy taskbar: below 0 dark, above 0 light,
+        /// 0 none; with a tint, that colour instead of plain black or white. One setting serves them all.
+        public double CpuBackdrop; public Color? BackdropTint;
+        /// Temperature readout: two lines ("62°" over "1.4k rpm"), warming to amber and red with `ThermalHeat` (0…1),
+        /// with an optional sparkline of the last half minute (0…1 each).
+        public bool ShowThermal; public string ThermalTop = "--°", ThermalBottom = "SYS"; public double ThermalHeat; public double[] ThermalSpark = new double[0];
+        /// Weather tile: a glyph and one short reading ("72°", "4mi", "TOR"). The glyph always shows the worst thing
+        /// happening; the dot marks that something lesser is also active; dim greys a stale reading.
+        public bool ShowWeather; public WeatherGlyph WeatherGlyph = WeatherGlyph.Cloud; public string WeatherText = "--°";
+        public WeatherTint WeatherTint = WeatherTint.Plain; public bool WeatherDot, WeatherDim;
         /// Memory meter: share in use over the last half minute (oldest first), coloured by load (1 normal, 2 elevated,
         /// 4 critical), with the commit charge beside it. Style 0 = chart, 1 = boost gauge, 2 = a slim bar.
         /// GPU meter: load over the last half minute (oldest first) with its memory in use beside it (0…1). Style 0 =
@@ -52,7 +62,7 @@ namespace BoostBar
         public Color? CpuBarColor, GpuBarColor, MemBarColor;
         public bool ShowMemory; public double[] Memory = new double[0]; public int MemoryPressure = 1; public double MemoryCommit;
         public int MemoryStyle; public double MemoryLevel;
-        /// The extra boost gauge: reads whatever the user picks (Settings ▸ General ▸ Boost Gauge).
+        /// The extra boost gauge: reads whatever the user picks (Settings ▸ Taskbar ▸ Extra Boost Gauge).
         public bool ShowBoost; public double BoostLevel; public string BoostLabel = "BST";
         /// A small red badge at the left end while an alert (Settings ▸ Alerts) is tripped.
         public bool AlertBadge;
@@ -76,7 +86,8 @@ namespace BoostBar
         const float Pad = 3, DotWidth = 6, GraphWidth = 30, LinkIconWidth = 13, IconWidth = 20, GaugeWidth = 27, LabelWidth = 7;
         static readonly float[] LedDiameters = { 7, 11, 15 };
         static readonly SizeF[] EyeSizes = { new SizeF(9, 13), new SizeF(12, 17), new SizeF(15, 20) };
-        public RectangleF NetworkRect, BatteryRect, DiskRect, EyesRect, CpuRect, MemoryRect, BoostRect, AlertRect, GpuRect;
+        public RectangleF NetworkRect, BatteryRect, DiskRect, EyesRect, CpuRect, MemoryRect, BoostRect, AlertRect, GpuRect, ThermalRect, WeatherRect;
+        const float SparkWidth = 16, WeatherGlyphWidth = 15;
         const float BadgeWidth = 9;
         readonly List<(string Id, RectangleF Rect)> netRowRects = new List<(string, RectangleF)>();
         readonly List<(string Key, RectangleF Rect)> ledRects = new List<(string, RectangleF)>();
@@ -86,6 +97,7 @@ namespace BoostBar
         static readonly Font TextFont = new Font("Segoe UI Semibold", 9.4f, FontStyle.Regular, GraphicsUnit.Pixel);
         static readonly Font SmallHeavy = new Font("Segoe UI Black", 8.2f, FontStyle.Regular, GraphicsUnit.Pixel);
         static readonly Font LabelFont = new Font("Segoe UI Black", 6.6f, FontStyle.Regular, GraphicsUnit.Pixel);
+        static readonly Font WeatherFont = new Font("Segoe UI Semibold", 11f, FontStyle.Regular, GraphicsUnit.Pixel);
         static readonly StringFormat Typo = MakeTypo();
         static StringFormat MakeTypo() { var f = (StringFormat)StringFormat.GenericTypographic.Clone(); f.FormatFlags |= StringFormatFlags.MeasureTrailingSpaces | StringFormatFlags.NoWrap; return f; }
         static Font iconFont;
@@ -117,7 +129,7 @@ namespace BoostBar
             Awake == AwakeState.LidAwake || (Awake == AwakeState.KeepAwake && !(EyesShowAwake && ShowEyes));
         bool ShowsBattery => ShowBattery && Battery != null;
         bool ShowsDisks => ShowDisks && Leds.Count > 0;
-        bool ShowsAnything => ShowNetwork || ShowsBattery || ShowsDisks || ShowEyes || ShowCPU || ShowGPU || ShowMemory || ShowBoost;
+        bool ShowsAnything => ShowNetwork || ShowsBattery || ShowsDisks || ShowEyes || ShowCPU || ShowGPU || ShowMemory || ShowBoost || ShowThermal || ShowWeather;
         SizeF EyeDims => EyeSizes[Math.Min(Math.Max(EyeSize, 0), 2)];
         float PupilRadius => EyeDims.Width * 0.27f;
         public SizeF PupilTravel => new SizeF(EyeDims.Width / 2 - PupilRadius - 1, EyeDims.Height / 2 - PupilRadius - 1);
@@ -154,7 +166,7 @@ namespace BoostBar
         {
             const float h = BandHeight;
             float x = Pad;
-            NetworkRect = BatteryRect = DiskRect = EyesRect = CpuRect = MemoryRect = BoostRect = AlertRect = GpuRect = RectangleF.Empty;
+            NetworkRect = BatteryRect = DiskRect = EyesRect = CpuRect = MemoryRect = BoostRect = AlertRect = GpuRect = ThermalRect = WeatherRect = RectangleF.Empty;
             if (AlertBadge) { AlertRect = new RectangleF(x, 0, BadgeWidth, h); x += BadgeWidth + 1; }
             if (ShowsAwakeDot || !ShowsAnything) x += DotWidth;
             netRowRects.Clear(); labelRects.Clear(); ledRects.Clear(); EyeRects.Clear();
@@ -238,6 +250,20 @@ namespace BoostBar
                         MemoryRect = new RectangleF(x, 0, mw, h);
                         x = MemoryRect.Right;
                         break;
+                    case Segment.Thermal:
+                        if (!ShowThermal) break;
+                        Gap(prev == Segment.Disks ? 6 : 5); Label("TMP");
+                        var tw = Math.Max(Math.Max(Measure(ThermalTop, TextFont), Measure(ThermalBottom, SmallHeavy)), Measure("88°", TextFont));
+                        ThermalRect = new RectangleF(x, 0, (ThermalSpark.Length > 0 ? SparkWidth + 3 : 0) + (float)Math.Ceiling(tw) + 1, h);
+                        x = ThermalRect.Right;
+                        break;
+                    case Segment.Weather:
+                        if (!ShowWeather) break;
+                        Gap(prev == Segment.Disks ? 6 : 5); Label("WX");
+                        var ww = Math.Max(Measure(WeatherText, WeatherFont), Measure("88°", WeatherFont));
+                        WeatherRect = new RectangleF(x, 0, WeatherGlyphWidth + 2 + (float)Math.Ceiling(ww) + 1, h);
+                        x = WeatherRect.Right;
+                        break;
                     case Segment.Boost:
                         if (!ShowBoost) break;
                         Gap(prev == Segment.Disks ? 6 : 5); Label(BoostLabel);
@@ -277,6 +303,8 @@ namespace BoostBar
                 case Segment.Memory: return MemoryRect;
                 case Segment.Gpu: return GpuRect;
                 case Segment.Boost: return BoostRect;
+                case Segment.Thermal: return ThermalRect;
+                case Segment.Weather: return WeatherRect;
                 default: return DiskRect;
             }
         }
@@ -305,6 +333,8 @@ namespace BoostBar
             if (InX(GpuRect, p, 2)) return new HoverTarget { Kind = HoverTarget.K.Gpu };
             if (InX(MemoryRect, p, 2)) return new HoverTarget { Kind = HoverTarget.K.Memory };
             if (InX(BoostRect, p, 2)) return new HoverTarget { Kind = HoverTarget.K.Boost };
+            if (InX(ThermalRect, p, 2)) return new HoverTarget { Kind = HoverTarget.K.Thermal };
+            if (InX(WeatherRect, p, 2)) return new HoverTarget { Kind = HoverTarget.K.Weather };
             if (InX(AlertRect, p, 2)) return new HoverTarget { Kind = HoverTarget.K.Alerts };
             if (InX(DiskRect, p, 2) && ledRects.Count > 0)
             {
@@ -324,6 +354,8 @@ namespace BoostBar
                 case HoverTarget.K.Memory: return MemoryRect;
                 case HoverTarget.K.Gpu: return GpuRect;
                 case HoverTarget.K.Boost: return BoostRect;
+                case HoverTarget.K.Thermal: return ThermalRect;
+                case HoverTarget.K.Weather: return WeatherRect;
                 case HoverTarget.K.Alerts: return AlertRect;
                 default:
                     var l = ledRects.FirstOrDefault(r => r.Key == t.Id).Rect;
@@ -371,6 +403,8 @@ namespace BoostBar
                 else DrawMemoryChart(g, MemoryRect);
             }
             if (ShowBoost && !BoostRect.IsEmpty) DrawGauge(g, BoostRect, BoostLevel, BoostLabel);
+            if (ShowThermal && !ThermalRect.IsEmpty) DrawThermal(g, ThermalRect, ink);
+            if (ShowWeather && !WeatherRect.IsEmpty) DrawWeather(g, WeatherRect, ink);
             if (ShowNetwork)
             {
                 if (netRowRects.Count == 0) DrawNetwork(g, NetworkRect, Up, Down, UpText, DownText, ink);
@@ -422,6 +456,8 @@ namespace BoostBar
 
         // ---- network ----
         Color TraceColor(Color c) => LightBar && c.R > 230 && c.G > 230 && c.B > 230 ? Color.FromArgb(235, 20, 20, 20) : c;
+        /// A trace on the graph's plate: white turns dark when what it sits on is light.
+        Color PlateTrace(Color c) => MeterOnLight && c.R > 230 && c.G > 230 && c.B > 230 ? Color.FromArgb(235, 20, 20, 20) : c;
 
         static void Triangle(Graphics g, Brush b, float x, float cy, bool upward)
         {
@@ -437,7 +473,7 @@ namespace BoostBar
             var upC = TraceColor(UpColor); var downC = TraceColor(DownColor);
             var gr = new RectangleF(r.X, 3, GraphWidth, BandHeight - 6);
             var mid = gr.Y + gr.Height / 2;
-            if (NetShowsGraph) DrawNetworkGraph(g, gr, up, down, upC, downC, ink);
+            if (NetShowsGraph) DrawNetworkGraph(g, gr, up, down, PlateTrace(UpColor), PlateTrace(DownColor), MeterInk);
             if (!NetShowsText) return;
 
             var tx = NetShowsGraph ? gr.Right + 4 : r.X;
@@ -453,7 +489,8 @@ namespace BoostBar
 
         void DrawNetworkGraph(Graphics g, RectangleF gr, double[] up, double[] down, Color upC, Color downC, Color ink)
         {
-            using (var b = new SolidBrush(A(ink, 0.12))) FillRound(g, b, gr, 2);
+            if (CpuBackdrop != 0) using (var b = new SolidBrush(BackdropColor)) FillRound(g, b, RectangleF.Inflate(gr, 1.5f, 1.5f), 3);
+            using (var b = new SolidBrush(A(ink, CpuBackdrop != 0 ? 0.14 : 0.12))) FillRound(g, b, gr, 2);
             var mid = gr.Y + gr.Height / 2;
             var half = gr.Height / 2 - 0.5f;
             var n = Math.Max(up.Length, 1);
@@ -503,7 +540,18 @@ namespace BoostBar
         // ---- CPU ----
         bool MeterOnLight => CpuBackdrop > 0.35 ? true : CpuBackdrop < -0.35 ? false : LightBar;
         Color MeterInk => MeterOnLight == LightBar ? Ink : (MeterOnLight ? Color.FromArgb(255, 26, 26, 26) : Color.FromArgb(255, 242, 242, 242));
-        Color BackdropColor => Color.FromArgb((int)(Math.Min(1, Math.Abs(CpuBackdrop)) * 0.7 * 255), CpuBackdrop < 0 ? Color.Black : Color.White);
+        /// The plate's colour: black or white at the slider's strength, or — with a tint — that colour deepened on the
+        /// dark side and paled on the light side, so whatever is picked the meter on it stays readable (as on the Mac).
+        Color BackdropColor
+        {
+            get
+            {
+                bool dark = CpuBackdrop < 0; var strength = Math.Min(1, Math.Abs(CpuBackdrop));
+                if (!BackdropTint.HasValue) return Color.FromArgb((int)(strength * 0.7 * 255), dark ? Color.Black : Color.White);
+                var mixed = Mix(BackdropTint.Value, dark ? Color.Black : Color.White, dark ? 0.5 : 0.7);
+                return Color.FromArgb((int)(Math.Min(1, strength * 0.7 + 0.2) * 255), mixed);
+            }
+        }
 
         /// Boost-gauge colours: green, lime, yellow, orange, red — deepened on a light background.
         Color BoostColor(double x)
@@ -651,6 +699,64 @@ namespace BoostBar
             var v = (float)Math.Min(1, Math.Max(0, Memory.Length > 0 ? Memory[Memory.Length - 1] : 0));
             var hgt = Math.Max(1, gr.Height * v);
             using (var b = new SolidBrush(MemBarColor ?? PressureColor(MemoryPressure, MeterOnLight))) g.FillRectangle(b, gr.X, gr.Bottom - hgt, gr.Width, hgt);
+        }
+
+        // ---- temperature ----
+        void DrawThermal(Graphics g, RectangleF r, Color ink)
+        {
+            // the label colour up to 70 °C-ish, then warming through amber to red
+            var color = ThermalHeat <= 0 ? ink : HeatColor(0.45 + 0.55 * Math.Min(1, ThermalHeat));
+            var t = r;
+            if (ThermalSpark.Length > 0)
+            {
+                var s = new RectangleF(r.X, 4, SparkWidth, r.Height - 8);
+                using (var b = new SolidBrush(A(ink, 0.12))) FillRound(g, b, RectangleF.Inflate(s, 1, 1), 2);
+                var vals = ThermalSpark.Skip(Math.Max(0, ThermalSpark.Length - 30)).ToArray();
+                if (vals.Length > 1)
+                {
+                    var step = s.Width / (vals.Length - 1);
+                    var pts = vals.Select((v, i) => new PointF(s.X + i * step, s.Bottom - s.Height * (float)Math.Min(1, Math.Max(0, v)))).ToArray();
+                    using (var pen = new Pen(color, 1f) { LineJoin = LineJoin.Round }) g.DrawLines(pen, pts);
+                }
+                t = new RectangleF(r.X + SparkWidth + 3, r.Y, r.Width - SparkWidth - 3, r.Height);
+            }
+            const float mid = BandHeight / 2;
+            using (var b = new SolidBrush(color))
+                g.DrawString(ThermalTop, TextFont, b, t.X + (t.Width - Measure(ThermalTop, TextFont)) / 2, mid - TextFont.GetHeight() + 0.4f, Typo);
+            using (var b = new SolidBrush(A(ink, 0.85)))
+                g.DrawString(ThermalBottom, SmallHeavy, b, t.X + (t.Width - Measure(ThermalBottom, SmallHeavy)) / 2, mid + 1.2f, Typo);
+        }
+
+        /// The boost colours against the taskbar itself (the readout has no plate).
+        Color HeatColor(double x)
+        {
+            var keep = CpuBackdrop; CpuBackdrop = 0;
+            try { return BoostColor(x); } finally { CpuBackdrop = keep; }
+        }
+
+        // ---- weather ----
+        /// The colour an urgent rung tints the tile, chosen to read on a light or a dark taskbar.
+        Color? WeatherColor(WeatherTint t)
+        {
+            switch (t)
+            {
+                case WeatherTint.Red: return LightBar ? Color.FromArgb(209, 20, 26) : Color.FromArgb(255, 84, 77);
+                case WeatherTint.Yellow: return LightBar ? Color.FromArgb(184, 120, 0) : Color.FromArgb(255, 214, 51);
+                case WeatherTint.Amber: return LightBar ? Color.FromArgb(204, 92, 0) : Color.FromArgb(255, 158, 51);
+                case WeatherTint.Blue: return LightBar ? Color.FromArgb(13, 97, 217) : Color.FromArgb(115, 191, 255);
+                default: return null;
+            }
+        }
+
+        /// The glyph, tinted like the text; the reading beside it; a dot at the glyph's shoulder when more is going on.
+        void DrawWeather(Graphics g, RectangleF r, Color ink)
+        {
+            var color = A(WeatherColor(WeatherTint) ?? ink, WeatherDim ? 0.45 : 1);
+            var gx = r.X + WeatherGlyphWidth / 2;
+            WeatherGlyphs.Draw(g, WeatherGlyph, gx, BandHeight / 2, color);
+            if (WeatherDot) using (var b = new SolidBrush(Palette.SystemOrange)) g.FillEllipse(b, r.X + WeatherGlyphWidth - 4, BandHeight / 2 - 8, 4, 4);
+            using (var b = new SolidBrush(color))
+                g.DrawString(WeatherText, WeatherFont, b, r.X + WeatherGlyphWidth + 2, (BandHeight - WeatherFont.GetHeight()) / 2 - 0.2f, Typo);
         }
 
         // ---- alerts ----

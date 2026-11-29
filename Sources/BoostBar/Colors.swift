@@ -17,7 +17,7 @@ enum Palette {
         ("Pink", .systemPink),
     ]
 
-    /// Upload/download trace presets offered in Settings ▸ Network.
+    /// Upload/download trace presets offered in Settings ▸ Network & Disks.
     static let tracePresets: [(name: String, up: String, down: String)] = [
         ("White", "White", "White"),
         ("MacsBoost Green", "Boost Green", "Lime"),

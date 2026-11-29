@@ -47,7 +47,7 @@ private final class IndentRow: NSStackView {}
 
 /// One settings tab: titled cards of controls, each control with a refresher that re-reads its state.
 private final class Pane: NSViewController {
-    static let width: CGFloat = 830      // wide enough for every tab in the toolbar (13 with Weather)
+    static let width: CGFloat = 830      // wide enough for every tab in the toolbar, and for the widest slider rows
     private static let margin: CGFloat = 24
     private static let cardPad: CGFloat = 14
     private static let labelWidth: CGFloat = 124
@@ -63,6 +63,12 @@ private final class Pane: NSViewController {
     private let build: (Pane) -> Void
     /// Called after a refresh, when rows may have appeared or gone (the window refits itself).
     var onLayout: (() -> Void)?
+    /// Folds (see `fold`) that have been opened, by the order they were built in.
+    private var openFolds: Set<Int> = []
+    private var foldCount = 0
+    var hasFolds: Bool { foldCount > 0 }
+    /// Shows every fold open (the settings snapshots, to check what's inside them).
+    static var expandAll = false
 
     init(title: String, symbol: String, build: @escaping (Pane) -> Void) {
         self.build = build
@@ -141,6 +147,38 @@ private final class Pane: NSViewController {
         stack.addArrangedSubview(r)
         stack.setCustomSpacing(6, after: r)
         if let visible { refreshers.append { [weak r] in r?.isHidden = !visible() } }
+    }
+
+    /// Starts a card that stays folded away under its title until the title is clicked: for the options that are
+    /// rarely changed (colors, backdrops, thresholds), so a tab shows the everyday ones first.
+    func fold(_ text: String) {
+        card = nil
+        let id = foldCount
+        foldCount += 1
+        let isOpen: () -> Bool = { [weak self] in Pane.expandAll || (self?.openFolds.contains(id) ?? false) }
+        sectionVisible = isOpen
+        let b = NSButton(title: "▸ " + text, target: nil, action: nil)
+        b.isBordered = false
+        b.setButtonType(.momentaryChange)
+        b.font = .systemFont(ofSize: 13, weight: .medium)
+        b.contentTintColor = .secondaryLabelColor
+        b.toolTip = "Show or hide these options"
+        let bx = box { [weak self] _ in
+            guard let self else { return }
+            if self.openFolds.contains(id) { self.openFolds.remove(id) } else { self.openFolds.insert(id) }
+            self.refresh()
+        }
+        b.target = bx; b.action = #selector(ActionBox.run(_:))
+        let r = NSStackView(views: [b])
+        r.edgeInsets = NSEdgeInsets(top: 0, left: 4, bottom: 0, right: 0)
+        if let last = stack.arrangedSubviews.last { stack.setCustomSpacing(6, after: last) }
+        stack.addArrangedSubview(r)
+        stack.setCustomSpacing(6, after: r)
+        refreshers.append { [weak self, weak b, weak r] in
+            b?.title = (isOpen() ? "▾ " : "▸ ") + text
+            // closed, its card is out of the stack, so the title carries the gap to the section below
+            if let r { self?.stack.setCustomSpacing(isOpen() ? 6 : 18, after: r) }
+        }
     }
 
     /// Small print under the cards.
@@ -415,6 +453,12 @@ private final class Tabs: NSTabViewController {
 
 /// BoostBar ▸ Settings… — every option, grouped in tabs.
 final class SettingsWindow: NSObject, NSWindowDelegate {
+    /// The tab with Keep Awake and the hot corners (and, outside the App Store edition, scroll reversing).
+    #if APPSTORE
+    static let sleepTab = "Sleep"
+    #else
+    static let sleepTab = "Sleep & Scrolling"
+    #endif
     private unowned let app: AppDelegate
     private var window: NSWindow?
     private var tabs: Tabs?
@@ -638,7 +682,13 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
                 let screenSaver = p.title == "Screen Saver"
                 if saver > 0 && !screenSaver { continue }
                 tabs?.selectedTabViewItemIndex = i
-                shoot((p.title ?? "tab").replacingOccurrences(of: " ", with: "") + (screenSaver ? "_\(saverScenes[saver])" : ""))
+                let name = (p.title ?? "tab").replacingOccurrences(of: " ", with: "").replacingOccurrences(of: "&", with: "")
+                shoot(name + (screenSaver ? "_\(saverScenes[saver])" : ""))
+                if p.hasFolds {                       // and once more with every fold open
+                    Pane.expandAll = true; p.refresh()
+                    shoot(name + "_open")
+                    Pane.expandAll = false; p.refresh()
+                }
             }
             w.orderOut(nil)
         }
@@ -652,9 +702,9 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
 
         panes = makePanes()
         let symbols: [String: String] = [
-            "General": "gearshape", "CPU": "gauge.with.needle", "Sleep": "moon.zzz", "Network": "network", "Battery": "battery.75percent",
-            "Disks": "internaldrive", "Eyes": "eyes", "Screen Saver": "airplane", "Scrolling": "computermouse",
-            "Memory": "memorychip", "Sensors": "thermometer.medium", "Alerts": "bell.badge", "Weather": "cloud.sun",
+            "General": "gearshape", "Menu Bar": "menubar.rectangle", "CPU & GPU": "gauge.with.needle", "System": "memorychip",
+            "Network & Disks": "network", "Weather": "cloud.sun", "Alerts": "bell.badge", "Eyes": "eyes", "Screen Saver": "airplane",
+            Self.sleepTab: "moon.zzz",
         ]
         tabs.onSelect = { [weak self] in self?.fit(animated: true) }
         for p in panes {
@@ -680,11 +730,23 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
 
     // MARK: Tabs
 
+    /// Ten tabs, by what you'd go looking for: the app itself, the menu bar as a whole, then each group of meters, then
+    /// the extras. Options that are rarely touched (the gauge backdrop, network colors, weather thresholds) sit in folds
+    /// that open on a click.
     private func makePanes() -> [Pane] {
         var list: [Pane] = []
         let app = self.app
 
-        // General
+        /// The slim bar's one-color option (otherwise it runs through `auto`).
+        func barColor(_ p: Pane, _ key: String, auto: String, isBar: @escaping () -> Bool) {
+            p.check("Use one color for the bar (otherwise \(auto))", get: { Prefs.barColor(key) != nil },
+                    set: { Prefs.setBarColor(key, $0 ? NSColor(hex: "#35C759") : nil); app.applySettings(); p.refresh() },
+                    visible: isBar)
+            p.color("Bar color", get: { Prefs.barColor(key) ?? .systemGreen }, set: { Prefs.setBarColor(key, $0); app.applySettings() },
+                    visible: { isBar() && Prefs.barColor(key) != nil })
+        }
+
+        // General: the app itself
         list.append(Pane(title: "General", symbol: "gearshape") { p in
             p.header("Startup")
             p.check("Launch BoostBar at login", get: { LoginItem.isEnabled }, set: { _ in app.toggleLaunchAtLogin() })
@@ -696,32 +758,6 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             p.note("A newer version found at startup is downloaded, checked against Apple's notarization and the MacsBoost signature, swapped in and relaunched — no prompt.", indent: true)
             p.buttons([p.makeButton("Check Now") { app.checkForUpdates() }, p.makeButton("BoostBar on GitHub") { app.openGitHub() }])
             #endif
-            p.header("Menu Bar Layout")
-            p.check("Label the pieces with stacked text: NET, BAT, HDD", get: { Prefs.verticalLabels },
-                    set: { Prefs.verticalLabels = $0; app.applySettings() })
-            p.check("Name the boost gauges inside the dial: CPU, GPU, MEM", get: { Prefs.gaugeLabels },
-                    set: { Prefs.gaugeLabels = $0; app.applySettings() })
-            p.divider()
-            p.note("Order of the pieces — the top of the list is leftmost. Drag a row, or select it and use Left / Right. You can also drag a piece along the menu bar itself.")
-            let editor = OrderEditor(order: { Prefs.segmentOrder }, isShown: { app.isSegmentShown($0) },
-                                     onChange: { app.setOrder($0) })
-            p.custom(editor, height: 242, onRefresh: { [weak editor] in editor?.reload() })
-            p.button("Reset Order") { app.resetOrder() }
-            p.header("Boost Gauge")
-            p.check("Show an extra boost gauge", get: { Prefs.showBoost }, set: { Prefs.showBoost = $0; app.applySettings() })
-            let metrics = BoostMetric.offered
-            p.popup("Reads", items: metrics.map(\.title), get: { metrics.firstIndex(of: Prefs.boostMetric) ?? 0 },
-                    set: { Prefs.boostMetric = metrics[$0]; app.applySettings() }, enabled: { Prefs.showBoost })
-            p.check("Use the CPU meter's backdrop", get: { Prefs.boostBackdropSync }, set: { Prefs.boostBackdropSync = $0; app.applySettings(); p.refresh() })
-            p.backdrop(level: { Prefs.boostBackdrop }, setLevel: { Prefs.boostBackdrop = $0 }, tintKey: Prefs.K.boostBackdropTint,
-                       changed: { app.applySettings() }, visible: { !Prefs.boostBackdropSync })
-            p.note("The CPU's half-round gauge, reading whatever you pick. Hover over it for that reading's graph.")
-            p.header("Hover Graphs")
-            p.popup("Reach back", items: ["5 minutes (10 for the battery)", "15 minutes", "1 hour"],
-                    get: { [5, 15, 60].firstIndex(of: Prefs.hoverMinutes) ?? 0 }, set: { Prefs.hoverMinutes = [5, 15, 60][$0] })
-            p.check("List the busiest apps in the CPU and memory graphs", get: { Prefs.topApps }, set: { Prefs.topApps = $0 })
-            p.buttons([p.makeButton("Export the Last Hour as CSV…") { app.exportHistory() }])
-            p.note("BoostBar keeps the last hour of readings in memory — CPU, GPU, memory, swap, network, battery and temperatures, one a second — and writes nothing to disk unless you export it.")
             p.header("Privacy")
             p.check("Share anonymous install count", get: { InstallPing.isEnabled }, set: { _ in app.toggleInstallPing() })
             p.note("Sends biz-cord.com a random ID, the BoostBar version, macOS version and CPU type, once per version. No personal info.", indent: true)
@@ -730,91 +766,41 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
                        p.makeButton("Buy Mac an Energy Drink ⚡") { app.showAbout() }])
         })
 
-        // Sleep
-        list.append(Pane(title: "Sleep", symbol: "moon.zzz") { p in
-            p.header("Keep Awake")
-            p.check("Keep Mac awake", get: { app.sleep.isPreventing }, set: { on in on ? app.sleep.prevent(for: nil) : app.sleep.allow() })
-            p.label(indent: true) {
-                if let u = app.sleep.until { return "Until \(DateFormatter.localizedString(from: u, dateStyle: .none, timeStyle: .short))" }
-                return app.sleep.isPreventing ? "Until you turn it off" : ""
-            }
-            var forIndex = 2
-            let start = p.makeButton("Start") { app.keepAwake(minutes: AppDelegate.awakeDurations[forIndex].minutes) }
-            p.popup("Keep awake for", items: AppDelegate.awakeDurations.map(\.label),
-                    get: { forIndex }, set: { forIndex = $0 }, trailing: start)
-            p.check("Keep the display on too", get: { app.sleep.keepDisplayAwake }, set: { app.setKeepDisplayAwake($0) })
-            p.note("Keep Awake is also in the BoostBar menu for one-click access.")
-            #if !APPSTORE
-            p.header("Lid Closed")
-            p.check("Stay awake with the lid closed", get: { app.lidSleepDisabled }, set: { _ in app.toggleLidSleep() })
-            p.note("Runs “pmset -a disablesleep 1” (admin password). Stays on after quitting or restarting until you turn it off. Don’t bag a running Mac with this on.", indent: true)
-            p.check("Toggle lid mode without a password", indent: true, get: { LidSleep.helperInstalled }, set: { _ in app.toggleLidHelper() })
-            #endif
-            p.header("Hot Corners")
-            let corners = Corner.allCases.map(\.title)
-            p.popup("Toggle Keep Awake", items: corners, get: { Prefs.cornerAwake.rawValue },
-                    set: { Prefs.cornerAwake = Corner(rawValue: $0) ?? .none; app.applySettings() })
-            #if !APPSTORE
-            p.popup("Sleep now", items: corners, get: { Prefs.cornerSleep.rawValue },
-                    set: { Prefs.cornerSleep = Corner(rawValue: $0) ?? .none; app.applySettings() })
-            #endif
-            p.note("Rest the pointer in the corner for a moment. If macOS has its own Hot Corner there (System Settings ▸ Desktop & Dock ▸ Hot Corners), both will run.")
+        // Menu Bar: what applies to every piece
+        list.append(Pane(title: "Menu Bar", symbol: "menubar.rectangle") { p in
+            p.header("Layout")
+            p.note("To rearrange the pieces, drag one left or right along the menu bar itself. Each piece is switched on in its own tab.")
+            p.button("Reset Order") { app.resetOrder() }
+            p.divider()
+            p.check("Label the pieces with stacked text: NET, BAT, HDD", get: { Prefs.verticalLabels },
+                    set: { Prefs.verticalLabels = $0; app.applySettings() })
+            p.check("Name the boost gauges inside the dial: CPU, GPU, MEM", get: { Prefs.gaugeLabels },
+                    set: { Prefs.gaugeLabels = $0; app.applySettings() })
+            p.fold("Gauge Backdrop")
+            p.backdrop(level: { Prefs.cpuBackdrop }, setLevel: { Prefs.cpuBackdrop = $0 }, tintKey: Prefs.K.cpuBackdropTint,
+                       changed: { app.applySettings() })
+            p.note("The plate behind every gauge and chart — CPU, GPU, memory, the extra gauge and the network graph — so they stand out on a busy menu bar. One setting serves them all.")
+            p.header("Extra Boost Gauge")
+            p.check("Show an extra boost gauge", get: { Prefs.showBoost }, set: { Prefs.showBoost = $0; app.applySettings() })
+            let metrics = BoostMetric.offered
+            p.popup("Reads", items: metrics.map(\.title), get: { metrics.firstIndex(of: Prefs.boostMetric) ?? 0 },
+                    set: { Prefs.boostMetric = metrics[$0]; app.applySettings() }, enabled: { Prefs.showBoost })
+            p.note("The CPU's half-round gauge, reading whatever you pick. Hover over it for that reading's graph.")
+            p.header("Hover Graphs")
+            p.popup("Reach back", items: ["5 minutes (10 for the battery)", "15 minutes", "1 hour"],
+                    get: { [5, 15, 60].firstIndex(of: Prefs.hoverMinutes) ?? 0 }, set: { Prefs.hoverMinutes = [5, 15, 60][$0] })
+            p.check("List the busiest apps in the CPU and memory graphs", get: { Prefs.topApps }, set: { Prefs.topApps = $0 })
+            p.buttons([p.makeButton("Export the Last Hour as CSV…") { app.exportHistory() }])
+            p.note("Hover over any piece for its graph. BoostBar keeps the last hour of readings in memory — CPU, GPU, memory, swap, network, battery and temperatures, one a second — and writes nothing to disk unless you export it.")
         })
 
-        // Network
-        list.append(Pane(title: "Network", symbol: "network") { p in
-            p.header("Menu Bar")
-            p.check("Show network speed", get: { Prefs.showNetwork }, set: { Prefs.showNetwork = $0; app.applySettings() })
-            p.popup("Display", items: ["Graph and numbers", "Graph only", "Numbers only"],
-                    get: { Prefs.netDisplay }, set: { Prefs.netDisplay = $0; app.applySettings(); p.refresh() })
-            p.popup("Smallest unit", items: ["KB/s (steps up to MB/s, GB/s when faster)", "MB/s (steps up to GB/s when faster)"],
-                    get: { Prefs.netUnit == .mega ? 1 : 0 }, set: { Prefs.netUnit = $0 == 1 ? .mega : .auto; app.applySettings() },
-                    enabled: { Prefs.netDisplay != 1 })       // the numbers' unit: nothing to set with the graph alone
-            p.popup("Connections", items: ["Combined (all connections together)", "Separate (one each for LAN, Wi‑Fi, …)"],
-                    get: { Prefs.netSplit ? 1 : 0 }, set: { Prefs.netSplit = $0 == 1; app.applySettings() })
-            p.check("Graph uses the CPU meter's backdrop", get: { Prefs.netBackdropSync }, set: { Prefs.netBackdropSync = $0; app.applySettings(); p.refresh() })
-            p.backdrop(level: { Prefs.netBackdrop }, setLevel: { Prefs.netBackdrop = $0 }, tintKey: Prefs.K.netBackdropTint,
-                       changed: { app.applySettings() }, visible: { !Prefs.netBackdropSync })
-            p.label { app.networkSummary() }
-            p.header("Hover Graph")
-            p.note("Hover over the network readout for a chart of upload above and download below — 5 minutes back by default (General ▸ Hover Graphs) —, with the totals sent and received and the Wi‑Fi network. With separate connections, each one has its own chart.")
-            p.header("Menu Bar and Hover Graph")
-            p.check("Show bits per second (Kb/s, Mb/s) instead of bytes", get: { Prefs.useBits }, set: { Prefs.useBits = $0; app.applySettings() })
-            p.color("Upload", get: { Prefs.upColor }, set: { Prefs.upColor = $0; app.applySettings() })
-            p.color("Download", get: { Prefs.downColor }, set: { Prefs.downColor = $0; app.applySettings() })
-            let presets = Palette.tracePresets.map { preset in
-                p.makeButton(preset.name) {
-                    Prefs.setTraceColors(up: preset.up, down: preset.down)
-                    app.applySettings()
-                    NotificationCenter.default.post(name: .boostBarStateChanged, object: nil)
-                }
-            }
-            p.buttons(presets, label: "Presets")
-        })
-
-        // Battery
-        list.append(Pane(title: "Battery", symbol: "battery.75percent") { p in
-            p.header("Menu Bar")
-            p.check(BatteryMonitor.hasBattery ? "Show battery power (watts in / out)" : "Show battery power (this Mac has no battery)",
-                    get: { BatteryMonitor.hasBattery && Prefs.showBattery },
-                    set: { Prefs.showBattery = $0; app.applySettings() },
-                    enabled: { BatteryMonitor.hasBattery })
-            p.note("Green IN = charging, orange OUT = running on battery.")
-            p.header("Hover Graph")
-            p.note("Hover over the battery readout for a power chart (10 minutes back, or longer under General ▸ Hover Graphs) — charging above, discharging below — with the time to full or empty, cycle count and battery health.")
-        })
-
-        // CPU
-        list.append(Pane(title: "CPU", symbol: "gauge.with.needle") { p in
-            p.header("Menu Bar")
+        // CPU & GPU
+        list.append(Pane(title: "CPU & GPU", symbol: "gauge.with.needle") { p in
+            p.header("CPU Meter")
             p.check("Show CPU meter", get: { Prefs.showCPU }, set: { Prefs.showCPU = $0; app.applySettings() })
             p.popup("Style", items: ["Boost gauge (half-round, with a needle)", "Spectrum analyzer (a bar per core)", "Single bar (slim)"],
                     get: { Prefs.cpuStyle }, set: { Prefs.cpuStyle = $0; app.applySettings(); p.refresh() })
-            p.check("Use one color for the bar (otherwise green to red by load)", get: { Prefs.barColor("cpu") != nil },
-                    set: { Prefs.setBarColor("cpu", $0 ? NSColor(hex: "#35C759") : nil); app.applySettings(); p.refresh() },
-                    visible: { Prefs.cpuStyle == 2 })
-            p.color("Bar color", get: { Prefs.barColor("cpu") ?? .systemGreen }, set: { Prefs.setBarColor("cpu", $0); app.applySettings() },
-                    visible: { Prefs.cpuStyle == 2 && Prefs.barColor("cpu") != nil })
+            barColor(p, "cpu", auto: "green to red by load", isBar: { Prefs.cpuStyle == 2 })
             // a logarithmic scale: each step along the slider multiplies the rate, so 1–5 Hz gets as much room as 10–60 Hz
             let lo = 1.0, hi = 60.0
             let fromSlider: (Double) -> Double = { s in
@@ -825,52 +811,30 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
                      set: { Prefs.cpuRate = fromSlider($0); app.applySettings() },
                      value: { s in let r = fromSlider(s); return r == r.rounded() ? String(format: "%.0f Hz", r) : String(format: "%g Hz", r) },
                      caption: "1 a second … 60 a second")
-            p.backdrop(level: { Prefs.cpuBackdrop }, setLevel: { Prefs.cpuBackdrop = $0 }, tintKey: Prefs.K.cpuBackdropTint,
-                       changed: { app.applySettings() })
             p.slider("Peak hold", min: 0, max: 10, get: { Prefs.cpuPeakHold }, set: { Prefs.cpuPeakHold = ($0 * 2).rounded() / 2; app.applySettings(); p.refresh() },
                      value: { $0 < 0.2 ? "Off" : String(format: "%g s", ($0 * 2).rounded() / 2) }, caption: "how long peaks stay",
                      visible: { Prefs.cpuStyle == 1 })
-            p.note("Damping is automatic: the needle and bars glide between readings, with a longer sweep at slow rates and a quicker one at fast rates. At 20 Hz and above the meter also redraws that often (up to 60 frames a second), which uses a little more power.")
-            p.note("The gauge reads all cores together: green at idle, through yellow and orange, to red at full boost. Move the meter in General ▸ Menu Bar Layout.")
-            p.header("Hover Graph")
+            p.note("The gauge reads all cores together: green at idle, through yellow and orange, to red at full boost. The needle and bars glide between readings; at 20 Hz and above the meter also redraws that often (up to 60 frames a second), which uses a little more power.")
             p.note("Hover over the meter for a chart — user load above, system below — with the busiest core and the apps using the most CPU (100% = one core flat out). The chart is sampled once a second whatever the update rate.")
+
             p.header("GPU Meter")
             p.check("Show GPU meter", get: { Prefs.showGPU }, set: { Prefs.showGPU = $0; app.applySettings() })
             p.popup("Style", items: ["History chart (with a memory strip)", "Boost gauge (half-round, with a needle)", "Single bar (slim)"],
                     get: { Prefs.gpuStyle }, set: { Prefs.gpuStyle = $0; app.applySettings(); p.refresh() })
-            p.check("Use one color for the bar (otherwise green to red by load)", get: { Prefs.barColor("gpu") != nil },
-                    set: { Prefs.setBarColor("gpu", $0 ? NSColor(hex: "#35C759") : nil); app.applySettings(); p.refresh() },
-                    visible: { Prefs.gpuStyle == 2 })
-            p.color("Bar color", get: { Prefs.barColor("gpu") ?? .systemGreen }, set: { Prefs.setBarColor("gpu", $0); app.applySettings() },
-                    visible: { Prefs.gpuStyle == 2 && Prefs.barColor("gpu") != nil })
-            p.check("Use the CPU meter's backdrop", get: { Prefs.gpuBackdropSync }, set: { Prefs.gpuBackdropSync = $0; app.applySettings(); p.refresh() })
-            p.backdrop(level: { Prefs.gpuBackdrop }, setLevel: { Prefs.gpuBackdrop = $0 }, tintKey: Prefs.K.gpuBackdropTint,
-                       changed: { app.applySettings() }, visible: { !Prefs.gpuBackdropSync })
+            barColor(p, "gpu", auto: "green to red by load", isBar: { Prefs.gpuStyle == 2 })
             p.note("The CPU meter's twin, as wide as the spectrum analyzer: an amber chart of the last 30 seconds of GPU load, with a teal strip beside it that fills with the memory the GPU has in use — or the same boost gauge as the CPU's. It reads once a second. Hover over it for a chart of load and memory.")
         })
 
-        // Memory
-        list.append(Pane(title: "Memory", symbol: "memorychip") { p in
-            p.header("Menu Bar")
+        // System: memory, temperature and fans, battery
+        list.append(Pane(title: "System", symbol: "memorychip") { p in
+            p.header("Memory Meter")
             p.check("Show memory meter", get: { Prefs.showMemory }, set: { Prefs.showMemory = $0; app.applySettings() })
             p.popup("Style", items: ["History chart (with a swap strip)", "Boost gauge (half-round, with a needle)", "Single bar (slim)"],
                     get: { Prefs.memoryStyle }, set: { Prefs.memoryStyle = $0; app.applySettings(); p.refresh() })
-            p.check("Use one color for the bar (otherwise green, yellow or red by pressure)", get: { Prefs.barColor("memory") != nil },
-                    set: { Prefs.setBarColor("memory", $0 ? NSColor(hex: "#35C759") : nil); app.applySettings(); p.refresh() },
-                    visible: { Prefs.memoryStyle == 2 })
-            p.color("Bar color", get: { Prefs.barColor("memory") ?? .systemGreen }, set: { Prefs.setBarColor("memory", $0); app.applySettings() },
-                    visible: { Prefs.memoryStyle == 2 && Prefs.barColor("memory") != nil })
-            p.check("Use the CPU meter's backdrop", get: { Prefs.memBackdropSync }, set: { Prefs.memBackdropSync = $0; app.applySettings(); p.refresh() })
-            p.backdrop(level: { Prefs.memBackdrop }, setLevel: { Prefs.memBackdrop = $0 }, tintKey: Prefs.K.memBackdropTint,
-                       changed: { app.applySettings() }, visible: { !Prefs.memBackdropSync })
-            p.note("The chart shows how much memory is in use over the last 30 seconds, coloured by memory pressure — green, yellow, then red, as in Activity Monitor — with a purple strip beside it for swap in use. The gauge and the bar show memory in use right now.")
-            p.header("Hover Graph")
-            p.note("Hover over the meter for memory in use above and swap below, with app, wired, compressed and cached memory, the pressure level and the apps using the most. Only your own apps are listed: system processes can't be read without admin rights.")
-        })
+            barColor(p, "memory", auto: "green, yellow or red by pressure", isBar: { Prefs.memoryStyle == 2 })
+            p.note("The chart shows how much memory is in use over the last 30 seconds, coloured by memory pressure — green, yellow, then red, as in Activity Monitor — with a purple strip beside it for swap in use. The gauge and the bar show memory in use right now. Hover over the meter for memory above and swap below, with app, wired, compressed and cached memory and the apps using the most (only your own: system processes can't be read without admin rights).")
 
-        // Temperatures and fans
-        list.append(Pane(title: "Sensors", symbol: "thermometer.medium") { p in
-            p.header("Menu Bar")
+            p.header("Temperature and Fans")
             p.check("Show temperature", get: { Prefs.showThermal }, set: { Prefs.showThermal = $0; app.applySettings() },
                     enabled: { app.thermalAvailable })
             p.popup("Second line", items: ["Fan speed (“CPU” on a Mac without fans)", "GPU temperature", "Just the label"],
@@ -880,9 +844,56 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             p.popup("Units", items: ["Celsius (°C)", "Fahrenheit (°F)"], get: { Prefs.fahrenheit ? 1 : 0 },
                     set: { Prefs.fahrenheit = $0 == 1; app.applySettings(); p.refresh() })
             p.label { app.thermalSummary }
-            p.note("The top line is the hottest CPU sensor: amber past 70 °C, red toward 100 °C. At the Running hot temperature (Settings ▸ Alerts) the eyes start to sweat; 5 degrees past it they go bloodshot.")
-            p.header("Hover Graph")
-            p.note("Hover over the readout for the CPU and GPU temperatures (or the fan) over time, the hottest sensor, each fan's speed and range, and macOS's own thermal state.")
+            p.note("The top line is the hottest CPU sensor: amber past 70 °C, red toward 100 °C. At the Running hot temperature (Settings ▸ Alerts) the eyes start to sweat; 5 degrees past it they go bloodshot. Hover over the readout for the CPU and GPU temperatures (or the fan) over time, each fan's speed and range, and macOS's own thermal state.")
+
+            p.header("Battery")
+            p.check(BatteryMonitor.hasBattery ? "Show battery power (watts in / out)" : "Show battery power (this Mac has no battery)",
+                    get: { BatteryMonitor.hasBattery && Prefs.showBattery },
+                    set: { Prefs.showBattery = $0; app.applySettings() },
+                    enabled: { BatteryMonitor.hasBattery })
+            p.note("Green IN = charging, orange OUT = running on battery. Hover over the readout for a power chart — charging above, discharging below — with the time to full or empty, cycle count and battery health.")
+        })
+
+        // Network & Disks: what's moving
+        list.append(Pane(title: "Network & Disks", symbol: "network") { [weak self] p in
+            guard let self else { return }
+            p.header("Network Speed")
+            p.check("Show network speed", get: { Prefs.showNetwork }, set: { Prefs.showNetwork = $0; app.applySettings() })
+            p.popup("Display", items: ["Graph and numbers", "Graph only", "Numbers only"],
+                    get: { Prefs.netDisplay }, set: { Prefs.netDisplay = $0; app.applySettings(); p.refresh() })
+            p.popup("Smallest unit", items: ["KB/s (steps up to MB/s, GB/s when faster)", "MB/s (steps up to GB/s when faster)"],
+                    get: { Prefs.netUnit == .mega ? 1 : 0 }, set: { Prefs.netUnit = $0 == 1 ? .mega : .auto; app.applySettings() },
+                    enabled: { Prefs.netDisplay != 1 })       // the numbers' unit: nothing to set with the graph alone
+            p.check("Show bits per second (Kb/s, Mb/s) instead of bytes", get: { Prefs.useBits }, set: { Prefs.useBits = $0; app.applySettings() })
+            p.popup("Connections", items: ["Combined (all connections together)", "Separate (one each for LAN, Wi‑Fi, …)"],
+                    get: { Prefs.netSplit ? 1 : 0 }, set: { Prefs.netSplit = $0 == 1; app.applySettings() })
+            p.label { app.networkSummary() }
+            p.note("Hover over the readout for a chart of upload above and download below, with the totals sent and received and the Wi‑Fi network. With separate connections, each one has its own chart.")
+            p.fold("Network Colors")
+            p.color("Upload", get: { Prefs.upColor }, set: { Prefs.upColor = $0; app.applySettings() })
+            p.color("Download", get: { Prefs.downColor }, set: { Prefs.downColor = $0; app.applySettings() })
+            let presets = Palette.tracePresets.map { preset in
+                p.makeButton(preset.name) {
+                    Prefs.setTraceColors(up: preset.up, down: preset.down)
+                    app.applySettings()
+                    NotificationCenter.default.post(name: .boostBarStateChanged, object: nil)
+                }
+            }
+            p.buttons(presets, label: "Presets")
+
+            p.header("Disk Lights")
+            p.check("Show disk lights in the menu bar", get: { app.diskSettings.showDisks },
+                    set: { app.diskSettings.showDisks = $0; app.applySettings() })
+            p.popup("LED size", items: Prefs.sizeNames,
+                    get: { app.diskSettings.ledSize }, set: { app.diskSettings.ledSize = $0; app.applySettings() })
+            p.popup("Blink duration", items: DiskLightSettings.durations.map { "\($0) ms" },
+                    get: { DiskLightSettings.durations.firstIndex(of: app.diskSettings.durationMs) ?? 2 },
+                    set: { app.diskSettings.durationMs = DiskLightSettings.durations[$0]; app.applySettings() })
+            p.divider()
+            let t = DiskDrivesTable(monitor: app.disk, settings: app.diskSettings) { app.applySettings() }
+            self.drivesTable = t
+            p.custom(t.makeScrollView(), height: 150) { t.reload() }
+            p.note("One light per drive you tick; USB flash drives and SD cards appear here when plugged in. Hover over a light for that drive's read and write chart, with its volumes and free space.")
         })
 
         // Weather
@@ -893,7 +904,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             p.popup("Units", items: ["°F, mph, inches, miles", "°C, km/h, millimetres, kilometres"],
                     get: { Prefs.weatherUnits.rawValue }, set: { Prefs.weatherUnits = WeatherUnits(rawValue: $0) ?? .us; app.applySettings(); p.refresh() })
             p.label { app.weather.summary }
-            p.note("A glyph and one number: the sky and the temperature. When the weather turns, the glyph shows the worst thing happening and the number becomes the one worth acting on — see What Takes Over the Tile below. The tile greys out after 20 minutes without a fresh reading. Move it in General ▸ Menu Bar Layout.")
+            p.note("A glyph and one number: the sky and the temperature. When the weather turns, the glyph shows the worst thing happening and the number becomes the one worth acting on — see What Takes Over the Tile below. The tile greys out after 20 minutes without a fresh reading.")
 
             p.header("Location")
             p.popup("Weather for", items: ["This Mac's location", "A place I type in"],
@@ -932,7 +943,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
                         set: { var off = Prefs.weatherRungsOff; if $0 { off.remove(rung) } else { off.insert(rung) }; Prefs.weatherRungsOff = off; app.applySettings() },
                         enabled: { !Prefs.weatherTempOnly || rung == .advisory })
             }
-            p.divider()
+            p.fold("Thresholds")
             let metric: () -> Bool = { Prefs.weatherUnits == .metric }
             p.slider("Gusts from", min: 15, max: 80, get: { Prefs.weatherGust }, set: { Prefs.weatherGust = ($0 / 5).rounded() * 5; app.applySettings() },
                      value: { metric() ? String(format: "%.0f km/h", ($0 / 5).rounded() * 5 * 1.609) : String(format: "%.0f mph", ($0 / 5).rounded() * 5) })
@@ -952,24 +963,48 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             p.note("Hover over the tile for why it shows what it shows, wind, humidity, pressure and rain, the next 24 hours (temperature as a line, chance of rain as bars) and the last 50 minutes of radar around you. Radar is NEXRAD from the Iowa Environmental Mesonet over an Apple Maps picture; it's only downloaded while the panel is open.")
         })
 
-        // Disks
-        list.append(Pane(title: "Disks", symbol: "internaldrive") { [weak self] p in
-            guard let self else { return }
-            p.header("Menu Bar")
-            p.check("Show disk lights in the menu bar", get: { app.diskSettings.showDisks },
-                    set: { app.diskSettings.showDisks = $0; app.applySettings() })
-            p.popup("LED size", items: Prefs.sizeNames,
-                    get: { app.diskSettings.ledSize }, set: { app.diskSettings.ledSize = $0; app.applySettings() })
-            p.popup("Blink duration", items: DiskLightSettings.durations.map { "\($0) ms" },
-                    get: { DiskLightSettings.durations.firstIndex(of: app.diskSettings.durationMs) ?? 2 },
-                    set: { app.diskSettings.durationMs = DiskLightSettings.durations[$0]; app.applySettings() })
-            p.header("Drives")
-            let t = DiskDrivesTable(monitor: app.disk, settings: app.diskSettings) { app.applySettings() }
-            self.drivesTable = t
-            p.custom(t.makeScrollView(), height: 200) { t.reload() }
-            p.note("USB flash drives and SD cards appear here when plugged in.")
-            p.header("Hover Graph")
-            p.note("Hover over a light for that drive's read and write chart, with its volumes and free space.")
+        // Alerts
+        list.append(Pane(title: "Alerts", symbol: "bell.badge") { p in
+            p.header("When an Alert Trips")
+            p.check("Show a red badge in the menu bar until it clears", get: { Prefs.alertBadge }, set: { Prefs.alertBadge = $0; app.applySettings() })
+            p.check("The eyes react (each alert has its own look)", get: { Prefs.alertEyes }, set: { Prefs.alertEyes = $0 })
+            p.check("Send a notification (at most once every 15 minutes per alert)", get: { Prefs.alertNotify },
+                    set: { v in app.setAlertNotify(v) { p.refresh() } })
+            p.note("Eyes: angry at a busy CPU, alarmed by memory pressure or a full disk, sweating when hot, sad at a low battery, startled by a network spike. Hover over the badge, or open the menu, to see what tripped.")
+            p.header("Alerts")
+            func on(_ k: AlertKind) -> () -> Bool { { Prefs.alertOn(k) } }
+            func setOn(_ k: AlertKind) -> (Bool) -> Void { { Prefs.setAlertOn(k, $0); p.refresh() } }
+            p.check(AlertKind.cpu.title, get: on(.cpu), set: setOn(.cpu))
+            p.slider("Above", min: 50, max: 100, get: { Prefs.alertThreshold(.cpu) },
+                     set: { Prefs.setAlertThreshold(.cpu, ($0 / 5).rounded() * 5) }, value: { String(format: "%.0f%%", ($0 / 5).rounded() * 5) },
+                     enabled: on(.cpu))
+            let spans: [Double] = [10, 30, 60, 120, 300]
+            p.popup("For", items: ["10 seconds", "30 seconds", "1 minute", "2 minutes", "5 minutes"],
+                    get: { spans.firstIndex(of: Prefs.alertCPUSeconds) ?? 2 }, set: { Prefs.alertCPUSeconds = spans[$0] }, enabled: on(.cpu))
+            p.divider()
+            p.check(AlertKind.memory.title, get: on(.memory), set: setOn(.memory))
+            p.popup("Level", items: ["Elevated or critical (yellow or red)", "Critical (red)"],
+                    get: { Prefs.alertThreshold(.memory) < 0.5 ? 0 : 1 }, set: { Prefs.setAlertThreshold(.memory, Double($0)) }, enabled: on(.memory))
+            #if !APPSTORE
+            p.divider()
+            p.check(AlertKind.heat.title, get: on(.heat), set: setOn(.heat))
+            p.slider("At", min: 70, max: 110, get: { Prefs.alertThreshold(.heat) }, set: { Prefs.setAlertThreshold(.heat, $0.rounded()); app.applySettings() },
+                     value: { AlertCenter.temperatureText($0.rounded()) }, caption: "CPU temperature", enabled: on(.heat))
+            #endif
+            p.divider()
+            p.check(AlertKind.battery.title, get: on(.battery), set: setOn(.battery))
+            p.slider("At or below", min: 5, max: 50, get: { Prefs.alertThreshold(.battery) }, set: { Prefs.setAlertThreshold(.battery, $0.rounded()) },
+                     value: { String(format: "%.0f%%", $0.rounded()) }, caption: "on battery power", enabled: on(.battery))
+            p.divider()
+            p.check(AlertKind.disk.title, get: on(.disk), set: setOn(.disk))
+            p.slider("Free space", min: 2, max: 30, get: { Prefs.alertThreshold(.disk) }, set: { Prefs.setAlertThreshold(.disk, $0.rounded()) },
+                     value: { String(format: "%.0f%%", $0.rounded()) }, caption: "or less", enabled: on(.disk))
+            p.divider()
+            p.check(AlertKind.network.title, get: on(.network), set: setOn(.network))
+            let rates: [Double] = [1, 5, 10, 25, 50, 100, 250, 500, 1000]
+            p.popup("Faster than", items: rates.map { $0 >= 1000 ? "1 GB/s" : String(format: "%.0f MB/s", $0) },
+                    get: { rates.firstIndex(of: Prefs.alertThreshold(.network)) ?? 4 }, set: { Prefs.setAlertThreshold(.network, rates[$0]) },
+                    enabled: on(.network))
         })
 
         // Eyes
@@ -1023,50 +1058,6 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             p.footnote("Click the eyes to open the About window. Circle the pointer over them two and a half times to spin them. On a MacBook with a motion sensor, shake the Mac to make them dizzy. A tribute to the classic desktop toys that kept an eye on your cursor.")
         })
 
-        // Alerts
-        list.append(Pane(title: "Alerts", symbol: "bell.badge") { p in
-            p.header("When an Alert Trips")
-            p.check("Show a red badge in the menu bar until it clears", get: { Prefs.alertBadge }, set: { Prefs.alertBadge = $0; app.applySettings() })
-            p.check("The eyes react (each alert has its own look)", get: { Prefs.alertEyes }, set: { Prefs.alertEyes = $0 })
-            p.check("Send a notification (at most once every 15 minutes per alert)", get: { Prefs.alertNotify },
-                    set: { v in app.setAlertNotify(v) { p.refresh() } })
-            p.note("Eyes: angry at a busy CPU, alarmed by memory pressure or a full disk, sweating when hot, sad at a low battery, startled by a network spike. Hover over the badge, or open the menu, to see what tripped.")
-            p.header("Alerts")
-            func on(_ k: AlertKind) -> () -> Bool { { Prefs.alertOn(k) } }
-            func setOn(_ k: AlertKind) -> (Bool) -> Void { { Prefs.setAlertOn(k, $0); p.refresh() } }
-            p.check(AlertKind.cpu.title, get: on(.cpu), set: setOn(.cpu))
-            p.slider("Above", min: 50, max: 100, get: { Prefs.alertThreshold(.cpu) },
-                     set: { Prefs.setAlertThreshold(.cpu, ($0 / 5).rounded() * 5) }, value: { String(format: "%.0f%%", ($0 / 5).rounded() * 5) },
-                     enabled: on(.cpu))
-            let spans: [Double] = [10, 30, 60, 120, 300]
-            p.popup("For", items: ["10 seconds", "30 seconds", "1 minute", "2 minutes", "5 minutes"],
-                    get: { spans.firstIndex(of: Prefs.alertCPUSeconds) ?? 2 }, set: { Prefs.alertCPUSeconds = spans[$0] }, enabled: on(.cpu))
-            p.divider()
-            p.check(AlertKind.memory.title, get: on(.memory), set: setOn(.memory))
-            p.popup("Level", items: ["Elevated or critical (yellow or red)", "Critical (red)"],
-                    get: { Prefs.alertThreshold(.memory) < 0.5 ? 0 : 1 }, set: { Prefs.setAlertThreshold(.memory, Double($0)) }, enabled: on(.memory))
-            #if !APPSTORE
-            p.divider()
-            p.check(AlertKind.heat.title, get: on(.heat), set: setOn(.heat))
-            p.slider("At", min: 70, max: 110, get: { Prefs.alertThreshold(.heat) }, set: { Prefs.setAlertThreshold(.heat, $0.rounded()); app.applySettings() },
-                     value: { AlertCenter.temperatureText($0.rounded()) }, caption: "CPU temperature", enabled: on(.heat))
-            #endif
-            p.divider()
-            p.check(AlertKind.battery.title, get: on(.battery), set: setOn(.battery))
-            p.slider("At or below", min: 5, max: 50, get: { Prefs.alertThreshold(.battery) }, set: { Prefs.setAlertThreshold(.battery, $0.rounded()) },
-                     value: { String(format: "%.0f%%", $0.rounded()) }, caption: "on battery power", enabled: on(.battery))
-            p.divider()
-            p.check(AlertKind.disk.title, get: on(.disk), set: setOn(.disk))
-            p.slider("Free space", min: 2, max: 30, get: { Prefs.alertThreshold(.disk) }, set: { Prefs.setAlertThreshold(.disk, $0.rounded()) },
-                     value: { String(format: "%.0f%%", $0.rounded()) }, caption: "or less", enabled: on(.disk))
-            p.divider()
-            p.check(AlertKind.network.title, get: on(.network), set: setOn(.network))
-            let rates: [Double] = [1, 5, 10, 25, 50, 100, 250, 500, 1000]
-            p.popup("Faster than", items: rates.map { $0 >= 1000 ? "1 GB/s" : String(format: "%.0f MB/s", $0) },
-                    get: { rates.firstIndex(of: Prefs.alertThreshold(.network)) ?? 4 }, set: { Prefs.setAlertThreshold(.network, rates[$0]) },
-                    enabled: on(.network))
-        })
-
         #if !APPSTORE
         // Screen saver
         list.append(Pane(title: "Screen Saver", symbol: "airplane") { p in
@@ -1095,10 +1086,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
                 p.makeButton("Use in System Settings…") { current.install(); p.refresh() },
             ])
             p.label { current.isInstalled ? "✓ Installed. To use it: System Settings ▸ Wallpaper ▸ Screen Saver, then pick it under Other (at the end)." : "Not installed yet — it comes with the screensaver pack above." }
-            p.divider()
-            p.popup("Hot corner", items: Corner.allCases.map(\.title), get: { Prefs.cornerSaver.rawValue },
-                    set: { Prefs.cornerSaver = Corner(rawValue: $0) ?? .none; app.applySettings() })
-            p.note("Rest the pointer there to start the screen saver chosen in System Settings. Pick a corner Keep Awake and Sleep now don't use.")
+            p.note("A hot corner can start the screen saver: Sleep & Scrolling ▸ Hot Corners.")
 
             // Watercraft Racing: who wins, how they celebrate, and how the race is covered
             let isRace = { current.scene == "jetrace" }, J = JetRaceChoices.self
@@ -1188,21 +1176,52 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
                     enabled: { !(current.scene == "cars" && (o.clouds ?? false)) })
             p.footnote("Changes apply the next time the screen saver starts, and in Preview. Not affiliated with SpaceX; the X1 SkyRacer, its liveries and the Starship come from the X1 SkyRacer Flying Car Race Sim.")
         })
+        #endif
 
-        // Scrolling
-        list.append(Pane(title: "Scrolling", symbol: "computermouse") { p in
+        // Sleep & Scrolling: the things BoostBar does to the Mac (the App Store edition has no scroll reversing)
+        list.append(Pane(title: SettingsWindow.sleepTab, symbol: "moon.zzz") { p in
+            p.header("Keep Awake")
+            p.check("Keep Mac awake", get: { app.sleep.isPreventing }, set: { on in on ? app.sleep.prevent(for: nil) : app.sleep.allow() })
+            p.label(indent: true) {
+                if let u = app.sleep.until { return "Until \(DateFormatter.localizedString(from: u, dateStyle: .none, timeStyle: .short))" }
+                return app.sleep.isPreventing ? "Until you turn it off" : ""
+            }
+            var forIndex = 2
+            let start = p.makeButton("Start") { app.keepAwake(minutes: AppDelegate.awakeDurations[forIndex].minutes) }
+            p.popup("Keep awake for", items: AppDelegate.awakeDurations.map(\.label),
+                    get: { forIndex }, set: { forIndex = $0 }, trailing: start)
+            p.check("Keep the display on too", get: { app.sleep.keepDisplayAwake }, set: { app.setKeepDisplayAwake($0) })
+            p.note("Keep Awake is also in the BoostBar menu for one-click access.")
+            #if !APPSTORE
+            p.divider()
+            p.check("Stay awake with the lid closed", get: { app.lidSleepDisabled }, set: { _ in app.toggleLidSleep() })
+            p.note("Runs “pmset -a disablesleep 1” (admin password). Stays on after quitting or restarting until you turn it off. Don’t bag a running Mac with this on.", indent: true)
+            p.check("Toggle lid mode without a password", indent: true, get: { LidSleep.helperInstalled }, set: { _ in app.toggleLidHelper() })
+            #endif
+            p.header("Hot Corners")
+            let corners = Corner.allCases.map(\.title)
+            p.popup("Toggle Keep Awake", items: corners, get: { Prefs.cornerAwake.rawValue },
+                    set: { Prefs.cornerAwake = Corner(rawValue: $0) ?? .none; app.applySettings() })
+            #if !APPSTORE
+            p.popup("Sleep now", items: corners, get: { Prefs.cornerSleep.rawValue },
+                    set: { Prefs.cornerSleep = Corner(rawValue: $0) ?? .none; app.applySettings() })
+            p.popup("Start screen saver", items: corners, get: { Prefs.cornerSaver.rawValue },
+                    set: { Prefs.cornerSaver = Corner(rawValue: $0) ?? .none; app.applySettings() })
+            #endif
+            p.note("Rest the pointer in the corner for a moment; give each action its own corner. The screen saver that starts is the one chosen in System Settings. If macOS has its own Hot Corner there (System Settings ▸ Desktop & Dock ▸ Hot Corners), both will run.")
+            #if !APPSTORE
             p.header("Mouse Scrolling")
             p.check("Reverse mouse scrolling", get: { Prefs.reverseScroll }, set: { app.setReverseScroll($0) })
             p.check("Include trackpad / Magic Mouse", indent: true, get: { Prefs.reverseTrackpad }, set: { app.setReverseTrackpad($0) })
             p.check("Include horizontal scrolling", indent: true, get: { Prefs.reverseHorizontal }, set: { app.setReverseHorizontal($0) })
-            p.header("Permission")
+            p.divider()
             p.label {
                 ScrollReverser.hasPermission ? "✓ Accessibility permission granted"
                                              : "Needs Accessibility permission (Privacy & Security ▸ Accessibility)"
             }
             p.button("Show Me Where to Turn It On…") { PermissionGuide.shared.show() }
+            #endif
         })
-        #endif
 
         return list
     }

@@ -20,6 +20,8 @@ namespace BoostBar
         public readonly CpuMonitor Cpu = new CpuMonitor();
         public readonly MemoryMonitor Mem = new MemoryMonitor();
         public readonly GpuMonitor Gpu = new GpuMonitor();
+        public readonly ThermalMonitor Thermal = new ThermalMonitor();
+        public readonly WeatherCenter Weather = new WeatherCenter();
         readonly ProcessPeek peek = new ProcessPeek();
         public readonly AlertCenter Alerts = new AlertCenter();
         /// The memory gauge's and the extra boost gauge's needles glide to each reading.
@@ -71,7 +73,7 @@ namespace BoostBar
         double[] cpuCoresShown = new double[0], cpuPeaks = new double[0], cpuPeakAt = new double[0];
 
         // click / drag on the strip
-        Point? downAt; Segment? downSeg; bool dragging; Point dragLast;
+        Point? downAt; Segment? downSeg; bool dragging, reordering; Point dragLast;
 
         public App()
         {
@@ -115,6 +117,15 @@ namespace BoostBar
             };
             Alerts.Changed += () => { strip.AlertBadge = AlertInfo.Badge && Alerts.Active.Count > 0; MarkDirty(); SettingsForm.RefreshOpen(); };
 
+            Weather.OnChange = () => { RefreshContent(); SettingsForm.RefreshOpen(); };
+            Weather.OnStationReading = SettingsForm.RefreshOpen;
+            Weather.OnHoverFrame = () =>
+            {
+                if (!hover.Visible || hoverTarget?.Kind != HoverTarget.K.Weather) return;
+                var c = Weather.BuildHover();
+                if (c != null) hover.UpdateContent(c);
+            };
+
             LidDisabled = LidSleep.Available && LidSleep.IsDisabled;
             if (Prefs.ReverseScroll) Scroll.Start();
             Scroll.ReverseHorizontal = Prefs.ReverseHorizontal;
@@ -155,6 +166,7 @@ namespace BoostBar
             if (Sleep.IsPreventing) Sleep.Allow();
             window?.Dispose();
             Disk.Dispose();
+            Thermal.Dispose();
         }
 
         // ---------------- settings → strip ----------------
@@ -176,7 +188,10 @@ namespace BoostBar
             strip.NetBits = Prefs.UseBits;
             strip.NetDisplay = Prefs.NetDisplay;
             strip.CpuStyle = Prefs.CpuStyle;
-            strip.CpuBackdrop = Prefs.CpuBackdrop;
+            strip.CpuBackdrop = Prefs.CpuBackdrop; strip.BackdropTint = Prefs.BackdropTint;
+            strip.ShowThermal = Prefs.ShowThermal && Thermal.Available;
+            strip.ShowWeather = Prefs.ShowWeather;
+            Weather.ApplySettings();
             strip.EyeSize = Prefs.EyeSize;
             strip.SingleEye = Prefs.SingleEye;
             strip.Bloodshot = Prefs.Bloodshot || (Prefs.BloodshotAwake && (Sleep.IsPreventing || LidDisabled));
@@ -232,6 +247,19 @@ namespace BoostBar
             strip.GpuMemory = Gpu.MemoryUsed / (double)Math.Max(1, Math.Max(Gpu.MemoryTotal, Gpu.MemoryUsed));
             if (!(strip.ShowGPU && Prefs.GpuStyle == 1)) gpuShown = Gpu.Utilization;
             strip.GpuLevel = gpuShown;
+            var hot = Thermal.Hottest;
+            strip.ThermalTop = hot.HasValue ? Deg(hot.Value) : "--°";
+            if (Prefs.ThermalSecond == 0 && Thermal.FanRpm.HasValue)
+            {
+                var rpm = Thermal.FanRpm.Value;
+                strip.ThermalBottom = rpm < 50 ? "FAN OFF" : rpm < 1000 ? rpm.ToString("0") + " rpm" : (rpm / 1000).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + "k rpm";
+            }
+            else if (Prefs.ThermalSecond == 1 && Thermal.Gpu.HasValue && Thermal.Sys.HasValue) strip.ThermalBottom = "GPU " + Deg(Thermal.Gpu.Value);
+            else strip.ThermalBottom = Thermal.Sys.HasValue ? "SYS" : "GPU";
+            strip.ThermalHeat = hot.HasValue ? Math.Min(1, Math.Max(0, (hot.Value - 70) / 30)) : 0;
+            strip.ThermalSpark = Prefs.ThermalSpark ? (Thermal.Sys.HasValue ? Thermal.SystemHistory : Thermal.GpuHistory).Suffix(30).Select(v => Math.Min(1, Math.Max(0, (v - 30) / 75))).ToArray() : new double[0];
+            var tile = Weather.Tile;
+            strip.WeatherGlyph = tile.Glyph; strip.WeatherText = tile.Text; strip.WeatherTint = tile.Tint; strip.WeatherDot = tile.Dot; strip.WeatherDim = tile.Dim;
             boostTarget = BoostReading();
             if (!Prefs.ShowBoost) boostShown = boostTarget;
             strip.BoostLevel = boostShown;
@@ -249,7 +277,29 @@ namespace BoostBar
                 case BoostMetric.Battery: return Math.Min(1, Math.Abs(Battery?.Watts ?? 0) / 100);
                 case BoostMetric.Cpu: return Cpu.Total;
                 case BoostMetric.Gpu: return Gpu.Utilization;
+                case BoostMetric.Temperature: return Thermal.Hottest.HasValue ? Math.Min(1, Math.Max(0, (Thermal.Hottest.Value - 30) / 75)) : 0;
+                case BoostMetric.Fan: return Math.Min(1, (Thermal.FanRpm ?? 0) / 3000);
                 default: return Math.Min(1, 0.12 + 0.85 * Math.Max(Math.Max(Cpu.Total, net), Disk.Lit.Count > 0 ? 0.55 : 0));
+            }
+        }
+
+        /// "62°" in the user's unit.
+        public static string Deg(double celsius) => (Prefs.Fahrenheit ? celsius * 9 / 5 + 32 : celsius).ToString("0") + "°";
+
+        bool NeedsThermal => Prefs.ShowThermal || hoverTarget?.Kind == HoverTarget.K.Thermal ||
+                             (Prefs.ShowBoost && (Prefs.BoostMetric == BoostMetric.Temperature || Prefs.BoostMetric == BoostMetric.Fan));
+
+        public string ThermalSummary
+        {
+            get
+            {
+                if (!Thermal.Searched) return "Looking for this PC's temperature readings…";
+                if (!Thermal.Available) return "This PC doesn't share a temperature without admin rights (no ACPI thermal zone, and no graphics card that reports one).";
+                var parts = new List<string>();
+                if (Thermal.Sys.HasValue) parts.Add("system " + Deg(Thermal.Sys.Value));
+                if (Thermal.Gpu.HasValue) parts.Add("GPU " + Deg(Thermal.Gpu.Value));
+                if (Thermal.FanRpm.HasValue) parts.Add("GPU fan " + (Thermal.FanRpm.Value < 50 ? "off" : Thermal.FanRpm.Value.ToString("0") + " rpm"));
+                return "Reading: " + string.Join(", ", parts) + ".";
             }
         }
 
@@ -316,7 +366,9 @@ namespace BoostBar
             if (BatteryMonitor.HasBattery) { var b = BatteryMonitor.Read(); if (b != null) batteryHistory.Append(b.Watts); }
             if (!Prefs.ShowCPU) Cpu.Sample();                  // the meter's own clock isn't running
             Mem.Sample();
-            if (strip.ShowGPU != (Prefs.ShowGPU && Gpu.Available)) ApplySettings();      // the GPU counters turned up
+            if (NeedsThermal) Thermal.Sample();
+            Weather.Tick();
+            if (strip.ShowGPU != (Prefs.ShowGPU && Gpu.Available) || strip.ShowThermal != (Prefs.ShowThermal && Thermal.Available)) ApplySettings();      // the counters turned up
             if (Prefs.ShowGPU || (Prefs.ShowBoost && Prefs.BoostMetric == BoostMetric.Gpu) || (hoverTarget?.Kind == HoverTarget.K.Gpu)) Gpu.Sample();
             FeedEmotions();
             CheckAlerts();
@@ -463,9 +515,9 @@ namespace BoostBar
         {
             if (downAt.HasValue)
             {
-                if (!window.Embedded)
+                // a floating bar moves as a whole when dragged; hold Shift to rearrange its pieces instead
+                if (!window.Embedded && !reordering && !(!dragging && downSeg.HasValue && (Control.ModifierKeys & Keys.Shift) != 0))
                 {
-                    // floating: drag the whole bar
                     Native.GetCursorPos(out var sp);
                     if (dragging || Math.Abs(sp.X - dragLast.X) + Math.Abs(sp.Y - dragLast.Y) > 3)
                     {
@@ -478,7 +530,7 @@ namespace BoostBar
                 }
                 if (downSeg.HasValue && (dragging || Math.Abs(px.X - downAt.Value.X) > 3 * window.Zoom))
                 {
-                    dragging = true; HideHover();
+                    dragging = true; reordering = true; HideHover();
                     var p = ToUnits(px);
                     var visible = strip.Order.Where(s => !strip.RectOf(s).IsEmpty).ToList();
                     var others = visible.Where(s => s != downSeg.Value).ToList();
@@ -500,19 +552,19 @@ namespace BoostBar
             downSeg = strip.SegmentAt(ToUnits(px));
             Native.GetCursorPos(out var sp);
             dragLast = new Point(sp.X, sp.Y);
-            dragging = false;
+            dragging = false; reordering = false;
             window.Capture(true);
         }
 
         void OnStripUp(Point px)
         {
             window.Capture(false);
-            var wasDragging = dragging;
+            var wasDragging = dragging; var wasReordering = reordering;
             var seg = downSeg;
-            downAt = null; downSeg = null; dragging = false;
+            downAt = null; downSeg = null; dragging = false; reordering = false;
             if (wasDragging)
             {
-                if (window.Embedded) Prefs.SegmentOrder = strip.Order; else window.SaveFloatingPosition();
+                if (window.Embedded || wasReordering) Prefs.SegmentOrder = strip.Order; else window.SaveFloatingPosition();
                 MarkDirty();
                 return;
             }
@@ -538,6 +590,7 @@ namespace BoostBar
             var c = HoverContentFor(t);
             if (c == null) { HideHover(); return; }
             hoverTarget = t;
+            if (t.Kind == HoverTarget.K.Weather) Weather.HoverBegan(); else Weather.HoverEnded();
             var r = strip.RectFor(t);
             var z = window.Zoom; var b = window.ScreenBounds;
             var yOff = (window.HeightPx / z - StripRenderer.BandHeight) / 2;
@@ -550,6 +603,7 @@ namespace BoostBar
         void HideHover()
         {
             peek.ResetCpu();
+            Weather.HoverEnded();
             hoverTimer.Stop();
             hoverTarget = null; pendingHover = null;
             if (hover.Visible) hover.Hide();
@@ -693,9 +747,31 @@ namespace BoostBar
                         Bottom = new HoverContent.Series { Label = "Committed", Values = Span(Mem.CommitHistory), Color = StripRenderer.CommitColor, Format = bytes },
                     };
                 }
+                case HoverTarget.K.Weather:
+                    return Weather.BuildHover();
+                case HoverTarget.K.Thermal:
+                {
+                    if (!Thermal.Available) return null;
+                    Func<double, string> deg = Deg, rpm = v => v.ToString("0") + " rpm";
+                    var lines = new List<string>();
+                    if (Thermal.Sys.HasValue) lines.Add("System: " + Deg(Thermal.Sys.Value) + "  ·  the hottest thermal zone" + (string.IsNullOrEmpty(Thermal.Zone) ? "" : " (" + Thermal.Zone.TrimStart('\\') + ")"));
+                    if (Thermal.Gpu.HasValue) lines.Add("GPU: " + Deg(Thermal.Gpu.Value) + (Thermal.FanRpm.HasValue ? "  ·  its fan: " + (Thermal.FanRpm.Value < 50 ? "off" : rpm(Thermal.FanRpm.Value)) : ""));
+                    lines.Add("Windows shares these without admin rights; CPU and case fan speeds it doesn't.");
+                    var fanChart = Thermal.FanRpm.HasValue && !(Thermal.Sys.HasValue && Thermal.Gpu.HasValue);
+                    return new HoverContent
+                    {
+                        Title = "Temperature" + (Thermal.Hottest.HasValue ? " — " + Deg(Thermal.Hottest.Value) : ""), Lines = lines.ToArray(), Timespan = SpanLabel,
+                        Top = Thermal.Sys.HasValue ? new HoverContent.Series { Label = "System", Values = Span(Thermal.SystemHistory), Color = Palette.SystemOrange, Format = deg }
+                                                   : new HoverContent.Series { Label = "GPU", Values = Span(Thermal.GpuHistory), Color = StripRenderer.GpuColor, Format = deg },
+                        Bottom = fanChart ? new HoverContent.Series { Label = "GPU fan", Values = Span(Thermal.FanHistory), Color = Color.FromArgb(48, 176, 199), Format = rpm }
+                                          : new HoverContent.Series { Label = Thermal.Sys.HasValue ? "GPU" : "", Values = Thermal.Sys.HasValue ? Span(Thermal.GpuHistory) : new double[0], Color = StripRenderer.GpuColor, Format = deg },
+                    };
+                }
                 case HoverTarget.K.Boost:
                     switch (Prefs.BoostMetric)
                     {
+                        case BoostMetric.Temperature:
+                        case BoostMetric.Fan: return HoverContentFor(new HoverTarget { Kind = HoverTarget.K.Thermal });
                         case BoostMetric.Memory: return HoverContentFor(new HoverTarget { Kind = HoverTarget.K.Memory });
                         case BoostMetric.Gpu: return HoverContentFor(new HoverTarget { Kind = HoverTarget.K.Gpu });
                         case BoostMetric.Network: return HoverContentFor(new HoverTarget { Kind = HoverTarget.K.Network });
@@ -736,7 +812,7 @@ namespace BoostBar
             }
         }
 
-        /// Settings ▸ General ▸ Export: the last hour, one row a second, as a CSV file.
+        /// Settings ▸ Taskbar ▸ Hover Graphs ▸ Export: the last hour, one row a second, as a CSV file.
         public void ExportHistory()
         {
             using (var dlg = new SaveFileDialog { Filter = "CSV file (*.csv)|*.csv", FileName = "BoostBar history " + DateTime.Now.ToString("yyyy-MM-dd HHmm") + ".csv" })
@@ -757,6 +833,8 @@ namespace BoostBar
                     ("net_up_bytes_per_s", Col(Net.LongUp), v => v.ToString("0", ci)),
                     ("net_down_bytes_per_s", Col(Net.LongDown), v => v.ToString("0", ci)),
                     ("battery_watts", Col(batteryHistory), v => v.ToString("0.00", ci)),
+                    ("system_temp_c", Col(Thermal.SystemHistory), v => v > 0 ? v.ToString("0.0", ci) : ""),
+                    ("gpu_temp_c", Col(Thermal.GpuHistory), v => v > 0 ? v.ToString("0.0", ci) : ""),
                 };
                 var sb = new System.Text.StringBuilder("time," + string.Join(",", cols.Select(c => c.Name)) + "\n");
                 var end = DateTime.Now;
@@ -943,6 +1021,8 @@ namespace BoostBar
                 case Segment.Memory: return Prefs.ShowMemory;
                 case Segment.Gpu: return Prefs.ShowGPU && Gpu.Available;
                 case Segment.Boost: return Prefs.ShowBoost;
+                case Segment.Thermal: return Prefs.ShowThermal && Thermal.Available;
+                case Segment.Weather: return Prefs.ShowWeather;
                 default: return Prefs.ShowCPU;
             }
         }

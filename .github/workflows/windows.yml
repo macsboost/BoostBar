@@ -50,6 +50,14 @@ jobs:
           if ($env:GITHUB_REF_TYPE -eq "tag") { $v = $env:GITHUB_REF_NAME.TrimStart("v") } else { $v = (Get-Content VERSION -Raw).Trim() }
           ./windows/build.ps1 -Version $v
 
+      - name: Weather self-test
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath build/win/app/BoostBar.exe -ArgumentList "--weather-selftest", "$PWD\weather-selftest.txt" -PassThru
+          if (-not $p.WaitForExit(60000)) { $p.Kill(); throw "weather self-test timed out" }
+          Get-Content weather-selftest.txt | Where-Object { $_ -notmatch '^PASS' }
+          if ($p.ExitCode -ne 0) { throw "weather self-test failed" }
+
       - name: Render snapshots
         shell: pwsh
         continue-on-error: true
@@ -58,6 +66,16 @@ jobs:
           $p = Start-Process -FilePath build/win/app/BoostBar.exe -ArgumentList "--snapshot", "$PWD\snapshots" -PassThru
           if (-not $p.WaitForExit(180000)) { $p.Kill(); Write-Warning "snapshot timed out" }
           Get-ChildItem snapshots | Format-Table Name, Length
+          Get-ChildItem snapshots -Filter *.txt | ForEach-Object { Write-Output "--- $($_.Name)"; Get-Content $_.FullName | Select-Object -First 30 }
+          # the Settings tabs go into the log too (as JPEG, wrapped: very long log lines get dropped), to check them without the artifact
+          Add-Type -AssemblyName System.Drawing
+          Get-ChildItem snapshots -Include settings_*.png, strip_win11_150_*.png, weather_*.png -Recurse | ForEach-Object {
+            $img = [System.Drawing.Image]::FromFile($_.FullName); $ms = New-Object System.IO.MemoryStream
+            $img.Save($ms, [System.Drawing.Imaging.ImageFormat]::Jpeg); $img.Dispose()
+            Write-Output "IMG_BEGIN $($_.BaseName).jpg"
+            [Convert]::ToBase64String($ms.ToArray()) -split '(.{4000})' | Where-Object { $_ } | ForEach-Object { Write-Output $_ }
+            Write-Output "IMG_END"
+          }
 
       - name: Smoke test (run the app and a screen saver, screenshot the desktop)
         shell: pwsh

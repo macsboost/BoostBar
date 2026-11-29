@@ -26,6 +26,9 @@ namespace BoostBar
             // the installer's "install the screensaver pack" (no window, before the single-instance check)
             if (args.Contains("--install-savers")) return SaverPack.InstallHeadless();
 
+            var selftest = Array.IndexOf(args, "--weather-selftest");
+            if (selftest >= 0 && selftest + 1 < args.Length) return WeatherSelfTest.Run(args[selftest + 1]);
+
             var snap = Array.IndexOf(args, "--snapshot");
             if (snap >= 0 && snap + 1 < args.Length) return Snapshot(args[snap + 1]);
 
@@ -93,6 +96,14 @@ namespace BoostBar
                 s.Memory = Enumerable.Range(0, 30).Select(i => Math.Min(1, 0.4 + 0.25 * variant + 0.05 * Math.Sin(i * 0.4))).ToArray();
                 s.MemoryLevel = s.Memory[29];
                 s.ShowBoost = variant == 1; s.BoostLevel = 0.4; s.BoostLabel = "NET";
+                // the temperature readout and the weather tile on three rungs of its ladder: plain, lightning (tinted, with a dot), a warning
+                s.ShowThermal = true; s.ThermalTop = new[] { "48°", "84°", "99°" }[variant]; s.ThermalBottom = new[] { "SYS", "1.4k rpm", "GPU 71°" }[variant];
+                s.ThermalHeat = new[] { 0, 0.47, 0.97 }[variant];
+                if (variant == 1) s.ThermalSpark = Enumerable.Range(0, 30).Select(i => 0.5 + 0.3 * Math.Sin(i * 0.3)).ToArray();
+                s.ShowWeather = true; s.WeatherGlyph = new[] { light ? WeatherGlyph.CloudSun : WeatherGlyph.CloudMoon, WeatherGlyph.Bolt, WeatherGlyph.Tornado }[variant];
+                s.WeatherText = new[] { "72°", "4mi", "TOR" }[variant];
+                s.WeatherTint = new[] { WeatherTint.Plain, WeatherTint.Yellow, WeatherTint.Red }[variant]; s.WeatherDot = variant == 1;
+                if (variant == 1) s.BackdropTint = Color.FromArgb(31, 107, 255);
                 s.AlertBadge = variant == 2;
                 if (variant == 2 && !light) { s.CpuStyle = 2; s.GpuBarColor = Color.FromArgb(10, 132, 255); s.MemBarColor = Color.FromArgb(191, 90, 242); }
                 s.LitKeys.Add("a");
@@ -157,6 +168,73 @@ namespace BoostBar
                     bg.Save(Path.Combine(dir, $"eyes_emotions{(lash == 0 ? "" : lash == 1 ? "_natural" : "_fake")}_{(light ? "light" : "dark")}.png"), ImageFormat.Png);
                 }
             }
+            // every weather glyph, large, on a dark and a light taskbar
+            try
+            {
+                var glyphs = (WeatherGlyph[])Enum.GetValues(typeof(WeatherGlyph));
+                const float gz = 4f; const int cellW = 22;
+                using (var bg = new Bitmap((int)(cellW * glyphs.Length * gz), (int)(48 * gz)))
+                using (var g = Graphics.FromImage(bg))
+                {
+                    g.Clear(Color.FromArgb(32, 32, 32));
+                    using (var lightHalf = new SolidBrush(Color.FromArgb(238, 238, 238))) g.FillRectangle(lightHalf, 0, bg.Height / 2, bg.Width, bg.Height / 2);
+                    g.ScaleTransform(gz, gz);
+                    for (var k = 0; k < glyphs.Length; k++)
+                    {
+                        WeatherGlyphs.Draw(g, glyphs[k], k * cellW + cellW / 2f, 12, Color.FromArgb(240, 255, 255, 255));
+                        WeatherGlyphs.Draw(g, glyphs[k], k * cellW + cellW / 2f, 36, Color.FromArgb(235, 20, 20, 20));
+                    }
+                    bg.Save(Path.Combine(dir, "weather_glyphs.png"), ImageFormat.Png);
+                }
+            }
+            catch (Exception e) { File.WriteAllText(Path.Combine(dir, "glyphs_error.txt"), e.ToString()); }
+            // what the live services and this PC's sensors answer (reported, not judged: a build machine may have no network or sensors)
+            try
+            {
+                var report = new System.Text.StringBuilder();
+                void Try(string name, Func<System.Threading.Tasks.Task<string>> job)
+                {
+                    try
+                    {
+                        var t = System.Threading.Tasks.Task.Run(job);
+                        report.AppendLine(name + ": " + (t.Wait(25000) ? t.Result : "no answer in 25 s"));
+                    }
+                    catch (Exception e) { report.AppendLine(name + ": FAILED " + (e.InnerException ?? e).Message); }
+                }
+                string Describe(WeatherReport r) => new WFormat(WeatherUnits.US).Temp(r.Now.TempC ?? double.NaN) + " " + r.Now.Sky + ", wind " + r.Now.WindMS + " m/s, " + r.Hours.Count + " hours" +
+                    (r.Hours.Count > 0 ? " from " + r.Hours[0].Time.ToString("u") + " pop " + r.Hours[0].Pop : "") + ", place " + r.Place + ", rain in " + r.MinutesToRain;
+                Try("National Weather Service, Myrtle Beach", async () => Describe(await new NwsProvider().Fetch(33.69, -78.89)));
+                Try("National Weather Service alerts", async () => (await NwsProvider.Alerts(33.69, -78.89)).Count + " active");
+                Try("Open-Meteo, London", async () => Describe(await new OpenMeteoProvider().Fetch(51.5, -0.12)));
+                Try("place search, 29577", async () => { var h = await WeatherGeocoder.Find("29577"); return h.HasValue ? h.Value.Place + " " + h.Value.Lat + ", " + h.Value.Lon : "not found"; });
+                Try("place search, Cornelius, NC", async () => { var h = await WeatherGeocoder.Find("Cornelius, NC"); return h.HasValue ? h.Value.Place + " " + h.Value.Lat + ", " + h.Value.Lon : "not found"; });
+                var thermal = new ThermalMonitor();
+                var wait = DateTime.UtcNow.AddSeconds(15);
+                while (!thermal.Searched && DateTime.UtcNow < wait) Thread.Sleep(100);
+                report.AppendLine("temperature: searched " + thermal.Searched + ", system " + thermal.Sys + " (" + thermal.Zone + "), GPU " + thermal.Gpu + ", fan " + thermal.FanRpm);
+                thermal.Dispose();
+                try { using (var w = new System.Device.Location.GeoCoordinateWatcher()) report.AppendLine("location service: " + w.Status + ", permission " + w.Permission); }
+                catch (Exception e) { report.AppendLine("location service: FAILED " + e.Message); }
+                File.WriteAllText(Path.Combine(dir, "live.txt"), report.ToString());
+            }
+            catch (Exception e) { File.WriteAllText(Path.Combine(dir, "live_error.txt"), e.ToString()); }
+            // the weather hover panel: a made-up storm over the real radar for Myrtle Beach (when the network allows)
+            try
+            {
+                var radar = new WeatherRadar();
+                var load = radar.RefreshIfNeeded(33.69, -78.89, 420000);
+                var until = DateTime.UtcNow.AddSeconds(40);
+                while (!load.IsCompleted && DateTime.UtcNow < until) { Application.DoEvents(); Thread.Sleep(50); }
+                File.WriteAllText(Path.Combine(dir, "radar.txt"), "radar frames: " + radar.FrameCount + (radar.Failed ? " (failed)" : "") + (load.IsFaulted ? " " + load.Exception : ""));
+                using (var hp = new HoverPanel())
+                {
+                    hp.ShowFor(WeatherCenter.SampleHover(radar), new Rectangle(600, 900, 60, 40), true, 1);
+                    Application.DoEvents();
+                    using (var bmp = new Bitmap(hp.Width, hp.Height)) { hp.DrawToBitmap(bmp, new Rectangle(0, 0, hp.Width, hp.Height)); bmp.Save(Path.Combine(dir, "weather_hover.png")); }
+                    hp.Close();
+                }
+            }
+            catch (Exception e) { File.WriteAllText(Path.Combine(dir, "weather_hover_error.txt"), e.ToString()); }
             try { using (var f = new SettingsForm(true)) f.Snapshot(dir); } catch (Exception e) { File.WriteAllText(Path.Combine(dir, "settings_error.txt"), e.ToString()); }
             try
             {

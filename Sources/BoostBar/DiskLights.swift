@@ -38,7 +38,7 @@ final class DiskLightSettings {
     func color(_ drive: DiskMonitor.Drive) -> NSColor { Palette.resolve(colorName(drive), default: .systemGreen) }
 }
 
-/// The per-drive table (enable checkbox, name, LED color) used in Settings ▸ Disks.
+/// The per-drive table (enable checkbox, name, LED color) used in Settings ▸ Network & Disks.
 final class DiskDrivesTable: NSObject, NSTableViewDataSource, NSTableViewDelegate {
     private let monitor: DiskMonitor
     private let settings: DiskLightSettings
