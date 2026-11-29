@@ -141,10 +141,9 @@ private final class Pane: NSViewController {
         sectionVisible = visible
         let t = NSTextField(labelWithString: text)
         t.font = .systemFont(ofSize: 13, weight: .semibold)
+        if let last = stack.arrangedSubviews.last { stack.setCustomSpacing(18, after: last) }
         let r = NSStackView(views: [t])
-        // the gap above a title is part of its own row: spacing set after the row before it is lost when that row is
-        // hidden (a closed fold, a section that doesn't apply)
-        r.edgeInsets = NSEdgeInsets(top: stack.arrangedSubviews.isEmpty ? 0 : 10, left: 4, bottom: 0, right: 0)
+        r.edgeInsets = NSEdgeInsets(top: 0, left: 4, bottom: 0, right: 0)
         stack.addArrangedSubview(r)
         stack.setCustomSpacing(6, after: r)
         if let visible { refreshers.append { [weak r] in r?.isHidden = !visible() } }
@@ -175,7 +174,11 @@ private final class Pane: NSViewController {
         if let last = stack.arrangedSubviews.last { stack.setCustomSpacing(6, after: last) }
         stack.addArrangedSubview(r)
         stack.setCustomSpacing(6, after: r)
-        refreshers.append { [weak b] in b?.title = (isOpen() ? "▾ " : "▸ ") + text }
+        refreshers.append { [weak self, weak b, weak r] in
+            b?.title = (isOpen() ? "▾ " : "▸ ") + text
+            // closed, its card is out of the stack, so the title carries the gap to the section below
+            if let r { self?.stack.setCustomSpacing(isOpen() ? 6 : 18, after: r) }
+        }
     }
 
     /// Small print under the cards.
