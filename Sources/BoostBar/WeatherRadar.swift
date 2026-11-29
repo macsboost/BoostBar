@@ -26,10 +26,43 @@ enum TileMath {
 final class WeatherRadar {
     static let size = NSSize(width: 368, height: 172)
     static let attribution = "Radar: NEXRAD via Iowa Environmental Mesonet"
-    private static let zoom = 7
+    /// How much ground the picture spans, side to side. `auto` is the regional view, closing in when it's wet or stormy.
+    enum Span: Int, CaseIterable {
+        case auto = 0, wide, regional, local, close
+
+        /// Metres across (nil for auto, which picks between regional and local).
+        var meters: Double? {
+            switch self {
+            case .auto: return nil
+            case .wide: return 805_000
+            case .regional: return 420_000
+            case .local: return 161_000
+            case .close: return 80_500
+            }
+        }
+        var title: String {
+            switch self {
+            case .auto: return "Automatic: 260 miles, closing to 100 when it's raining or stormy"
+            case .wide: return "500 miles across (800 km)"
+            case .regional: return "260 miles across (420 km)"
+            case .local: return "100 miles across (160 km)"
+            case .close: return "50 miles across (80 km)"
+            }
+        }
+        static func width(_ span: Span, stormy: Bool) -> Double {
+            span.meters ?? (stormy ? Span.local.meters! : Span.regional.meters!)
+        }
+    }
+
+    /// The tile zoom whose tiles are about half the picture's width (so a handful cover it, at close to full sharpness).
+    static func zoom(widthMeters: Double, lat: Double) -> Int {
+        let around = 40_075_017.0 * cos(lat * .pi / 180)
+        return min(10, max(4, Int(log2(2.2 * around / max(widthMeters, 1)).rounded(.down))))
+    }
     /// Minutes back, oldest first; the last is the current mosaic.
     private static let lags = [50, 40, 30, 20, 10, 0]
-    private static let widthMeters = 420_000.0
+    private var widthMeters = Span.regional.meters!
+    private var zoom = 7
 
     /// Tiles laid out on the map picture: unit rects (0…1, origin top-left) keyed by "x/y".
     private var layout: [(key: String, x: Int, y: Int, rect: CGRect)] = []
@@ -52,14 +85,16 @@ final class WeatherRadar {
     func age(of i: Int) -> Int { Self.lags.indices.contains(i) ? Self.lags[i] : 0 }
 
     /// Call when the hover panel wants the radar; downloads only if there's nothing fresh.
-    func refreshIfNeeded(lat: Double, lon: Double) {
+    func refreshIfNeeded(lat: Double, lon: Double, widthMeters width: Double = Span.regional.meters!) {
         guard Self.covers(lat: lat, lon: lon), !loading else { return }
-        let moved = center.map { abs($0.lat - lat) > 0.05 || abs($0.lon - lon) > 0.05 } ?? true
+        let moved = (center.map { abs($0.lat - lat) > 0.05 || abs($0.lon - lon) > 0.05 } ?? true) || abs(width - widthMeters) > 1
         if !moved, let t = loadedAt, Date().timeIntervalSince(t) < 300 { return }
         loading = true
         failed = false
         if moved || base == nil {
             center = (lat, lon)
+            widthMeters = width
+            zoom = Self.zoom(widthMeters: width, lat: lat)
             base = nil; frames = []; layout = []
             takeSnapshot(lat: lat, lon: lon)
         } else {
@@ -70,8 +105,8 @@ final class WeatherRadar {
     private func takeSnapshot(lat: Double, lon: Double) {
         let o = MKMapSnapshotter.Options()
         let c = CLLocationCoordinate2D(latitude: lat, longitude: lon)
-        o.region = MKCoordinateRegion(center: c, latitudinalMeters: Self.widthMeters * Double(Self.size.height / Self.size.width),
-                                      longitudinalMeters: Self.widthMeters)
+        o.region = MKCoordinateRegion(center: c, latitudinalMeters: widthMeters * Double(Self.size.height / Self.size.width),
+                                      longitudinalMeters: widthMeters)
         o.size = Self.size
         o.mapType = .mutedStandard
         o.pointOfInterestFilter = .excludingAll
@@ -95,12 +130,13 @@ final class WeatherRadar {
                 let y = topLeft ? Double(p.y) : h - Double(p.y)
                 return CGPoint(x: Double(p.x) / w, y: y / h)
             }
-            let t = TileMath.tile(lat: lat, lon: lon, zoom: WeatherRadar.zoom)
+            let zoom = self.zoom
+            let t = TileMath.tile(lat: lat, lon: lon, zoom: zoom)
             var out: [(key: String, x: Int, y: Int, rect: CGRect)] = []
-            for dy in -1...1 { for dx in -1...1 {
+            for dy in -2...2 { for dx in -2...2 {
                 let x = t.x + dx, y = t.y + dy
                 guard x >= 0, y >= 0 else { continue }
-                let nw = TileMath.corner(x: x, y: y, zoom: WeatherRadar.zoom), se = TileMath.corner(x: x + 1, y: y + 1, zoom: WeatherRadar.zoom)
+                let nw = TileMath.corner(x: x, y: y, zoom: zoom), se = TileMath.corner(x: x + 1, y: y + 1, zoom: zoom)
                 let a = unit(nw.lat, nw.lon), b = unit(se.lat, se.lon)
                 let r = CGRect(x: a.x, y: a.y, width: b.x - a.x, height: b.y - a.y)
                 if r.width > 0, r.height > 0, r.intersects(CGRect(x: 0, y: 0, width: 1, height: 1)) { out.append(("\(x)/\(y)", x, y, r)) }
@@ -118,7 +154,7 @@ final class WeatherRadar {
         for (i, lag) in Self.lags.enumerated() {
             let layer = lag == 0 ? "nexrad-n0q-900913" : String(format: "nexrad-n0q-900913-m%02dm", lag)
             for t in layout {
-                guard let url = URL(string: "https://mesonet.agron.iastate.edu/cache/tile.py/1.0.0/\(layer)/\(Self.zoom)/\(t.x)/\(t.y).png") else { continue }
+                guard let url = URL(string: "https://mesonet.agron.iastate.edu/cache/tile.py/1.0.0/\(layer)/\(zoom)/\(t.x)/\(t.y).png") else { continue }
                 group.enter()
                 WeatherHTTP.data(url) { r in
                     if case .success(let d) = r, let img = NSImage(data: d) { fresh[i][t.key] = img; got += 1 }
@@ -135,7 +171,7 @@ final class WeatherRadar {
     }
 
     /// Draws the map and one radar frame into `r`, in a flipped (origin top-left) view.
-    func draw(in r: NSRect, frame: Int) {
+    func draw(in r: NSRect, frame: Int, metric: Bool = false) {
         let clip = NSBezierPath(roundedRect: r, xRadius: 6, yRadius: 6)
         NSGraphicsContext.saveGraphicsState()
         clip.addClip()
@@ -165,5 +201,11 @@ final class WeatherRadar {
         if !isReady { caption = failed ? "Radar unavailable" : "Loading radar…" }
         else { let a = age(of: frame); caption = a == 0 ? "now" : "\(a) min ago" }
         (caption as NSString).draw(at: NSPoint(x: r.minX + 6, y: r.maxY - 15), withAttributes: small)
+        if isReady {
+            let across = (metric ? String(format: "%.0f km", (widthMeters / 1000 / 10).rounded() * 10)
+                                 : String(format: "%.0f mi", (widthMeters / 1609.344 / 10).rounded() * 10)) + " across"
+            let w = (across as NSString).size(withAttributes: small).width
+            (across as NSString).draw(at: NSPoint(x: r.maxX - 6 - w, y: r.maxY - 15), withAttributes: small)
+        }
     }
 }

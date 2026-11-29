@@ -219,6 +219,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self?.refreshStatus()
             NotificationCenter.default.post(name: .boostBarStateChanged, object: nil)
         }
+        weather.onStationReading = { NotificationCenter.default.post(name: .boostBarWeatherReading, object: nil) }
         weather.onHoverFrame = { [weak self] in
             // the radar loop stepped (or finished loading): redraw the open panel
             guard let self, self.hoverTarget == .weather, HoverPanel.shared.isVisible, let c = self.weather.hoverContent() else { return }

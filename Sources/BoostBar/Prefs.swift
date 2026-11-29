@@ -86,6 +86,7 @@ enum Prefs {
         static let weatherLightning = "weatherLightningMiles"
         static let weatherPop = "weatherRainChancePercent"
         static let weatherRadar = "weatherHoverRadar"
+        static let weatherRadarSpan = "weatherRadarSpan"
     }
 
     static func registerDefaults() {
@@ -156,6 +157,7 @@ enum Prefs {
             K.weatherLightning: 10.0,
             K.weatherPop: 60.0,
             K.weatherRadar: true,
+            K.weatherRadarSpan: 0,      // automatic
         ])
     }
 
@@ -338,6 +340,10 @@ enum Prefs {
     static var weatherTempOnly: Bool { get { bool(K.weatherTempOnly) } set { set(newValue, K.weatherTempOnly) } }
     static var weatherCycle: Bool { get { bool(K.weatherCycle) } set { set(newValue, K.weatherCycle) } }
     static var weatherRadar: Bool { get { bool(K.weatherRadar) } set { set(newValue, K.weatherRadar) } }
+    static var weatherRadarSpan: WeatherRadar.Span {
+        get { WeatherRadar.Span(rawValue: d.integer(forKey: K.weatherRadarSpan)) ?? .auto }
+        set { d.set(newValue.rawValue, forKey: K.weatherRadarSpan) }
+    }
     /// Ladder rungs switched off (stored as the list of the ones turned off, so new rungs start on).
     static var weatherRungsOff: Set<WeatherRung> {
         get { Set((d.array(forKey: K.weatherRungsOff) as? [Int] ?? []).compactMap(WeatherRung.init(rawValue:))) }
@@ -378,6 +384,8 @@ enum Prefs {
 extension Notification.Name {
     /// Posted whenever app state changes outside the Settings window (menu toggles, timers, etc.).
     static let boostBarStateChanged = Notification.Name("BoostBarStateChanged")
+    /// A weather station's readings moved on (only the Weather tab cares).
+    static let boostBarWeatherReading = Notification.Name("BoostBarWeatherReading")
     static let boostBarTipClicked = Notification.Name("BoostBarTipClicked")
 }
 

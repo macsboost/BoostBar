@@ -423,6 +423,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
     private var panes: [Pane] = []
     private var drivesTable: DiskDrivesTable?
     private var observer: NSObjectProtocol?
+    private var weatherObserver: NSObjectProtocol?
 
     init(app: AppDelegate) {
         self.app = app
@@ -430,9 +431,16 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
         observer = NotificationCenter.default.addObserver(forName: .boostBarStateChanged, object: nil, queue: .main) { [weak self] _ in
             self?.refresh()
         }
+        weatherObserver = NotificationCenter.default.addObserver(forName: .boostBarWeatherReading, object: nil, queue: .main) { [weak self] _ in
+            guard let self, self.window?.isVisible == true else { return }
+            self.panes.forEach { if $0.title == "Weather", $0.isViewLoaded { $0.refresh() } }
+        }
     }
 
-    deinit { if let observer { NotificationCenter.default.removeObserver(observer) } }
+    deinit {
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+        if let weatherObserver { NotificationCenter.default.removeObserver(weatherObserver) }
+    }
 
     func show(tab: String? = nil) {
         let w = window ?? makeWindow()
@@ -469,8 +477,10 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             if f.minY < screen.minY { f.origin.y = screen.minY }
             if f.maxY > screen.maxY { f.origin.y = screen.maxY - f.height }
         }
-        if f != w.frame { w.setFrame(f, display: true, animate: animated && w.isVisible) }
-        pane.flashScroller()
+        if f != w.frame {
+            w.setFrame(f, display: true, animate: animated && w.isVisible)
+            pane.flashScroller()
+        }
     }
 
     /// Renders every tab to PNGs in `dir` (run with --snapshot-settings; used to check the layout in CI).
@@ -910,6 +920,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
                    get: { Prefs.weatherStationHost }, set: { Prefs.weatherStationHost = $0; app.applySettings(); p.refresh() },
                    visible: { Prefs.weatherStation.needsHost })
             p.label { app.weather.stationStatus }
+            p.label { app.weather.stationReadings }
             p.note("A station on your own network supplies what's happening right now — temperature, wind, rain and (Tempest, or Ecowitt with its lightning sensor) lightning — while the forecast, alerts and radar still come from the source above. If the station falls silent for three minutes the tile goes back to the forecast source. macOS asks once to let BoostBar find devices on your local network.")
 
             p.header("What Takes Over the Tile")
@@ -934,7 +945,10 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             p.note("A reading takes the tile the moment it trips and lets go only after things have stayed calm for a while (30 minutes after the last lightning strike, 10 for wind and temperature, 5 for rain), so the tile never flickers at a threshold. Heavy rain is 0.3 inches (7.6 mm) an hour; dangerous temperatures are a heat index of 100 °F, a wind chill of 20 °F, or a freeze.")
 
             p.header("Hover Panel")
-            p.check("Show the radar loop (contiguous United States)", get: { Prefs.weatherRadar }, set: { Prefs.weatherRadar = $0 })
+            p.check("Show the radar loop (contiguous United States)", get: { Prefs.weatherRadar }, set: { Prefs.weatherRadar = $0; p.refresh() })
+            p.popup("Radar zoom", items: WeatherRadar.Span.allCases.map(\.title),
+                    get: { Prefs.weatherRadarSpan.rawValue }, set: { Prefs.weatherRadarSpan = WeatherRadar.Span(rawValue: $0) ?? .auto },
+                    enabled: { Prefs.weatherRadar })
             p.note("Hover over the tile for why it shows what it shows, wind, humidity, pressure and rain, the next 24 hours (temperature as a line, chance of rain as bars) and the last 50 minutes of radar around you. Radar is NEXRAD from the Iowa Environmental Mesonet over an Apple Maps picture; it's only downloaded while the panel is open.")
         })
 

@@ -152,6 +152,8 @@ final class WeatherCenter {
 
     /// Called when something Settings shows has changed (a fetch finished, the location moved, a station spoke up).
     var onChange: (() -> Void)?
+    /// Called (at most every few seconds) as a station's readings arrive, so Settings can show them live.
+    var onStationReading: (() -> Void)?
     /// Called while the hover panel is open, each time the radar loop steps.
     var onHoverFrame: (() -> Void)?
     private var hoverTimer: Timer?
@@ -204,8 +206,11 @@ final class WeatherCenter {
             station?.stop()
             station = kind.make(host: Prefs.weatherStationHost)
             var first = true
+            var told = Date.distantPast
             station?.onUpdate = { [weak self] in
                 if first { first = false; self?.onChange?() }     // Settings shows "last reading …"
+                // …and the readings themselves, kept current (a Tempest speaks every three seconds; that's often enough)
+                if Date().timeIntervalSince(told) >= 3 { told = Date(); self?.onStationReading?() }
             }
             station?.start()
         }
@@ -338,6 +343,46 @@ final class WeatherCenter {
 
     var stationStatus: String { running ? (station?.status ?? "") : "" }
 
+    /// What the station itself is reporting right now, for Settings (empty unless it is being received).
+    var stationReadings: String {
+        guard running, stationIsLive, let s = station else { return "" }
+        let f = format, r = s.reading
+        var a: [String] = [], b: [String] = []
+        if let v = r.tempC { a.append("Temperature \(f.temp(v))") }
+        if let v = r.feelsC, let t = r.tempC, abs(v - t) >= 1 { a.append("feels \(f.temp(v))") }
+        if let v = r.humidity { a.append(String(format: "Humidity %.0f%%", v)) }
+        if let w = r.windMS {
+            var t = "Wind " + (w < 0.5 ? "calm" : (r.windDir.map { WeatherMath.compass($0) + " " } ?? "") + f.speed(w))
+            if let g = r.gustMS, g > w + 0.5 { t += String(format: ", gusts %.0f", f.speedValue(g)) }
+            a.append(t)
+        }
+        if let p = r.pressureHPa { b.append("Pressure \(f.pressure(p))") }
+        if let v = r.rainRateMMH { b.append(v > 0.05 ? "Raining \(f.rate(v))" : "No rain") }
+        if let v = r.rainTodayMM { b.append("Rain today \(f.rain(v))") }
+        if s.capabilities.contains(.lightning) {
+            let recent = s.strikes.filter { Date().timeIntervalSince($0.time) < 3600 }
+            if let near = recent.min(by: { $0.km < $1.km }) {
+                b.append("Lightning: \(recent.count) strike\(recent.count == 1 ? "" : "s") in the last hour, nearest \(f.distance(near.km))")
+            } else {
+                b.append("No lightning in the last hour")
+            }
+        }
+        let lines = [a, b].filter { !$0.isEmpty }.map { $0.joined(separator: "  ·  ") }
+        return lines.isEmpty ? "" : "Receiving from your \(s.name):\n" + lines.joined(separator: "\n")
+    }
+
+    /// Raining, snowing or storming here: what makes the automatic radar view close in.
+    private var stormy: Bool {
+        if fullTile.active.contains(where: { $0.rung == .warning || $0.rung == .lightning || $0.rung == .heavyRain }) { return true }
+        guard let c = current else { return false }
+        return c.sky.isWet || (c.rainRateMMH ?? 0) > 0.1
+    }
+
+    private func refreshRadar() {
+        guard Prefs.weatherRadar, let c = Prefs.weatherCoordinate else { return }
+        radar.refreshIfNeeded(lat: c.lat, lon: c.lon, widthMeters: WeatherRadar.Span.width(Prefs.weatherRadarSpan, stormy: stormy))
+    }
+
     private var sourceName: String {
         if stationIsLive, let s = station { return "your \(s.name) station and \(provider.name)" }
         return provider.name
@@ -347,11 +392,11 @@ final class WeatherCenter {
 
     func hoverBegan() {
         guard running, hoverTimer == nil else { return }
-        if Prefs.weatherRadar, let c = Prefs.weatherCoordinate { radar.refreshIfNeeded(lat: c.lat, lon: c.lon) }
+        refreshRadar()
         let t = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
             guard let self else { return }
             self.radarStep += 1
-            if self.radarStep % 600 == 0, let c = Prefs.weatherCoordinate { self.radar.refreshIfNeeded(lat: c.lat, lon: c.lon) }
+            if self.radarStep % 600 == 0 { self.refreshRadar() }
             if self.showsRadar { self.onHoverFrame?() }
         }
         t.tolerance = 0.1
@@ -440,7 +485,7 @@ final class WeatherCenter {
                 y += chartH
             }
             if withRadar {
-                radar.draw(in: NSRect(x: r.minX, y: y, width: r.width, height: WeatherRadar.size.height), frame: frame)
+                radar.draw(in: NSRect(x: r.minX, y: y, width: r.width, height: WeatherRadar.size.height), frame: frame, metric: f.units == .metric)
                 y += radarH
             }
             let small: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 9), .foregroundColor: NSColor.white.withAlphaComponent(0.45)]

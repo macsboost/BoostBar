@@ -48,6 +48,10 @@ enum WeatherSelfTest {
         let c = TileMath.corner(x: t.x, y: t.y, zoom: 7), c2 = TileMath.corner(x: t.x + 1, y: t.y + 1, zoom: 7)
         check("radar tile for Myrtle Beach", all(t.x == 35, t.y == 51, near(c.lon, -81.5625, 0.001), near(c.lat, 34.307, 0.01),
               c.lat > 33.69, c2.lat < 33.69, c.lon < -78.89, c2.lon > -78.89), "\(t) \(c) \(c2)")
+        check("radar zoom", all(WeatherRadar.zoom(widthMeters: 420_000, lat: 33.69) == 7, WeatherRadar.zoom(widthMeters: 420_000, lat: 48) == 7,
+              WeatherRadar.zoom(widthMeters: 161_000, lat: 33.69) == 8, WeatherRadar.zoom(widthMeters: 80_500, lat: 33.69) == 9,
+              WeatherRadar.zoom(widthMeters: 805_000, lat: 33.69) == 6, WeatherRadar.Span.width(.auto, stormy: true) == 161_000,
+              WeatherRadar.Span.width(.auto, stormy: false) == 420_000, WeatherRadar.Span.width(.close, stormy: false) == 80_500))
         check("radar coverage", WeatherRadar.covers(lat: 33.69, lon: -78.89) && !WeatherRadar.covers(lat: 51.5, lon: -0.1))
         check("typed coordinates", WeatherLocation.parseCoordinate("33.69, -78.89").map { near($0.lat, 33.69) && near($0.lon, -78.89) } ?? false)
         check("a ZIP code is not a coordinate", WeatherLocation.parseCoordinate("29577") == nil && WeatherLocation.parseCoordinate("Cornelius, NC") == nil)
