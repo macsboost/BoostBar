@@ -43,8 +43,8 @@ final class StatusGraphView: NSView {
 
     typealias Span = (minX: CGFloat, maxX: CGFloat)
 
-    /// How wide the right-hand half of a split bar may be: the room from its right edge to the notch. Nil when
-    /// that isn't known yet; infinite on a display without a notch.
+    /// How wide the bar may be and still show: the room from its right edge to the notch, less what is kept clear.
+    /// A split bar's right-hand item is held to it. Nil when it isn't known yet; infinite on a display without a notch.
     var splitBudget: CGFloat?
 
     /// The strip cut in two for a split bar, left to right. The break falls between two pieces, as far left as the

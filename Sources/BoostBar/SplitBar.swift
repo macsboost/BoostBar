@@ -71,17 +71,13 @@ final class BarSliceView: NSView {
     override func mouseExited(with event: NSEvent) { master?.hoverEnded() }
 }
 
-/// Where the bar sits against the notch: what "does it fit?" is decided from.
-struct BarFit {
-    /// The left edge of the leftmost BoostBar item, and where the notch ends (screen x).
-    var leftX: CGFloat
-    var limitX: CGFloat
-    /// At least one of BoostBar's items isn't where it can be seen (pushed under the notch or off the screen).
-    var hidden: Bool
-    /// Clear space to the left of the bar: up to the notch, or to another app's menu bar item if one is in between.
-    var spare: CGFloat
-
-    /// Measures the given status-item windows. Nil when there is nothing to fit against (no notch on that display).
+/// Where the notch is, for working out how much room the bar has.
+///
+/// macOS 27 looks after overflow itself: items that don't fit beside the notch are put away behind an expand button,
+/// and slide out to the left of the notch when it is clicked. So nothing here tries to tell whether an item is
+/// "hidden" from where its window is (that reading is stale or misleading while collapsed, and wrong while
+/// expanded). The room is simply the distance from the bar's right edge, which stays put, to the notch.
+enum BarFit {
     /// Where the notch ends on the display these windows are on (screen x); nil if that display has no notch.
     static func notchEdge(for windows: [NSWindow]) -> (screen: NSScreen, x: CGFloat)? {
         let notched = NSScreen.screens.filter { $0.auxiliaryTopRightArea != nil }
@@ -91,36 +87,5 @@ struct BarFit {
         guard let area = screen.auxiliaryTopRightArea else { return nil }
         // the area is given in the screen's own space on some systems and in global space on others: accept either
         return (screen, area.minX >= screen.frame.minX + 1 ? area.minX : area.minX + screen.frame.minX)
-    }
-
-    /// `missing` counts items that should be showing but have no window at all (macOS has taken them away).
-    static func measure(_ windows: [NSWindow], missing: Int = 0) -> BarFit? {
-        guard !windows.isEmpty || missing > 0 else { return nil }
-        guard let (screen, limit) = notchEdge(for: windows) else { return nil }
-        var hidden = missing > 0
-        var left = CGFloat.greatestFiniteMagnitude
-        for w in windows {
-            let f = w.frame
-            if f.minX < limit - 0.5 || f.maxX > screen.frame.maxX + 1 || f.minX < screen.frame.minX { hidden = true } else { left = min(left, f.minX) }
-        }
-        if left == .greatestFiniteMagnitude { left = limit }
-
-        // other apps' menu bar items between the notch and the bar (positions only: this needs no permission)
-        var edge = limit
-        let mine = Int(ProcessInfo.processInfo.processIdentifier)
-        let top = NSScreen.screens.first?.frame.maxY ?? screen.frame.maxY          // CG's y runs down from the main display's top
-        let bandTop = top - screen.frame.maxY
-        if let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] {
-            for info in list {
-                guard (info[kCGWindowLayer as String] as? Int) == 25, (info[kCGWindowOwnerPID as String] as? Int) != mine,
-                      let b = info[kCGWindowBounds as String] as? [String: Any],
-                      let x = (b["X"] as? NSNumber)?.doubleValue, let y = (b["Y"] as? NSNumber)?.doubleValue,
-                      let wd = (b["Width"] as? NSNumber)?.doubleValue, let ht = (b["Height"] as? NSNumber)?.doubleValue else { continue }
-                guard ht < 60, wd < 600, y >= Double(bandTop) - 2, y < Double(bandTop) + 50 else { continue }
-                let r = CGFloat(x + wd)
-                if r > edge, r <= left + 1, CGFloat(x) >= limit - 1 { edge = r }
-            }
-        }
-        return BarFit(leftX: left, limitX: limit, hidden: hidden, spare: max(0, left - edge))
     }
 }

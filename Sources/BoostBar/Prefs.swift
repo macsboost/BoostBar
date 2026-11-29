@@ -255,6 +255,11 @@ enum Prefs {
     static var splitBar: Bool { get { d.bool(forKey: "splitBar") } set { d.set(newValue, forKey: "splitBar") } }
     /// Mac: squeeze the bar (labels, then slim bars, then pieces from the left) when it doesn't fit beside the notch.
     static var fitBar: Bool { get { d.bool(forKey: "fitBar") } set { d.set(newValue, forKey: "fitBar") } }
+    /// Mac: points kept clear between the bar and the notch (macOS 27 puts its expand button there when anything overflows).
+    static var notchClearance: Double {
+        get { d.object(forKey: "notchClearance") == nil ? 44 : d.double(forKey: "notchClearance") }
+        set { d.set(newValue, forKey: "notchClearance") }
+    }
     static var verticalLabels: Bool { get { bool(K.verticalLabels) } set { set(newValue, K.verticalLabels) } }
     static var netSplit: Bool { get { bool(K.netSplit) } set { set(newValue, K.netSplit) } }
     static var shakeEyes: Bool { get { bool(K.shakeEyes) } set { set(newValue, K.shakeEyes) } }

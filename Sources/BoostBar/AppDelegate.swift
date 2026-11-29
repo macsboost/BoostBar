@@ -155,9 +155,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private weak var menuHost: NSStatusItem?
     // squeezing the bar to fit beside the notch
     private var fitTimer: Timer?
-    private var fitChangedAt = Date.distantPast
-    private let launchedAt = ProcessInfo.processInfo.systemUptime
-    private(set) var lastFit: BarFit?
 
     private lazy var settingsWindow = SettingsWindow(app: self)
 
@@ -554,7 +551,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if !Prefs.fitBar { graphView.compact = 0 }
         let width = graphView.layoutSegments(height: h)
         let split = Prefs.splitBar
-        if split { updateSplitBudget() } else { graphView.splitBudget = nil }
+        if split || Prefs.fitBar { updateBudget() } else { graphView.splitBudget = nil }
         let slots = split ? graphView.slots(totalWidth: width) : []
         let layoutKey = "\(split)|\(graphView.compact)|\(slots.map { "\($0.id):\($0.spans)" }.joined(separator: ","))|\(width)|\(graphView.networkRect)|\(graphView.batteryRect)|\(graphView.diskRect)|\(graphView.eyesRect)|\(graphView.cpuRect)|\(graphView.gpuRect)|\(graphView.memoryRect)|\(graphView.thermalRect)|\(graphView.boostRect)|\(graphView.weatherRect)|\(graphView.alertRect)|\(Prefs.netUnit.rawValue)"
         if layoutKey != lastLayoutKey {
@@ -615,21 +612,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    /// How much room the right-hand half has: from its own right edge (which stays put, since items grow leftwards)
-    /// to the notch, less a little air. Kept as it was while the item isn't somewhere sensible (not placed yet, or
-    /// put away by macOS).
-    private func updateSplitBudget() {
-        guard let w = slices["right"]?.item.button?.window, slices["right"]?.item.isVisible == true else { return }
+    /// How much room the bar has: from its own right edge (which stays put, since items grow leftwards) to the
+    /// notch, less the clearance set in Settings. Kept as it was whenever the item isn't sitting to the right of the
+    /// notch: not placed yet, or slid out to the left of the notch because macOS 27's expand button was clicked.
+    /// The last good reading is remembered between launches, so a bar that starts out too long can still be fitted.
+    private func updateBudget() {
+        let item: NSStatusItem? = splitActive ? slices["right"]?.item : statusItem
+        if graphView.splitBudget == nil, let saved = UserDefaults.standard.object(forKey: "barBudget") as? Double, saved > 20,
+           NSScreen.screens.contains(where: { $0.auxiliaryTopRightArea != nil }) {
+            graphView.splitBudget = CGFloat(saved)
+        }
+        guard let item, item.isVisible, let w = item.button?.window else { return }
         guard let (screen, edge) = BarFit.notchEdge(for: [w]) else {
             if w.screen != nil { graphView.splitBudget = .infinity }      // no notch on this display: nothing to make way for
             return
         }
         let right = w.frame.maxX
         guard right > edge + 20, right <= screen.frame.maxX + 1 else { return }
-        let budget = (right - edge - 6).rounded(.down)
-        // ignore a point or two of jitter so the break doesn't hop
+        let budget = max(20, (right - edge - CGFloat(Prefs.notchClearance)).rounded(.down))
+        // ignore a point or two of jitter so nothing hops
         if let was = graphView.splitBudget, abs(was - budget) < 3 { return }
         graphView.splitBudget = budget
+        UserDefaults.standard.set(Double(budget), forKey: "barBudget")
     }
 
     private func showSingle(width: CGFloat) {
@@ -687,66 +691,52 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // MARK: - Fitting beside the notch
 
     private func setFitWatching(_ on: Bool) {
-        if !on { fitTimer?.invalidate(); fitTimer = nil; lastFit = nil; return }
+        if !on { fitTimer?.invalidate(); fitTimer = nil; return }
         guard fitTimer == nil else { return }
-        let t = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.checkFit() }
-        t.tolerance = 0.3
+        let t = Timer(timeInterval: 2, repeats: true) { [weak self] _ in self?.checkFit() }
+        t.tolerance = 0.5
         RunLoop.main.add(t, forMode: .common)
         fitTimer = t
+        DispatchQueue.main.async { [weak self] in self?.checkFit() }
     }
 
-    /// The most the bar may be squeezed: labels, slim bars, then every piece but one.
-    private var compactLimit: Int { StatusGraphView.compactStyleSteps + max(0, graphView.enabledSegmentCount - 1) }
+    /// The most the bar may be squeezed. Split, only the look is squeezed (labels, slim bars) and what still doesn't
+    /// fit goes to the left-hand item; in one piece, pieces are put away too, down to the last one.
+    private var compactLimit: Int {
+        StatusGraphView.compactStyleSteps + (Prefs.splitBar ? 0 : max(0, graphView.enabledSegmentCount - 1))
+    }
 
-    /// Once a second while "fit" is on: if macOS has put the bar (or a piece of it) away for want of room, squeeze a
-    /// step; if there is clear room to undo the last squeeze, undo it. Only on a display with a notch.
+    /// The bar's whole length at a squeeze step, as one menu bar item.
+    private func barLength(compact level: Int) -> CGFloat { graphView.width(compact: level, height: barHeight) + BarSliceView.pad }
+
+    /// Picks the squeeze step from the room there is: the least squeezing at which the whole bar fits. Worked out
+    /// from widths alone, so it settles in one go and never chases what macOS does with the items.
     private func checkFit() {
-        guard !menuIsOpen else { return }
-        let buttons: [NSStatusBarButton] = splitActive ? slices.values.filter { $0.item.isVisible }.compactMap { $0.item.button }
-                                                       : [statusItem.button].compactMap { $0 }
-        guard !buttons.isEmpty else { return }
-        let windows = buttons.compactMap(\.window)
-        // an item with no window at all has been taken away by macOS (not counted while the app is still starting up)
-        let missing = ProcessInfo.processInfo.systemUptime - launchedAt > 10 ? buttons.count - windows.count : 0
-        guard !windows.isEmpty || missing > 0 else { return }
-        let fit = BarFit.measure(windows, missing: missing)
-        let changedReadout = (fit?.hidden != lastFit?.hidden) || abs((fit?.spare ?? -1) - (lastFit?.spare ?? -1)) > 0.5
-        lastFit = fit
-        defer { if changedReadout { NotificationCenter.default.post(name: .boostBarStateChanged, object: nil) } }
-        let h = barHeight
-        var level = graphView.compact
-        guard let fit else {
-            if level != 0 { graphView.compact = 0; fitChangedAt = Date(); refreshStatus() }      // no notch here: nothing to fit
-            return
-        }
-        // give macOS a moment to move things after each change before judging the result
-        guard Date().timeIntervalSince(fitChangedAt) > 1.5 else { return }
-        if fit.hidden {
-            let limit = compactLimit
-            guard level < limit else { return }
-            let was = graphView.width(compact: level, height: h)
-            repeat { level += 1 } while level < limit && graphView.width(compact: level, height: h) >= was   // skip steps that save nothing
-        } else if level > 0 {
-            let grow = graphView.width(compact: level - 1, height: h) - graphView.width(compact: level, height: h)
-            guard grow <= 0 || fit.spare >= grow + 8, Date().timeIntervalSince(fitChangedAt) > 4 else { return }
-            level -= 1
-        }
+        guard !menuIsOpen, Prefs.fitBar else { return }
+        updateBudget()
+        guard let budget = graphView.splitBudget else { return }
+        let limit = compactLimit
+        let now = min(graphView.compact, limit)
+        var level = 0
+        while level < limit, barLength(compact: level) > budget { level += 1 }
+        // growing back needs a little slack, so a bar right at the edge doesn't flip between two steps
+        if level < now { while level < now, barLength(compact: level) + 10 > budget { level += 1 } }
         guard level != graphView.compact else { return }
-        graphView.compact = min(level, compactLimit)
-        fitChangedAt = Date()
+        graphView.compact = level
         refreshStatus()
+        NotificationCenter.default.post(name: .boostBarStateChanged, object: nil)
     }
 
     /// One line for Settings on how the bar sits against the notch.
     var fitSummary: String {
-        guard Prefs.fitBar else { return "" }
-        guard let f = lastFit else { return "This display has no notch, so there is nothing to fit around." }
+        guard Prefs.fitBar || Prefs.splitBar else { return "" }
+        guard let budget = graphView.splitBudget else { return "Still measuring the room beside the notch." }
+        guard budget.isFinite else { return "This display has no notch, so there is nothing to fit around." }
         let step = graphView.compact
-        let state = step == 0 ? "Nothing is squeezed." : step == 1 ? "The stacked labels are hidden to make room."
-            : step == 2 ? "Labels are hidden and dials are slim bars to make room."
-            : "Labels are hidden, dials are slim bars and \(step - 2) piece\(step == 3 ? " is" : "s are") put away to make room."
-        let where_ = f.hidden ? "Part of BoostBar is hidden by macOS right now." : String(format: "%.0f points spare beside the notch.", f.spare)
-        return "\(state) \(where_)"
+        let state = step == 0 ? "" : step == 1 ? " The stacked labels are hidden to fit."
+            : step == 2 ? " Labels are hidden and dials are slim bars to fit."
+            : " Labels are hidden, dials are slim bars and \(step - 2) piece\(step == 3 ? " is" : "s are") put away to fit."
+        return String(format: "Room beside the notch: %.0f points. BoostBar is %.0f points long.", budget, barLength(compact: step)) + state
     }
 
     /// "62°" over the fan, the GPU or "CPU", for the temperature readout.

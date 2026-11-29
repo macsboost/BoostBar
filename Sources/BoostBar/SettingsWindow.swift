@@ -820,10 +820,13 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             p.divider()
             p.check("Split the bar into two menu bar items", get: { Prefs.splitBar },
                     set: { Prefs.splitBar = $0; app.applySettings(); p.refresh() })
-            p.note("When the menu bar runs out of room beside the notch, macOS hides whole items, starting from the left. As one item, BoostBar disappears completely; in two, the right-hand item stays — so keep what matters most on the right. The right-hand item holds every piece that fits between it and the notch and the left one only the overflow (when everything fits there is just one item); the alert badge and keep-awake dot ride on the right. To rearrange the pieces, switch this off, drag them, and switch it back on.", indent: true)
+            p.note("When the menu bar runs out of room beside the notch, macOS hides whole items, starting from the left. As one item, BoostBar disappears completely; in two, the right-hand item stays — so keep what matters most on the right. The right-hand item holds every piece that fits between it and the notch and the left one only the overflow (when everything fits there is just one item); the alert badge and keep-awake dot ride on the right. On macOS 27 the overflow sits behind the menu bar's own expand button. To rearrange the pieces, switch this off, drag them, and switch it back on.", indent: true)
             p.check("Squeeze the bar to fit beside the notch", get: { Prefs.fitBar },
                     set: { Prefs.fitBar = $0; app.applySettings(); p.refresh() })
-            p.note("When macOS hides BoostBar for want of room, it shrinks a step at a time until it shows again: first the stacked labels go, then dials and charts become slim bars, then pieces are put away from the left. It grows back when there is clear room, such as on an external display.", indent: true)
+            p.note("When the bar is longer than the room beside the notch, it shrinks until it fits: first the stacked labels go, then dials and charts become slim bars, then (in one piece) pieces are put away from the left. It grows back when there is room, such as on an external display.", indent: true)
+            p.slider("Keep clear of the notch", min: 0, max: 120, get: { Prefs.notchClearance }, set: { Prefs.notchClearance = $0.rounded(); app.applySettings() },
+                     value: { String(format: "%.0f pt", $0) }, enabled: { Prefs.splitBar || Prefs.fitBar })
+            p.note("Room left between the bar and the notch for both options above. macOS 27 puts its expand button there when anything overflows; if the bar vanishes or sits behind that button, raise this.", indent: true)
             p.label(indent: true) { app.fitSummary }
             p.divider()
             p.check("Label the pieces with stacked text: NET, BAT, HDD", get: { Prefs.verticalLabels },
