@@ -774,10 +774,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
         // Menu Bar: what applies to every piece
         list.append(Pane(title: "Menu Bar", symbol: "menubar.rectangle") { p in
             p.header("Layout")
-            p.note("Order of the pieces — the top of the list is leftmost. Drag a row, or select it and use Left / Right. You can also drag a piece along the menu bar itself. Each piece is switched on in its own tab.")
-            let editor = OrderEditor(order: { Prefs.segmentOrder }, isShown: { app.isSegmentShown($0) },
-                                     onChange: { app.setOrder($0) })
-            p.custom(editor, height: 242, onRefresh: { [weak editor] in editor?.reload() })
+            p.note("To rearrange the pieces, drag one left or right along the menu bar itself. Each piece is switched on in its own tab.")
             p.button("Reset Order") { app.resetOrder() }
             p.divider()
             p.check("Label the pieces with stacked text: NET, BAT, HDD", get: { Prefs.verticalLabels },
