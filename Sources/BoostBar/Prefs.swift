@@ -251,6 +251,10 @@ enum Prefs {
     }
     /// Name each boost gauge inside its dial (CPU, GPU, MEM…).
     static var gaugeLabels: Bool { get { d.bool(forKey: "gaugeLabels") } set { d.set(newValue, forKey: "gaugeLabels") } }
+    /// Mac: each piece is its own menu bar item, so macOS hides only the ones that don't fit beside the notch.
+    static var splitBar: Bool { get { d.bool(forKey: "splitBar") } set { d.set(newValue, forKey: "splitBar") } }
+    /// Mac: squeeze the bar (labels, then slim bars, then pieces from the left) when it doesn't fit beside the notch.
+    static var fitBar: Bool { get { d.bool(forKey: "fitBar") } set { d.set(newValue, forKey: "fitBar") } }
     static var verticalLabels: Bool { get { bool(K.verticalLabels) } set { set(newValue, K.verticalLabels) } }
     static var netSplit: Bool { get { bool(K.netSplit) } set { set(newValue, K.netSplit) } }
     static var shakeEyes: Bool { get { bool(K.shakeEyes) } set { set(newValue, K.shakeEyes) } }

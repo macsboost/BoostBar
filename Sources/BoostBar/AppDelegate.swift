@@ -149,6 +149,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var battery: BatteryReading?
     private var batteryHistory = History(capacity: 3600)   // watts, 1 h at 1 Hz
     private var lastLayoutKey = ""
+    // the bar as separate menu bar items (Settings ▸ Menu Bar ▸ Split…): one per piece, keyed by the piece's name
+    private var slices: [String: (item: NSStatusItem, view: BarSliceView)] = [:]
+    private var splitActive = false
+    private weak var menuHost: NSStatusItem?
+    // squeezing the bar to fit beside the notch
+    private var fitTimer: Timer?
+    private var fitChangedAt = Date.distantPast
+    private let launchedAt = ProcessInfo.processInfo.systemUptime
+    private(set) var lastFit: BarFit?
 
     private lazy var settingsWindow = SettingsWindow(app: self)
 
@@ -417,7 +426,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// A tip: hearts in the eyes and a "Maximum Boost!" banner under the menu bar item.
     private func maximumBoost() {
-        guard let b = statusItem.button, let w = b.window else { return }
+        guard let b = anchorButton, let w = b.window else { return }
         let anchor = w.convertToScreen(b.convert(b.bounds, to: nil))
         Toast.shared.show("Maximum Boost! Thanks ⚡", symbol: "bolt.heart.fill", under: anchor, seconds: 3)
     }
@@ -541,15 +550,185 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         graphView.litKeys = disk.lit
         graphView.awake = lidSleepDisabled ? .lidAwake : (sleep.isPreventing ? .keepAwake : .normal)
 
-        let h = statusItem.button?.bounds.height ?? NSStatusBar.system.thickness
+        let h = barHeight
+        if !Prefs.fitBar { graphView.compact = 0 }
         let width = graphView.layoutSegments(height: h)
-        let layoutKey = "\(width)|\(graphView.networkRect)|\(graphView.batteryRect)|\(graphView.diskRect)|\(graphView.eyesRect)|\(graphView.cpuRect)|\(graphView.gpuRect)|\(graphView.memoryRect)|\(graphView.thermalRect)|\(graphView.boostRect)|\(graphView.weatherRect)|\(graphView.alertRect)|\(Prefs.netUnit.rawValue)"
+        let split = Prefs.splitBar
+        let slots = split ? graphView.slots(totalWidth: width) : []
+        let layoutKey = "\(split)|\(graphView.compact)|\(slots.map { "\($0.id):\($0.minX)-\($0.maxX)" }.joined(separator: ","))|\(width)|\(graphView.networkRect)|\(graphView.batteryRect)|\(graphView.diskRect)|\(graphView.eyesRect)|\(graphView.cpuRect)|\(graphView.gpuRect)|\(graphView.memoryRect)|\(graphView.thermalRect)|\(graphView.boostRect)|\(graphView.weatherRect)|\(graphView.alertRect)|\(Prefs.netUnit.rawValue)"
         if layoutKey != lastLayoutKey {
             lastLayoutKey = layoutKey
-            statusItem.length = width
-            statusItem.button?.toolTip = nil
+            if split { showSplit(slots, width: width, height: h) } else { showSingle(width: width) }
         }
+        setFitWatching(Prefs.fitBar)
         graphView.needsDisplay = true
+    }
+
+    // MARK: - The bar as separate menu bar items
+
+    /// macOS hides whole menu bar items when there's no room beside the notch, leftmost first. Split up, only the
+    /// pieces that don't fit go, instead of the whole bar. Each piece keeps its own item (named for it), so ⌘-dragging
+    /// one along the menu bar rearranges them and macOS remembers where they were put.
+    private func showSplit(_ slots: [(id: String, minX: CGFloat, maxX: CGFloat)], width: CGFloat, height: CGFloat) {
+        if !splitActive {
+            splitActive = true
+            graphView.removeFromSuperview()
+            statusItem.isVisible = false
+            graphView.toScreen = { [weak self] r in
+                guard let self else { return nil }
+                for s in self.slices.values where s.item.isVisible { if let out = s.view.screenRect(forMaster: r) { return out } }
+                return nil
+            }
+            graphView.onInvalidate = { [weak self] r in
+                guard let self else { return }
+                for s in self.slices.values where s.item.isVisible {
+                    if let r, r.maxX < s.view.range.minX || r.minX > s.view.range.maxX { continue }
+                    s.view.needsDisplay = true
+                }
+            }
+        }
+        graphView.frame = NSRect(x: 0, y: 0, width: width, height: height)
+        // new items appear to the left of the ones already there, so make the missing ones from the right end first
+        for slot in slots.reversed() where slices[slot.id] == nil {
+            let item = NSStatusBar.system.statusItem(withLength: BarSliceView.length(for: (slot.minX, slot.maxX)))
+            item.autosaveName = "BoostBar-\(slot.id)"
+            let view = BarSliceView(frame: item.button?.bounds ?? .zero)
+            view.master = graphView
+            view.autoresizingMask = [.width, .height]
+            if let b = item.button {
+                b.addSubview(view)
+                b.setAccessibilityLabel("BoostBar \(slot.id)")
+                b.target = self
+                b.action = #selector(sliceDown(_:))
+                b.sendAction(on: [.leftMouseDown, .rightMouseDown])
+            }
+            slices[slot.id] = (item, view)
+        }
+        let showing = Set(slots.map { $0.id })
+        for (id, s) in slices where !showing.contains(id) && s.item.isVisible { s.item.isVisible = false }
+        for slot in slots {
+            guard let s = slices[slot.id] else { continue }
+            s.view.range = (slot.minX, slot.maxX)
+            s.item.length = BarSliceView.length(for: (slot.minX, slot.maxX))
+            if !s.item.isVisible { s.item.isVisible = true }
+        }
+    }
+
+    private func showSingle(width: CGFloat) {
+        if splitActive {
+            splitActive = false
+            for s in slices.values { s.item.isVisible = false }
+            graphView.toScreen = nil
+            graphView.onInvalidate = nil
+            graphView.appearance = nil
+            statusItem.isVisible = true
+            if let button = statusItem.button {
+                graphView.frame = button.bounds
+                graphView.autoresizingMask = [.width, .height]
+                button.addSubview(graphView)
+            }
+        }
+        statusItem.length = width
+        statusItem.button?.toolTip = nil
+    }
+
+    private var barHeight: CGFloat {
+        let b = splitActive ? slices.values.first(where: { $0.item.isVisible })?.item.button : statusItem.button
+        return b.map(\.bounds.height).flatMap { $0 > 0 ? $0 : nil } ?? NSStatusBar.system.thickness
+    }
+
+    /// The button a banner or the menu hangs from: the bar itself, or its rightmost piece when it's split.
+    private var anchorButton: NSStatusBarButton? {
+        guard splitActive else { return statusItem.button }
+        let shown = slices.values.filter { $0.item.isVisible }.compactMap { $0.item.button }
+        return shown.max { ($0.window?.frame.minX ?? 0) < ($1.window?.frame.minX ?? 0) } ?? statusItem.button
+    }
+
+    @objc private func sliceDown(_ sender: Any?) {
+        guard !menuIsOpen, let button = sender as? NSStatusBarButton,
+              let hit = slices.first(where: { $0.value.item.button === button }) else { return }
+        if hit.key == StatusGraphView.Segment.eyes.rawValue, NSApp.currentEvent?.type != .rightMouseDown {
+            hideHover(); showAbout()
+            return
+        }
+        openMenu(on: hit.value.item)
+    }
+
+    /// Puts the pieces back in the order set for the one-piece bar (forgetting where they were ⌘-dragged to).
+    private func resetSplitPositions() {
+        guard !slices.isEmpty else { return }
+        for (id, s) in slices {
+            NSStatusBar.system.removeStatusItem(s.item)
+            UserDefaults.standard.removeObject(forKey: "NSStatusItem Preferred Position BoostBar-\(id)")
+        }
+        slices = [:]
+    }
+
+    // MARK: - Fitting beside the notch
+
+    private func setFitWatching(_ on: Bool) {
+        if !on { fitTimer?.invalidate(); fitTimer = nil; lastFit = nil; return }
+        guard fitTimer == nil else { return }
+        let t = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.checkFit() }
+        t.tolerance = 0.3
+        RunLoop.main.add(t, forMode: .common)
+        fitTimer = t
+    }
+
+    /// The most the bar may be squeezed: labels and slim bars always; hiding pieces is left to macOS when it's split.
+    private var compactLimit: Int {
+        StatusGraphView.compactStyleSteps + (Prefs.splitBar ? 0 : max(0, graphView.enabledSegmentCount - 1))
+    }
+
+    /// Once a second while "fit" is on: if macOS has put the bar (or a piece of it) away for want of room, squeeze a
+    /// step; if there is clear room to undo the last squeeze, undo it. Only on a display with a notch.
+    private func checkFit() {
+        guard !menuIsOpen else { return }
+        let buttons: [NSStatusBarButton] = splitActive ? slices.values.filter { $0.item.isVisible }.compactMap { $0.item.button }
+                                                       : [statusItem.button].compactMap { $0 }
+        guard !buttons.isEmpty else { return }
+        let windows = buttons.compactMap(\.window)
+        // an item with no window at all has been taken away by macOS (not counted while the app is still starting up)
+        let missing = ProcessInfo.processInfo.systemUptime - launchedAt > 10 ? buttons.count - windows.count : 0
+        guard !windows.isEmpty || missing > 0 else { return }
+        let fit = BarFit.measure(windows, missing: missing)
+        let changedReadout = (fit?.hidden != lastFit?.hidden) || abs((fit?.spare ?? -1) - (lastFit?.spare ?? -1)) > 0.5
+        lastFit = fit
+        defer { if changedReadout { NotificationCenter.default.post(name: .boostBarStateChanged, object: nil) } }
+        let h = barHeight
+        var level = graphView.compact
+        guard let fit else {
+            if level != 0 { graphView.compact = 0; fitChangedAt = Date(); refreshStatus() }      // no notch here: nothing to fit
+            return
+        }
+        // give macOS a moment to move things after each change before judging the result
+        guard Date().timeIntervalSince(fitChangedAt) > 1.5 else { return }
+        if fit.hidden {
+            let limit = compactLimit
+            guard level < limit else { return }
+            let was = graphView.width(compact: level, height: h)
+            repeat { level += 1 } while level < limit && graphView.width(compact: level, height: h) >= was   // skip steps that save nothing
+        } else if level > 0 {
+            let grow = graphView.width(compact: level - 1, height: h) - graphView.width(compact: level, height: h)
+            guard grow <= 0 || fit.spare >= grow + 8, Date().timeIntervalSince(fitChangedAt) > 4 else { return }
+            level -= 1
+        }
+        guard level != graphView.compact else { return }
+        graphView.compact = min(level, compactLimit)
+        fitChangedAt = Date()
+        refreshStatus()
+    }
+
+    /// One line for Settings on how the bar sits against the notch.
+    var fitSummary: String {
+        guard Prefs.fitBar else { return "" }
+        guard let f = lastFit else { return "This display has no notch, so there is nothing to fit around." }
+        let step = graphView.compact
+        let state = step == 0 ? "Nothing is squeezed." : step == 1 ? "The stacked labels are hidden to make room."
+            : step == 2 ? "Labels are hidden and dials are slim bars to make room."
+            : "Labels are hidden, dials are slim bars and \(step - 2) piece\(step == 3 ? " is" : "s are") put away to make room."
+        let where_ = f.hidden ? "Part of BoostBar is hidden by macOS right now." : String(format: "%.0f points spare beside the notch.", f.spare)
+        return "\(state) \(where_)"
     }
 
     /// "62°" over the fan, the GPU or "CPU", for the temperature readout.
@@ -881,19 +1060,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menuIsOpen = false
         menuClosedAt = Date()
         DispatchQueue.main.async { [weak self] in
-            self?.statusItem.menu = nil
-            self?.statusItem.button?.action = #selector(AppDelegate.statusButtonDown(_:))
+            guard let self else { return }
+            let host = self.menuHost ?? self.statusItem
+            host?.menu = nil
+            host?.button?.action = host === self.statusItem ? #selector(AppDelegate.statusButtonDown(_:)) : #selector(AppDelegate.sliceDown(_:))
+            self.menuHost = nil
         }
     }
 
-    private func openMenu() {
+    /// Opens the menu under the bar, or under one piece of it when it's split.
+    private func openMenu(on item: NSStatusItem? = nil) {
         hideHover()
-        statusItem.button?.action = nil   // the menu handles this click, not our drag tracker
-        statusItem.menu = statusMenu
-        statusItem.button?.performClick(nil)
+        let shown = slices.values.filter { $0.item.isVisible }.map { $0.item }
+        guard let host = item ?? (splitActive ? shown.max { ($0.button?.window?.frame.minX ?? 0) < ($1.button?.window?.frame.minX ?? 0) } : statusItem) else { return }
+        menuHost = host
+        host.button?.action = nil   // the menu handles this click, not our own tracking
+        host.menu = statusMenu
+        host.button?.performClick(nil)
     }
 
     func resetOrder() {
+        resetSplitPositions()
         setOrder(StatusGraphView.defaultOrder)
     }
 

@@ -13,6 +13,86 @@ final class StatusGraphView: NSView {
 
     /// Left-to-right order of the segments (drag one to change it).
     var order: [Segment] = StatusGraphView.defaultOrder
+
+    // MARK: Fitting beside the notch
+
+    /// How far the bar has been squeezed to fit: 0 is as set up; 1 drops the stacked labels; 2 also swaps dials, charts
+    /// and per-core bars for slim single bars; each step past 2 hides one more piece, starting from the left.
+    var compact = 0
+    static let compactStyleSteps = 2
+    private var cpuStyleNow: Int { compact >= 2 ? 2 : cpuStyle }
+    private var gpuStyleNow: Int { compact >= 2 ? 2 : gpuStyle }
+    private var memoryStyleNow: Int { compact >= 2 ? 2 : memoryStyle }
+
+    /// The width the bar would need at another step (the layout is left as it was).
+    func width(compact c: Int, height h: CGFloat) -> CGFloat {
+        let was = compact
+        compact = c
+        let w = layoutSegments(height: h)
+        compact = was
+        layoutSegments(height: h)
+        return w
+    }
+
+    // MARK: Split into separate menu bar items
+
+    /// Each visible piece's span along the strip, its stacked label included (left to right).
+    private(set) var extents: [(seg: Segment, minX: CGFloat, maxX: CGFloat)] = []
+    /// Where the alert badge and the keep-awake dot end (they sit ahead of the first piece).
+    private(set) var leadEnd: CGFloat = 0
+
+    /// The spans to cut the strip into when every piece is its own menu bar item, keyed by name. The badge and the
+    /// dot get an item of their own ("lead"); with nothing switched on there is just the idle icon.
+    func slots(totalWidth: CGFloat) -> [(id: String, minX: CGFloat, maxX: CGFloat)] {
+        if extents.isEmpty { return [("lead", 0, totalWidth)] }
+        var out = extents.map { (id: $0.seg.rawValue, minX: $0.minX, maxX: $0.maxX) }
+        // last, so its item is made first and sits at the right-hand end: the last thing macOS would hide
+        if leadEnd > Self.pad { out.append(("lead", Self.pad, leadEnd - 1)) }
+        return out
+    }
+
+    /// When the view isn't in a window itself (it is being drawn in slices), these stand in for it.
+    var toScreen: ((NSRect) -> NSRect?)?
+    /// Told what needs repainting (nil for everything).
+    var onInvalidate: ((NSRect?) -> Void)?
+    /// Only what falls in this span is drawn (set while one slice is being painted).
+    var drawRange: ClosedRange<CGFloat>?
+
+    private func vis(_ r: NSRect) -> Bool {
+        guard !r.isEmpty else { return false }
+        guard let d = drawRange else { return true }
+        return r.maxX > d.lowerBound && r.minX < d.upperBound
+    }
+
+    override var needsDisplay: Bool { didSet { if needsDisplay { onInvalidate?(nil) } } }
+    override func setNeedsDisplay(_ invalidRect: NSRect) { super.setNeedsDisplay(invalidRect); onInvalidate?(invalidRect) }
+
+    private func screen(_ r: NSRect) -> NSRect? {
+        if let toScreen { return toScreen(r) }
+        guard let win = window else { return nil }
+        return win.convertToScreen(convert(r, to: nil))
+    }
+
+    /// The pointer is at `p` (in this view's coordinates); used by the slices, which get the mouse events themselves.
+    func hover(at p: NSPoint) { onHover?(target(at: p)) }
+    func hoverEnded() { onExit?() }
+
+    private func shows(_ seg: Segment) -> Bool {
+        switch seg {
+        case .eyes: return showEyes
+        case .network: return showNetwork
+        case .battery: return showsBattery
+        case .disks: return showsDisks
+        case .cpu: return showCPU
+        case .gpu: return showGPU
+        case .memory: return showMemory
+        case .thermal: return showThermal
+        case .boost: return showBoost
+        case .weather: return showWeather
+        }
+    }
+    /// How many pieces are switched on (squeezed out or not).
+    var enabledSegmentCount: Int { order.filter(shows).count }
     var onClick: (() -> Void)?
     var onEyesClick: (() -> Void)?
     var onDragBegan: (() -> Void)?
@@ -223,11 +303,9 @@ final class StatusGraphView: NSView {
 
     /// Screen-space centers of each eye, for aiming the pupils at the mouse.
     func eyeCentersOnScreen() -> [CGPoint]? {
-        guard let win = window, !eyeRects.isEmpty else { return nil }
-        return eyeRects.map { r in
-            let s = win.convertToScreen(convert(r, to: nil))
-            return CGPoint(x: s.midX, y: s.midY)
-        }
+        guard !eyeRects.isEmpty else { return nil }
+        let pts = eyeRects.compactMap { r in screen(r).map { CGPoint(x: $0.midX, y: $0.midY) } }
+        return pts.count == eyeRects.count ? pts : nil
     }
 
     /// Lays out the segments and returns the total width the status item needs.
@@ -240,6 +318,8 @@ final class StatusGraphView: NSView {
             x += Self.badgeWidth + 1
         }
         if showsAwakeDot || !showsAnything { x += Self.dotWidth }
+        leadEnd = x
+        extents = []
         netRowRects = []
         labelRects = []
         networkRect = .zero; batteryRect = .zero; diskRect = .zero; eyesRect = .zero; ledRects = []; eyeRects = []
@@ -248,16 +328,21 @@ final class StatusGraphView: NSView {
 
         var first = true
         var prev: Segment?
-        func gap(_ w: CGFloat = 4) { if !first { x += w }; first = false }
+        var segStart = x
+        func gap(_ w: CGFloat = 4) { if !first { x += w }; first = false; segStart = x }
+        // squeezed past the slim bars: the leftmost pieces give way, one per step (the last one always stays)
+        let enabled = order.filter(shows)
+        let dropped = Set(enabled.prefix(min(max(0, compact - Self.compactStyleSteps), max(0, enabled.count - 1))))
         func label(_ text: String) {
-            guard verticalLabels else { return }
+            guard verticalLabels, compact < 1 else { return }
             labelRects.append((text, NSRect(x: x, y: 0, width: Self.labelWidth, height: h)))
             x += Self.labelWidth + 2
         }
 
         for seg in order {
+            if dropped.contains(seg) { continue }
             let before = x
-            defer { if x != before { prev = seg } }
+            defer { if x != before { prev = seg; extents.append((seg, segStart, x)) } }
             switch seg {
             case .eyes:
                 if showEyes {
@@ -304,7 +389,7 @@ final class StatusGraphView: NSView {
                     gap(prev == .disks ? 6 : 4)    // a little air between an LED and the gauge's rim
                     label("CPU")
                     let n = max(cpuCores.count, 1)
-                    let w = cpuStyle == 1 ? CGFloat(n) * Self.cpuBarPitch(n) + 1 : cpuStyle == 2 ? 6 : Self.gaugeWidth
+                    let w = cpuStyleNow == 1 ? CGFloat(n) * Self.cpuBarPitch(n) + 1 : cpuStyleNow == 2 ? 6 : Self.gaugeWidth
                     cpuRect = NSRect(x: x, y: 0, width: w, height: h)
                     x = cpuRect.maxX
                 }
@@ -312,14 +397,14 @@ final class StatusGraphView: NSView {
                 if showGPU {
                     gap(prev == .disks ? 6 : 5)
                     label("GPU")
-                    gpuRect = NSRect(x: x, y: 0, width: gpuStyle == 1 ? Self.gaugeWidth : gpuStyle == 2 ? 6 : gpuChartWidth, height: h)
+                    gpuRect = NSRect(x: x, y: 0, width: gpuStyleNow == 1 ? Self.gaugeWidth : gpuStyleNow == 2 ? 6 : gpuChartWidth, height: h)
                     x = gpuRect.maxX
                 }
             case .memory:
                 if showMemory {
                     gap(prev == .disks ? 6 : 5)
                     label("MEM")
-                    let w: CGFloat = memoryStyle == 1 ? Self.gaugeWidth : memoryStyle == 2 ? 6 : gpuChartWidth
+                    let w: CGFloat = memoryStyleNow == 1 ? Self.gaugeWidth : memoryStyleNow == 2 ? 6 : gpuChartWidth
                     memoryRect = NSRect(x: x, y: 0, width: w, height: h)
                     x = memoryRect.maxX
                 }
@@ -410,8 +495,8 @@ final class StatusGraphView: NSView {
         case .alerts: r = alertRect
         case .disk(let k): r = ledRects.first(where: { $0.key == k })?.rect.insetBy(dx: -4, dy: -8) ?? diskRect
         }
-        guard !r.isEmpty, let win = window else { return nil }
-        return win.convertToScreen(convert(r, to: nil))
+        guard !r.isEmpty else { return nil }
+        return screen(r)
     }
 
     func rect(of seg: Segment) -> NSRect {
@@ -597,8 +682,8 @@ final class StatusGraphView: NSView {
         let mid = h / 2
 
         let lead = alertBadge ? Self.badgeWidth + 1 : 0
-        if alertBadge, !alertRect.isEmpty { drawAlertBadge(in: alertRect) }
-        if showsAwakeDot {
+        if alertBadge, vis(alertRect) { drawAlertBadge(in: alertRect) }
+        if showsAwakeDot, vis(NSRect(x: Self.pad + lead, y: 0, width: 4, height: h)) {
             let color: NSColor = (awake == .lidAwake) ? .systemOrange : .systemYellow
             color.setFill()
             NSBezierPath(ovalIn: NSRect(x: Self.pad + lead, y: mid - 2, width: 4, height: 4)).fill()
@@ -616,32 +701,32 @@ final class StatusGraphView: NSView {
         }
 
         let font = NSFont.monospacedDigitSystemFont(ofSize: 9, weight: .medium)
-        for (text, r) in labelRects { drawVerticalLabel(text, in: r, color: label) }
-        if showCPU, !cpuRect.isEmpty {
-            switch cpuStyle {
+        for (text, r) in labelRects where vis(r) { drawVerticalLabel(text, in: r, color: label) }
+        if showCPU, vis(cpuRect) {
+            switch cpuStyleNow {
             case 1: drawCPUBars(in: cpuRect, label: label)
             case 2: drawSingleBar(in: cpuRect, value: cpu, plate: cpuPlate, color: cpuBarColor)
             default: drawGauge(in: cpuRect, value: cpu, plate: cpuPlate, name: "CPU")
             }
         }
-        if showGPU, !gpuRect.isEmpty {
-            switch gpuStyle {
+        if showGPU, vis(gpuRect) {
+            switch gpuStyleNow {
             case 1: drawGauge(in: gpuRect, value: gpuLevel, plate: gpuPlate, name: "GPU")
             case 2: drawSingleBar(in: gpuRect, value: gpu.last ?? 0, plate: gpuPlate, color: gpuBarColor)
             default: drawGPUChart(in: gpuRect)
             }
         }
-        if showMemory, !memoryRect.isEmpty {
-            switch memoryStyle {
+        if showMemory, vis(memoryRect) {
+            switch memoryStyleNow {
             case 1: drawGauge(in: memoryRect, value: memoryLevel, plate: memPlate, name: "MEM")
             case 2: drawMemoryBar(in: memoryRect)
             default: drawMemoryChart(in: memoryRect)
             }
         }
-        if showThermal, !thermalRect.isEmpty { drawThermal(in: thermalRect, label: label, font: font) }
-        if showBoost, !boostRect.isEmpty { drawGauge(in: boostRect, value: boostLevel, plate: boostPlate, name: boostLabel) }
-        if showWeather, !weatherRect.isEmpty { drawWeather(in: weatherRect, label: label) }
-        if showNetwork {
+        if showThermal, vis(thermalRect) { drawThermal(in: thermalRect, label: label, font: font) }
+        if showBoost, vis(boostRect) { drawGauge(in: boostRect, value: boostLevel, plate: boostPlate, name: boostLabel) }
+        if showWeather, vis(weatherRect) { drawWeather(in: weatherRect, label: label) }
+        if showNetwork, vis(networkRect) {
             if netRowRects.isEmpty {
                 drawNetwork(in: networkRect, up: up, down: down, upText: upText, downText: downText, label: label, font: font)
             } else {
@@ -667,9 +752,9 @@ final class StatusGraphView: NSView {
                 }
             }
         }
-        if showsBattery, let b = battery { drawBattery(b, in: batteryRect, label: label, font: font) }
-        if showsDisks { drawDisks(label: label) }
-        if showEyes { drawEyes(); drawLashes(); drawEyepatch() }
+        if showsBattery, vis(batteryRect), let b = battery { drawBattery(b, in: batteryRect, label: label, font: font) }
+        if showsDisks, vis(diskRect) { drawDisks(label: label) }
+        if showEyes, vis(eyesRect) { drawEyes(); drawLashes(); drawEyepatch() }
     }
 
     private func drawEyes() {

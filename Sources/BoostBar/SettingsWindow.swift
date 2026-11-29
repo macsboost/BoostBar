@@ -605,6 +605,43 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
                     if let png = rep.representation(using: .png, properties: [:]) {
                         try? png.write(to: URL(fileURLWithPath: dir).appendingPathComponent("\(name)_\(k)_\(style).png"))
                     }
+                    // the same bar split into separate menu bar items (painted through the slices, with a gap where two
+                    // items meet), and squeezed to fit: no labels, slim bars, then with three pieces put away
+                    if k == 1, style == 0 {
+                        func save(_ view: NSView, _ file: String) {
+                            let b = view.bounds
+                            guard b.width >= 1, let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(b.width) * 4, pixelsHigh: 88, bitsPerSample: 8,
+                                    samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { return }
+                            rep.size = b.size
+                            if let ctx = NSGraphicsContext(bitmapImageRep: rep) {
+                                NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = ctx
+                                (dark ? NSColor(white: 0.13, alpha: 1) : NSColor(white: 0.93, alpha: 1)).setFill(); b.fill()
+                                NSGraphicsContext.restoreGraphicsState()
+                            }
+                            view.cacheDisplay(in: b, to: rep)
+                            if let png = rep.representation(using: .png, properties: [:]) {
+                                try? png.write(to: URL(fileURLWithPath: dir).appendingPathComponent(file + ".png"))
+                            }
+                        }
+                        let box = NSView(frame: .zero)
+                        box.appearance = v.appearance
+                        var x: CGFloat = 0
+                        for slot in v.slots(totalWidth: w) {
+                            let piece = BarSliceView(frame: NSRect(x: x, y: 0, width: BarSliceView.length(for: (slot.minX, slot.maxX)), height: 22))
+                            piece.master = v
+                            piece.range = (slot.minX, slot.maxX)
+                            box.addSubview(piece)
+                            x = piece.frame.maxX + 8
+                        }
+                        box.frame = NSRect(x: 0, y: 0, width: max(1, x - 8), height: 22)
+                        save(box, "\(name)_split")
+                        for c in [1, 2, 5] {
+                            v.compact = c
+                            v.frame = NSRect(x: 0, y: 0, width: v.layoutSegments(height: 22), height: 22)
+                            save(v, "\(name)_compact\(c)")
+                        }
+                        v.compact = 0
+                    }
                 }
             }
         }
@@ -771,6 +808,14 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             p.header("Layout")
             p.note("To rearrange the pieces, drag one left or right along the menu bar itself. Each piece is switched on in its own tab.")
             p.button("Reset Order") { app.resetOrder() }
+            p.divider()
+            p.check("Split the bar into separate menu bar items", get: { Prefs.splitBar },
+                    set: { Prefs.splitBar = $0; app.applySettings(); p.refresh() })
+            p.note("When the menu bar runs out of room beside the notch, macOS hides whole items, starting from the left. As one item, BoostBar disappears completely; split up, only the pieces that don't fit do — so keep what matters most on the right. While split, hold ⌘ and drag a piece to move it (the alert badge and keep-awake dot become a small item of their own).", indent: true)
+            p.check("Squeeze the bar to fit beside the notch", get: { Prefs.fitBar },
+                    set: { Prefs.fitBar = $0; app.applySettings(); p.refresh() })
+            p.note("When macOS hides BoostBar for want of room, it shrinks a step at a time until it shows again: first the stacked labels go, then dials and charts become slim bars, then (when it isn't split) pieces are put away from the left. It grows back when there is clear room, such as on an external display.", indent: true)
+            p.label(indent: true) { app.fitSummary }
             p.divider()
             p.check("Label the pieces with stacked text: NET, BAT, HDD", get: { Prefs.verticalLabels },
                     set: { Prefs.verticalLabels = $0; app.applySettings() })
