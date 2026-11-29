@@ -188,6 +188,36 @@ namespace BoostBar
                 }
             }
             catch (Exception e) { File.WriteAllText(Path.Combine(dir, "glyphs_error.txt"), e.ToString()); }
+            // what the live services and this PC's sensors answer (reported, not judged: a build machine may have no network or sensors)
+            try
+            {
+                var report = new System.Text.StringBuilder();
+                void Try(string name, Func<System.Threading.Tasks.Task<string>> job)
+                {
+                    try
+                    {
+                        var t = System.Threading.Tasks.Task.Run(job);
+                        report.AppendLine(name + ": " + (t.Wait(25000) ? t.Result : "no answer in 25 s"));
+                    }
+                    catch (Exception e) { report.AppendLine(name + ": FAILED " + (e.InnerException ?? e).Message); }
+                }
+                string Describe(WeatherReport r) => new WFormat(WeatherUnits.US).Temp(r.Now.TempC ?? double.NaN) + " " + r.Now.Sky + ", wind " + r.Now.WindMS + " m/s, " + r.Hours.Count + " hours" +
+                    (r.Hours.Count > 0 ? " from " + r.Hours[0].Time.ToString("u") + " pop " + r.Hours[0].Pop : "") + ", place " + r.Place + ", rain in " + r.MinutesToRain;
+                Try("National Weather Service, Myrtle Beach", async () => Describe(await new NwsProvider().Fetch(33.69, -78.89)));
+                Try("National Weather Service alerts", async () => (await NwsProvider.Alerts(33.69, -78.89)).Count + " active");
+                Try("Open-Meteo, London", async () => Describe(await new OpenMeteoProvider().Fetch(51.5, -0.12)));
+                Try("place search, 29577", async () => { var h = await WeatherGeocoder.Find("29577"); return h.HasValue ? h.Value.Place + " " + h.Value.Lat + ", " + h.Value.Lon : "not found"; });
+                Try("place search, Cornelius, NC", async () => { var h = await WeatherGeocoder.Find("Cornelius, NC"); return h.HasValue ? h.Value.Place + " " + h.Value.Lat + ", " + h.Value.Lon : "not found"; });
+                var thermal = new ThermalMonitor();
+                var wait = DateTime.UtcNow.AddSeconds(15);
+                while (!thermal.Searched && DateTime.UtcNow < wait) Thread.Sleep(100);
+                report.AppendLine("temperature: searched " + thermal.Searched + ", system " + thermal.Sys + " (" + thermal.Zone + "), GPU " + thermal.Gpu + ", fan " + thermal.FanRpm);
+                thermal.Dispose();
+                try { using (var w = new System.Device.Location.GeoCoordinateWatcher()) report.AppendLine("location service: " + w.Status + ", permission " + w.Permission); }
+                catch (Exception e) { report.AppendLine("location service: FAILED " + e.Message); }
+                File.WriteAllText(Path.Combine(dir, "live.txt"), report.ToString());
+            }
+            catch (Exception e) { File.WriteAllText(Path.Combine(dir, "live_error.txt"), e.ToString()); }
             // the weather hover panel: a made-up storm over the real radar for Myrtle Beach (when the network allows)
             try
             {
