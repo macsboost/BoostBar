@@ -7,15 +7,15 @@ using Microsoft.Win32;
 
 namespace BoostBar
 {
-    enum Segment { Eyes, Network, Battery, Disks, Cpu, Memory, Boost, Gpu }
+    enum Segment { Eyes, Network, Battery, Disks, Cpu, Memory, Boost, Gpu, Thermal, Weather }
     enum Corner { None = 0, TopLeft, TopRight, BottomLeft, BottomRight }
 
-    /// What the extra boost gauge reads (same numbers as the Mac's; temperature and fan aren't readable on Windows).
+    /// What the extra boost gauge reads (same numbers as the Mac's). Temperature and fan are offered where the PC shares them.
     enum BoostMetric { Memory = 0, Network = 1, Battery = 2, Temperature = 3, Fan = 4, Cpu = 5, Gpu = 6, Show = 7 }
 
     static class BoostMetrics
     {
-        public static readonly BoostMetric[] Offered = { BoostMetric.Memory, BoostMetric.Network, BoostMetric.Battery, BoostMetric.Cpu, BoostMetric.Gpu, BoostMetric.Show };
+        public static readonly BoostMetric[] Offered = { BoostMetric.Memory, BoostMetric.Network, BoostMetric.Battery, BoostMetric.Cpu, BoostMetric.Gpu, BoostMetric.Temperature, BoostMetric.Fan, BoostMetric.Show };
         public static string Title(BoostMetric m)
         {
             switch (m)
@@ -25,6 +25,8 @@ namespace BoostBar
                 case BoostMetric.Battery: return "Battery power in or out (0 … 100 W)";
                 case BoostMetric.Cpu: return "CPU load";
                 case BoostMetric.Gpu: return "GPU load";
+                case BoostMetric.Temperature: return "Temperature (30 … 105 °C)";
+                case BoostMetric.Fan: return "GPU fan speed (0 … 3000 rpm)";
                 default: return "Just for show (MacsBoost revs with everything)";
             }
         }
@@ -37,6 +39,8 @@ namespace BoostBar
                 case BoostMetric.Battery: return "PWR";
                 case BoostMetric.Cpu: return "CPU";
                 case BoostMetric.Gpu: return "GPU";
+                case BoostMetric.Temperature: return "TMP";
+                case BoostMetric.Fan: return "FAN";
                 default: return "BST";
             }
         }
@@ -112,6 +116,9 @@ namespace BoostBar
             get => Clamp(GetDouble("cpuBackdrop", -0.6), -1, 1);
             set => SetDouble("cpuBackdrop", Math.Abs(value) < 0.04 ? 0 : Clamp(value, -1, 1));
         }
+        /// The backdrop's tint, by colour name or hex; "" = plain black or white. One backdrop and tint serve every gauge.
+        public static string BackdropTintName { get => GetString("cpuBackdropTint", ""); set => SetString("cpuBackdropTint", value ?? ""); }
+        public static Color? BackdropTint { get { var n = BackdropTintName; return n == "" ? (Color?)null : Palette.Resolve(n, Color.Black); } }
         public static double CpuPeakHold { get => Clamp(GetDouble("cpuPeakHoldSeconds", 1.5), 0, 10); set => SetDouble("cpuPeakHoldSeconds", value < 0.2 ? 0 : Math.Min(10, value)); }
 
         // GPU
@@ -131,6 +138,66 @@ namespace BoostBar
             get { var v = GetInt("boostGaugeReads", 0); return BoostMetrics.Offered.Contains((BoostMetric)v) ? (BoostMetric)v : BoostMetric.Memory; }
             set => SetInt("boostGaugeReads", (int)value);
         }
+
+        // Temperature and fan
+        public static bool ShowThermal { get => GetBool("showTemperature", false); set => SetBool("showTemperature", value); }
+        /// The readout's second line: 0 = the GPU fan's speed, 1 = the GPU's temperature, 2 = just the label.
+        public static int ThermalSecond { get => Math.Min(2, Math.Max(0, GetInt("temperatureSecondLine", 0))); set => SetInt("temperatureSecondLine", value); }
+        public static bool ThermalSpark { get => GetBool("temperatureSparkline", false); set => SetBool("temperatureSparkline", value); }
+        public static bool Fahrenheit { get => GetBool("temperatureFahrenheit", !System.Globalization.RegionInfo.CurrentRegion.IsMetric); set => SetBool("temperatureFahrenheit", value); }
+
+        // Weather gauge (same names as the Mac's)
+        public static bool ShowWeather { get => GetBool("showWeather", false); set => SetBool("showWeather", value); }
+        public static WeatherUnits WeatherUnits
+        {
+            get => GetInt("weatherUnits", System.Globalization.RegionInfo.CurrentRegion.IsMetric ? 1 : 0) == 1 ? WeatherUnits.Metric : WeatherUnits.US;
+            set => SetInt("weatherUnits", (int)value);
+        }
+        /// 0 = US National Weather Service, 1 = Open-Meteo.
+        public static int WeatherProvider { get => Math.Min(1, Math.Max(0, GetInt("weatherProvider", 0))); set => SetInt("weatherProvider", value); }
+        public static string WeatherOpenMeteoKey { get => GetString("weatherOpenMeteoKey", ""); set => SetString("weatherOpenMeteoKey", value); }
+        public static bool WeatherManual { get => GetBool("weatherLocationManual", false); set => SetBool("weatherLocationManual", value); }
+        public static string WeatherPlaceText { get => GetString("weatherLocationText", ""); set => SetString("weatherLocationText", value); }
+        public static string WeatherResolved => GetString("weatherLocationResolvedFrom", "");
+        public static string WeatherPlace => GetString("weatherPlaceName", "");
+        /// Where the weather is for, rounded to about a kilometre; null until a location is known.
+        public static (double Lat, double Lon)? WeatherCoordinate
+        {
+            get
+            {
+                if (!Has("weatherLatitude") || !Has("weatherLongitude")) return null;
+                double lat = GetDouble("weatherLatitude", double.NaN), lon = GetDouble("weatherLongitude", double.NaN);
+                return double.IsNaN(lat) || double.IsNaN(lon) ? ((double, double)?)null : (lat, lon);
+            }
+        }
+        /// Stores a found place in one go (one change notice, not four).
+        public static void SetWeatherPlace((double Lat, double Lon) c, string place, string resolvedFrom)
+        {
+            Write("weatherLatitude", (Math.Round(c.Lat * 100) / 100).ToString("R", C), RegistryValueKind.String);
+            Write("weatherLongitude", (Math.Round(c.Lon * 100) / 100).ToString("R", C), RegistryValueKind.String);
+            Write("weatherPlaceName", place ?? "", RegistryValueKind.String);
+            Write("weatherLocationResolvedFrom", resolvedFrom ?? "", RegistryValueKind.String);
+        }
+        public static void SetWeatherPlaceName(string place) => Write("weatherPlaceName", place ?? "", RegistryValueKind.String);
+        public static StationKind WeatherStation { get { var v = GetInt("weatherStation", 0); return v >= 0 && v <= 3 ? (StationKind)v : StationKind.None; } set => SetInt("weatherStation", (int)value); }
+        public static string WeatherStationHost { get => GetString("weatherStationHost", ""); set => SetString("weatherStationHost", value); }
+        public static bool WeatherTempOnly { get => GetBool("weatherTemperatureOnly", false); set => SetBool("weatherTemperatureOnly", value); }
+        public static bool WeatherCycle { get => GetBool("weatherCycleReadings", false); set => SetBool("weatherCycleReadings", value); }
+        public static bool WeatherRadar { get => GetBool("weatherHoverRadar", true); set => SetBool("weatherHoverRadar", value); }
+        public static RadarSpan WeatherRadarSpan { get { var v = GetInt("weatherRadarSpan", 0); return v >= 0 && v <= 5 ? (RadarSpan)v : RadarSpan.Auto; } set => SetInt("weatherRadarSpan", (int)value); }
+        /// Rungs of the weather ladder the user has switched off.
+        public static HashSet<WeatherRung> WeatherRungsOff
+        {
+            get => new HashSet<WeatherRung>(GetString("weatherRungsOff", "").Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries)
+                .Select(x => int.TryParse(x, out var v) ? v : 0).Where(v => v >= 1 && v <= 7).Select(v => (WeatherRung)v));
+            set => SetString("weatherRungsOff", string.Join(",", value.Select(r => (int)r).OrderBy(v => v)));
+        }
+        /// Gusts at or above this take the tile (mph, 15…80).
+        public static double WeatherGust { get => Clamp(GetDouble("weatherGustThresholdMph", 30), 15, 80); set => SetDouble("weatherGustThresholdMph", value); }
+        /// Lightning within this many miles takes the tile (3…25).
+        public static double WeatherLightning { get => Clamp(GetDouble("weatherLightningMiles", 10), 3, 25); set => SetDouble("weatherLightningMiles", value); }
+        /// A chance of rain in the coming hour at or above this takes the tile (30…95%).
+        public static double WeatherPop { get => Clamp(GetDouble("weatherRainChancePercent", 60), 30, 95); set => SetDouble("weatherRainChancePercent", value); }
 
         // Hover graphs
         /// How far back the hover graphs reach: 5, 15 or 60 minutes (the battery's is 10 at the 5-minute setting).
@@ -185,7 +252,7 @@ namespace BoostBar
         public static int FloatX { get => GetInt("floatX", int.MinValue); set => SetInt("floatX", value); }
         public static int FloatY { get => GetInt("floatY", int.MinValue); set => SetInt("floatY", value); }
 
-        public static readonly Segment[] DefaultOrder = { Segment.Eyes, Segment.Network, Segment.Battery, Segment.Cpu, Segment.Gpu, Segment.Memory, Segment.Boost, Segment.Disks };
+        public static readonly Segment[] DefaultOrder = { Segment.Eyes, Segment.Network, Segment.Battery, Segment.Cpu, Segment.Gpu, Segment.Memory, Segment.Thermal, Segment.Weather, Segment.Boost, Segment.Disks };
         public static Segment[] SegmentOrder
         {
             get

@@ -731,7 +731,8 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
     // MARK: Tabs
 
     /// Ten tabs, by what you'd go looking for: the app itself, the menu bar as a whole, then each group of meters, then
-    /// the extras. Options that are rarely touched (colors, backdrops, thresholds) sit in folds that open on a click.
+    /// the extras. Options that are rarely touched (the gauge backdrop, network colors, weather thresholds) sit in folds
+    /// that open on a click.
     private func makePanes() -> [Pane] {
         var list: [Pane] = []
         let app = self.app
@@ -743,12 +744,6 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
                     visible: isBar)
             p.color("Bar color", get: { Prefs.barColor(key) ?? .systemGreen }, set: { Prefs.setBarColor(key, $0); app.applySettings() },
                     visible: { isBar() && Prefs.barColor(key) != nil })
-        }
-        /// A meter's backdrop: the CPU meter's, or one of its own.
-        func ownBackdrop(_ p: Pane, sync: @escaping () -> Bool, setSync: @escaping (Bool) -> Void,
-                         level: @escaping () -> Double, setLevel: @escaping (Double) -> Void, tintKey: String) {
-            p.check("Use the CPU meter's backdrop", get: sync, set: { setSync($0); app.applySettings(); p.refresh() })
-            p.backdrop(level: level, setLevel: setLevel, tintKey: tintKey, changed: { app.applySettings() }, visible: { !sync() })
         }
 
         // General: the app itself
@@ -781,15 +776,16 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
                     set: { Prefs.verticalLabels = $0; app.applySettings() })
             p.check("Name the boost gauges inside the dial: CPU, GPU, MEM", get: { Prefs.gaugeLabels },
                     set: { Prefs.gaugeLabels = $0; app.applySettings() })
+            p.fold("Gauge Backdrop")
+            p.backdrop(level: { Prefs.cpuBackdrop }, setLevel: { Prefs.cpuBackdrop = $0 }, tintKey: Prefs.K.cpuBackdropTint,
+                       changed: { app.applySettings() })
+            p.note("The plate behind every gauge and chart — CPU, GPU, memory, the extra gauge and the network graph — so they stand out on a busy menu bar. One setting serves them all.")
             p.header("Extra Boost Gauge")
             p.check("Show an extra boost gauge", get: { Prefs.showBoost }, set: { Prefs.showBoost = $0; app.applySettings() })
             let metrics = BoostMetric.offered
             p.popup("Reads", items: metrics.map(\.title), get: { metrics.firstIndex(of: Prefs.boostMetric) ?? 0 },
                     set: { Prefs.boostMetric = metrics[$0]; app.applySettings() }, enabled: { Prefs.showBoost })
             p.note("The CPU's half-round gauge, reading whatever you pick. Hover over it for that reading's graph.")
-            p.fold("Boost Gauge Backdrop")
-            ownBackdrop(p, sync: { Prefs.boostBackdropSync }, setSync: { Prefs.boostBackdropSync = $0 },
-                        level: { Prefs.boostBackdrop }, setLevel: { Prefs.boostBackdrop = $0 }, tintKey: Prefs.K.boostBackdropTint)
             p.header("Hover Graphs")
             p.popup("Reach back", items: ["5 minutes (10 for the battery)", "15 minutes", "1 hour"],
                     get: { [5, 15, 60].firstIndex(of: Prefs.hoverMinutes) ?? 0 }, set: { Prefs.hoverMinutes = [5, 15, 60][$0] })
@@ -804,6 +800,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             p.check("Show CPU meter", get: { Prefs.showCPU }, set: { Prefs.showCPU = $0; app.applySettings() })
             p.popup("Style", items: ["Boost gauge (half-round, with a needle)", "Spectrum analyzer (a bar per core)", "Single bar (slim)"],
                     get: { Prefs.cpuStyle }, set: { Prefs.cpuStyle = $0; app.applySettings(); p.refresh() })
+            barColor(p, "cpu", auto: "green to red by load", isBar: { Prefs.cpuStyle == 2 })
             // a logarithmic scale: each step along the slider multiplies the rate, so 1–5 Hz gets as much room as 10–60 Hz
             let lo = 1.0, hi = 60.0
             let fromSlider: (Double) -> Double = { s in
@@ -819,20 +816,13 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
                      visible: { Prefs.cpuStyle == 1 })
             p.note("The gauge reads all cores together: green at idle, through yellow and orange, to red at full boost. The needle and bars glide between readings; at 20 Hz and above the meter also redraws that often (up to 60 frames a second), which uses a little more power.")
             p.note("Hover over the meter for a chart — user load above, system below — with the busiest core and the apps using the most CPU (100% = one core flat out). The chart is sampled once a second whatever the update rate.")
-            p.fold("CPU Colors & Backdrop")
-            barColor(p, "cpu", auto: "green to red by load", isBar: { Prefs.cpuStyle == 2 })
-            p.backdrop(level: { Prefs.cpuBackdrop }, setLevel: { Prefs.cpuBackdrop = $0 }, tintKey: Prefs.K.cpuBackdropTint,
-                       changed: { app.applySettings() })
 
             p.header("GPU Meter")
             p.check("Show GPU meter", get: { Prefs.showGPU }, set: { Prefs.showGPU = $0; app.applySettings() })
             p.popup("Style", items: ["History chart (with a memory strip)", "Boost gauge (half-round, with a needle)", "Single bar (slim)"],
                     get: { Prefs.gpuStyle }, set: { Prefs.gpuStyle = $0; app.applySettings(); p.refresh() })
-            p.note("The CPU meter's twin, as wide as the spectrum analyzer: an amber chart of the last 30 seconds of GPU load, with a teal strip beside it that fills with the memory the GPU has in use — or the same boost gauge as the CPU's. It reads once a second. Hover over it for a chart of load and memory.")
-            p.fold("GPU Colors & Backdrop")
             barColor(p, "gpu", auto: "green to red by load", isBar: { Prefs.gpuStyle == 2 })
-            ownBackdrop(p, sync: { Prefs.gpuBackdropSync }, setSync: { Prefs.gpuBackdropSync = $0 },
-                        level: { Prefs.gpuBackdrop }, setLevel: { Prefs.gpuBackdrop = $0 }, tintKey: Prefs.K.gpuBackdropTint)
+            p.note("The CPU meter's twin, as wide as the spectrum analyzer: an amber chart of the last 30 seconds of GPU load, with a teal strip beside it that fills with the memory the GPU has in use — or the same boost gauge as the CPU's. It reads once a second. Hover over it for a chart of load and memory.")
         })
 
         // System: memory, temperature and fans, battery
@@ -841,11 +831,8 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             p.check("Show memory meter", get: { Prefs.showMemory }, set: { Prefs.showMemory = $0; app.applySettings() })
             p.popup("Style", items: ["History chart (with a swap strip)", "Boost gauge (half-round, with a needle)", "Single bar (slim)"],
                     get: { Prefs.memoryStyle }, set: { Prefs.memoryStyle = $0; app.applySettings(); p.refresh() })
-            p.note("The chart shows how much memory is in use over the last 30 seconds, coloured by memory pressure — green, yellow, then red, as in Activity Monitor — with a purple strip beside it for swap in use. The gauge and the bar show memory in use right now. Hover over the meter for memory above and swap below, with app, wired, compressed and cached memory and the apps using the most (only your own: system processes can't be read without admin rights).")
-            p.fold("Memory Colors & Backdrop")
             barColor(p, "memory", auto: "green, yellow or red by pressure", isBar: { Prefs.memoryStyle == 2 })
-            ownBackdrop(p, sync: { Prefs.memBackdropSync }, setSync: { Prefs.memBackdropSync = $0 },
-                        level: { Prefs.memBackdrop }, setLevel: { Prefs.memBackdrop = $0 }, tintKey: Prefs.K.memBackdropTint)
+            p.note("The chart shows how much memory is in use over the last 30 seconds, coloured by memory pressure — green, yellow, then red, as in Activity Monitor — with a purple strip beside it for swap in use. The gauge and the bar show memory in use right now. Hover over the meter for memory above and swap below, with app, wired, compressed and cached memory and the apps using the most (only your own: system processes can't be read without admin rights).")
 
             p.header("Temperature and Fans")
             p.check("Show temperature", get: { Prefs.showThermal }, set: { Prefs.showThermal = $0; app.applySettings() },
@@ -882,7 +869,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
                     get: { Prefs.netSplit ? 1 : 0 }, set: { Prefs.netSplit = $0 == 1; app.applySettings() })
             p.label { app.networkSummary() }
             p.note("Hover over the readout for a chart of upload above and download below, with the totals sent and received and the Wi‑Fi network. With separate connections, each one has its own chart.")
-            p.fold("Network Colors & Backdrop")
+            p.fold("Network Colors")
             p.color("Upload", get: { Prefs.upColor }, set: { Prefs.upColor = $0; app.applySettings() })
             p.color("Download", get: { Prefs.downColor }, set: { Prefs.downColor = $0; app.applySettings() })
             let presets = Palette.tracePresets.map { preset in
@@ -893,9 +880,6 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
                 }
             }
             p.buttons(presets, label: "Presets")
-            p.divider()
-            ownBackdrop(p, sync: { Prefs.netBackdropSync }, setSync: { Prefs.netBackdropSync = $0 },
-                        level: { Prefs.netBackdrop }, setLevel: { Prefs.netBackdrop = $0 }, tintKey: Prefs.K.netBackdropTint)
 
             p.header("Disk Lights")
             p.check("Show disk lights in the menu bar", get: { app.diskSettings.showDisks },

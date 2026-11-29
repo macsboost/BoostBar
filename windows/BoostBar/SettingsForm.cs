@@ -54,8 +54,9 @@ namespace BoostBar
             Add("General", BuildGeneral);
             Add("Taskbar", BuildTaskbar);
             Add("CPU & GPU", BuildCpu);
-            Add("System", p => { BuildMemory(p); BuildBattery(p); });
+            Add("System", p => { BuildMemory(p); BuildThermal(p); BuildBattery(p); });
             Add(DisksTab, p => { BuildNetwork(p); BuildDisks(p); });
+            Add("Weather", BuildWeather);
             Add("Alerts", BuildAlerts);
             Add("Eyes", BuildEyes);
             Add("Screen Saver", BuildSaver);
@@ -219,6 +220,22 @@ namespace BoostBar
                 Refreshers.Add(() => { t.Value = ToPos(get()); v.Text = fmt(get()); });
             }
 
+            /// A labelled one-line text box; `set` runs when editing ends (Enter, Tab, or a click elsewhere).
+            public TextBox Text(string label, string placeholder, Func<string> get, Action<string> set, int width = 320)
+            {
+                var t = new TextBox { Width = width };
+                string shown = null;
+                void Commit() { var v = t.Text.Trim(); if (v == shown) return; shown = v; set(v); form.RefreshAll(); }
+                t.Leave += (s, e) => Commit();
+                t.KeyDown += (s, e) => { if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; Commit(); } };
+                Row(label, t);
+                if (!string.IsNullOrEmpty(placeholder))
+                    Flow.Controls.Add(new Label { Text = placeholder, AutoSize = true, MaximumSize = new Size(Width, 0), ForeColor = SystemColors.GrayText, UseMnemonic = false,
+                                                  Font = new Font("Segoe UI", 8.5f), Margin = new Padding(208, 0, 0, 4) });
+                Refreshers.Add(() => { if (!t.Focused) { shown = get(); t.Text = shown; } });      // never yank text from under the cursor
+                return t;
+            }
+
             public Button Button(string text, Action act)
             {
                 var b = new Button { Text = text, AutoSize = true, Margin = new Padding(2, 6, 0, 4), Padding = new Padding(8, 2, 8, 2) };
@@ -295,34 +312,19 @@ namespace BoostBar
             p.Header("Layout");
             p.Check("Label the pieces with stacked text: NET, BAT, CPU, HDD", () => Prefs.VerticalLabels, v => Prefs.VerticalLabels = v);
             p.Check("Name the boost gauges inside the dial: CPU, GPU, MEM", () => Prefs.GaugeLabels, v => Prefs.GaugeLabels = v);
-            p.Note("To rearrange the pieces, drag one left or right along the taskbar itself (a floating bar moves as a whole when dragged: use the list below). Each piece is switched on in its own tab.");
-            p.Fold("Order of the Pieces");
-            p.Note("The top of the list is leftmost. Select a row and use Up / Down.");
-            var list = new ListBox { Width = 320, Height = 140, Margin = new Padding(2, 2, 0, 2) };
-            var names = new Dictionary<Segment, string> { { Segment.Eyes, "Googly eyes" }, { Segment.Network, "Network graph" }, { Segment.Battery, "Battery watts" }, { Segment.Cpu, "CPU meter" }, { Segment.Gpu, "GPU meter" },
-                                                          { Segment.Memory, "Memory meter" }, { Segment.Boost, "Boost gauge" }, { Segment.Disks, "Disk lights" } };
-            p.Add(list);
-            p.Refreshers.Add(() =>
-            {
-                var sel = list.SelectedIndex;
-                list.Items.Clear();
-                foreach (var s in Prefs.SegmentOrder) list.Items.Add(names[s] + (App.Shared != null && !App.Shared.IsSegmentShown(s) ? "  (hidden)" : ""));
-                if (sel >= 0 && sel < list.Items.Count) list.SelectedIndex = sel;
-            });
-            void Move(int d)
-            {
-                var i = list.SelectedIndex; var o = Prefs.SegmentOrder.ToList();
-                if (i < 0 || i + d < 0 || i + d >= o.Count) return;
-                var s = o[i]; o.RemoveAt(i); o.Insert(i + d, s);
-                Prefs.SegmentOrder = o.ToArray();
-                RefreshAll(); list.SelectedIndex = i + d;
-            }
-            p.Buttons(("Up", () => Move(-1)), ("Down", () => Move(1)), ("Reset Order", () => Prefs.SegmentOrder = Prefs.DefaultOrder));
+            p.Note("To rearrange the pieces, drag one left or right along the taskbar itself. A floating bar moves as a whole when dragged: hold Shift while dragging to rearrange it. Each piece is switched on in its own tab.");
+            p.Buttons(("Reset Order", () => Prefs.SegmentOrder = Prefs.DefaultOrder));
+            p.Fold("Gauge Backdrop");
+            p.Slider("Backdrop", -1, 1, () => Prefs.CpuBackdrop, v => Prefs.CpuBackdrop = v,
+                v => Math.Abs(v) < 0.04 ? "Off" : (v < 0 ? "Dark " : "Light ") + (Math.Abs(v) * 100).ToString("0") + "%");
+            p.Popup("Backdrop tint", new[] { "No tint" }.Concat(ColorNames).ToArray(), () => Prefs.BackdropTintName == "" ? 0 : ColorIndex(Prefs.BackdropTintName) + 1,
+                i => Prefs.BackdropTintName = i == 0 ? "" : Palette.Named[i - 1].Name);
+            p.Note("The plate behind every gauge and chart — CPU, GPU, memory, the extra gauge and the network graph — so they stand out on a busy taskbar: dark ← off → light, plain or tinted. One setting serves them all.", small: true);
             p.Header("Extra Boost Gauge");
             p.Check("Show an extra boost gauge", () => Prefs.ShowBoost, v => Prefs.ShowBoost = v);
-            p.Popup("Reads", BoostMetrics.Offered.Select(BoostMetrics.Title).ToArray(), () => Array.IndexOf(BoostMetrics.Offered, Prefs.BoostMetric),
+            p.Popup("Reads", BoostMetrics.Offered.Select(BoostMetrics.Title).ToArray(), () => Math.Max(0, Array.IndexOf(BoostMetrics.Offered, Prefs.BoostMetric)),
                 i => Prefs.BoostMetric = BoostMetrics.Offered[i]);
-            p.Note("The CPU's half-round gauge, reading whatever you pick, on the same backdrop (CPU & GPU ▸ Backdrop). Hover over it for that reading's graph.");
+            p.Note("The CPU's half-round gauge, reading whatever you pick. Hover over it for that reading's graph.");
             p.Header("Hover Graphs");
             p.Popup("Reach back", new[] { "5 minutes (10 for the battery)", "15 minutes", "1 hour" }, () => Array.IndexOf(new[] { 5, 15, 60 }, Prefs.HoverMinutes),
                 i => Prefs.HoverMinutes = new[] { 5, 15, 60 }[i]);
@@ -387,26 +389,20 @@ namespace BoostBar
             p.Header("CPU Meter");
             p.Check("Show CPU meter", () => Prefs.ShowCPU, v => Prefs.ShowCPU = v);
             p.Popup("Style", new[] { "Boost gauge (half-round, with a needle)", "Spectrum analyzer (a bar per core)", "Single bar (slim)" }, () => Prefs.CpuStyle, i => Prefs.CpuStyle = i);
+            p.Popup("Single-bar color", new[] { "Automatic (by load)" }.Concat(ColorNames).ToArray(), () => Prefs.BarColorName("cpu") == "" ? 0 : ColorIndex(Prefs.BarColorName("cpu")) + 1,
+                i => Prefs.SetBarColorName("cpu", i == 0 ? "" : Palette.Named[i - 1].Name));
             p.Slider("Update rate", 1, 60, () => Prefs.CpuRate, v => Prefs.CpuRate = v, v => v.ToString("0") + " Hz", log: true);
             p.Slider("Peak hold", 0, 10, () => Prefs.CpuPeakHold, v => Prefs.CpuPeakHold = v, v => v < 0.2 ? "Off" : v.ToString("0.0") + " s");
             p.Note("Damping is automatic: the needle and bars glide between readings, with a longer sweep at slow rates and a quicker one at fast rates. At 20 Hz and above the meter also redraws that often (up to 60 frames a second), which uses a little more power.");
             p.Note("The meter is green at idle, through yellow and orange, to red at full load. Hover over it for a chart of user and system load, with the busiest processor and the apps using the most CPU (100% = one logical processor flat out). The chart is sampled once a second whatever the update rate.");
-            p.Fold("CPU Colors & Backdrop");
-            p.Popup("Bar color", new[] { "Automatic" }.Concat(ColorNames).ToArray(), () => Prefs.BarColorName("cpu") == "" ? 0 : ColorIndex(Prefs.BarColorName("cpu")) + 1,
-                i => Prefs.SetBarColorName("cpu", i == 0 ? "" : Palette.Named[i - 1].Name));
-            p.Note("Bar color applies to the single-bar style. Automatic runs green to red by load.", small: true);
-            p.Slider("Backdrop", -1, 1, () => Prefs.CpuBackdrop, v => Prefs.CpuBackdrop = v,
-                v => Math.Abs(v) < 0.04 ? "Off" : (v < 0 ? "Dark " : "Light ") + (Math.Abs(v) * 100).ToString("0") + "%");
             p.Header("GPU Meter");
             p.Check("Show GPU meter", () => Prefs.ShowGPU, v => Prefs.ShowGPU = v);
             p.Popup("Style", new[] { "History chart (with a memory strip)", "Boost gauge (half-round, with a needle)", "Single bar (slim)" }, () => Prefs.GpuStyle, i => Prefs.GpuStyle = i);
+            p.Popup("Single-bar color", new[] { "Automatic (by load)" }.Concat(ColorNames).ToArray(), () => Prefs.BarColorName("gpu") == "" ? 0 : ColorIndex(Prefs.BarColorName("gpu")) + 1,
+                i => Prefs.SetBarColorName("gpu", i == 0 ? "" : Palette.Named[i - 1].Name));
             p.Dynamic(() => App.Shared == null ? "" : App.Shared.Gpu.Available ? "Reading: " + App.Shared.Gpu.Name + "." :
                 "This PC doesn't share GPU load (it needs Windows 10 version 1709 or later, and a graphics driver that reports it).");
-            p.Note("The chart shows the last 30 seconds of GPU load — the busiest engine, 3D, video, copy or compute, as in Task Manager — with a strip beside it for the GPU memory in use. It sits on the CPU meter's backdrop. Hover over it for load and memory over time, with the adapter's name and the peak.");
-            p.Fold("GPU Colors");
-            p.Popup("Bar color", new[] { "Automatic" }.Concat(ColorNames).ToArray(), () => Prefs.BarColorName("gpu") == "" ? 0 : ColorIndex(Prefs.BarColorName("gpu")) + 1,
-                i => Prefs.SetBarColorName("gpu", i == 0 ? "" : Palette.Named[i - 1].Name));
-            p.Note("The bar color applies to the single-bar style. Automatic runs green to red by load.", small: true);
+            p.Note("The chart shows the last 30 seconds of GPU load — the busiest engine, 3D, video, copy or compute, as in Task Manager — with a strip beside it for the GPU memory in use. Hover over it for load and memory over time, with the adapter's name and the peak.");
         }
 
         void BuildMemory(Pane p)
@@ -414,12 +410,76 @@ namespace BoostBar
             p.Header("Memory Meter");
             p.Check("Show memory meter", () => Prefs.ShowMemory, v => Prefs.ShowMemory = v);
             p.Popup("Style", new[] { "History chart (with a commit strip)", "Boost gauge (half-round, with a needle)", "Single bar (slim)" }, () => Prefs.MemoryStyle, i => Prefs.MemoryStyle = i);
-            p.Note("The chart shows how much memory is in use over the last 30 seconds — green, then yellow from 75% load and red from 90% — with a purple strip beside it for the commit charge (memory promised to apps, including the page file). The gauge and the bar show memory in use right now. It sits on the CPU meter's backdrop (CPU & GPU ▸ Backdrop).");
-            p.Note("Hover over the meter for memory in use above and committed below, with what's available and cached, and the apps using the most (their private working set, as in Task Manager).");
-            p.Fold("Memory Colors");
-            p.Popup("Bar color", new[] { "Automatic" }.Concat(ColorNames).ToArray(), () => Prefs.BarColorName("memory") == "" ? 0 : ColorIndex(Prefs.BarColorName("memory")) + 1,
+            p.Popup("Single-bar color", new[] { "Automatic (by load)" }.Concat(ColorNames).ToArray(), () => Prefs.BarColorName("memory") == "" ? 0 : ColorIndex(Prefs.BarColorName("memory")) + 1,
                 i => Prefs.SetBarColorName("memory", i == 0 ? "" : Palette.Named[i - 1].Name));
-            p.Note("The bar color applies to the single-bar style. Automatic runs green, yellow, then red by load.", small: true);
+            p.Note("The chart shows how much memory is in use over the last 30 seconds — green, then yellow from 75% load and red from 90% — with a purple strip beside it for the commit charge (memory promised to apps, including the page file). The gauge and the bar show memory in use right now.");
+            p.Note("Hover over the meter for memory in use above and committed below, with what's available and cached, and the apps using the most (their private working set, as in Task Manager).");
+        }
+
+        void BuildThermal(Pane p)
+        {
+            var app = App.Shared;
+            p.Header("Temperature and Fan");
+            p.Check("Show temperature", () => Prefs.ShowThermal, v => Prefs.ShowThermal = v, enabled: () => app == null || app.Thermal.Available);
+            p.Popup("Second line", new[] { "GPU fan speed", "GPU temperature", "Just the label" }, () => Prefs.ThermalSecond, i => Prefs.ThermalSecond = i);
+            p.Check("Sparkline of the last 30 seconds", () => Prefs.ThermalSpark, v => Prefs.ThermalSpark = v);
+            p.Popup("Units", new[] { "Celsius (°C)", "Fahrenheit (°F)" }, () => Prefs.Fahrenheit ? 1 : 0, i => Prefs.Fahrenheit = i == 1);
+            p.Dynamic(() => app?.ThermalSummary ?? "");
+            p.Note("The top line is the hottest reading Windows shares without admin rights: the PC's own thermal zone (usually at or near the CPU) or the graphics card. Amber past 70 °C, red toward 100 °C. The fan is the graphics card's; CPU and case fans aren't readable without a driver. Hover over the readout for the temperatures over time.");
+        }
+
+        void BuildWeather(Pane p)
+        {
+            var app = App.Shared; var w = app?.Weather;
+            void Again() => BeginInvoke((Action)(() => Rebuild("Weather")));
+            p.Header("Taskbar");
+            p.Check("Show the weather", () => Prefs.ShowWeather, v => Prefs.ShowWeather = v);
+            p.Popup("Units", new[] { "°F, mph, inches, miles", "°C, km/h, millimetres, kilometres" }, () => (int)Prefs.WeatherUnits, i => Prefs.WeatherUnits = (WeatherUnits)i);
+            p.Dynamic(() => w?.Summary ?? "");
+            p.Note("A glyph and one number: the sky and the temperature. When the weather turns, the glyph shows the worst thing happening and the number becomes the one worth acting on — see What Takes Over the Tile below. The tile greys out after 20 minutes without a fresh reading.");
+
+            p.Header("Location");
+            p.Popup("Weather for", new[] { "This PC's location", "A place I type in" }, () => Prefs.WeatherManual ? 1 : 0, i => { Prefs.WeatherManual = i == 1; Again(); });
+            if (Prefs.WeatherManual) p.Text("Place", "ZIP code, town, or latitude, longitude", () => Prefs.WeatherPlaceText, v => Prefs.WeatherPlaceText = v);
+            p.Dynamic(() => Prefs.ShowWeather ? w?.Location.Status ?? "" : "");
+            p.Note("BoostBar asks Windows for this PC's location, keeps it to the nearest kilometre, and sends it to the forecast source below and nowhere else. A place you type is looked up with Open-Meteo's place search; latitude, longitude needs no lookup.");
+
+            p.Header("Forecast");
+            p.Popup("Source", new[] { "US National Weather Service (United States only)", "Open-Meteo (worldwide)" }, () => Prefs.WeatherProvider, i => { Prefs.WeatherProvider = i; Again(); });
+            if (Prefs.WeatherProvider == 1) p.Text("Open-Meteo key", "optional — from an Open-Meteo subscription", () => Prefs.WeatherOpenMeteoKey, v => Prefs.WeatherOpenMeteoKey = v);
+            p.Note("The Weather Service is public-domain data and needs no key. Open-Meteo covers the whole world and adds a minutes-until-rain countdown; without a key its free service is for non-commercial use only (see open-meteo.com/en/terms), and with a key from one of its subscriptions BoostBar uses your account instead. Severe-weather alerts and the radar come from US sources whichever you choose.");
+
+            p.Header("Weather Station");
+            p.Popup("Station", StationKinds.All.Select(StationKinds.Title).ToArray(), () => (int)Prefs.WeatherStation, i => { Prefs.WeatherStation = (StationKind)i; Again(); });
+            if (StationKinds.NeedsHost(Prefs.WeatherStation))
+                p.Text("Address", "the station's address on your network, e.g. 192.168.1.50", () => Prefs.WeatherStationHost, v => Prefs.WeatherStationHost = v);
+            p.Dynamic(() => w?.StationStatus ?? "");
+            p.Dynamic(() => w?.StationReadings ?? "");
+            p.Note("A station on your own network supplies what's happening right now — temperature, wind, rain and (Tempest, or Ecowitt with its lightning sensor) lightning — while the forecast, alerts and radar still come from the source above. If the station falls silent for three minutes the tile goes back to the forecast source. For a Tempest, Windows Firewall asks once to let BoostBar receive on your network.");
+
+            p.Header("What Takes Over the Tile");
+            p.Check("Always show the temperature", () => Prefs.WeatherTempOnly, v => Prefs.WeatherTempOnly = v);
+            p.Note("Otherwise the most urgent of these that is happening takes the tile, top first. Anything outranked shows as a dot on the glyph, and the hover panel lists it all.");
+            foreach (var rung in Rungs.Optional)
+            {
+                var r = rung;
+                p.Check(Rungs.Title(r), () => !Prefs.WeatherRungsOff.Contains(r), v => { var off = Prefs.WeatherRungsOff; if (v) off.Remove(r); else off.Add(r); Prefs.WeatherRungsOff = off; },
+                        indent: true, enabled: () => !Prefs.WeatherTempOnly || r == WeatherRung.Advisory);
+            }
+            p.Fold("Thresholds");
+            bool Metric() => Prefs.WeatherUnits == WeatherUnits.Metric;
+            p.Slider("Gusts from", 15, 80, () => Prefs.WeatherGust, v => Prefs.WeatherGust = Math.Round(v / 5) * 5,
+                v => Metric() ? (Math.Round(v / 5) * 5 * 1.609).ToString("0") + " km/h" : (Math.Round(v / 5) * 5).ToString("0") + " mph");
+            p.Slider("Lightning within", 3, 25, () => Prefs.WeatherLightning, v => Prefs.WeatherLightning = Math.Round(v),
+                v => Metric() ? (Math.Round(v) * 1.609).ToString("0") + " km" : Math.Round(v).ToString("0") + " mi");
+            p.Slider("Rain chance from", 30, 95, () => Prefs.WeatherPop, v => Prefs.WeatherPop = Math.Round(v / 5) * 5, v => (Math.Round(v / 5) * 5).ToString("0") + "% in the hour");
+            p.Check("Alternate an urgent reading with the temperature every few seconds", () => Prefs.WeatherCycle, v => Prefs.WeatherCycle = v);
+            p.Note("A reading takes the tile the moment it trips and lets go only after things have stayed calm for a while (30 minutes after the last lightning strike, 10 for wind and temperature, 5 for rain), so the tile never flickers at a threshold. Heavy rain is 0.3 inches (7.6 mm) an hour; dangerous temperatures are a heat index of 100 °F, a wind chill of 20 °F, or a freeze.", small: true);
+
+            p.Header("Hover Panel");
+            p.Check("Show the radar loop (contiguous United States)", () => Prefs.WeatherRadar, v => Prefs.WeatherRadar = v);
+            p.Popup("Radar zoom", WeatherRadar.Spans.Select(WeatherRadar.Title).ToArray(), () => (int)Prefs.WeatherRadarSpan, i => Prefs.WeatherRadarSpan = (RadarSpan)i);
+            p.Note("Hover over the tile for why it shows what it shows, wind, humidity, pressure and rain, the next 24 hours (temperature as a line, chance of rain as bars) and the last 50 minutes of radar around you. Radar is NEXRAD from the Iowa Environmental Mesonet over its state and county lines; it's only downloaded while the panel is open.");
         }
 
         void BuildAlerts(Pane p)

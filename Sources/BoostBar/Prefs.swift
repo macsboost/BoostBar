@@ -205,20 +205,14 @@ enum Prefs {
     /// 0 = history chart with a memory strip, 1 = half-round boost gauge (the CPU's twin).
     static var gpuStyle: Int { get { min(2, max(0, d.integer(forKey: K.gpuStyle))) } set { d.set(newValue, forKey: K.gpuStyle) } }
 
-    /// Meter backdrops. Each is a level (-1 strong dark … 0 none … +1 strong light) and an optional tint; the GPU
-    /// meter and the network graph can instead follow the CPU meter's.
-    private static func level(_ k: String) -> Double { min(1, max(-1, d.double(forKey: k))) }
-    private static func setLevel(_ v: Double, _ k: String) { d.set(abs(v) < 0.04 ? 0 : min(1, max(-1, v)), forKey: k) }
+    /// The gauges' backdrop: one level (-1 strong dark … 0 none … +1 strong light) and an optional tint, shared by
+    /// every gauge and chart. (It is stored under the CPU meter's keys, where it began; each meter once had its own.)
     /// A backdrop's tint, or nil for plain black/white. (Stored as hex; "" = no tint, so a default tint can be cleared.)
     static func tint(_ k: String) -> NSColor? { d.string(forKey: k).flatMap { NSColor(hex: $0) } }
     static func setTint(_ c: NSColor?, _ k: String) { d.set(c?.hexString ?? "", forKey: k) }
-    static var gpuBackdrop: Double { get { level(K.gpuBackdrop) } set { setLevel(newValue, K.gpuBackdrop) } }
-    static var netBackdrop: Double { get { level(K.netBackdrop) } set { setLevel(newValue, K.netBackdrop) } }
-    static var gpuBackdropSync: Bool { get { bool(K.gpuBackdropSync) } set { set(newValue, K.gpuBackdropSync) } }
-    static var netBackdropSync: Bool { get { bool(K.netBackdropSync) } set { set(newValue, K.netBackdropSync) } }
     static var cpuPlate: StatusGraphView.Plate { .init(level: cpuBackdrop, tint: tint(K.cpuBackdropTint)) }
-    static var gpuPlate: StatusGraphView.Plate { gpuBackdropSync ? cpuPlate : .init(level: gpuBackdrop, tint: tint(K.gpuBackdropTint)) }
-    static var netPlate: StatusGraphView.Plate { netBackdropSync ? cpuPlate : .init(level: netBackdrop, tint: tint(K.netBackdropTint)) }
+    static var gpuPlate: StatusGraphView.Plate { cpuPlate }
+    static var netPlate: StatusGraphView.Plate { cpuPlate }
     /// 0 = half-round boost gauge, 1 = a vertical bar per core
     /// CPU readings per second, 1…60.
     static var cpuRate: Double {
@@ -284,9 +278,7 @@ enum Prefs {
     static var showMemory: Bool { get { bool(K.showMemory) } set { set(newValue, K.showMemory) } }
     /// 0 = history chart with a swap strip, 1 = boost gauge, 2 = a single slim bar.
     static var memoryStyle: Int { get { min(2, max(0, d.integer(forKey: K.memoryStyle))) } set { d.set(newValue, forKey: K.memoryStyle) } }
-    static var memBackdrop: Double { get { level(K.memBackdrop) } set { setLevel(newValue, K.memBackdrop) } }
-    static var memBackdropSync: Bool { get { bool(K.memBackdropSync) } set { set(newValue, K.memBackdropSync) } }
-    static var memPlate: StatusGraphView.Plate { memBackdropSync ? cpuPlate : .init(level: memBackdrop, tint: tint(K.memBackdropTint)) }
+    static var memPlate: StatusGraphView.Plate { cpuPlate }
 
     // Temperature readout
     static var showThermal: Bool { get { bool(K.showThermal) } set { set(newValue, K.showThermal) } }
@@ -302,9 +294,7 @@ enum Prefs {
         get { BoostMetric(rawValue: d.integer(forKey: K.boostMetric)) ?? .memory }
         set { d.set(newValue.rawValue, forKey: K.boostMetric) }
     }
-    static var boostBackdrop: Double { get { level(K.boostBackdrop) } set { setLevel(newValue, K.boostBackdrop) } }
-    static var boostBackdropSync: Bool { get { bool(K.boostBackdropSync) } set { set(newValue, K.boostBackdropSync) } }
-    static var boostPlate: StatusGraphView.Plate { boostBackdropSync ? cpuPlate : .init(level: boostBackdrop, tint: tint(K.boostBackdropTint)) }
+    static var boostPlate: StatusGraphView.Plate { cpuPlate }
 
     // Weather gauge
     static var showWeather: Bool { get { bool(K.showWeather) } set { set(newValue, K.showWeather) } }
