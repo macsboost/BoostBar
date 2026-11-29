@@ -824,7 +824,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             p.check("Squeeze the bar to fit beside the notch", get: { Prefs.fitBar },
                     set: { Prefs.fitBar = $0; app.applySettings(); p.refresh() })
             p.note("When the bar is longer than the room beside the notch, it shrinks until it fits: first the stacked labels go, then dials and charts become slim bars, then (in one piece) pieces are put away from the left. It grows back when there is room, such as on an external display.", indent: true)
-            p.slider("Keep clear of the notch", min: 0, max: 120, get: { Prefs.notchClearance }, set: { Prefs.notchClearance = $0.rounded(); app.applySettings() },
+            p.slider("Notch clearance", min: 0, max: 120, get: { Prefs.notchClearance }, set: { Prefs.notchClearance = $0.rounded(); app.applySettings() },
                      value: { String(format: "%.0f pt", $0) }, enabled: { Prefs.splitBar || Prefs.fitBar })
             p.note("Room left between the bar and the notch for both options above. macOS 27 puts its expand button there when anything overflows; if the bar vanishes or sits behind that button, raise this.", indent: true)
             p.label(indent: true) { app.fitSummary }

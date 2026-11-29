@@ -155,6 +155,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private weak var menuHost: NSStatusItem?
     // squeezing the bar to fit beside the notch
     private var fitTimer: Timer?
+    /// The distance from the bar's right edge to the notch, and a new reading waiting to be confirmed.
+    private var barRoom: CGFloat?
+    private var roomCandidate: (room: CGFloat, at: Date)?
 
     private lazy var settingsWindow = SettingsWindow(app: self)
 
@@ -613,27 +616,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     /// How much room the bar has: from its own right edge (which stays put, since items grow leftwards) to the
-    /// notch, less the clearance set in Settings. Kept as it was whenever the item isn't sitting to the right of the
-    /// notch: not placed yet, or slid out to the left of the notch because macOS 27's expand button was clicked.
-    /// The last good reading is remembered between launches, so a bar that starts out too long can still be fitted.
+    /// notch, less the clearance set in Settings. The distance is kept as it was whenever the item isn't sitting to
+    /// the right of the notch (not placed yet, or slid out to the left of the notch because macOS 27's expand button
+    /// was clicked), and a new distance is only believed once it has been read twice running: an item can pass
+    /// through odd places while macOS is arranging the bar, and one bad reading made the bar too long, which got it
+    /// put away. The last good distance is remembered between launches, so a bar that starts out too long still fits.
     private func updateBudget() {
         let item: NSStatusItem? = splitActive ? slices["right"]?.item : statusItem
-        if graphView.splitBudget == nil, let saved = UserDefaults.standard.object(forKey: "barBudget") as? Double, saved > 20,
+        if barRoom == nil, let saved = UserDefaults.standard.object(forKey: "barRoom") as? Double, saved > 40,
            NSScreen.screens.contains(where: { $0.auxiliaryTopRightArea != nil }) {
-            graphView.splitBudget = CGFloat(saved)
+            barRoom = CGFloat(saved)
         }
+        defer { graphView.splitBudget = barRoom.map { $0.isFinite ? max(20, ($0 - CGFloat(Prefs.notchClearance)).rounded(.down)) : $0 } }
         guard let item, item.isVisible, let w = item.button?.window else { return }
         guard let (screen, edge) = BarFit.notchEdge(for: [w]) else {
-            if w.screen != nil { graphView.splitBudget = .infinity }      // no notch on this display: nothing to make way for
+            if w.screen != nil { barRoom = .infinity }      // no notch on this display: nothing to make way for
             return
         }
         let right = w.frame.maxX
-        guard right > edge + 20, right <= screen.frame.maxX + 1 else { return }
-        let budget = max(20, (right - edge - CGFloat(Prefs.notchClearance)).rounded(.down))
-        // ignore a point or two of jitter so nothing hops
-        if let was = graphView.splitBudget, abs(was - budget) < 3 { return }
-        graphView.splitBudget = budget
-        UserDefaults.standard.set(Double(budget), forKey: "barBudget")
+        guard right > edge + 20, right <= screen.frame.maxX + 1 else { roomCandidate = nil; return }
+        let room = (right - edge).rounded()
+        // a point or two of jitter is ignored so nothing hops
+        if let was = barRoom, was.isFinite, abs(was - room) < 3 { roomCandidate = nil; return }
+        guard let seen = roomCandidate, abs(seen.room - room) < 1, Date().timeIntervalSince(seen.at) >= 0.8 else {
+            if roomCandidate.map({ abs($0.room - room) >= 1 }) ?? true { roomCandidate = (room, Date()) }
+            return
+        }
+        roomCandidate = nil
+        barRoom = room
+        UserDefaults.standard.set(Double(room), forKey: "barRoom")
     }
 
     private func showSingle(width: CGFloat) {
