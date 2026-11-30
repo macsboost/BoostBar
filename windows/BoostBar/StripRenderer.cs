@@ -613,11 +613,17 @@ namespace BoostBar
             if (GaugeLabels && !string.IsNullOrEmpty(name))
             {
                 // what the dial reads: faint, under the arc and behind the needle
-                // sized in the strip's own pixels (it was 4 points, which Windows drew a third larger: too big for the dial)
-                using (var f = new Font("Segoe UI", 4f, FontStyle.Bold, GraphicsUnit.Pixel))
+                // Drawn as an outline rather than as text: at this size Windows' text fitting snaps the letters to the
+                // pixel grid, and at 100% scaling that left nothing of them at all. 4.6 is in the strip's own pixels
+                // (the first version was 4 points, which Windows makes 5.3 pixels: too big for the dial).
+                using (var path = new GraphicsPath())
+                using (var family = new FontFamily("Segoe UI"))
                 using (var b = new SolidBrush(A(MeterInk, MeterOnLight ? 0.2 : 0.24)))
                 using (var fmt = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Far })
-                    g.DrawString(name.Length > 3 ? name.Substring(0, 3) : name, f, b, new RectangleF(c.X - R, c.Y - 10, R * 2, 11.5f), fmt);
+                {
+                    path.AddString(name.Length > 3 ? name.Substring(0, 3) : name, family, (int)FontStyle.Bold, 4.6f, new RectangleF(c.X - R, c.Y - 10, R * 2, 11.5f), fmt);
+                    g.FillPath(b, path);
+                }
             }
             var ang = Ang(x) * Math.PI / 180;
             var len = R - 1.5f;
