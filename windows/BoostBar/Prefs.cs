@@ -184,10 +184,11 @@ namespace BoostBar
         public static bool WeatherTempOnly { get => GetBool("weatherTemperatureOnly", false); set => SetBool("weatherTemperatureOnly", value); }
         public static bool WeatherCycle { get => GetBool("weatherCycleReadings", false); set => SetBool("weatherCycleReadings", value); }
         public static bool WeatherRadar { get => GetBool("weatherHoverRadar", true); set => SetBool("weatherHoverRadar", value); }
-        /// RainViewer unless chosen otherwise (an earlier "standard" choice carries over).
+        /// RainViewer unless chosen otherwise. NEXRAD's standard (color band) picture was offered for a few versions;
+        /// anyone who chose it gets NEXRAD's remaining one.
         public static RadarStyle WeatherRadarStyle
         {
-            get { var v = GetInt("weatherRadarStyle", -1); return v >= 0 && v <= 2 ? (RadarStyle)v : GetBool("weatherRadarStandard", false) ? RadarStyle.Standard : RadarStyle.RainViewer; }
+            get { var v = GetInt("weatherRadarStyle", -1); return v >= 1 ? RadarStyle.Enhanced : v == 0 ? RadarStyle.RainViewer : GetBool("weatherRadarStandard", false) ? RadarStyle.Enhanced : RadarStyle.RainViewer; }
             set => SetInt("weatherRadarStyle", (int)value);
         }
         public static RadarSpan WeatherRadarSpan { get { var v = GetInt("weatherRadarSpan", 0); return v >= 0 && v <= 5 ? (RadarSpan)v : RadarSpan.Auto; } set => SetInt("weatherRadarSpan", (int)value); }

@@ -56,7 +56,7 @@ enum WeatherSelfTest {
         let rv = WeatherRadar.rainViewerFrames(json(#"{"host":"https://t.example","radar":{"past":[{"time":1000,"path":"/v2/radar/a"},{"time":1600,"path":"/v2/radar/b"},{"time":2200,"path":"/v2/radar/c"}]}}"#))
         check("rainviewer frames", all(rv.count == 3, rv.first?.base == "https://t.example/v2/radar/a", rv.first?.age == 20, rv.last?.age == 0,
               WeatherRadar.rainViewerZoom(widthMeters: 420_000, lat: 33.69) == 6, WeatherRadar.rainViewerZoom(widthMeters: 40_250, lat: 33.69) == 7,
-              WeatherRadar.Style.rainViewer.covers(lat: 51.5, lon: -0.1), !WeatherRadar.Style.standard.covers(lat: 51.5, lon: -0.1)))
+              WeatherRadar.Style.rainViewer.covers(lat: 51.5, lon: -0.1), !WeatherRadar.Style.enhanced.covers(lat: 51.5, lon: -0.1)))
         check("radar coverage", WeatherRadar.covers(lat: 33.69, lon: -78.89) && !WeatherRadar.covers(lat: 51.5, lon: -0.1))
         check("typed coordinates", WeatherLocation.parseCoordinate("33.69, -78.89").map { near($0.lat, 33.69) && near($0.lon, -78.89) } ?? false)
         check("a ZIP code is not a coordinate", WeatherLocation.parseCoordinate("29577") == nil && WeatherLocation.parseCoordinate("Cornelius, NC") == nil)
@@ -341,7 +341,7 @@ enum WeatherSelfTest {
             finished += 1
         }
         let t = TileMath.tile(lat: lat, lon: lon, zoom: 7)
-        for layer in ["nexrad-n0q-900913", "nexrad-n0q-900913-m50m", "nexrad-n0r-900913", "nexrad-n0r-900913-m50m"] {
+        for layer in ["nexrad-n0q-900913", "nexrad-n0q-900913-m50m"] {
             let url = URL(string: "https://mesonet.agron.iastate.edu/cache/tile.py/1.0.0/\(layer)/7/\(t.x)/\(t.y).png")!
             WeatherHTTP.data(url) { r in
                 switch r {
@@ -366,8 +366,8 @@ enum WeatherSelfTest {
                 finished += 1
             }
         }
-        wait(40) { finished >= 7 }
-        if finished < 7 { print("LIVE  timed out waiting for \(7 - finished) reply(ies)") }
+        wait(40) { finished >= 5 }
+        if finished < 5 { print("LIVE  timed out waiting for \(5 - finished) reply(ies)") }
     }
 }
 

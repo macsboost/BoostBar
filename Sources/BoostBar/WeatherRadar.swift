@@ -29,16 +29,13 @@ final class WeatherRadar {
     enum Style: Int, CaseIterable {
         /// RainViewer's worldwide mosaic (smoothed, snow in its own colors).
         case rainViewer = 0
-        /// NEXRAD from the Iowa Environmental Mesonet: N0Q, 256 levels half a dBZ apart…
+        /// NEXRAD from the Iowa Environmental Mesonet (N0Q: 256 levels half a dBZ apart), contiguous United States only.
         case enhanced
-        /// …or N0R, the classic sixteen color bands 5 dBZ apart. Both cover the contiguous United States only.
-        case standard
 
         var title: String {
             switch self {
             case .rainViewer: return "RainViewer (worldwide, smooth)"
-            case .enhanced: return "NEXRAD enhanced (US, fine detail)"
-            case .standard: return "NEXRAD standard (US, classic color bands)"
+            case .enhanced: return "NEXRAD (US only, fine detail)"
             }
         }
         var attribution: String {
@@ -46,7 +43,7 @@ final class WeatherRadar {
         }
         /// NEXRAD's mosaic doesn't reach Alaska, Hawaii or anywhere abroad; RainViewer's does.
         func covers(lat: Double, lon: Double) -> Bool { self == .rainViewer || WeatherRadar.covers(lat: lat, lon: lon) }
-        var product: String { self == .standard ? "n0r" : "n0q" }
+        var product: String { "n0q" }
     }
     static var attribution: String { Prefs.weatherRadarStyle.attribution }
 

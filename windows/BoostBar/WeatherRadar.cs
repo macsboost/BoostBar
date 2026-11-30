@@ -39,8 +39,8 @@ namespace BoostBar
 
     /// How much ground the radar picture spans, side to side. Auto is the regional view, closing in as rain gets nearer.
     enum RadarSpan { Auto = 0, Wide, Regional, Local, Close, Tight }
-    /// Where the radar comes from: RainViewer's smoothed mosaic, or NEXRAD (enhanced N0Q or standard N0R) from the Iowa Environmental Mesonet.
-    enum RadarStyle { RainViewer = 0, Enhanced, Standard }
+    /// Where the radar comes from: RainViewer's smoothed mosaic, or NEXRAD (N0Q) from the Iowa Environmental Mesonet.
+    enum RadarStyle { RainViewer = 0, Enhanced }
     enum RadarOutlook { Clear, RainForecast, Raining }
 
     /// The hover panel's radar: a loop of the last 50 minutes of NEXRAD reflectivity (the Iowa Environmental Mesonet's
@@ -53,7 +53,7 @@ namespace BoostBar
         public static string Attribution => Prefs.WeatherRadarStyle == RadarStyle.RainViewer
             ? "Radar: weather data by RainViewer (rainviewer.com); borders: Iowa Environmental Mesonet"
             : "Radar and borders: NEXRAD via Iowa Environmental Mesonet";
-        public static readonly string[] StyleTitles = { "RainViewer (smooth)", "NEXRAD enhanced (fine detail)", "NEXRAD standard (classic color bands)" };
+        public static readonly string[] StyleTitles = { "RainViewer (smooth)", "NEXRAD (fine detail)" };
 
         /// RainViewer's free tiles stop at zoom 7; asked for at 512 pixels, a tile carries what a 256-pixel one would a zoom closer.
         public static int RainViewerZoom(double widthMeters, double lat) => Math.Min(7, Math.Max(3, Zoom(widthMeters, lat) - 1));
@@ -157,9 +157,8 @@ namespace BoostBar
         public int AgeOf(int i) => i >= 0 && i < ages.Length ? ages[i] : 0;
 
         /// Call when the hover panel wants the radar; downloads only if there's nothing fresh.
-        /// NEXRAD's product code: N0Q is the enhanced picture (256 levels, half a dBZ apart, at twice the detail);
-        /// N0R is the standard one (the classic sixteen color bands, 5 dBZ apart).
-        public static string Product(RadarStyle s) => s == RadarStyle.Standard ? "n0r" : "n0q";
+        /// NEXRAD's product code: N0Q, 256 levels half a dBZ apart.
+        public static string Product(RadarStyle s) => "n0q";
         RadarStyle style = RadarStyle.RainViewer;
 
         public async Task RefreshIfNeeded(double lat, double lon, double width, RadarStyle wanted = RadarStyle.RainViewer)

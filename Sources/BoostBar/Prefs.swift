@@ -339,11 +339,12 @@ enum Prefs {
     static var weatherTempOnly: Bool { get { bool(K.weatherTempOnly) } set { set(newValue, K.weatherTempOnly) } }
     static var weatherCycle: Bool { get { bool(K.weatherCycle) } set { set(newValue, K.weatherCycle) } }
     static var weatherRadar: Bool { get { bool(K.weatherRadar) } set { set(newValue, K.weatherRadar) } }
-    /// Where the radar comes from: RainViewer unless chosen otherwise (an earlier "standard" choice carries over).
+    /// Where the radar comes from: RainViewer unless chosen otherwise. NEXRAD's standard (color band) picture was
+    /// offered for a few versions; anyone who chose it gets NEXRAD's remaining one.
     static var weatherRadarStyle: WeatherRadar.Style {
         get {
-            if d.object(forKey: "weatherRadarStyle") == nil { return d.bool(forKey: "weatherRadarStandard") ? .standard : .rainViewer }
-            return WeatherRadar.Style(rawValue: d.integer(forKey: "weatherRadarStyle")) ?? .rainViewer
+            if d.object(forKey: "weatherRadarStyle") == nil { return d.bool(forKey: "weatherRadarStandard") ? .enhanced : .rainViewer }
+            return d.integer(forKey: "weatherRadarStyle") >= 1 ? .enhanced : .rainViewer
         }
         set { d.set(newValue.rawValue, forKey: "weatherRadarStyle") }
     }
