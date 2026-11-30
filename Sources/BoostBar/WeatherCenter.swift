@@ -383,7 +383,8 @@ final class WeatherCenter {
 
     private func refreshRadar() {
         guard Prefs.weatherRadar, let c = Prefs.weatherCoordinate else { return }
-        radar.refreshIfNeeded(lat: c.lat, lon: c.lon, widthMeters: WeatherRadar.Span.width(Prefs.weatherRadarSpan, outlook: outlook))
+        radar.refreshIfNeeded(lat: c.lat, lon: c.lon, widthMeters: WeatherRadar.Span.width(Prefs.weatherRadarSpan, outlook: outlook),
+                              standard: Prefs.weatherRadarStandard)
     }
 
     private var sourceName: String {

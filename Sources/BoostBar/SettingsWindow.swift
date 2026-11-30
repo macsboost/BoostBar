@@ -1014,6 +1014,9 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
 
             p.header("Hover Panel")
             p.check("Show the radar loop (contiguous United States)", get: { Prefs.weatherRadar }, set: { Prefs.weatherRadar = $0; p.refresh() })
+            p.popup("Radar style", items: ["Enhanced (fine detail, smooth shading)", "Standard (classic color bands)"],
+                    get: { Prefs.weatherRadarStandard ? 1 : 0 }, set: { Prefs.weatherRadarStandard = $0 == 1 },
+                    enabled: { Prefs.weatherRadar })
             p.popup("Radar zoom", items: WeatherRadar.Span.allCases.map(\.title),
                     get: { Prefs.weatherRadarSpan.rawValue }, set: { Prefs.weatherRadarSpan = WeatherRadar.Span(rawValue: $0) ?? .auto },
                     enabled: { Prefs.weatherRadar })

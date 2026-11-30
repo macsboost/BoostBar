@@ -184,6 +184,7 @@ namespace BoostBar
         public static bool WeatherTempOnly { get => GetBool("weatherTemperatureOnly", false); set => SetBool("weatherTemperatureOnly", value); }
         public static bool WeatherCycle { get => GetBool("weatherCycleReadings", false); set => SetBool("weatherCycleReadings", value); }
         public static bool WeatherRadar { get => GetBool("weatherHoverRadar", true); set => SetBool("weatherHoverRadar", value); }
+        public static bool WeatherRadarStandard { get => GetBool("weatherRadarStandard", false); set => SetBool("weatherRadarStandard", value); }
         public static RadarSpan WeatherRadarSpan { get { var v = GetInt("weatherRadarSpan", 0); return v >= 0 && v <= 5 ? (RadarSpan)v : RadarSpan.Auto; } set => SetInt("weatherRadarSpan", (int)value); }
         /// Rungs of the weather ladder the user has switched off.
         public static HashSet<WeatherRung> WeatherRungsOff

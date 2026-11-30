@@ -337,7 +337,7 @@ enum WeatherSelfTest {
             finished += 1
         }
         let t = TileMath.tile(lat: lat, lon: lon, zoom: 7)
-        for layer in ["nexrad-n0q-900913", "nexrad-n0q-900913-m50m"] {
+        for layer in ["nexrad-n0q-900913", "nexrad-n0q-900913-m50m", "nexrad-n0r-900913", "nexrad-n0r-900913-m50m"] {
             let url = URL(string: "https://mesonet.agron.iastate.edu/cache/tile.py/1.0.0/\(layer)/7/\(t.x)/\(t.y).png")!
             WeatherHTTP.data(url) { r in
                 switch r {

@@ -95,9 +95,16 @@ final class WeatherRadar {
     func age(of i: Int) -> Int { Self.lags.indices.contains(i) ? Self.lags[i] : 0 }
 
     /// Call when the hover panel wants the radar; downloads only if there's nothing fresh.
-    func refreshIfNeeded(lat: Double, lon: Double, widthMeters width: Double = Span.regional.meters!) {
+    /// The mosaic's product code: N0Q is the enhanced picture (256 levels, half a dBZ apart, at twice the detail);
+    /// N0R is the standard one (the classic sixteen color bands, 5 dBZ apart).
+    static func product(standard: Bool) -> String { standard ? "n0r" : "n0q" }
+    private var standard = false
+
+    func refreshIfNeeded(lat: Double, lon: Double, widthMeters width: Double = Span.regional.meters!, standard wantStandard: Bool = false) {
         guard Self.covers(lat: lat, lon: lon), !loading else { return }
-        let moved = (center.map { abs($0.lat - lat) > 0.05 || abs($0.lon - lon) > 0.05 } ?? true) || abs(width - widthMeters) > 1
+        let restyled = wantStandard != standard
+        standard = wantStandard
+        let moved = (center.map { abs($0.lat - lat) > 0.05 || abs($0.lon - lon) > 0.05 } ?? true) || abs(width - widthMeters) > 1 || restyled
         if !moved, let t = loadedAt, Date().timeIntervalSince(t) < 300 { return }
         loading = true
         failed = false
@@ -162,7 +169,8 @@ final class WeatherRadar {
         let group = DispatchGroup()
         var got = 0
         for (i, lag) in Self.lags.enumerated() {
-            let layer = lag == 0 ? "nexrad-n0q-900913" : String(format: "nexrad-n0q-900913-m%02dm", lag)
+            let name = "nexrad-\(Self.product(standard: standard))-900913"
+            let layer = lag == 0 ? name : name + String(format: "-m%02dm", lag)
             for t in layout {
                 guard let url = URL(string: "https://mesonet.agron.iastate.edu/cache/tile.py/1.0.0/\(layer)/\(zoom)/\(t.x)/\(t.y).png") else { continue }
                 group.enter()

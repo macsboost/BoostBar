@@ -134,10 +134,17 @@ namespace BoostBar
         public int AgeOf(int i) => i >= 0 && i < Lags.Length ? Lags[i] : 0;
 
         /// Call when the hover panel wants the radar; downloads only if there's nothing fresh.
-        public async Task RefreshIfNeeded(double lat, double lon, double width)
+        /// The mosaic's product code: N0Q is the enhanced picture (256 levels, half a dBZ apart, at twice the detail);
+        /// N0R is the standard one (the classic sixteen color bands, 5 dBZ apart).
+        public static string Product(bool standard) => standard ? "n0r" : "n0q";
+        bool standard;
+
+        public async Task RefreshIfNeeded(double lat, double lon, double width, bool wantStandard = false)
         {
             if (!Covers(lat, lon) || loading) return;
-            var moved = !center.HasValue || Math.Abs(center.Value.Lat - lat) > 0.05 || Math.Abs(center.Value.Lon - lon) > 0.05 || Math.Abs(width - widthMeters) > 1;
+            var restyled = wantStandard != standard;
+            standard = wantStandard;
+            var moved = !center.HasValue || Math.Abs(center.Value.Lat - lat) > 0.05 || Math.Abs(center.Value.Lon - lon) > 0.05 || Math.Abs(width - widthMeters) > 1 || restyled;
             if (!moved && loadedAt.HasValue && (DateTime.UtcNow - loadedAt.Value).TotalSeconds < 300) return;
             loading = true; Failed = false;
             if (moved) { center = (lat, lon); widthMeters = width; frames = new Bitmap[0]; basemap = null; OnUpdate?.Invoke(); }
@@ -156,7 +163,8 @@ namespace BoostBar
                 }
                 // the borders rarely change (the service caches them for two weeks); the radar is fetched fresh
                 var borders = basemap != null ? Task.FromResult<Bitmap>(null) : Borders(Layer, zoom);
-                var radar = Task.WhenAll(Lags.Select(lag => Layer("/cache/tile.py", lag == 0 ? "nexrad-n0q-900913" : "nexrad-n0q-900913-m" + lag.ToString("00", CultureInfo.InvariantCulture) + "m")));
+                var name = "nexrad-" + Product(standard) + "-900913";
+                var radar = Task.WhenAll(Lags.Select(lag => Layer("/cache/tile.py", lag == 0 ? name : name + "-m" + lag.ToString("00", CultureInfo.InvariantCulture) + "m")));
                 var got = await radar;
                 var b = await borders;
                 if (b != null) basemap = b;
