@@ -1013,14 +1013,14 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             p.note("A reading takes the tile the moment it trips and lets go only after things have stayed calm for a while (30 minutes after the last lightning strike, 10 for wind and temperature, 5 for rain), so the tile never flickers at a threshold. Heavy rain is 0.3 inches (7.6 mm) an hour; dangerous temperatures are a heat index of 100 °F, a wind chill of 20 °F, or a freeze.")
 
             p.header("Hover Panel")
-            p.check("Show the radar loop (contiguous United States)", get: { Prefs.weatherRadar }, set: { Prefs.weatherRadar = $0; p.refresh() })
-            p.popup("Radar style", items: ["Enhanced (fine detail, smooth shading)", "Standard (classic color bands)"],
-                    get: { Prefs.weatherRadarStandard ? 1 : 0 }, set: { Prefs.weatherRadarStandard = $0 == 1 },
+            p.check("Show the radar loop", get: { Prefs.weatherRadar }, set: { Prefs.weatherRadar = $0; p.refresh() })
+            p.popup("Radar", items: WeatherRadar.Style.allCases.map(\.title),
+                    get: { Prefs.weatherRadarStyle.rawValue }, set: { Prefs.weatherRadarStyle = WeatherRadar.Style(rawValue: $0) ?? .rainViewer },
                     enabled: { Prefs.weatherRadar })
             p.popup("Radar zoom", items: WeatherRadar.Span.allCases.map(\.title),
                     get: { Prefs.weatherRadarSpan.rawValue }, set: { Prefs.weatherRadarSpan = WeatherRadar.Span(rawValue: $0) ?? .auto },
                     enabled: { Prefs.weatherRadar })
-            p.note("Hover over the tile for why it shows what it shows, wind, humidity, pressure and rain, the next 24 hours (temperature as a line, chance of rain as bars) and the last 50 minutes of radar around you. Radar is NEXRAD from the Iowa Environmental Mesonet over an Apple Maps picture; it's only downloaded while the panel is open.")
+            p.note("Hover over the tile for why it shows what it shows, wind, humidity, pressure and rain, the next 24 hours (temperature as a line, chance of rain as bars) and the last 50 minutes of radar around you. Radar is from RainViewer, or NEXRAD from the Iowa Environmental Mesonet, over an Apple Maps picture; it's only downloaded while the panel is open.")
         })
 
         // Alerts

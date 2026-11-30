@@ -391,7 +391,7 @@ namespace BoostBar
         {
             var c = Prefs.WeatherCoordinate;
             if (!Prefs.WeatherRadar || !c.HasValue) return;
-            try { await Radar.RefreshIfNeeded(c.Value.Lat, c.Value.Lon, WeatherRadar.WidthFor(Prefs.WeatherRadarSpan, Outlook), Prefs.WeatherRadarStandard); } catch { }
+            try { await Radar.RefreshIfNeeded(c.Value.Lat, c.Value.Lon, WeatherRadar.WidthFor(Prefs.WeatherRadarSpan, Outlook), Prefs.WeatherRadarStyle); } catch { }
         }
 
         public void HoverBegan()

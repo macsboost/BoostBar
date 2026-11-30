@@ -53,6 +53,10 @@ enum WeatherSelfTest {
               WeatherRadar.zoom(widthMeters: 805_000, lat: 33.69) == 6, WeatherRadar.zoom(widthMeters: 40_250, lat: 33.69) == 10,
               WeatherRadar.Span.width(.auto, outlook: .clear) == 420_000, WeatherRadar.Span.width(.auto, outlook: .rainForecast) == 161_000,
               WeatherRadar.Span.width(.auto, outlook: .raining) == 80_500, WeatherRadar.Span.width(.tight, outlook: .clear) == 40_250))
+        let rv = WeatherRadar.rainViewerFrames(json(#"{"host":"https://t.example","radar":{"past":[{"time":1000,"path":"/v2/radar/a"},{"time":1600,"path":"/v2/radar/b"},{"time":2200,"path":"/v2/radar/c"}]}}"#))
+        check("rainviewer frames", all(rv.count == 3, rv.first?.base == "https://t.example/v2/radar/a", rv.first?.age == 20, rv.last?.age == 0,
+              WeatherRadar.rainViewerZoom(widthMeters: 420_000, lat: 33.69) == 6, WeatherRadar.rainViewerZoom(widthMeters: 40_250, lat: 33.69) == 7,
+              WeatherRadar.Style.rainViewer.covers(lat: 51.5, lon: -0.1), !WeatherRadar.Style.standard.covers(lat: 51.5, lon: -0.1)))
         check("radar coverage", WeatherRadar.covers(lat: 33.69, lon: -78.89) && !WeatherRadar.covers(lat: 51.5, lon: -0.1))
         check("typed coordinates", WeatherLocation.parseCoordinate("33.69, -78.89").map { near($0.lat, 33.69) && near($0.lon, -78.89) } ?? false)
         check("a ZIP code is not a coordinate", WeatherLocation.parseCoordinate("29577") == nil && WeatherLocation.parseCoordinate("Cornelius, NC") == nil)
@@ -347,8 +351,23 @@ enum WeatherSelfTest {
                 finished += 1
             }
         }
-        wait(40) { finished >= 4 }
-        if finished < 4 { print("LIVE  timed out waiting for \(4 - finished) reply(ies)") }
+        WeatherHTTP.json(URL(string: "https://api.rainviewer.com/public/weather-maps.json")!) { r in
+            guard case .success(let j) = r, let f = WeatherRadar.rainViewerFrames(j).last else {
+                print("LIVE  rainviewer frame list failed"); finished += 1
+                return
+            }
+            let z = WeatherRadar.rainViewerZoom(widthMeters: 420_000, lat: lat), rt = TileMath.tile(lat: lat, lon: lon, zoom: z)
+            print("LIVE  rainviewer: \(WeatherRadar.rainViewerFrames(j).count) frames, newest \(f.base)")
+            WeatherHTTP.data(URL(string: "\(f.base)/512/\(z)/\(rt.x)/\(rt.y)/2/1_1.png")!) { r in
+                switch r {
+                case .success(let d): print("LIVE  rainviewer tile z\(z): \(d.count) bytes, PNG \(d.starts(with: [0x89, 0x50, 0x4E, 0x47]))")
+                case .failure(let e): print("LIVE  rainviewer tile failed: \(e.localizedDescription)")
+                }
+                finished += 1
+            }
+        }
+        wait(40) { finished >= 7 }
+        if finished < 7 { print("LIVE  timed out waiting for \(7 - finished) reply(ies)") }
     }
 }
 

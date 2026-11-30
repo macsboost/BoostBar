@@ -339,8 +339,14 @@ enum Prefs {
     static var weatherTempOnly: Bool { get { bool(K.weatherTempOnly) } set { set(newValue, K.weatherTempOnly) } }
     static var weatherCycle: Bool { get { bool(K.weatherCycle) } set { set(newValue, K.weatherCycle) } }
     static var weatherRadar: Bool { get { bool(K.weatherRadar) } set { set(newValue, K.weatherRadar) } }
-    /// Radar in the standard sixteen color bands instead of the enhanced, finely graded picture.
-    static var weatherRadarStandard: Bool { get { d.bool(forKey: "weatherRadarStandard") } set { d.set(newValue, forKey: "weatherRadarStandard") } }
+    /// Where the radar comes from: RainViewer unless chosen otherwise (an earlier "standard" choice carries over).
+    static var weatherRadarStyle: WeatherRadar.Style {
+        get {
+            if d.object(forKey: "weatherRadarStyle") == nil { return d.bool(forKey: "weatherRadarStandard") ? .standard : .rainViewer }
+            return WeatherRadar.Style(rawValue: d.integer(forKey: "weatherRadarStyle")) ?? .rainViewer
+        }
+        set { d.set(newValue.rawValue, forKey: "weatherRadarStyle") }
+    }
     static var weatherRadarSpan: WeatherRadar.Span {
         get { WeatherRadar.Span(rawValue: d.integer(forKey: K.weatherRadarSpan)) ?? .auto }
         set { d.set(newValue.rawValue, forKey: K.weatherRadarSpan) }

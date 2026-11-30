@@ -384,7 +384,7 @@ final class WeatherCenter {
     private func refreshRadar() {
         guard Prefs.weatherRadar, let c = Prefs.weatherCoordinate else { return }
         radar.refreshIfNeeded(lat: c.lat, lon: c.lon, widthMeters: WeatherRadar.Span.width(Prefs.weatherRadarSpan, outlook: outlook),
-                              standard: Prefs.weatherRadarStandard)
+                              style: Prefs.weatherRadarStyle)
     }
 
     private var sourceName: String {
@@ -415,7 +415,7 @@ final class WeatherCenter {
 
     private var showsRadar: Bool {
         guard Prefs.weatherRadar, let c = Prefs.weatherCoordinate else { return false }
-        return WeatherRadar.covers(lat: c.lat, lon: c.lon)
+        return Prefs.weatherRadarStyle.covers(lat: c.lat, lon: c.lon)
     }
 
     /// The loop plays through, then rests on the newest frame for a moment.

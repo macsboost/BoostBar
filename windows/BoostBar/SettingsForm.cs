@@ -478,9 +478,9 @@ namespace BoostBar
 
             p.Header("Hover Panel");
             p.Check("Show the radar loop (contiguous United States)", () => Prefs.WeatherRadar, v => Prefs.WeatherRadar = v);
-            p.Popup("Radar style", new[] { "Enhanced (fine detail, smooth shading)", "Standard (classic color bands)" }, () => Prefs.WeatherRadarStandard ? 1 : 0, i => Prefs.WeatherRadarStandard = i == 1);
+            p.Popup("Radar", WeatherRadar.StyleTitles, () => (int)Prefs.WeatherRadarStyle, i => Prefs.WeatherRadarStyle = (RadarStyle)i);
             p.Popup("Radar zoom", WeatherRadar.Spans.Select(WeatherRadar.Title).ToArray(), () => (int)Prefs.WeatherRadarSpan, i => Prefs.WeatherRadarSpan = (RadarSpan)i);
-            p.Note("Hover over the tile for why it shows what it shows, wind, humidity, pressure and rain, the next 24 hours (temperature as a line, chance of rain as bars) and the last 50 minutes of radar around you. Radar is NEXRAD from the Iowa Environmental Mesonet over its state and county lines; it's only downloaded while the panel is open.");
+            p.Note("Hover over the tile for why it shows what it shows, wind, humidity, pressure and rain, the next 24 hours (temperature as a line, chance of rain as bars) and the last 50 minutes of radar around you. Radar is from RainViewer, or NEXRAD from the Iowa Environmental Mesonet, over the Mesonet's state and county lines; it's only downloaded while the panel is open.");
         }
 
         void BuildAlerts(Pane p)

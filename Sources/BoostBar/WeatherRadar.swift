@@ -25,7 +25,33 @@ enum TileMath {
 /// Nothing is downloaded until the panel is first opened, and then at most once every five minutes.
 final class WeatherRadar {
     static let size = NSSize(width: 368, height: 172)
-    static let attribution = "Radar: NEXRAD via Iowa Environmental Mesonet"
+    /// Where the radar picture comes from and how it's colored.
+    enum Style: Int, CaseIterable {
+        /// RainViewer's worldwide mosaic (smoothed, snow in its own colors).
+        case rainViewer = 0
+        /// NEXRAD from the Iowa Environmental Mesonet: N0Q, 256 levels half a dBZ apart…
+        case enhanced
+        /// …or N0R, the classic sixteen color bands 5 dBZ apart. Both cover the contiguous United States only.
+        case standard
+
+        var title: String {
+            switch self {
+            case .rainViewer: return "RainViewer (worldwide, smooth)"
+            case .enhanced: return "NEXRAD enhanced (US, fine detail)"
+            case .standard: return "NEXRAD standard (US, classic color bands)"
+            }
+        }
+        var attribution: String {
+            self == .rainViewer ? "Radar: weather data by RainViewer (rainviewer.com)" : "Radar: NEXRAD via Iowa Environmental Mesonet"
+        }
+        /// NEXRAD's mosaic doesn't reach Alaska, Hawaii or anywhere abroad; RainViewer's does.
+        func covers(lat: Double, lon: Double) -> Bool { self == .rainViewer || WeatherRadar.covers(lat: lat, lon: lon) }
+        var product: String { self == .standard ? "n0r" : "n0q" }
+    }
+    static var attribution: String { Prefs.weatherRadarStyle.attribution }
+
+    /// RainViewer's free tiles stop at zoom 7; asked for at 512 pixels, a tile carries what a 256-pixel one would a zoom closer.
+    static func rainViewerZoom(widthMeters: Double, lat: Double) -> Int { min(7, max(3, zoom(widthMeters: widthMeters, lat: lat) - 1)) }
     /// How much ground the picture spans, side to side. `auto` is the regional view, closing in as rain gets nearer.
     enum Span: Int, CaseIterable {
         case auto = 0, wide, regional, local, close, tight
@@ -92,18 +118,16 @@ final class WeatherRadar {
     static func covers(lat: Double, lon: Double) -> Bool { lat > 23 && lat < 51 && lon > -127 && lon < -65 }
 
     /// Minutes ago of frame `i`.
-    func age(of i: Int) -> Int { Self.lags.indices.contains(i) ? Self.lags[i] : 0 }
+    func age(of i: Int) -> Int { ages.indices.contains(i) ? ages[i] : 0 }
+    private var ages: [Int] = WeatherRadar.lags
 
     /// Call when the hover panel wants the radar; downloads only if there's nothing fresh.
-    /// The mosaic's product code: N0Q is the enhanced picture (256 levels, half a dBZ apart, at twice the detail);
-    /// N0R is the standard one (the classic sixteen color bands, 5 dBZ apart).
-    static func product(standard: Bool) -> String { standard ? "n0r" : "n0q" }
-    private var standard = false
+    private var style = Style.rainViewer
 
-    func refreshIfNeeded(lat: Double, lon: Double, widthMeters width: Double = Span.regional.meters!, standard wantStandard: Bool = false) {
-        guard Self.covers(lat: lat, lon: lon), !loading else { return }
-        let restyled = wantStandard != standard
-        standard = wantStandard
+    func refreshIfNeeded(lat: Double, lon: Double, widthMeters width: Double = Span.regional.meters!, style wanted: Style = .rainViewer) {
+        guard wanted.covers(lat: lat, lon: lon), !loading else { return }
+        let restyled = wanted != style
+        style = wanted
         let moved = (center.map { abs($0.lat - lat) > 0.05 || abs($0.lon - lon) > 0.05 } ?? true) || abs(width - widthMeters) > 1 || restyled
         if !moved, let t = loadedAt, Date().timeIntervalSince(t) < 300 { return }
         loading = true
@@ -111,7 +135,7 @@ final class WeatherRadar {
         if moved || base == nil {
             center = (lat, lon)
             widthMeters = width
-            zoom = Self.zoom(widthMeters: width, lat: lat)
+            zoom = style == .rainViewer ? Self.rainViewerZoom(widthMeters: width, lat: lat) : Self.zoom(widthMeters: width, lat: lat)
             base = nil; frames = []; layout = []
             takeSnapshot(lat: lat, lon: lon)
         } else {
@@ -163,16 +187,61 @@ final class WeatherRadar {
         }
     }
 
+    /// RainViewer's list of frames: the last six of the past two hours (ten minutes apart), oldest first, as the
+    /// start of each frame's tile addresses and how many minutes old it is.
+    static func rainViewerFrames(_ j: [String: Any], now: Date = Date()) -> [(base: String, age: Int)] {
+        guard let host = j["host"] as? String, let past = (j["radar"] as? [String: Any])?["past"] as? [[String: Any]] else { return [] }
+        let all: [(String, Double)] = past.compactMap { f in
+            guard let path = f["path"] as? String, let t = (f["time"] as? NSNumber)?.doubleValue else { return nil }
+            return (host + path, t)
+        }
+        guard let newest = all.last?.1 else { return [] }
+        // ages are counted from the newest frame, which is "now" as far as the loop goes
+        return all.suffix(6).map { ($0.0, Int(((newest - $0.1) / 60).rounded())) }
+    }
+
     private func loadTiles() {
         guard !layout.isEmpty else { loading = false; failed = true; onUpdate?(); return }
-        var fresh = Array(repeating: [String: NSImage](), count: Self.lags.count)
+        if style == .rainViewer {
+            guard let url = URL(string: "https://api.rainviewer.com/public/weather-maps.json") else { return }
+            WeatherHTTP.json(url) { [weak self] r in
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    var list: [(base: String, age: Int)] = []
+                    if case .success(let j) = r { list = Self.rainViewerFrames(j) }
+                    guard !list.isEmpty else {
+                        self.loading = false; self.failed = self.frames.isEmpty; self.onUpdate?()
+                        return
+                    }
+                    // color scheme 2 (the free tier's), smoothed, snow in its own colors
+                    let zoom = self.zoom
+                    let plan: [(url: TileURL, age: Int)] = list.map { f in
+                        (url: { x, y in URL(string: "\(f.base)/512/\(zoom)/\(x)/\(y)/2/1_1.png") }, age: f.age)
+                    }
+                    self.fetch(plan)
+                }
+            }
+            return
+        }
+        let name = "nexrad-\(style.product)-900913", zoom = self.zoom
+        let plan: [(url: TileURL, age: Int)] = Self.lags.map { lag in
+            let layer = lag == 0 ? name : name + String(format: "-m%02dm", lag)
+            return (url: { x, y in URL(string: "https://mesonet.agron.iastate.edu/cache/tile.py/1.0.0/\(layer)/\(zoom)/\(x)/\(y).png") }, age: lag)
+        }
+        fetch(plan)
+    }
+
+    /// The address of tile (x, y) in one frame.
+    private typealias TileURL = (Int, Int) -> URL?
+
+    /// Downloads every tile of every frame (each frame given as how to address a tile, and its age in minutes).
+    private func fetch(_ plan: [(url: TileURL, age: Int)]) {
+        var fresh = Array(repeating: [String: NSImage](), count: plan.count)
         let group = DispatchGroup()
         var got = 0
-        for (i, lag) in Self.lags.enumerated() {
-            let name = "nexrad-\(Self.product(standard: standard))-900913"
-            let layer = lag == 0 ? name : name + String(format: "-m%02dm", lag)
+        for (i, frame) in plan.enumerated() {
             for t in layout {
-                guard let url = URL(string: "https://mesonet.agron.iastate.edu/cache/tile.py/1.0.0/\(layer)/\(zoom)/\(t.x)/\(t.y).png") else { continue }
+                guard let url = frame.url(t.x, t.y) else { continue }
                 group.enter()
                 WeatherHTTP.data(url) { r in
                     if case .success(let d) = r, let img = NSImage(data: d) { fresh[i][t.key] = img; got += 1 }
@@ -183,7 +252,7 @@ final class WeatherRadar {
         group.notify(queue: .main) { [weak self] in
             guard let self else { return }
             self.loading = false
-            if got > 0 { self.frames = fresh; self.loadedAt = Date(); self.failed = false } else { self.failed = self.frames.isEmpty }
+            if got > 0 { self.frames = fresh; self.ages = plan.map { $0.age }; self.loadedAt = Date(); self.failed = false } else { self.failed = self.frames.isEmpty }
             self.onUpdate?()
         }
     }

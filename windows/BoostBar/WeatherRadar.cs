@@ -39,6 +39,8 @@ namespace BoostBar
 
     /// How much ground the radar picture spans, side to side. Auto is the regional view, closing in as rain gets nearer.
     enum RadarSpan { Auto = 0, Wide, Regional, Local, Close, Tight }
+    /// Where the radar comes from: RainViewer's smoothed mosaic, or NEXRAD (enhanced N0Q or standard N0R) from the Iowa Environmental Mesonet.
+    enum RadarStyle { RainViewer = 0, Enhanced, Standard }
     enum RadarOutlook { Clear, RainForecast, Raining }
 
     /// The hover panel's radar: a loop of the last 50 minutes of NEXRAD reflectivity (the Iowa Environmental Mesonet's
@@ -48,7 +50,27 @@ namespace BoostBar
     class WeatherRadar
     {
         public const int Width = 368, Height = 172;
-        public const string Attribution = "Radar and borders: NEXRAD via Iowa Environmental Mesonet";
+        public static string Attribution => Prefs.WeatherRadarStyle == RadarStyle.RainViewer
+            ? "Radar: weather data by RainViewer (rainviewer.com); borders: Iowa Environmental Mesonet"
+            : "Radar and borders: NEXRAD via Iowa Environmental Mesonet";
+        public static readonly string[] StyleTitles = { "RainViewer (smooth)", "NEXRAD enhanced (fine detail)", "NEXRAD standard (classic color bands)" };
+
+        /// RainViewer's free tiles stop at zoom 7; asked for at 512 pixels, a tile carries what a 256-pixel one would a zoom closer.
+        public static int RainViewerZoom(double widthMeters, double lat) => Math.Min(7, Math.Max(3, Zoom(widthMeters, lat) - 1));
+
+        /// RainViewer's list of frames: the last six of the past two hours (ten minutes apart), oldest first, as the
+        /// start of each frame's tile addresses and how many minutes old it is (counted from the newest).
+        public static List<(string Base, int Age)> RainViewerFrames(J j)
+        {
+            var host = j["host"].Str;
+            var all = new List<(string, double)>();
+            if (host != null)
+                foreach (var f in j["radar"]["past"].Arr)
+                    if (f["path"].Str != null && f["time"].Num.HasValue) all.Add((host + f["path"].Str, f["time"].Num.Value));
+            if (all.Count == 0) return new List<(string, int)>();
+            var newest = all[all.Count - 1].Item2;
+            return all.Skip(Math.Max(0, all.Count - 6)).Select(f => (f.Item1, (int)Math.Round((newest - f.Item2) / 60))).ToList();
+        }
         const string Server = "https://mesonet.agron.iastate.edu";
         /// Drawn at twice the panel's size, so it stays sharp on a scaled display.
         const int Px = 2;
@@ -131,19 +153,20 @@ namespace BoostBar
 
         public int FrameCount => frames.Length;
         public bool IsReady => frames.Length > 0;
-        public int AgeOf(int i) => i >= 0 && i < Lags.Length ? Lags[i] : 0;
+        int[] ages = Lags;
+        public int AgeOf(int i) => i >= 0 && i < ages.Length ? ages[i] : 0;
 
         /// Call when the hover panel wants the radar; downloads only if there's nothing fresh.
-        /// The mosaic's product code: N0Q is the enhanced picture (256 levels, half a dBZ apart, at twice the detail);
+        /// NEXRAD's product code: N0Q is the enhanced picture (256 levels, half a dBZ apart, at twice the detail);
         /// N0R is the standard one (the classic sixteen color bands, 5 dBZ apart).
-        public static string Product(bool standard) => standard ? "n0r" : "n0q";
-        bool standard;
+        public static string Product(RadarStyle s) => s == RadarStyle.Standard ? "n0r" : "n0q";
+        RadarStyle style = RadarStyle.RainViewer;
 
-        public async Task RefreshIfNeeded(double lat, double lon, double width, bool wantStandard = false)
+        public async Task RefreshIfNeeded(double lat, double lon, double width, RadarStyle wanted = RadarStyle.RainViewer)
         {
             if (!Covers(lat, lon) || loading) return;
-            var restyled = wantStandard != standard;
-            standard = wantStandard;
+            var restyled = wanted != style;
+            style = wanted;
             var moved = !center.HasValue || Math.Abs(center.Value.Lat - lat) > 0.05 || Math.Abs(center.Value.Lon - lon) > 0.05 || Math.Abs(width - widthMeters) > 1 || restyled;
             if (!moved && loadedAt.HasValue && (DateTime.UtcNow - loadedAt.Value).TotalSeconds < 300) return;
             loading = true; Failed = false;
@@ -163,12 +186,34 @@ namespace BoostBar
                 }
                 // the borders rarely change (the service caches them for two weeks); the radar is fetched fresh
                 var borders = basemap != null ? Task.FromResult<Bitmap>(null) : Borders(Layer, zoom);
-                var name = "nexrad-" + Product(standard) + "-900913";
-                var radar = Task.WhenAll(Lags.Select(lag => Layer("/cache/tile.py", lag == 0 ? name : name + "-m" + lag.ToString("00", CultureInfo.InvariantCulture) + "m")));
+                Task<Bitmap[]> radar;
+                var newAges = Lags;
+                if (style == RadarStyle.RainViewer)
+                {
+                    var list = RainViewerFrames(await WeatherHttp.Get("https://api.rainviewer.com/public/weather-maps.json"));
+                    int rz = RainViewerZoom(width, lat);
+                    var rlayout = Layout(lat, lon, width, rz);
+                    // color scheme 2 (the free tier's), smoothed, snow in its own colors
+                    radar = Task.WhenAll(list.Select(async f =>
+                    {
+                        var tiles = await Task.WhenAll(rlayout.Select(async t =>
+                        {
+                            try { return (t, Bytes: await WeatherHttp.Bytes(f.Base + "/512/" + rz + "/" + t.X + "/" + t.Y + "/2/1_1.png").ConfigureAwait(false)); }
+                            catch { return (t, Bytes: (byte[])null); }
+                        })).ConfigureAwait(false);
+                        return tiles.Any(t => t.Bytes != null) ? Compose(tiles.Where(t => t.Bytes != null).Select(t => (t.t.Rect, t.Bytes))) : null;
+                    }));
+                    newAges = list.Select(f => f.Age).ToArray();
+                }
+                else
+                {
+                    var name = "nexrad-" + Product(style) + "-900913";
+                    radar = Task.WhenAll(Lags.Select(lag => Layer("/cache/tile.py", lag == 0 ? name : name + "-m" + lag.ToString("00", CultureInfo.InvariantCulture) + "m")));
+                }
                 var got = await radar;
                 var b = await borders;
                 if (b != null) basemap = b;
-                if (got.Any(f => f != null)) { frames = got; loadedAt = DateTime.UtcNow; Failed = false; }
+                if (got.Any(f => f != null)) { frames = got; ages = newAges; loadedAt = DateTime.UtcNow; Failed = false; }
                 else Failed = frames.Length == 0;
             }
             catch { Failed = frames.Length == 0; }
