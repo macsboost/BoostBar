@@ -622,7 +622,7 @@ namespace BoostBar
                 using (var b = new SolidBrush(A(MeterInk, MeterOnLight ? 0.2 : 0.24)))
                 using (var fmt = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Far })
                 {
-                    path.AddString(name.Length > 3 ? name.Substring(0, 3) : name, family, (int)FontStyle.Bold, 5.6f, new RectangleF(c.X - R, c.Y - 10, R * 2, 11.5f), fmt);
+                    path.AddString(name.Length > 3 ? name.Substring(0, 3) : name, family, (int)FontStyle.Bold, 5.6f, new RectangleF(c.X - R, c.Y - 13, R * 2, 11.5f), fmt);   // midway between the arc and the needle's hub
                     g.FillPath(b, path);
                 }
             }
