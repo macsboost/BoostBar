@@ -191,6 +191,26 @@ final class WaterRace: NSObject, SCNSceneRendererDelegate {
     func skip(seconds: Double) { _ = call("skip", [seconds]) }
     /// Time spent in the script's own frame and in its report, for checks.
     var scriptProfile: String { call("profJSON")?.toString() ?? "" }
+    /// A count of what the mirror holds, for checks.
+    var summary: String {
+        var withGeo = 0, hidden = 0, inRoot = 0, effHidden = 0
+        for (_, o) in objs {
+            if o.node.geometry != nil { withGeo += 1 }
+            if o.node.isHidden { hidden += 1 }
+            if o.node.parent == nil { inRoot += 1 }
+            var n: SCNNode? = o.node, h = false
+            while let x = n { if x.isHidden { h = true }; n = x.parent }
+            if h && o.node.geometry != nil { effHidden += 1 }
+        }
+        var tags: [String: Int] = [:]
+        for (_, m) in mats { tags[m.tag.isEmpty ? (m.rec["type"] as? String ?? "?") : m.tag, default: 0] += 1 }
+        let sky = objs.values.first { o in o.bind.map { b in b.mids.contains { mats[$0]?.tag == "sky" } } ?? false }
+        return "objects \(objs.count), with geometry \(withGeo), hidden \(hidden), drawn-but-hidden-by-a-parent \(effHidden), detached \(inRoot), geometries \(geos.count), materials \(tags), textures \(texs.count) (\(texs.values.filter { $0.image != nil }.count) with pictures)"
+            + "; sky: \(sky.map { "pos \($0.node.simdWorldPosition) hidden \($0.node.isHidden) geo \($0.node.geometry?.elements.first?.primitiveCount ?? -1) order \($0.node.renderingOrder)" } ?? "none")"
+            + "; camera \(camera.simdWorldPosition) fov \(camera.camera?.fieldOfView ?? 0)"
+    }
+    private let plain = ProcessInfo.processInfo.environment["WATER_PLAIN"] != nil
+
     /// What the script logged (for checks).
     var log: [String] { nx?.objectForKeyedSubscript("log")?.toArray() as? [String] ?? [] }
 
@@ -547,7 +567,9 @@ final class WaterRace: NSObject, SCNSceneRendererDelegate {
             default: break
             }
             if !tag.isEmpty { shaderMats[tag, default: []].append(m) }
+            if plain { m.shaderModifiers = nil; m.lightingModel = .constant; m.diffuse.contents = NSColor.magenta }
         }
+        if plain && !tag.isEmpty { return }
         if tag != "led" { m.diffuse.contents = NSColor.white }
         if tag == "led" {
             if let g = r["grid"] as? [NSNumber], g.count == 2 { m.setValue(NSValue(point: NSPoint(x: g[0].doubleValue, y: g[1].doubleValue)), forKey: "uGrid") }
@@ -600,7 +622,7 @@ final class WaterRace: NSObject, SCNSceneRendererDelegate {
     /// The shader modifiers a three.js material gets: vertex colours where it uses them, and the finish (hemisphere
     /// fill, tone mapping, haze).
     private func finish(_ id: Int) {
-        guard let mm = mats[id], mm.tag.isEmpty else { return }
+        guard let mm = mats[id], mm.tag.isEmpty, !plain else { return }
         let r = mm.rec, type = r["type"] as? String ?? ""
         let lit = type == "MeshStandardMaterial" || type == "MeshPhysicalMaterial" || type == "MeshLambertMaterial" || type == "MeshPhongMaterial"
         let at = num(r["at"]), tm = r["tm"] as? Bool ?? true, fg = r["fog"] as? Bool ?? true

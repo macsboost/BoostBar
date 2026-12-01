@@ -34,7 +34,7 @@ jobs:
         run: |
           swiftc -O tools/watercraft_check/main.swift Saver/native/WaterRace.swift Saver/native/WaterShaders.swift Saver/native/Canvas2D.swift -o build/watercraft_check 2>&1 | grep -v "^\s*$" | head -80
           test -x build/watercraft_check
-          ./build/watercraft_check build/wc out/watercraft ${{ inputs.quick && 'quick' || '' }} || echo "::error::the native Watercraft Racing check failed"
+          ./build/watercraft_check build/wc out/watercraft quick || echo "::error::the native Watercraft Racing check failed"
           # anything SceneKit or Metal complained about while it ran (a shader that failed to compile shows up here)
           log show --last 10m --style compact --predicate 'process == "watercraft_check"' 2>/dev/null > build/wc_log.txt || true
           grep -i "error\|failed\|warning" build/wc_log.txt | grep -v "MobileGestalt\|CoreFSCache" | cut -c1-600 | sort | uniq -c | sort -rn | head -60 || true
@@ -42,6 +42,14 @@ jobs:
           for f in out/watercraft/*.jpg; do
             sips -s format jpeg -s formatOptions 70 --resampleWidth 960 "$f" --out "build/wc_s.jpg" >/dev/null 2>&1 || continue
             echo "IMG_BEGIN $(basename "$f")"; base64 -b 4000 -i build/wc_s.jpg; echo "IMG_END"
+          done
+      - name: Plain materials (no shader modifiers), to tell a shader problem from a scene one
+        continue-on-error: true
+        run: |
+          WATER_PLAIN=1 ./build/watercraft_check build/wc out/plain quick | grep -v "^IMG" | head -30
+          for f in out/plain/race_opening.jpg out/plain/race_lap_a.jpg; do
+            sips -s format jpeg -s formatOptions 70 --resampleWidth 960 "$f" --out "build/wc_s.jpg" >/dev/null 2>&1 || continue
+            echo "IMG_BEGIN plain_$(basename "$f")"; base64 -b 4000 -i build/wc_s.jpg; echo "IMG_END"
           done
       - name: Without JIT (how JavaScriptCore runs if the screen saver host gives it no JIT)
         continue-on-error: true

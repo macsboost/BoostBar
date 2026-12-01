@@ -83,6 +83,7 @@ let quick = CommandLine.arguments.count > 3
 do {
     let a = Take("race", WaterRaceConfig())
     a.run(1.5); a.shot("opening")
+    print("  mirror:", a.race.summary)
     a.run(5); a.shot("lineup")
     var n = 0
     while (a.state["phase"] as? String) == "grid" && n < 900 { a.run(1.0 / 30); n += 1 }
