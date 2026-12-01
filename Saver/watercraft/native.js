@@ -304,17 +304,24 @@
       const rows = Math.min(Math.floor(g.drawRange.count / ((WAKE_C - 1) * 6)) + 1, r.tp.length / (WAKE_C * 3));
       let a = g.attributes.nxw;
       if (!a) { a = new THREE.BufferAttribute(new Float32Array(r.tp.length / 3 * 2), 2); g.setAttribute('nxw', a); }
-      const w = a.array;
-      for (let i = 0; i < rows; i++) {
+      const w = a.array, at = (i) => { // the surf at row i's middle: [height, white water]
         const m = (i * WAKE_C + 7) * 3, x = r.tp[m], z = r.tp[m + 2];
-        let eta = 0, I = 0;
-        if (surf) {
-          surf.sample(x, -z, so); eta = so.eta;
-          const s2 = (so.front ? -1 : 1) * Math.sqrt(Math.max(0, 1 - so.crest * so.crest)), ph = Math.atan2(s2, so.crest + 1e-6), b = so.brk; // (as the wake shader has it)
-          I = b * ss(-0.5 + (-2.6 + 0.5) * b, -0.2, ph) * Math.exp(-Math.max(ph, 0) * 1.7);
-          I = Math.max(I, 0.2 * ss(1, 2.5, so.q) * ss(0.05, 0.4, so.depth));
+        if (!surf) return [0, 0];
+        surf.sample(x, -z, so);
+        const s2 = (so.front ? -1 : 1) * Math.sqrt(Math.max(0, 1 - so.crest * so.crest)), ph = Math.atan2(s2, so.crest + 1e-6), b = so.brk; // (as the wake shader has it)
+        const I = b * ss(-0.5 + (-2.6 + 0.5) * b, -0.2, ph) * Math.exp(-Math.max(ph, 0) * 1.7);
+        return [so.eta, Math.max(I, 0.2 * ss(1, 2.5, so.q) * ss(0.05, 0.4, so.depth))];
+      };
+      // every third row (a metre or so apart; the waves are tens of metres long), and in between in proportion
+      let i0 = 0, v0 = at(0);
+      while (i0 < rows) {
+        const i1 = Math.min(i0 + 3, rows - 1), v1 = i1 > i0 ? at(i1) : v0;
+        for (let i = i0; i <= i1; i++) {
+          const f = i1 > i0 ? (i - i0) / (i1 - i0) : 0, eta = v0[0] + (v1[0] - v0[0]) * f, I = v0[1] + (v1[1] - v0[1]) * f;
+          for (let j = 0, o = i * WAKE_C * 2; j < WAKE_C; j++, o += 2) { w[o] = eta; w[o + 1] = I; }
         }
-        for (let j = 0, o = i * WAKE_C * 2; j < WAKE_C; j++, o += 2) { w[o] = eta; w[o + 1] = I; }
+        if (i1 === i0) break;
+        i0 = i1; v0 = v1;
       }
       a.needsUpdate = true;
     }

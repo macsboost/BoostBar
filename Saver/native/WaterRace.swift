@@ -158,6 +158,7 @@ final class WaterRace: NSObject, SCNSceneRendererDelegate {
     private var texs: [Int: Tex] = [:]
     private var canvasImages: [Int: (ver: Int, img: CGImage)] = [:]
     private var instColors: Set<Int> = []        // slots of instanced meshes with per-copy colours
+    private var sourceCache: [String: [SCNGeometrySource]] = [:]   // (this frame's: objects drawing the same geometry share its data)
 
     // the native shader materials, for their per-frame numbers
     private var shaderMats: [String: [SCNMaterial]] = [:]
@@ -426,6 +427,7 @@ final class WaterRace: NSObject, SCNSceneRendererDelegate {
 
     /// What changed in the scene this frame.
     private func apply(_ J: [String: Any]) {
+        sourceCache.removeAll(keepingCapacity: true)
         for r in J["add"] as? [[String: Any]] ?? [] {
             let s = int(r["s"]), p = int(r["p"])
             if r["re"] != nil {   // moved to another parent
@@ -574,15 +576,20 @@ final class WaterRace: NSObject, SCNSceneRendererDelegate {
             if !col.isEmpty, !instColors.contains(s) { instColors.insert(s); for mid in b.mids { if var m = mats[mid], !m.vc { m.vc = true; mats[mid] = m; finish(mid) } } }
         }
         let wantsColor = ms.contains { $0.vc }
-        var src = [Self.source(g.pos, .vertex, 3)]
-        if let n = g.nor, n.count == g.pos.count { src.append(Self.source(n, .normal, 3)) }
-        if let u = g.uv, u.count / 2 == g.count { src.append(Self.source(u, .texcoord, 2)) }
-        if let u = g.uv2, u.count / 2 == g.count { src.append(Self.source(u, .texcoord, 2)) }
-        if let u = g.uv3, u.count / 2 == g.count { src.append(Self.source(u, .texcoord, 2)) }
-        if wantsColor, let c = g.col, c.count / g.colN == g.count {
-            var c4 = c
-            if g.colN == 3 { c4 = []; c4.reserveCapacity(g.count * 4); for i in 0..<g.count { c4 += [c[i * 3], c[i * 3 + 1], c[i * 3 + 2], 1] } }
-            src.append(Self.source(c4, .color, 4))
+        let key = "\(b.gid)/\(wantsColor)"
+        var src = o.kind == "i" ? [] : sourceCache[key] ?? []
+        if src.isEmpty {
+            src = [Self.source(g.pos, .vertex, 3)]
+            if let n = g.nor, n.count == g.pos.count { src.append(Self.source(n, .normal, 3)) }
+            if let u = g.uv, u.count / 2 == g.count { src.append(Self.source(u, .texcoord, 2)) }
+            if let u = g.uv2, u.count / 2 == g.count { src.append(Self.source(u, .texcoord, 2)) }
+            if let u = g.uv3, u.count / 2 == g.count { src.append(Self.source(u, .texcoord, 2)) }
+            if wantsColor, let c = g.col, c.count / g.colN == g.count {
+                var c4 = c
+                if g.colN == 3 { c4 = []; c4.reserveCapacity(g.count * 4); for i in 0..<g.count { c4 += [c[i * 3], c[i * 3 + 1], c[i * 3 + 2], 1] } }
+                src.append(Self.source(c4, .color, 4))
+            }
+            if o.kind != "i" { sourceCache[key] = src }
         }
         let lines = o.kind == "l" || o.kind == "s"
         var idx = g.idx

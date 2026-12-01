@@ -10,7 +10,7 @@ on:
         type: boolean
         default: false
   push:
-    branches: [watercraft-saver]
+    branches-ignore: [main]   # (on main, Screen Saver Preview runs the quick check)
     paths: ["Saver/watercraft/**", "Saver/native/WaterRace.swift", "Saver/native/WaterShaders.swift", "Saver/native/Canvas2D.swift", "tools/watercraft_check/**", "tools/build_watercraft.py", ".github/workflows/watercraft-preview.yml"]
 
 permissions:
@@ -43,18 +43,6 @@ jobs:
             sips -s format jpeg -s formatOptions 70 --resampleWidth 960 "$f" --out "build/wc_s.jpg" >/dev/null 2>&1 || continue
             echo "IMG_BEGIN $(basename "$f")"; base64 -b 4000 -i build/wc_s.jpg; echo "IMG_END"
           done
-      - name: Plain materials (no shader modifiers), to tell a shader problem from a scene one
-        continue-on-error: true
-        run: |
-          WATER_PLAIN=1 ./build/watercraft_check build/wc out/plain quick | grep -v "^IMG" | head -30
-          for f in out/plain/race_opening.jpg out/plain/race_lap_a.jpg; do
-            sips -s format jpeg -s formatOptions 70 --resampleWidth 960 "$f" --out "build/wc_s.jpg" >/dev/null 2>&1 || continue
-            echo "IMG_BEGIN plain_$(basename "$f")"; base64 -b 4000 -i build/wc_s.jpg; echo "IMG_END"
-          done
-      - name: Without JIT (how JavaScriptCore runs if the screen saver host gives it no JIT)
-        continue-on-error: true
-        run: |
-          JSC_useJIT=false ./build/watercraft_check build/wc out/nojit quick | grep -v "^IMG" | head -30
       - uses: actions/upload-artifact@v4
         if: always()
         with:
