@@ -275,8 +275,13 @@
     if (tag === 'led') { r.map = texId(m.uniforms.map.value); r.grid = [m.uniforms.grid.value.x, m.uniforms.grid.value.y]; r.dis = m.uniforms.dis.value; r.gain = m.uniforms.gain.value; }
     return r;
   }
-  const matSig = (m) => m.opacity + '|' + m.transparent + '|' + m.visible + '|' + m.version + '|' + (m.color ? m.color.getHex() : '') + '|' + (m.emissive ? m.emissive.getHex() + '/' + m.emissiveIntensity : '') + '|' + (m.map ? texId(m.map) : '') + '|' + m.side + '|' + m.depthWrite +
-    (m.uniforms && m.uniforms.dis ? '|' + m.uniforms.dis.value.toFixed(3) + '|' + m.uniforms.gain.value.toFixed(3) : '');
+  const matSig = (m) => { // (a number that changes when anything SceneKit is told about the material does)
+    let v = m.opacity * 1.37 + (m.transparent ? 101 : 0) + (m.visible ? 211 : 0) + m.version * 1009 + m.side * 3.3 + (m.depthWrite ? 401 : 0) + (m.map ? m.map.id * 0.0137 : 0);
+    if (m.color) v += m.color.r * 7.1 + m.color.g * 13.3 + m.color.b * 17.7;
+    if (m.emissive) v += (m.emissive.r * 5.3 + m.emissive.g * 11.9 + m.emissive.b * 19.1) * (m.emissiveIntensity + 0.31);
+    if (m.uniforms && m.uniforms.dis) v += m.uniforms.dis.value * 23.7 + m.uniforms.gain.value * 29.3;
+    return v;
+  };
   function matId(m) {
     let id = matIds.get(m); if (id) return id;
     id = matList.push(m) - 1; matIds.set(m, id); m.__nxSig = null; return id;
@@ -285,54 +290,57 @@
 
   /* One frame: run the saver, then report. Returns '' when nothing but places changed (they are in NX.xf), otherwise
      a JSON list of what did: { add: [...], rm: [...], bind: [...], geo: [...], gup: [...], mat: [...], tex: [...], tup: [...] } */
+  const geoUsed = [], matUsed = [], texUsed = [], instSlots = new Set(); // (ids drawn by anything, in the order first seen)
   function report() {
     frameNo++;
     const d = { add: [], rm: [], bind: [], geo: [], gup: [], mat: [], tex: [], tup: [] };
-    const usedGeo = new Set(), usedMat = new Set(), usedTex = new Set();
-    W.scene.updateMatrixWorld(true);
     const visit = (o, parentSlot) => {
       let s = o.__nxSlot;
       if (s === undefined) {
-        s = free.length ? free.pop() : slots.length; o.__nxSlot = s; slots[s] = o; o.__nxBind = null; o.__nxPar = parentSlot;
+        s = free.length ? free.pop() : slots.length; o.__nxSlot = s; slots[s] = o; o.__nxG = o.__nxM = null; o.__nxPar = parentSlot;
         const rec = { s, p: parentSlot, k: kindOf(o), n: o.name || '', ro: o.renderOrder || 0 };
-        if (o.isInstancedMesh) rec.cnt = o.count;
+        if (o.isInstancedMesh) { rec.cnt = o.count; instSlots.add(o); }
         if (o.isLight) { rec.lc = C3(o.color); rec.li = o.intensity; if (o.groundColor) rec.lg = C3(o.groundColor); rec.lt = o.type; }
         d.add.push(rec);
       } else if (o.__nxPar !== parentSlot) { o.__nxPar = parentSlot; d.add.push({ s, p: parentSlot, re: 1 }); }
       o.__nxSeen = frameNo;
       if (s * PER + PER > xf.length) { const n = new Float32Array(xf.length * 2); n.set(xf); xf = n; }
-      const b = s * PER;
-      xf[b] = o.position.x; xf[b + 1] = o.position.y; xf[b + 2] = o.position.z;
-      xf[b + 3] = o.quaternion.x; xf[b + 4] = o.quaternion.y; xf[b + 5] = o.quaternion.z; xf[b + 6] = o.quaternion.w;
-      xf[b + 7] = o.scale.x; xf[b + 8] = o.scale.y; xf[b + 9] = o.scale.z; xf[b + 10] = o.visible ? 1 : 0;
-      if (o.geometry && o.material && (o.isMesh || o.isPoints || o.isLine)) {
-        const gid = geoId(o.geometry), mids = [].concat(o.material).map(matId), key = gid + ':' + mids.join(',') + (o.isInstancedMesh ? ':' + o.count : '');
-        if (key !== o.__nxBind) { o.__nxBind = key; d.bind.push([s, gid, mids, o.isInstancedMesh ? o.count : -1, o.renderOrder || 0]); }
-        usedGeo.add(gid); for (const m of mids) usedMat.add(m);
+      const b = s * PER, P = o.position, Q = o.quaternion, S = o.scale;
+      xf[b] = P.x; xf[b + 1] = P.y; xf[b + 2] = P.z; xf[b + 3] = Q.x; xf[b + 4] = Q.y; xf[b + 5] = Q.z; xf[b + 6] = Q.w;
+      xf[b + 7] = S.x; xf[b + 8] = S.y; xf[b + 9] = S.z; xf[b + 10] = o.visible ? 1 : 0;
+      const G0 = o.geometry, M0 = o.material;
+      if (G0 && M0 && (o.isMesh || o.isPoints || o.isLine) && (G0 !== o.__nxG || M0 !== o.__nxM || (o.isInstancedMesh && o.count !== o.__nxC) || (Array.isArray(M0) && M0.some((m, i) => m !== o.__nxMs[i])))) {
+        o.__nxG = G0; o.__nxM = M0; o.__nxC = o.count; o.__nxMs = Array.isArray(M0) ? M0.slice() : null;
+        const fresh = !geoIds.has(G0), gid = geoId(G0); if (fresh) geoUsed.push(gid);
+        const mids = [].concat(M0).map((m) => { const f = !matIds.has(m), id = matId(m); if (f) matUsed.push(id); return id; });
+        d.bind.push([s, gid, mids, o.isInstancedMesh ? o.count : -1, o.renderOrder || 0]);
       }
       if (o.renderOrder !== o.__nxRo) { if (o.__nxRo !== undefined) d.bind.push([s, -1, [], -1, o.renderOrder || 0]); o.__nxRo = o.renderOrder; }
-      for (const c of o.children) visit(c, s);
+      const ch = o.children; for (let i = 0; i < ch.length; i++) visit(ch[i], s);
     };
-    for (const c of W.scene.children) visit(c, -1);
+    const top = W.scene.children; for (let i = 0; i < top.length; i++) visit(top[i], -1);
     seen = slots.length;
-    for (let s = 0; s < slots.length; s++) { const o = slots[s]; if (o && o.__nxSeen !== frameNo) { d.rm.push(s); slots[s] = null; free.push(s); o.__nxSlot = undefined; xf[s * PER + 10] = 0; } }
-    for (const gid of usedGeo) {
+    for (let s = 0; s < slots.length; s++) { const o = slots[s]; if (o && o.__nxSeen !== frameNo) { d.rm.push(s); slots[s] = null; free.push(s); o.__nxSlot = undefined; instSlots.delete(o); xf[s * PER + 10] = 0; } }
+    for (const gid of geoUsed) {
       const g = geoList[gid], v = geoVer(g);
       if (g.__nxVer === -1) { d.geo.push(geoRec(gid)); g.__nxVer = v; }
       else if (g.__nxVer !== v) { g.__nxVer = v; d.gup.push(geoRec(gid)); }
     }
     // instanced meshes: their per-copy matrices and colours count as their geometry changing
-    for (const o of slots) if (o && o.isInstancedMesh) {
+    for (const o of instSlots) {
       const v = o.instanceMatrix.version * 3 + (o.instanceColor ? o.instanceColor.version : 0) + o.count * 7;
       if (o.__nxIV !== v) { o.__nxIV = v; d.gup.push({ inst: o.__nxSlot }); }
     }
-    for (const mid of usedMat) {
+    for (const mid of matUsed) {
       const m = matList[mid], sig = matSig(m);
-      if (m.__nxSig !== sig) { m.__nxSig = sig; d.mat.push(matRec(mid)); }
-      for (const k of ['map', 'emissiveMap', 'alphaMap']) if (m[k]) usedTex.add(texId(m[k]));
-      if (m.uniforms && m.uniforms.map && m.uniforms.map.value) usedTex.add(texId(m.uniforms.map.value));
+      if (m.__nxSig !== sig) {
+        m.__nxSig = sig;
+        for (const k of ['map', 'emissiveMap', 'alphaMap']) if (m[k]) { const f = !texIds.has(m[k]), id = texId(m[k]); if (f) texUsed.push(id); }
+        const um = m.uniforms && m.uniforms.map && m.uniforms.map.value; if (um) { const f = !texIds.has(um), id = texId(um); if (f) texUsed.push(id); }
+        d.mat.push(matRec(mid));
+      }
     }
-    for (const tid of usedTex) { // (three.js uploads a texture again only when told to: so does this)
+    for (const tid of texUsed) { // (three.js uploads a texture again only when told to: so does this)
       const t = texList[tid];
       if (t.__nxVer === -1) { d.tex.push(texRec(tid)); t.__nxVer = t.version; }
       else if (t.__nxVer !== t.version) { t.__nxVer = t.version; d.tup.push(tid); }

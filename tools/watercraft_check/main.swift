@@ -59,8 +59,17 @@ final class Take {
     /// Jumps the race ahead without drawing, then plays a moment so the picture catches up.
     func skip(_ seconds: Double, settle: Double = 2) { race.skip(seconds: seconds); run(settle) }
 
+    /// With a winner chosen, the riders wait on the line until the background search has a race that rider wins.
+    func waitForRace() {
+        let start = Date()
+        while (state["held"] as? Bool ?? false) && Date().timeIntervalSince(start) < 240 { run(0.5) }
+        print(String(format: "\(name): held on the line %.1f s (%d winning races found so far)", Date().timeIntervalSince(start), race.seedsFound))
+        run(1.5)   // (the fade to the race it found)
+    }
+
     /// Jumps to the moment the first racer crosses the line.
     func toFinish() {
+        waitForRace()
         var n = 0
         while order.isEmpty && n < 700 { race.skip(seconds: 0.5); n += 1 }
         run(1.0 / 30)

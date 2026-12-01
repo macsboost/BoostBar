@@ -45,6 +45,67 @@ struct WaterRaceConfig {
     }
 }
 
+/// Finds races a chosen rider wins, on a thread of its own, and keeps a few in hand (and on disk, so the next start has
+/// one straight away). The race is deterministic: a seed is a whole race, and this runs the same race code
+/// (Saver/watercraft/finder.js, with the game's surf.js and core.js) in JavaScriptCore just as the saver does.
+final class SeedFinder {
+    private let lock = NSLock()
+    private var stock: [String: [Double]] = [:]
+    private let wants: [(want: Int, ft: Int)]
+    private let store: UserDefaults?
+    private let version: String
+    private var stopped = false
+    private(set) var found = 0
+    static let keep = 3
+
+    init(script: String, wants: [(want: Int, ft: Int)], store: UserDefaults?) {
+        self.wants = wants
+        self.store = store
+        var h: UInt64 = 0xcbf29ce484222325
+        for b in script.utf8 { h = (h ^ UInt64(b)) &* 0x100000001b3 }
+        version = String(h, radix: 16)
+        if let store, store.string(forKey: "seedsFor") == version, let s = store.dictionary(forKey: "seeds") as? [String: [Double]] { stock = s }
+        guard !wants.isEmpty else { return }
+        let t = Thread { [weak self] in self?.run(script) }
+        t.qualityOfService = .utility
+        t.stackSize = 4 << 20
+        t.start()
+    }
+    deinit { stop() }
+    func stop() { lock.lock(); stopped = true; lock.unlock() }
+
+    private static func key(_ want: Int, _ ft: Int) -> String { "\(want)/\(ft)" }
+
+    /// A seed of a race `want` wins on `ft` feet of surf (taken from the stock unless `peek`), or -1.
+    func take(want: Int, ft: Int, peek: Bool) -> Double {
+        lock.lock(); defer { lock.unlock() }
+        let k = Self.key(want, ft)
+        guard var list = stock[k], !list.isEmpty else { return -1 }
+        let s = list[0]
+        if !peek { list.removeFirst(); stock[k] = list; save() }
+        return s
+    }
+    private func save() { store?.set(stock, forKey: "seeds"); store?.set(version, forKey: "seedsFor") }
+
+    private func run(_ script: String) {
+        guard let vm = JSVirtualMachine(), let c = JSContext(virtualMachine: vm) else { return }
+        c.evaluateScript(script)
+        guard let find = c.objectForKeyedSubscript("__findSeed"), find.isObject else { return }
+        while true {
+            lock.lock()
+            if stopped { lock.unlock(); return }
+            let next = wants.min { (stock[Self.key($0.want, $0.ft)]?.count ?? 0) < (stock[Self.key($1.want, $1.ft)]?.count ?? 0) }
+            let have = next.map { stock[Self.key($0.want, $0.ft)]?.count ?? 0 } ?? Self.keep
+            lock.unlock()
+            guard let w = next, have < Self.keep else { Thread.sleep(forTimeInterval: 0.5); continue }
+            let seed = find.call(withArguments: [w.want, w.ft, 250])?.toDouble() ?? -1
+            if seed >= 0 {
+                lock.lock(); stock[Self.key(w.want, w.ft), default: []].append(seed); found += 1; save(); lock.unlock()
+            }
+        }
+    }
+}
+
 /// The Watercraft Racing screen saver, drawn natively with SceneKit (Metal).
 ///
 /// The whole scene — the race, the surf, the beach town, the blimp and its screen, the cameras, the scoreboard — is the
@@ -62,6 +123,7 @@ final class WaterRace: NSObject, SCNSceneRendererDelegate {
 
     private let ctx: JSContext = JSContext()
     private var nx: JSValue?
+    private var pending = ""
     private var lastTime: TimeInterval?
     private var viewSize = CGSize(width: 1280, height: 720)
     private var pixelScale: CGFloat = 1
@@ -104,11 +166,22 @@ final class WaterRace: NSObject, SCNSceneRendererDelegate {
     private var boardSize = CGSize.zero, winSize = CGSize.zero, capSize = CGSize.zero
     private var winShown: Float = 0, winWanted = false
 
-    init(cfg: WaterRaceConfig, resources: URL) {
+    private var finder: SeedFinder?
+
+    /// `store` keeps races the chosen winner wins between runs (the saver's own defaults).
+    init(cfg: WaterRaceConfig, resources: URL, store: UserDefaults? = nil) {
         super.init()
         setUpStage()
+        if let want = Int(cfg.winner), let script = try? String(contentsOf: resources.appendingPathComponent("watercraft-finder.js"), encoding: .utf8) {
+            let feet: [String: Int] = ["flat": 0, "surf": 5, "mayhem": 12]
+            let fts = feet[cfg.water].map { [$0] } ?? [0, 5, 12]
+            finder = SeedFinder(script: script, wants: fts.map { (want, $0) }, store: store)
+        }
         do { try start(cfg, resources) } catch { self.error = "\(error)" }
     }
+    deinit { finder?.stop() }
+    /// How many winning races the background search has found (for checks).
+    var seedsFound: Int { finder?.found ?? 0 }
 
     /// The size the scene is shown at, in points, and how many pixels a point is: the scoreboard and spray are sized from it.
     func setView(size: CGSize, scale: CGFloat) {
@@ -134,6 +207,8 @@ final class WaterRace: NSObject, SCNSceneRendererDelegate {
         ctx.setObject(["w": Int(viewSize.width), "h": Int(viewSize.height), "images": images] as [String: Any], forKeyedSubscript: "__nativeIn" as NSString)
         let measure: @convention(block) (String, String, String) -> Double = { font, text, spacing in Canvas2D.measure(font: font, text: text, spacing: spacing) }
         ctx.setObject(measure, forKeyedSubscript: "__measureText" as NSString)
+        let seed: @convention(block) (Int, Int, Bool) -> Double = { [weak self] want, ft, peek in self?.finder?.take(want: want, ft: ft, peek: peek) ?? -1 }
+        ctx.setObject(seed, forKeyedSubscript: "__nativeSeed" as NSString)
         canvas2D.image = { [weak self] n in self?.logo[n] }
         canvas2D.canvas = { [weak self] id in self?.canvasImage(id, linear: false) }
         canvas2D.blob = { [weak self] id in self?.bytes(self?.nx?.invokeMethod("blob", withArguments: [id])) }
@@ -159,7 +234,10 @@ final class WaterRace: NSObject, SCNSceneRendererDelegate {
         if let s = J["sun"] as? [NSNumber], s.count == 3 { sun = SIMD3(s[0].floatValue, s[1].floatValue, s[2].floatValue) }
         scene.lightingEnvironment.contents = skyEnvironment()
         // the racers load (a promise): let the script settle
-        for _ in 0..<20 { _ = nx.invokeMethod("frame", withArguments: [0]); if nx.objectForKeyedSubscript("ready")?.toBool() == true { break } }
+        for _ in 0..<20 where nx.objectForKeyedSubscript("ready")?.toBool() != true {
+            let d = nx.invokeMethod("frame", withArguments: [0])?.toString() ?? ""
+            if !d.isEmpty { pending = d }   // (the whole scene, the first time: kept for the first frame)
+        }
         if let t = thrown { throw Failure(description: t) }
         if let e = nx.objectForKeyedSubscript("error")?.toString(), !e.isEmpty { throw Failure(description: e) }
         guard nx.objectForKeyedSubscript("ready")?.toBool() == true else { throw Failure(description: "the racers did not load") }
@@ -313,6 +391,7 @@ final class WaterRace: NSObject, SCNSceneRendererDelegate {
         lastTime = time
         guard !paused, error == nil, let nx else { return }
         clock = CFAbsoluteTimeGetCurrent()
+        if !pending.isEmpty, let J = (try? JSONSerialization.jsonObject(with: Data(pending.utf8))) as? [String: Any] { pending = ""; apply(J) }
         let d = nx.invokeMethod("frame", withArguments: [dt])?.toString() ?? ""
         lap("script")
         if !d.isEmpty, let J = (try? JSONSerialization.jsonObject(with: Data(d.utf8))) as? [String: Any] { apply(J) }

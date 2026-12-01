@@ -125,8 +125,16 @@
     const want = +S.winner, ft = S.water === 'random' ? (finder && finder.want === want ? finder.ft : pickWater()) : WATER_FT[S.water];
     if (!finder || finder.want !== want || finder.ft !== ft) finder = { want, ft, seed: 0, race: null, found: null };
   }
+  /* the Mac saver searches on a thread of its own (WaterRace.swift's seed finder runs finder.js) and keeps seeds in hand */
+  const nativeSeed = (want, ft, peek) => (NATIVE && typeof window.__nativeSeed === 'function' ? window.__nativeSeed(want, ft, !!peek) : -1);
+  const nativeWaters = () => (S.water === 'random' ? [0, 5, 12].sort(() => Math.random() - 0.5) : [WATER_FT[S.water]]); // (random water: whichever has a race in hand)
   function nextRace() { // the seed and water for the next race
     if (S.winner === 'random') return { seed: rand32(), ft: pickWater() };
+    if (NATIVE) { // none in hand yet (the first run with this choice): line up on any course and hold the start until one is
+      const want = +S.winner, fts = nativeWaters();
+      for (const ft of fts) { const seed = nativeSeed(want, ft); if (seed >= 0) return { seed, ft }; }
+      return { seed: rand32(), ft: fts[0], hold: { want } };
+    }
     wantFinder();
     for (let i = 0; i < 200 && !findWinner(50); i++); // normally found already, during the race before
     const o = { seed: finder.found === null ? rand32() : finder.found, ft: finder.ft };
@@ -134,10 +142,11 @@
     return o;
   }
   let fading = 0, fadeV = 1, ff = false, lastCeleb = '', racesRun = 0;
-  function newRace() {
-    const o = nextRace();
+  function newRace(o) {
+    o = o || nextRace();
     useRacers(3);
     race = new GAME.Race(o.seed, IDS, raceOpts(o.ft));
+    race.hold = o.hold || null;
     for (const k of race.skis) { k.px = k.x; k.py = k.y; k.pth = k.th; k.pz = k.z; }
     let cb; do cb = CELEBS[Math.floor(Math.random() * CELEBS.length)]; while (cb === lastCeleb && Math.random() < 0.8);
     race.celeb = lastCeleb = cb; racers.forEach(endFall);
@@ -148,6 +157,7 @@
   }
   function restart() { if (!fading) fading = 0.0001; }
   function stepRace() {
+    if (race.hold && race.phase === 'grid' && race.t >= race.gridDur - 2.6) return; // (held on the line, before the engines rev)
     for (const k of race.skis) { k.px = k.x; k.py = k.y; k.pth = k.th; k.pz = k.z; }
     race.step(STEP);
     handleEvents();
@@ -177,7 +187,9 @@
       if (was < 0.6 && fading >= 0.6) newRace();
       if (fading > 1.3) { fading = 0; fadeV = 0; }
     }
-    if (S.winner !== 'random' && race.phase !== 'grid') { wantFinder(); findWinner(NATIVE ? 1.5 : 2.5); } // line up the next race this winner takes, a little each frame
+    if (NATIVE) { // a race this winner takes came in while the riders were held on the line: fade, and start again on it
+      if (race.hold && !fading && nativeWaters().some((ft) => nativeSeed(race.hold.want, ft, true) >= 0)) restart();
+    } else if (S.winner !== 'random' && race.phase !== 'grid') { wantFinder(); findWinner(2.5); } // line up the next race this winner takes, a little each frame
     else if (S.winner === 'random') finder = null;
     toDrawn(accT / STEP);
     updateBand(); updateRacers(dt, now); updateBlimp(now, dt); stepParticles(dt); updateCamera(now, dt); updateHud(dt);
@@ -228,7 +240,7 @@
       S, configure, sanitize, start, tick, scene, camera, waterU, SEA, skyMat, water, seaSand, foamMat, wakeWater, pMat, racers, buildRacers, makeTrail, makeJet, allRacers,
       pPos, pA, pS, NP, get race() { return race; }, get now() { return now; }, get fade() { return fadeV; }, get shot() { return shot; },
       hud: () => hudKey, get hudSerial() { return hudSerial; },
-      state: () => JSON.stringify({ phase: race.phase, t: race.raceT, seed: race.seed, surf: race.surf ? race.surf.p.height : 0, laps: race.laps, order: race.order.map((k) => k.id),
+      state: () => JSON.stringify({ held: !!race.hold, phase: race.phase, t: race.raceT, seed: race.seed, surf: race.surf ? race.surf.p.height : 0, laps: race.laps, order: race.order.map((k) => k.id),
         celeb: CELEBS.includes(S.celeb) ? S.celeb : race.celeb, shot: shot && shot.type, fallen: race.skis.filter((k) => k.fall).length, S }),
       skip(sec) { for (let i = 0; i < sec * 120; i++) stepRace(); },
       finish() { if (race.phase === 'race' && !race.order.length) race.dist = Math.min(race.dist, leader().s + 14); },

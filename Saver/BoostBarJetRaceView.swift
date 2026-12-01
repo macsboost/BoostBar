@@ -79,7 +79,7 @@ final class BoostBarJetRaceView: ScreenSaverView {
         sceneView?.removeFromSuperview()
         status?.removeFromSuperview(); status = nil
         guard let res = Bundle(for: type(of: self)).resourceURL else { show("\(Self.title): its bundle is missing resources."); return }
-        let r = WaterRace(cfg: config(), resources: res)
+        let r = WaterRace(cfg: config(), resources: res, store: defaults)
         let v = SCNView(frame: bounds, options: [SCNView.Option.preferredRenderingAPI.rawValue: NSNumber(value: SCNRenderingAPI.metal.rawValue)])
         v.autoresizingMask = [.width, .height]
         v.scene = r.scene

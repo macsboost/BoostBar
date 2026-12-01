@@ -61,6 +61,12 @@ script = ("/* BoostBar Watercraft Racing screen saver. Built by tools/build_wate
           + course + "if (typeof module !== 'undefined') module.exports = CORE;\n"
           + read(os.path.join(GAME, "surf.js")) + "\n" + read(os.path.join(GAME, "core.js")) + "\n" + renderer)
 assert "Sea-Doo" not in script and "seadoo" not in script.lower()
+# the Mac saver's background search for races a chosen rider wins: the same race code and set-up (Saver/watercraft/finder.js)
+finder = read(os.path.join(W, "finder.js"))
+for same in ("const raceOpts = (ft) => ({ ctrl: ['ai', 'ai', 'ai'], diff: 2, gridDur: OPEN_GRID, surf: ft });", "for (let i = 0; i < 120 && !f.race.order.length && f.race.t < 900; i++) { f.race.step(STEP); f.race.events.length = 0; }"):
+    assert same in finder and same in script, "finder.js and saver.js must set races up the same way: " + same
+assert "const IDS = [16, 8, 3]" in finder and "const IDS = [16, 8, 3];" in script and "OPEN_GRID = 11" in finder and "OPEN_GRID = 11" in script
+finder_js = course + "if (typeof module !== 'undefined') module.exports = CORE;\n" + read(os.path.join(GAME, "surf.js")) + "\n" + read(os.path.join(GAME, "core.js")) + "\n" + finder
 
 # ---- the page ----
 page = read(os.path.join(W, "page.html"))
@@ -84,5 +90,6 @@ for k in ("/*@@THREE@@*/", "/*@@SAVER@@*/"): assert native.count(k) == 1, k
 glbs = "this.__GLB = " + json.dumps({n: base64.b64encode(open(os.path.join(GAME, "models", n + ".glb"), "rb").read()).decode() for n in ("ski16", "ski8", "ski3", "riderTall", "rider8", "rider3")}) + ";\n"
 native = native.replace("/*@@THREE@@*/", glbs + read(three)).replace("/*@@SAVER@@*/", script)
 open(os.path.join(out, "watercraft.js"), "w", encoding="utf-8").write(native)
+open(os.path.join(out, "watercraft-finder.js"), "w", encoding="utf-8").write(finder_js)
 print("wrote %s (%.1f MB) and watercraft.js (%.0f KB)" % (os.path.join(out, "jetrace.html"), os.path.getsize(os.path.join(out, "jetrace.html")) / 1e6,
                                                           os.path.getsize(os.path.join(out, "watercraft.js")) / 1e3))

@@ -35,7 +35,7 @@ case "$SCENE" in
   starlink)  cp Saver/src/Starlink.glb "$OUT/Contents/Resources/" ;;
   # the game's scene is a script (run in JavaScriptCore with three.js and the models inside it); SceneKit draws it
   jetrace)   python3 tools/build_watercraft.py "$W/three.min.js" "$W/GLTFLoader.js" "$W/watercraft"
-             cp "$W/watercraft/watercraft.js" Saver/watercraft/game/assets/fish.png Saver/watercraft/game/assets/word.png "$OUT/Contents/Resources/"
+             cp "$W/watercraft/watercraft.js" "$W/watercraft/watercraft-finder.js" Saver/watercraft/game/assets/fish.png Saver/watercraft/game/assets/word.png "$OUT/Contents/Resources/"
              cp Saver/watercraft/LICENSE.md "$OUT/Contents/Resources/Watercraft LICENSE.md" ;;
 esac
 sed -e "s/__VERSION__/$VERSION/" -e "s/__BUILD__/$BUILD/" -e "s/__ID__/$ID/" -e "s/__NAME__/$NAME/g" \
