@@ -89,3 +89,40 @@ enum BarFit {
         return (screen, area.minX >= screen.frame.minX + 1 ? area.minX : area.minX + screen.frame.minX)
     }
 }
+
+/// A running record of how the bar is sitting in the menu bar and why, for working out fitting problems on a Mac
+/// that isn't to hand. Kept in memory and in a small file; Settings copies it to the clipboard. A line is written
+/// only when something in it has changed.
+final class BarLog {
+    static let shared = BarLog()
+    private var lines: [String] = []
+    private var last = ""
+    private var repeats = 0
+    private let stamp: DateFormatter = { let f = DateFormatter(); f.dateFormat = "MM-dd HH:mm:ss.SSS"; return f }()
+    private let url: URL? = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?.appendingPathComponent("BoostBar-bar.log")
+
+    private init() {
+        if let url, let old = try? String(contentsOf: url, encoding: .utf8) { lines = Array(old.split(separator: "\n").map(String.init).suffix(1500)) }
+    }
+
+    /// Records the state (once per change) under what prompted the look.
+    func note(_ why: String, _ state: String) {
+        if state == last { repeats += 1; return }
+        if repeats > 0 { add("  (unchanged for \(repeats) more checks)") }
+        repeats = 0
+        last = state
+        add("\(why): \(state)")
+    }
+
+    /// Records something that happened, whatever the state.
+    func event(_ text: String) { add("* \(text)") }
+
+    private func add(_ text: String) {
+        lines.append("\(stamp.string(from: Date())) \(text)")
+        if lines.count > 3000 { lines.removeFirst(lines.count - 2000) }
+        if let url { try? lines.suffix(2000).joined(separator: "\n").write(to: url, atomically: true, encoding: .utf8) }
+    }
+
+    /// The most recent part of the record, with what it was running on at the top.
+    func report(header: String) -> String { ([header] + lines.suffix(700)).joined(separator: "\n") }
+}

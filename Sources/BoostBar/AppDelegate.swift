@@ -560,7 +560,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if layoutKey != lastLayoutKey {
             lastLayoutKey = layoutKey
             if split { showSplit(slots, width: width, height: h) } else { showSingle(width: width) }
+            if split || Prefs.fitBar {
+                BarLog.shared.event("laid out: width \(Int(width)), compact \(graphView.compact), " + slots.map { s in
+                    "\(s.id) \(Int(BarSliceView.length(for: s.spans)))pt " + graphView.extents.filter { e in s.spans.contains { e.minX >= $0.minX - 0.5 && e.maxX <= $0.maxX + 0.5 } }.map { $0.seg.rawValue }.joined(separator: "+")
+                }.joined(separator: " | "))
+            }
         }
+        if split || Prefs.fitBar { logBar("tick") }
         setFitWatching(Prefs.fitBar)
         graphView.needsDisplay = true
     }
@@ -643,8 +649,61 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         roomCandidate = nil
+        BarLog.shared.event("room beside the notch taken as \(Int(room)) (was \(barRoom.map { $0.isFinite ? String(Int($0)) : "inf" } ?? "unknown")): right edge \(Int(right)), notch ends \(Int(edge))")
         barRoom = room
         UserDefaults.standard.set(Double(room), forKey: "barRoom")
+    }
+
+    // MARK: - The bar log
+
+    private func describe(_ item: NSStatusItem?) -> String {
+        guard let item else { return "none" }
+        guard let w = item.button?.window else { return "vis=\(item.isVisible) len=\(Int(item.length)) nowindow" }
+        let f = w.frame
+        return String(format: "vis=%@ len=%.0f x=%.0f..%.0f y=%.0f onscreen=%@ occl=%@ scr=%@", item.isVisible ? "1" : "0", item.length, f.minX, f.maxX, f.minY,
+                      w.isVisible ? "1" : "0", w.occlusionState.contains(.visible) ? "1" : "0", w.screen == nil ? "nil" : "ok")
+    }
+
+    /// Everything the fitting goes by, in one line.
+    private func logBar(_ why: String) {
+        var parts: [String] = []
+        parts.append("split=\(Prefs.splitBar ? 1 : 0) fit=\(Prefs.fitBar ? 1 : 0) clearance=\(Int(Prefs.notchClearance))")
+        parts.append("room=\(barRoom.map { $0.isFinite ? String(Int($0)) : "inf" } ?? "nil") pending=\(roomCandidate.map { String(Int($0.room)) } ?? "-") budget=\(graphView.splitBudget.map { $0.isFinite ? String(Int($0)) : "inf" } ?? "nil") compact=\(graphView.compact) barLength=\(Int(barLength(compact: graphView.compact)))")
+        let screens = NSScreen.screens.map { s -> String in
+            let a = s.auxiliaryTopRightArea, l = s.auxiliaryTopLeftArea
+            return String(format: "[%.0f..%.0f notch=%@ menubar=%.0f]", s.frame.minX, s.frame.maxX,
+                          a.map { String(format: "%.0f..%.0f", l?.maxX ?? -1, $0.minX) } ?? "none", s.frame.maxY - s.visibleFrame.maxY)
+        }.joined()
+        parts.append("screens=\(screens)")
+        if splitActive {
+            parts.append("LEFT{\(describe(slices["left"]?.item))}")
+            parts.append("RIGHT{\(describe(slices["right"]?.item))}")
+        } else {
+            parts.append("BAR{\(describe(statusItem))}")
+        }
+        // other apps' menu bar items, left to right (positions only), so the » button and neighbors can be seen coming and going
+        let mine = Int(ProcessInfo.processInfo.processIdentifier)
+        if let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] {
+            var spans: [(Double, String)] = []
+            for info in list {
+                guard (info[kCGWindowLayer as String] as? Int) == 25, let b = info[kCGWindowBounds as String] as? [String: Any],
+                      let x = (b["X"] as? NSNumber)?.doubleValue, let wd = (b["Width"] as? NSNumber)?.doubleValue,
+                      let y = (b["Y"] as? NSNumber)?.doubleValue, y < 60, wd < 700 else { continue }
+                let own = (info[kCGWindowOwnerPID as String] as? Int) == mine
+                spans.append((x, String(format: "%@%.0f..%.0f", own ? "me:" : "", x, x + wd)))
+            }
+            parts.append("items=" + spans.sorted { $0.0 < $1.0 }.map { $0.1 }.joined(separator: " "))
+        }
+        BarLog.shared.note(why, parts.joined(separator: " "))
+    }
+
+    /// Puts the bar log on the clipboard, for pasting into a message.
+    func copyBarLog() {
+        logBar("copied")
+        let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
+        let text = BarLog.shared.report(header: "BoostBar \(v), macOS \(ProcessInfo.processInfo.operatingSystemVersionString)")
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
     }
 
     private func showSingle(width: CGFloat) {
@@ -733,6 +792,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // growing back needs a little slack, so a bar right at the edge doesn't flip between two steps
         if level < now { while level < now, barLength(compact: level) + 10 > budget { level += 1 } }
         guard level != graphView.compact else { return }
+        BarLog.shared.event("squeeze step \(graphView.compact) -> \(level): budget \(Int(budget)), lengths by step " + (0...limit).map { String(Int(barLength(compact: $0))) }.joined(separator: ","))
         graphView.compact = level
         refreshStatus()
         NotificationCenter.default.post(name: .boostBarStateChanged, object: nil)

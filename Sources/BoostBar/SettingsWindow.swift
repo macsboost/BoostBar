@@ -828,6 +828,13 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
                      value: { String(format: "%.0f pt", $0) }, enabled: { Prefs.splitBar || Prefs.fitBar })
             p.note("Room left between the bar and the notch for both options above. macOS 27 puts its expand button there when anything overflows; if the bar vanishes or sits behind that button, raise this.", indent: true)
             p.label(indent: true) { app.fitSummary }
+            var copyLog: NSButton?
+            copyLog = p.button("Copy Bar Log", indent: true) {
+                app.copyBarLog()
+                copyLog?.title = "Copied — Paste It into a Message"
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3) { copyLog?.title = "Copy Bar Log" }
+            }
+            p.note("Records where the bar sits and every change it makes while either option above is on. If the bar misbehaves, press this afterwards and paste the result to whoever is helping.", indent: true)
             p.divider()
             p.check("Label the pieces with stacked text: NET, BAT, HDD", get: { Prefs.verticalLabels },
                     set: { Prefs.verticalLabels = $0; app.applySettings() })

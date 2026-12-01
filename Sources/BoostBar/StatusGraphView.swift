@@ -42,6 +42,10 @@ final class StatusGraphView: NSView {
     private(set) var leadEnd: CGFloat = 0
 
     typealias Span = (minX: CGFloat, maxX: CGFloat)
+    static let cutSlack: CGFloat = 12
+    /// Where a split bar was last broken: the first piece of the right-hand item (nil when everything was in it).
+    private var cutKnown = false
+    private var cutSeg: Segment?
 
     /// How wide the bar may be and still show: the room from its right edge to the notch, less what is kept clear.
     /// A split bar's right-hand item is held to it. Nil when it isn't known yet; infinite on a display without a notch.
@@ -62,12 +66,19 @@ final class StatusGraphView: NSView {
             func rightLength(_ i: Int) -> CGFloat {
                 ceil(last.maxX - extents[i].minX + leadWidth) + (lead.isEmpty ? 0 : BarSliceView.gap) + BarSliceView.pad * 2
             }
-            guard let fits = (0..<extents.count).first(where: { rightLength($0) <= budget }) else {
-                // not even the last piece fits: it still gets the right-hand half to itself
-                return [("left", [(first.minX, extents[extents.count - 2].maxX)]), ("right", lead + [(last.minX, last.maxX)])]
+            // the first piece of the right-hand item: 0 when everything fits; the last piece when not even it does
+            var chosen = (0..<extents.count).first(where: { rightLength($0) <= budget }) ?? extents.count - 1
+            // The pieces change width as they run (a longer network figure, another digit of temperature, the alert
+            // badge), so a bar that only just fits would otherwise pass a piece back and forth between the two items,
+            // and every pass makes macOS lay the menu bar out again. Giving a piece up is immediate; taking one back
+            // waits until there are 12 points to spare.
+            if cutKnown, let prev = cutSeg == nil ? 0 : extents.firstIndex(where: { $0.seg == cutSeg }), prev > chosen {
+                chosen = (chosen...prev).first(where: { rightLength($0) + Self.cutSlack <= budget }) ?? prev
             }
-            if fits == 0 { return [("right", lead + [(first.minX, last.maxX)])] }
-            cut = fits
+            cutKnown = true
+            cutSeg = chosen == 0 ? nil : extents[chosen].seg
+            if chosen == 0 { return [("right", lead + [(first.minX, last.maxX)])] }
+            cut = chosen
         } else {
             var best = CGFloat.greatestFiniteMagnitude
             for i in 1..<extents.count {
