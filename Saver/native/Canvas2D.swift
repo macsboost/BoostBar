@@ -144,7 +144,7 @@ final class Canvas2D {
         // The context stays in canvas pixels (y down) throughout; the canvas's own transform (s.m) is applied to each
         // point of a path as it is added, and to the context only for the moment a stroke, text or image is drawn.
         func setM(_ m: CGAffineTransform) { s.m = m }
-        func num(_ v: Any) -> CGFloat { CGFloat((v as? NSNumber)?.doubleValue ?? 0) }
+        func num(_ v: Any) -> CGFloat { if let n = v as? NSNumber { return CGFloat(n.doubleValue) }; return CGFloat(Double((v as? String ?? ).trimmingCharacters(in: .whitespaces)) ?? 0) }
         func pt(_ x: Any, _ y: Any) -> CGPoint { CGPoint(x: num(x), y: num(y)) }
         func set(_ k: String, _ v: Any) {
             switch k {

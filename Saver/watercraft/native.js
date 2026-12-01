@@ -49,7 +49,7 @@
     constructor(kind, c) { this.g = kind; this.c = c; this.s = []; }
     addColorStop(o, col) { this.s.push([+o, String(col)]); }
   }
-  const styleOut = (v) => (v instanceof Gradient ? { g: v.g, c: v.c.slice(), s: v.s.map((x) => x.slice()) } : typeof v === 'object' && v ? { pattern: true } : String(v));
+  const styleOut = (v) => (v instanceof Gradient ? { g: v.g, c: v.c.slice(), s: v.s.map((x) => x.slice()) } : typeof v === 'object' && v ? { pattern: true } : typeof v === 'number' || typeof v === 'boolean' ? v : String(v));
   const mul = (m, n) => [m[0] * n[0] + m[2] * n[1], m[1] * n[0] + m[3] * n[1], m[0] * n[2] + m[2] * n[3], m[1] * n[2] + m[3] * n[3], m[0] * n[4] + m[2] * n[5] + m[4], m[1] * n[4] + m[3] * n[5] + m[5]];
   class Ctx {
     constructor(cv) { this.canvas = cv; this.s = Object.assign({}, STATE); this.m = [1, 0, 0, 1, 0, 0]; this.stack = []; this.ops = []; }
