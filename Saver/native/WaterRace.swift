@@ -189,6 +189,8 @@ final class WaterRace: NSObject, SCNSceneRendererDelegate {
     var state: String { call("state")?.toString() ?? "{}" }
     /// Runs the race ahead without drawing it (for checks and recordings).
     func skip(seconds: Double) { _ = call("skip", [seconds]) }
+    /// Time spent in the script's own frame and in its report, for checks.
+    var scriptProfile: String { call("profJSON")?.toString() ?? "" }
     /// What the script logged (for checks).
     var log: [String] { nx?.objectForKeyedSubscript("log")?.toArray() as? [String] ?? [] }
 
@@ -281,14 +283,23 @@ final class WaterRace: NSObject, SCNSceneRendererDelegate {
         step(to: time)
     }
 
+    /// Where the time goes, for checks: milliseconds spent in each part of a frame, summed.
+    private(set) var profile: [String: Double] = [:]
+    private var clock = CFAbsoluteTimeGetCurrent()
+    private func lap(_ k: String) { let t = CFAbsoluteTimeGetCurrent(); profile[k, default: 0] += (t - clock) * 1000; clock = t }
+
     func step(to time: TimeInterval) {
         let dt = lastTime.map { min(max(time - $0, 0), 0.05) } ?? 0
         lastTime = time
         guard !paused, error == nil, let nx else { return }
+        clock = CFAbsoluteTimeGetCurrent()
         let d = nx.invokeMethod("frame", withArguments: [dt])?.toString() ?? ""
+        lap("script")
         if !d.isEmpty, let J = (try? JSONSerialization.jsonObject(with: Data(d.utf8))) as? [String: Any] { apply(J) }
+        lap("changes")
         let n = Int(nx.objectForKeyedSubscript("slots")?.toInt32() ?? 0)
         if let xf = typed(nx.objectForKeyedSubscript("xf"), Float.self, limit: n * per) { place(xf) }
+        lap("places")
         guard let cam = typed(nx.objectForKeyedSubscript("cam"), Float.self), cam.count >= 12,
               let u = typed(nx.objectForKeyedSubscript("uni"), Float.self), u.count >= 86 else { return }
         let camPos = SIMD3(cam[0], cam[1], cam[2]), camQ = simd_quatf(ix: cam[3], iy: cam[4], iz: cam[5], r: cam[6])
@@ -297,9 +308,12 @@ final class WaterRace: NSObject, SCNSceneRendererDelegate {
         let fov = cam[7], near = cam[8]
         if let c = camera.camera { c.fieldOfView = CGFloat(fov); c.zNear = Double(near); c.zFar = Double(max(cam[9], 1000)) }
         uniforms(u, camPos: camPos)
+        lap("uniforms")
         buildSpray(camPos: camPos, camQ: camQ, fov: fov)
+        lap("spray")
         if cam[11] != hudSerial { hudSerial = cam[11]; drawHud() }
         layoutHud(fov: fov, near: near, fade: cam[10], dt: Float(dt))
+        lap("hud")
     }
 
     private func num(_ v: Any?) -> Double { (v as? NSNumber)?.doubleValue ?? 0 }
@@ -326,9 +340,11 @@ final class WaterRace: NSObject, SCNSceneRendererDelegate {
         for r in J["geo"] as? [[String: Any]] ?? [] { loadGeo(r) }
         for r in J["tex"] as? [[String: Any]] ?? [] { let id = int(r["id"]); texs[id] = Tex(rec: r, image: nil); loadTex(id) }
         var touched = Set<Int>()   // materials whose textures changed
+        lap("changes")
         for v in J["tup"] as? [NSNumber] ?? [] { let id = v.intValue; loadTex(id); for (mid, m) in mats where usesTex(m.rec, id) { touched.insert(mid) } }
         for r in J["mat"] as? [[String: Any]] ?? [] { let id = int(r["id"]); updateMat(id, r); touched.remove(id) }
         for mid in touched { if let m = mats[mid] { updateMat(mid, m.rec) } }
+        lap("textures")
         for b in J["bind"] as? [[Any]] ?? [] where b.count >= 5 {
             let s = int(b[0]); guard let o = objs[s] else { continue }
             let gid = int(b[1])
@@ -344,6 +360,7 @@ final class WaterRace: NSObject, SCNSceneRendererDelegate {
             loadGeo(r)
             for s in geoUsers[int(r["id"])] ?? [] { build(s) }
         }
+        lap("geometry")
         for v in J["rm"] as? [NSNumber] ?? [] {
             let s = v.intValue
             guard let o = objs.removeValue(forKey: s) else { continue }
@@ -531,11 +548,14 @@ final class WaterRace: NSObject, SCNSceneRendererDelegate {
             }
             if !tag.isEmpty { shaderMats[tag, default: []].append(m) }
         }
-        m.diffuse.contents = NSColor.white
+        if tag != "led" { m.diffuse.contents = NSColor.white }
         if tag == "led" {
             if let g = r["grid"] as? [NSNumber], g.count == 2 { m.setValue(NSValue(point: NSPoint(x: g[0].doubleValue, y: g[1].doubleValue)), forKey: "uGrid") }
             m.setValue(NSNumber(value: num(r["dis"])), forKey: "uDis"); m.setValue(NSNumber(value: num(r["gain"])), forKey: "uGain")
-            if let t = texs[int(r["map"])]?.image { m.setValue(SCNMaterialProperty(contents: t), forKey: "uMap") }
+            if let t = texs[int(r["map"])], let img = t.image {
+                m.diffuse.contents = img; texture(m.diffuse, t.rec)
+                m.diffuse.magnificationFilter = .nearest; m.diffuse.minificationFilter = .nearest; m.diffuse.mipFilter = .none
+            }
             return
         }
         if !tag.isEmpty {

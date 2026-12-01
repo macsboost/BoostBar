@@ -89,9 +89,13 @@ do {
     a.run(0.3); a.shot("start")
     a.skip(12); a.shot("lap_a")
     a.skip(14); a.shot("lap_b")
+    let p0 = a.race.profile
     let start = Date(); var frames = 0
     for _ in 0..<300 { a.t += 1.0 / 60; a.race.step(to: a.t); frames += 1 }
     print(String(format: "race: %.2f ms per frame for the game script and scene updates (no drawing)", Date().timeIntervalSince(start) * 1000 / Double(frames)))
+    for (k, v) in a.race.profile.sorted(by: { $0.value > $1.value }) { print(String(format: "  %@: %.2f ms a frame", k, (v - (p0[k] ?? 0)) / Double(frames))) }
+    print("  script's own split (ms, summed):", a.race.scriptProfile)
+    let s0 = Date(); a.race.skip(seconds: 10); print(String(format: "race: %.1f ms to run 10 s of racing (no drawing)", Date().timeIntervalSince(s0) * 1000))
     for l in a.race.log.prefix(20) { print("  script:", l) }
 }
 if quick { print(failed ? "FAILED" : "DONE"); exit(failed ? 1 : 0) }

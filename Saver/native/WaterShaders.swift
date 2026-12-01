@@ -349,7 +349,6 @@ enum WaterShaders {
 
     float lH(float2 p) { return fract(sin(dot(p, float2(12.9898, 78.233))) * 43758.5453); }
     #pragma arguments
-    texture2d<float> uMap;
     float2 uGrid;
     float uDis;
     float uGain;
@@ -357,10 +356,8 @@ enum WaterShaders {
     float2 vUv;
     #pragma body
     {
-    constexpr sampler ls(coord::normalized, filter::nearest, address::clamp_to_edge);
     float2 gp = in.vUv * uGrid; float2 cell = floor(gp); float2 f = fract(gp) - 0.5;
-    float2 uv = (cell + 0.5) / uGrid;
-    float3 led = uMap.sample(ls, float2(uv.x, 1.0 - uv.y)).rgb;   // (the canvas is drawn top down; the page flips it on upload)
+    float3 led = _surface.diffuse.rgb;   // (the screen's picture is one texel an LED, sampled nearest: the LED's own colour)
     float h = lH(cell);
     if (h < uDis) led = h > uDis - 0.07 ? float3(1.0, 1.0, 0.8) : float3(0.0);
     float wd = clamp(max(fwidth(gp.x), fwidth(gp.y)) * 1.3, 0.0, 1.0);

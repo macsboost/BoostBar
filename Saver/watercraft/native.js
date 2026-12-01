@@ -355,7 +355,7 @@
   }
 
   const NX = (G.NX = {
-    ready: false, error: '',
+    ready: false, error: '', prof: { tick: 0, report: 0, n: 0 },
     get xf() { return xf; }, cam, uni, get slots() { return seen; }, PER,
     get log() { return G.__nativeLog; },
     init(config) {
@@ -375,8 +375,9 @@
       dt = Math.min(Math.max(+dt || 0, 0), 0.05);
       G.__runTimers(dt * 1000);
       if (!NX.ready) return '';
-      W.tick(dt);
-      return report();
+      const t0 = G.performance.now(); W.tick(dt); const t1 = G.performance.now(); const d = report();
+      NX.prof.tick += t1 - t0; NX.prof.report += G.performance.now() - t1; NX.prof.n++;
+      return d;
     },
     attr(gid, name) {
       const g = geoList[gid], a = g && g.attributes[name]; if (!a) return null;
@@ -393,6 +394,7 @@
     texBytes(id) { const t = texList[id]; const i = t && t.userData && t.userData.glbImage; return i !== undefined && G.__glbImages[i] ? G.__glbImages[i].bytes : null; },
     spray() { return { pos: W.pPos, a: W.pA, s: W.pS, n: W.NP }; },
     hud() { return W.hud(); },
+    profJSON() { return JSON.stringify(NX.prof); },
     state() { return W.state(); },
     skip(sec) { W.skip(sec); },
     finish() { W.finish(); },

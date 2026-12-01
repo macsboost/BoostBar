@@ -21,7 +21,7 @@ namespace BoostBar
             {
                 case "starships": return "Starships glide across the screen, flaps beating like wings, Raptors glowing.";
                 case "starlink": return "Starlink V2 and V3 satellites beat their solar wings like birds; some arrive folded and unfurl their arrays.";
-                case "jetrace": return "Three watercraft (#16, #8 and #3) race a new buoy course every two minutes. The winner spins out and celebrates.";
+                case "jetrace": return "Skeeter, Skison and Jorge race their jet racers round a buoy course off the beach town, in flat water or surf up to MAYHEM's 12 ft. The winner celebrates.";
                 default: return "X1 SkyRacers fly across the screen in a loose flock, rotors and thruster fans spinning.";
             }
         }

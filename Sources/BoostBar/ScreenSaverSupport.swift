@@ -22,11 +22,13 @@ struct SaverOptions: Codable {
     var roadsterStable: Bool? = nil // …flying level with the ships instead of tumbling
     var closeEncounter: Bool? = nil // Starships: now and then one passes right in front of the camera
     // Watercraft Racing: who wins ("random", or a racer's number: that racer wins every race), how the winner celebrates,
-    // and how the race is shown. The values are the ones Saver/src/jetrace.js understands (see JetRaceChoices).
+    // the water (flat, or surf up to MAYHEM's 12 ft), and how the race is shown. The values are the ones
+    // Saver/watercraft/saver.js understands (see JetRaceChoices).
     var winner: String? = nil
     var celebration: String? = nil
     var camera: String? = nil
     var follow: String? = nil
+    var water: String? = nil
     var board: Bool? = nil
     var captions: Bool? = nil
     var savedAt: Double = 0
@@ -46,9 +48,13 @@ enum JetRaceChoices {
     static let cameras: [Choice] = [
         ("director", "Director (cinematic)"), ("chase", "Chase"), ("onboard", "Onboard"), ("side", "Trackside boat"), ("front", "Lead boat"),
         ("heli", "Helicopter"), ("blimp", "Overhead"), ("buoy", "Buoy cam"), ("orbit", "Drone orbit"), ("finish", "Finish line"),
+        ("far", "High chase"), ("helmet", "Helmet cam"), ("top", "MACSBOOST Blimp Cam"), ("marquee", "MACSBOOST blimp screen"),
     ]
     static let follows: [Choice] = [
         ("leader", "Race leader"), ("16", "Skeeter (#16)"), ("8", "Skison (#8)"), ("3", "Jorge (#3)"),
+    ]
+    static let waters: [Choice] = [
+        ("mayhem", "Mayhem (12 ft surf)"), ("surf", "Surf (5 ft)"), ("flat", "Flat"), ("random", "Random"),
     ]
     static func index(_ list: [Choice], _ id: String?) -> Int { list.firstIndex { $0.id == id } ?? 0 }
     static func valid(_ list: [Choice], _ id: String?) -> String { list[index(list, id)].id }
@@ -66,7 +72,7 @@ enum SaverConfig {
         switch scene {
         case "starships": return SaverOptions(count: 6, liveries: [], roadster: true)
         case "starlink": return SaverOptions(count: 5, liveries: ["v15", "v2", "v3", "deploy"], crossing: true, lasers: true)
-        case "jetrace": return SaverOptions(count: 3, liveries: [], winner: "random", celebration: "random", camera: "director", follow: "leader", board: true, captions: false)
+        case "jetrace": return SaverOptions(count: 3, liveries: [], winner: "random", celebration: "random", camera: "director", follow: "leader", water: "mayhem", board: true, captions: false)
         default: return SaverOptions(count: 7, liveries: ["macsboost", "yonder", "xxone"])
         }
     }
@@ -106,7 +112,7 @@ enum SaverConfig {
         let o = options(for: scene)
         if scene == "jetrace" {
             let J = JetRaceChoices.self
-            return "window.SAVER_CONFIG={winner:\"\(J.valid(J.winners, o.winner))\",celebration:\"\(J.valid(J.celebrations, o.celebration))\",camera:\"\(J.valid(J.cameras, o.camera))\",follow:\"\(J.valid(J.follows, o.follow))\",board:\(o.board ?? true),captions:\(o.captions ?? false),preview:false};"
+            return "window.SAVER_CONFIG={winner:\"\(J.valid(J.winners, o.winner))\",celebration:\"\(J.valid(J.celebrations, o.celebration))\",camera:\"\(J.valid(J.cameras, o.camera))\",follow:\"\(J.valid(J.follows, o.follow))\",water:\"\(J.valid(J.waters, o.water))\",board:\(o.board ?? true),captions:\(o.captions ?? false),preview:false};"
         }
         let livs = o.liveries.map { "\"\($0)\"" }.joined(separator: ",")
         return "window.SAVER_CONFIG={liveries:[\(livs)],count:\(o.count),speed:\(o.speed),flapSpeed:\(o.flapSpeed),stunts:\(o.stunts),stars:\(o.stars),oxidation:\(o.oxidation),crossing:\(o.crossing ?? (scene == "starlink")),lasers:\(o.lasers ?? (scene == "starlink")),clouds:\(o.clouds ?? false),roadster:\(o.roadster ?? (scene == "starships")),roadsterStable:\(o.roadsterStable ?? false),closeEncounter:\(o.closeEncounter ?? false),tilt:\(o.tilt ?? defaultTilt(for: scene)),heading:\(o.heading ?? defaultHeading),preview:false};"
@@ -129,7 +135,7 @@ struct BundledSaver {
         switch scene {
         case "starships": return "Starships glide across the screen, flaps beating like wings, Raptors glowing."
         case "starlink": return "Starlink V2 and V3 satellites beat their solar wings like birds; some arrive folded and unfurl their arrays."
-        case "jetrace": return "Three watercraft (#16, #8 and #3) race a new buoy course every two minutes. The winner spins out and celebrates."
+        case "jetrace": return "Skeeter, Skison and Jorge race their jet racers round a buoy course off the beach town, in flat water or surf up to MAYHEM's 12 ft. The winner celebrates."
         default: return "X1 SkyRacers in MacsBoost, Yonder 01 and XXONE 51 liveries, fans spinning."
         }
     }

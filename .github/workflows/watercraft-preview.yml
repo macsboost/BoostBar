@@ -37,7 +37,16 @@ jobs:
           ./build/watercraft_check build/wc out/watercraft ${{ inputs.quick && 'quick' || '' }} || echo "::error::the native Watercraft Racing check failed"
           # anything SceneKit or Metal complained about while it ran (a shader that failed to compile shows up here)
           log show --last 10m --style compact --predicate 'process == "watercraft_check"' 2>/dev/null > build/wc_log.txt || true
-          grep -i "error\|failed\|warning" build/wc_log.txt | cut -c1-600 | sort | uniq -c | sort -rn | head -60 || true
+          grep -i "error\|failed\|warning" build/wc_log.txt | grep -v "MobileGestalt\|CoreFSCache" | cut -c1-600 | sort | uniq -c | sort -rn | head -60 || true
+          # the frames, in the log (artifact downloads are not reachable from everywhere)
+          for f in out/watercraft/*.jpg; do
+            sips -s format jpeg -s formatOptions 70 --resampleWidth 960 "$f" --out "build/wc_s.jpg" >/dev/null 2>&1 || continue
+            echo "IMG_BEGIN $(basename "$f")"; base64 -b 4000 -i build/wc_s.jpg; echo "IMG_END"
+          done
+      - name: Without JIT (how JavaScriptCore runs if the screen saver host gives it no JIT)
+        continue-on-error: true
+        run: |
+          JSC_useJIT=false ./build/watercraft_check build/wc out/nojit quick | grep -v "^IMG" | head -30
       - uses: actions/upload-artifact@v4
         if: always()
         with:

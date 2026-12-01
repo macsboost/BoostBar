@@ -1,10 +1,10 @@
 import ScreenSaver
 import SceneKit
 
-/// BoostBar Watercraft Racing: three watercraft (#16, #8 and #3) race a new buoy course every couple of minutes, and the
-/// winner spins out and celebrates. Drawn natively with SceneKit (Metal) — Saver/native/JetRace.swift — from the same
-/// race script the Windows saver runs (Saver/src/jetrace.js). The three.js page (saver.html) is in the bundle for
-/// BoostBar's own Preview window.
+/// BoostBar Watercraft Racing: Skeeter (#16), Skison (#8) and Jorge (#3) race their jet racers round a buoy course off
+/// the beach town, in flat water or surf, and the winner celebrates. It is the MACSBOOST Watercraft Racing game's own
+/// scene (Saver/watercraft), drawn natively with SceneKit (Metal) — Saver/native/WaterRace.swift — from the same script
+/// the Windows saver runs in a page. The page (saver.html) is in the bundle for BoostBar's own Preview window.
 @objc(BoostBarJetRaceView)
 final class BoostBarJetRaceView: ScreenSaverView {
     static let scene = "jetrace"
@@ -18,7 +18,7 @@ final class BoostBarJetRaceView: ScreenSaverView {
 
     private var defaults: UserDefaults {
         let d = ScreenSaverDefaults(forModuleWithName: Self.moduleName) ?? UserDefaults.standard
-        d.register(defaults: ["winner": "random", "celebration": "random", "camera": "director", "follow": "leader", "board": true, "captions": false])
+        d.register(defaults: ["winner": "random", "celebration": "random", "camera": "director", "follow": "leader", "water": "mayhem", "board": true, "captions": false])
         return d
     }
 
@@ -47,13 +47,14 @@ final class BoostBarJetRaceView: ScreenSaverView {
         return o
     }
 
-    private func config() -> JetRaceConfig {
-        var c = JetRaceConfig()
+    private func config() -> WaterRaceConfig {
+        var c = WaterRaceConfig()
         if let o = boostBarOptions() {
             c.winner = o["winner"] as? String ?? c.winner
             c.celebration = o["celebration"] as? String ?? c.celebration
             c.camera = o["camera"] as? String ?? c.camera
             c.follow = o["follow"] as? String ?? c.follow
+            c.water = o["water"] as? String ?? c.water
             c.board = o["board"] as? Bool ?? c.board
             c.captions = o["captions"] as? Bool ?? c.captions
         } else {
@@ -62,6 +63,7 @@ final class BoostBarJetRaceView: ScreenSaverView {
             c.celebration = d.string(forKey: "celebration") ?? c.celebration
             c.camera = d.string(forKey: "camera") ?? c.camera
             c.follow = d.string(forKey: "follow") ?? c.follow
+            c.water = d.string(forKey: "water") ?? c.water
             c.board = d.bool(forKey: "board")
             c.captions = d.bool(forKey: "captions")
         }
@@ -70,14 +72,14 @@ final class BoostBarJetRaceView: ScreenSaverView {
     }
 
     private var sceneView: SCNView?
-    private var race: JetRace?
+    private var race: WaterRace?
     private var status: NSTextField?
 
     private func loadScene() {
         sceneView?.removeFromSuperview()
         status?.removeFromSuperview(); status = nil
         guard let res = Bundle(for: type(of: self)).resourceURL else { show("\(Self.title): its bundle is missing resources."); return }
-        let r = JetRace(cfg: config(), resources: res)
+        let r = WaterRace(cfg: config(), resources: res)
         let v = SCNView(frame: bounds, options: [SCNView.Option.preferredRenderingAPI.rawValue: NSNumber(value: SCNRenderingAPI.metal.rawValue)])
         v.autoresizingMask = [.width, .height]
         v.scene = r.scene
@@ -147,12 +149,12 @@ final class BoostBarJetRaceView: ScreenSaverView {
     override var hasConfigureSheet: Bool { true }
 
     private static let choices: [(key: String, label: String, items: [(id: String, name: String)])] = [
-        ("winner", "Winner", JetRaceConfig.winners), ("celebration", "Celebration", JetRaceConfig.celebrations),
-        ("camera", "Camera", JetRaceConfig.cameras), ("follow", "Follow", JetRaceConfig.follows),
+        ("winner", "Winner", WaterRaceConfig.winners), ("celebration", "Celebration", WaterRaceConfig.celebrations), ("water", "Water", WaterRaceConfig.waters),
+        ("camera", "Camera", WaterRaceConfig.cameras), ("follow", "Follow", WaterRaceConfig.follows),
     ]
 
     override var configureSheet: NSWindow? {
-        let height: CGFloat = 300
+        let height: CGFloat = 336
         let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: height), styleMask: [.titled], backing: .buffered, defer: false)
         w.title = Self.title
         let v = NSView(frame: w.contentRect(forFrameRect: w.frame))
