@@ -370,7 +370,9 @@
     get log() { return G.__nativeLog; },
     init(config) {
       try {
-        W.configure(typeof config === 'string' ? JSON.parse(config || '{}') : config); W.sanitize();
+        const c = typeof config === 'string' ? JSON.parse(config || '{}') : config;
+        if (c.testSeed) { let a = c.testSeed >>> 0; Math.random = () => { a = (a + 0x6d2b79f5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; } // (checks: the same races and shots every run)
+        W.configure(c); W.sanitize();
         W.buildRacers().then(() => {
           W.allRacers.forEach(W.makeTrail); W.allRacers.forEach(W.makeJet); W.start(); NX.ready = true;
         }).catch((e) => { NX.error = (e && e.message) || String(e); });

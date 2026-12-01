@@ -18,6 +18,8 @@ struct WaterRaceConfig {
     var water = "mayhem"
     var board = true
     var captions = false
+    /// For checks: the same races and camera shots every run.
+    var testSeed: Int?
 
     static let winners: [(id: String, name: String)] = [
         ("random", "Random (a fair race)"), ("16", "Skeeter (#16) always wins"), ("8", "Skison (#8) always wins"), ("3", "Jorge (#3) always wins"),
@@ -40,7 +42,8 @@ struct WaterRaceConfig {
     ]
 
     var json: String {
-        let d: [String: Any] = ["winner": winner, "celebration": celebration, "camera": camera, "follow": follow, "water": water, "board": board, "captions": captions]
+        var d: [String: Any] = ["winner": winner, "celebration": celebration, "camera": camera, "follow": follow, "water": water, "board": board, "captions": captions]
+        if let testSeed { d["testSeed"] = testSeed }
         return (try? JSONSerialization.data(withJSONObject: d)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
     }
 }

@@ -139,8 +139,8 @@ do {
     for l in a.race.log.prefix(20) { print("  script:", l) }
 }
 if quick {
-    for hide in ["", "wake", "foam", "vc", "wake,foam,vc"] {
-        var c = WaterRaceConfig(); c.camera = "side"; c.follow = "8"; c.water = "flat"
+    for hide in ["", "wake", "foam", "vc", "MeshStandardMaterial", "MeshBasicMaterial"] {
+        var c = WaterRaceConfig(); c.camera = "side"; c.follow = "8"; c.water = "flat"; c.testSeed = 12345
         let k = Take("flat_side_hide_" + (hide.isEmpty ? "none" : hide.replacingOccurrences(of: ",", with: "+")), c)
         k.race.hide = Set(hide.split(separator: ",").map(String.init))
         k.run(1); k.skip(30, settle: 3); k.shot("a")
