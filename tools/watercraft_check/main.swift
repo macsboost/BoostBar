@@ -86,6 +86,36 @@ final class Take {
 
 try? FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
 
+/// What a shader modifier gets in _geometry.texcoords[0], [1] and _geometry.color, read back off the screen.
+func probeVertexData() {
+    func src(_ a: [Float], _ sem: SCNGeometrySource.Semantic, _ n: Int) -> SCNGeometrySource {
+        SCNGeometrySource(data: a.withUnsafeBufferPointer { Data(buffer: $0) }, semantic: sem, vectorCount: a.count / n, usesFloatComponents: true, componentsPerVector: n, bytesPerComponent: 4, dataOffset: 0, dataStride: n * 4)
+    }
+    let pos: [Float] = [-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0]
+    let t0: [Float] = Array(repeating: [0.25, 0.125], count: 4).flatMap { $0 }, t1: [Float] = Array(repeating: [0.75, 0.5], count: 4).flatMap { $0 }
+    let col: [Float] = Array(repeating: [0.5, 0.25, 0.75, 1], count: 4).flatMap { $0 }
+    let idx: [UInt32] = [0, 1, 2, 0, 2, 3]
+    for (label, expr) in [("texcoords[0]", "float4(_geometry.texcoords[0], 0.0, 1.0)"), ("texcoords[1]", "float4(_geometry.texcoords[1], 0.0, 1.0)"), ("color", "_geometry.color")] {
+        let g = SCNGeometry(sources: [src(pos, .vertex, 3), src(t0, .texcoord, 2), src(t1, .texcoord, 2), src(col, .color, 4)],
+                            elements: [SCNGeometryElement(data: idx.withUnsafeBufferPointer { Data(buffer: $0) }, primitiveType: .triangles, primitiveCount: 2, bytesPerIndex: 4)])
+        let m = SCNMaterial(); m.lightingModel = .constant; m.isDoubleSided = true
+        m.shaderModifiers = [.geometry: "#pragma varyings\nfloat4 vP;\n#pragma body\nout.vP = \(expr);\n", .fragment: "#pragma varyings\nfloat4 vP;\n#pragma body\n_output.color = float4(in.vP.xyz, 1.0);\n"]
+        g.materials = [m]
+        let sc = SCNScene(); sc.background.contents = NSColor.black
+        sc.rootNode.addChildNode(SCNNode(geometry: g))
+        let cam = SCNNode(); cam.camera = SCNCamera(); cam.camera?.usesOrthographicProjection = true; cam.camera?.orthographicScale = 0.5; cam.position = SCNVector3(0, 0, 5); sc.rootNode.addChildNode(cam)
+        let r = SCNRenderer(device: device, options: nil); r.scene = sc; r.pointOfView = cam
+        let img = r.snapshot(atTime: 0, with: CGSize(width: 16, height: 16), antialiasingMode: .none)
+        guard let cg = img.cgImage(forProposedRect: nil, context: nil, hints: nil) else { print("probe: no image"); continue }
+        var px = [UInt8](repeating: 0, count: 4)
+        let c = CGContext(data: &px, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        c.draw(cg, in: CGRect(x: -8, y: -8, width: 16, height: 16))
+        func lin(_ v: UInt8) -> Double { let x = Double(v) / 255; return x <= 0.04045 ? x / 12.92 : pow((x + 0.055) / 1.055, 2.4) }
+        print(String(format: "probe %@: screen %d %d %d -> as linear %.3f %.3f %.3f", label, px[0], px[1], px[2], lin(px[0]), lin(px[1]), lin(px[2])))
+    }
+}
+probeVertexData()
+
 let quick = CommandLine.arguments.count > 3
 
 // a race as it plays by default (12 ft surf): the opening, the line-up, the start, and a few moments out on the course
