@@ -27,9 +27,14 @@
   // The default, ~207.5°, is down and to the left, like the flying bread. Any angle works.
   const HEAD0 = (Math.atan2(-0.52, -1) * 180) / Math.PI + 360;
   const HEAD = CFG.heading != null && isFinite(+CFG.heading) ? +CFG.heading : HEAD0;
+  // Z-axis angle (CFG.approach, degrees, Flying Cars and Starships): how far the flight path is turned out of the
+  // screen. 0 (the default) is the classic sideways flight; up to +90 they fly toward the viewer, down to -90 away.
+  const APP = SATS ? 0 : Math.max(-90, Math.min(90, CFG.approach != null && isFinite(+CFG.approach) ? +CFG.approach : 0)) * (Math.PI / 180);
+  const DEPTH = Math.abs(APP) > 1e-4;
   // Roll angle (CFG.tilt, degrees): how far each craft is rolled about its flight path toward the viewer. Defaults:
-  // cars -32° (shows the roof), Starships -11°, Starlink -66° (three-quarter top view of the wings).
-  const TILT = (CFG.tilt != null && isFinite(+CFG.tilt) ? +CFG.tilt : SATS ? -66 : SHIPS ? -11.5 : -32) * (Math.PI / 180);
+  // cars -32° (shows the roof), Starships -11°, Starlink -66° (three-quarter top view of the wings). The roll eases
+  // off as the path turns into the screen: head-on, a craft flies level.
+  const TILT = (CFG.tilt != null && isFinite(+CFG.tilt) ? +CFG.tilt : SATS ? -66 : SHIPS ? -11.5 : -32) * (Math.PI / 180) * Math.cos(APP);
   const $ = (id) => document.getElementById(id);
 
   // ---------- flight direction ----------
@@ -41,6 +46,8 @@
     return new THREE.Vector3(x, y, 0).normalize();
   })();
   const PERP = new THREE.Vector3(-DIR.y, DIR.x, 0); // in-screen sideways
+  // VEL: the direction the craft actually fly: DIR turned out of the screen by the Z-axis angle (= DIR at 0).
+  const VEL = new THREE.Vector3(DIR.x * Math.cos(APP), DIR.y * Math.cos(APP), Math.sin(APP)).normalize();
   const ROT = (HEAD - HEAD0) * D2R; // how far the flock angle turns the whole scene's traffic from the default
   const rot2 = (x, y) => new THREE.Vector3(x * Math.cos(ROT) - y * Math.sin(ROT), x * Math.sin(ROT) + y * Math.cos(ROT), 0).normalize();
   // Half the view box (plus margins) measured along the flight direction and across it.
@@ -993,17 +1000,62 @@ float oxF(vec2 p) { float v = 0.0, a = 0.5; for (int k = 0; k < 4; k++) { v += a
     return Math.max(lo, Math.min(Math.min(hi, 5), z));
   }
 
-  function spawn(c, initial) {
-    c.z = levelZ(c);
-    const { w, h } = viewHalf(c.z);
-    c.speed = (6 + Math.random() * 4) * CFG.speed;
+  // ---------- Z-axis angle: flying toward or away from the viewer ----------
+  // With a Z-axis angle the craft fly straight lines through the whole view volume instead of across one depth: in
+  // from far away (or from beside the camera, when flying away), through the usual flight levels, and out past the
+  // edge of the screen. Far off they shrink to nothing, so nobody pops in or out.
+  const Z_FAR = -140, Z_FADE = 30, CAM_Z = 52;
+  const DEPTH_PACE = 1 + 1.5 * Math.abs(Math.sin(APP)); // there's a lot more sky to cross in depth
+  // Inside the view (plus margins mx, my) and at least zn in front of the camera.
+  function inFlight(x, y, z, mx, my, zn) {
+    if (z >= CAM_Z - zn) return false;
+    const { w, h } = viewHalf(z);
+    return Math.abs(x) <= w + mx && Math.abs(y) <= h + my;
+  }
+  function spawnDepth(c, initial) {
+    const mx = SHIPS ? 13 : 8, my = SHIPS ? 10 : 6, step = 2;
+    const [lo, hi] = SHIPS || c.roadster ? [-40, 5] : [-62.5, 5];
+    // room for the craft itself where its path passes the camera: its width, plus its length seen from the side
+    const miss = R + (SHIPS && !c.roadster ? shipLength * 0.5 + 5.4 : 2.6) * Math.cos(APP);
+    const zc = CAM_Z - 6, vc = viewHalf(zc);
+    // a point in view at the usual flight levels that the path goes through…
+    let x0 = 0, y0 = 0, z0 = lo;
+    for (let k = 0; k < 40; k++) {
+      z0 = lo + Math.random() * (hi - lo);
+      const { w, h } = viewHalf(z0);
+      x0 = (Math.random() * 2 - 1) * w; y0 = (Math.random() * 2 - 1) * h;
+      // …on a path that passes beside the camera, not through the lens
+      const tc = (zc - z0) / VEL.z;
+      if (Math.abs(x0 + VEL.x * tc) > vc.w + miss || Math.abs(y0 + VEL.y * tc) > vc.h + miss) break;
+    }
+    // back along the path to where it comes into view (or to the far limit)
+    let x = x0, y = y0, z = z0, back = 0;
+    while (back < 600 && z > Z_FAR && inFlight(x, y, z, mx, my, 2)) { x -= VEL.x * step; y -= VEL.y * step; z -= VEL.z * step; back += step; }
     if (initial) {
-      c.x = (Math.random() * 2 - 1) * w * 1.1;
-      c.y = (Math.random() * 2 - 1) * h * 1.1;
-    } else {
-      // come in just past the upstream edge, anywhere across the flock's path
-      const p = upstreamPoint(w + (SATS ? 19 : SHIPS ? 13 : 8), h + (SATS ? 17 : SHIPS ? 10 : 6), 1);
-      c.x = p.x; c.y = p.y;
+      // at the start they're spread along their paths, wherever those are in view
+      let fx = x0, fy = y0, fz = z0, fwd = 0;
+      while (fwd < 600 && fz > Z_FAR && inFlight(fx, fy, fz, 0, 0, 2)) { fx += VEL.x * step; fy += VEL.y * step; fz += VEL.z * step; fwd += step; }
+      const s = Math.random() * (back + fwd);
+      x += VEL.x * s; y += VEL.y * s; z += VEL.z * s;
+    }
+    c.x = x; c.y = y; c.z = z; c.lvl = null;
+    c.speed = (6 + Math.random() * 4) * CFG.speed * DEPTH_PACE;
+  }
+
+  function spawn(c, initial) {
+    if (DEPTH) spawnDepth(c, initial);
+    else {
+      c.z = levelZ(c);
+      const { w, h } = viewHalf(c.z);
+      c.speed = (6 + Math.random() * 4) * CFG.speed;
+      if (initial) {
+        c.x = (Math.random() * 2 - 1) * w * 1.1;
+        c.y = (Math.random() * 2 - 1) * h * 1.1;
+      } else {
+        // come in just past the upstream edge, anywhere across the flock's path
+        const p = upstreamPoint(w + (SATS ? 19 : SHIPS ? 13 : 8), h + (SATS ? 17 : SHIPS ? 10 : 6), 1);
+        c.x = p.x; c.y = p.y;
+      }
     }
     c.phase = Math.random() * Math.PI * 2;
     c.dep = initial ? Math.random() * 9 : 0; // Starlink "deploying": new arrivals come in stowed
@@ -1260,17 +1312,20 @@ float oxF(vec2 p) { float v = 0.0, a = 0.5; for (int k = 0; k < 4; k++) { v += a
       }
       // a deploying Starlink drifts at half speed until its arrays are out and flapping
       const pk = (c.dep - 7.8) / 1.5, pace = c.deploys ? 0.5 + 0.5 * (pk < 0 ? 0 : pk > 1 ? 1 : pk * pk * (3 - 2 * pk)) : 1;
-      const D = c.d || DIR;
+      const deep = DEPTH && !c.close; // (the close-encounter ship keeps crossing sideways)
+      const D = deep ? VEL : c.d || DIR;
       const adv = c.inch ? inchworm(c, dt) : c.speed * pace * dt; // V1.5 only moves while it stretches out
       c.x += D.x * adv + c.kx * dt;
       c.y += D.y * adv + c.ky * dt;
       const [zLo, zHi] = layer(c);
-      if (!c.close) c.z = Math.max(zLo, Math.min(zHi, c.z + c.kz * dt));
+      if (deep) c.z += D.z * adv + c.kz * dt;
+      else if (!c.close) c.z = Math.max(zLo, Math.min(zHi, c.z + c.kz * dt));
       c.kx *= damp; c.ky *= damp; c.kz *= damp;
       c.wob *= Math.exp(-1.6 * dt);
       const { w, h } = viewHalf(c.z);
       if (c.lane !== undefined) { if (c.x * D.x + c.y * D.y > laneLen(lanes[c.lane])) relane(c); }
       else if (c.close) { if (offDownstream(c.x, c.y, w + closeMargin(), h + closeMargin())) { endClose(c); continue; } }
+      else if (deep) { if (c.z < Z_FAR - 4 || !inFlight(c.x, c.y, c.z, SHIPS ? 15 : 10, SHIPS ? 12 : 8, 0.5)) spawn(c, false); }
       else if (offDownstream(c.x, c.y, w + (SATS ? 22 : SHIPS ? 15 : 10), h + (SATS ? 20 : SHIPS ? 12 : 8))) spawn(c, false);
       // a slow, lazy drift up and down on top of the little bob
       const tumbling = !!c.roadster && !CFG.roadsterStable;
@@ -1281,6 +1336,7 @@ float oxF(vec2 p) { float v = 0.0, a = 0.5; for (int k = 0; k < 4; k++) { v += a
       const st = stowed ? null : stunt(c, t);
       c.g.position.set(c.x, c.y + bob, c.z);
       if (st) c.g.position.add(st.off);
+      if (deep) c.g.scale.setScalar(Math.max(0.001, ease((c.z - Z_FAR) / Z_FADE))); // shrinks away to nothing far off
       // nose along the direction of travel, left flank toward the viewer, rolled a little to show the roof
       tgt.copy(c.g.position).add(D);
       c.g.lookAt(tgt);

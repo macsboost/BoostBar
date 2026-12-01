@@ -103,6 +103,7 @@ class BoostBarSceneView: ScreenSaverView {
             c.oxidation = o["oxidation"] as? Double ?? 0.35
             c.tilt = o["tilt"] as? Double
             c.heading = o["heading"] as? Double
+            c.approach = o["approach"] as? Double
             c.crossing = o["crossing"] as? Bool ?? (Self.scene == "starlink")   // Starlink: on unless turned off
             c.lasers = o["lasers"] as? Bool ?? (Self.scene == "starlink")
             c.clouds = o["clouds"] as? Bool ?? false

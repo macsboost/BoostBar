@@ -31,6 +31,11 @@ var cars = SaverConfig(); cars.count = 7
 shoot(.cars, cars, "native_cars", seconds: 4)
 cars.clouds = true
 shoot(.cars, cars, "cars_clouds", seconds: 6)
+// Z-axis angle: the cars flying toward the viewer, the ships away
+var toward = SaverConfig(); toward.count = 9; toward.approach = 60
+shoot(.cars, toward, "cars_toward", seconds: 5)
+var away = SaverConfig(); away.count = 6; away.roadster = true; away.approach = -60
+shoot(.starships, away, "ships_away", seconds: 5)
 var ships = SaverConfig(); ships.count = 5; ships.oxidation = 0.8; ships.tilt = 30
 shoot(.starships, ships, "native_ships", seconds: 4)
 var rc = SaverConfig(); rc.count = 1; rc.roadster = true

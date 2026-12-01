@@ -15,6 +15,7 @@ struct SaverOptions: Codable {
     var oxidation: Double = 0.35
     var tilt: Double? = nil   // degrees; nil = the scene's own default
     var heading: Double? = nil // flock angle, degrees (0 = right, 90 = up); nil = the classic down-left
+    var approach: Double? = nil // Flying Cars, Starships: Z-axis angle, degrees (+ toward you, − away); nil = sideways
     var crossing: Bool? = nil // Starlink: crossing orbital lanes (X pattern)
     var lasers: Bool? = nil   // Starlink: laser links between nearby satellites
     var clouds: Bool? = nil   // Flying Cars: daytime sky with clouds
@@ -87,6 +88,12 @@ enum SaverConfig {
         return String(format: "%.0f° ", a) + arrows[Int((a / 45).rounded()) % 8]
     }
 
+    /// "0°", "+45°", "−30°": the Z-axis angle (+ toward you, − away).
+    static func approachText(_ deg: Double) -> String {
+        let a = deg.rounded()
+        return a == 0 ? "0°" : (a > 0 ? "+" : "−") + String(format: "%.0f°", abs(a))
+    }
+
     static func defaultTilt(for scene: String) -> Double {
         switch scene { case "starships": return -11.5; case "starlink": return -66; default: return -32 }
     }
@@ -115,7 +122,7 @@ enum SaverConfig {
             return "window.SAVER_CONFIG={winner:\"\(J.valid(J.winners, o.winner))\",celebration:\"\(J.valid(J.celebrations, o.celebration))\",camera:\"\(J.valid(J.cameras, o.camera))\",follow:\"\(J.valid(J.follows, o.follow))\",water:\"\(J.valid(J.waters, o.water))\",board:\(o.board ?? true),captions:\(o.captions ?? false),preview:false};"
         }
         let livs = o.liveries.map { "\"\($0)\"" }.joined(separator: ",")
-        return "window.SAVER_CONFIG={liveries:[\(livs)],count:\(o.count),speed:\(o.speed),flapSpeed:\(o.flapSpeed),stunts:\(o.stunts),stars:\(o.stars),oxidation:\(o.oxidation),crossing:\(o.crossing ?? (scene == "starlink")),lasers:\(o.lasers ?? (scene == "starlink")),clouds:\(o.clouds ?? false),roadster:\(o.roadster ?? (scene == "starships")),roadsterStable:\(o.roadsterStable ?? false),closeEncounter:\(o.closeEncounter ?? false),tilt:\(o.tilt ?? defaultTilt(for: scene)),heading:\(o.heading ?? defaultHeading),preview:false};"
+        return "window.SAVER_CONFIG={liveries:[\(livs)],count:\(o.count),speed:\(o.speed),flapSpeed:\(o.flapSpeed),stunts:\(o.stunts),stars:\(o.stars),oxidation:\(o.oxidation),crossing:\(o.crossing ?? (scene == "starlink")),lasers:\(o.lasers ?? (scene == "starlink")),clouds:\(o.clouds ?? false),roadster:\(o.roadster ?? (scene == "starships")),roadsterStable:\(o.roadsterStable ?? false),closeEncounter:\(o.closeEncounter ?? false),tilt:\(o.tilt ?? defaultTilt(for: scene)),heading:\(o.heading ?? defaultHeading),approach:\(scene == "starlink" ? 0 : o.approach ?? 0),preview:false};"
     }
 }
 

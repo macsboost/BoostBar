@@ -17,6 +17,8 @@ namespace BoostBar
         public double? Tilt;
         /// Flock angle in degrees (0 = right, 90 = up); null = the classic down-left.
         public double? Heading;
+        /// Flying Cars and Starships: Z-axis angle in degrees (+ toward you, − away); null = the classic sideways flight.
+        public double? Approach;
         public bool Crossing, Lasers, Clouds, Roadster, RoadsterStable, CloseEncounter;
         // Watercraft Racing: who wins ("random" or a racer's number), how they celebrate, the water (flat, or surf up to
         // MAYHEM's 12 ft), and how the race is shown.
@@ -101,6 +103,13 @@ namespace BoostBar
             return a.ToString("0") + "° " + arrows[(int)Math.Round(a / 45) % 8];
         }
 
+        /// "0°", "+45°", "−30°": the Z-axis angle (+ toward you, − away).
+        public static string ApproachText(double deg)
+        {
+            var a = Math.Round(deg);
+            return a == 0 ? "0°" : (a > 0 ? "+" : "−") + Math.Abs(a).ToString("0") + "°";
+        }
+
         public static double DefaultTilt(string scene) => scene == "starships" ? -11.5 : scene == "starlink" ? -66 : -32;
 
         public static SaverOptions Load(string scene)
@@ -119,6 +128,7 @@ namespace BoostBar
                 o.Stars = d.Bool("stars") ?? o.Stars;
                 if (d.TryGetValue("tilt", out var t) && t != null) o.Tilt = d.Num("tilt", DefaultTilt(scene));
                 if (d.TryGetValue("heading", out var hd) && hd != null) o.Heading = d.Num("heading", DefaultHeading);
+                if (d.TryGetValue("approach", out var ap) && ap != null) o.Approach = d.Num("approach", 0);
                 o.Crossing = d.Bool("crossing") ?? o.Crossing;
                 o.Lasers = d.Bool("lasers") ?? o.Lasers;
                 o.Clouds = d.Bool("clouds") ?? false;
@@ -161,6 +171,7 @@ namespace BoostBar
                 };
                 if (o.Tilt.HasValue) d["tilt"] = o.Tilt.Value;
                 if (o.Heading.HasValue) d["heading"] = o.Heading.Value;
+                if (o.Approach.HasValue) d["approach"] = o.Approach.Value;
                 all[scene] = d;
                 var tmp = FilePath + ".tmp";
                 File.WriteAllText(tmp, Json.Write(all));
@@ -186,7 +197,7 @@ namespace BoostBar
                    ",flapSpeed:" + N(o.FlapSpeed) + ",stunts:" + B(o.Stunts) + ",stars:" + B(o.Stars) +
                    ",oxidation:" + N(o.Oxidation) + ",crossing:" + B(o.Crossing) + ",lasers:" + B(o.Lasers) +
                    ",clouds:" + B(o.Clouds) + ",roadster:" + B(o.Roadster) + ",roadsterStable:" + B(o.RoadsterStable) + ",closeEncounter:" + B(o.CloseEncounter) +
-                   ",tilt:" + N(o.Tilt ?? DefaultTilt(scene)) + ",heading:" + N(o.Heading ?? DefaultHeading) + ",preview:" + B(preview) + "};";
+                   ",tilt:" + N(o.Tilt ?? DefaultTilt(scene)) + ",heading:" + N(o.Heading ?? DefaultHeading) + ",approach:" + N(scene == "starlink" ? 0 : o.Approach ?? 0) + ",preview:" + B(preview) + "};";
         }
     }
 }

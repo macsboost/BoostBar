@@ -603,8 +603,12 @@ namespace BoostBar
             p.Slider("Flap speed", 0.25, 3, () => SaverConfig.Load(scene).FlapSpeed, v => Change(x => x.FlapSpeed = Math.Round(v, 2)), v => v.ToString("0.00") + "×");
             p.Slider("Roll angle", -90, 90, () => SaverConfig.Load(scene).Tilt ?? SaverConfig.DefaultTilt(scene), v => Change(x => x.Tilt = Math.Round(v)), v => v.ToString("0") + "°");
             p.Slider("Flock angle", 0, 360, () => SaverConfig.Load(scene).Heading ?? SaverConfig.DefaultHeading, v => Change(x => x.Heading = Math.Round(v)), SaverConfig.HeadingText);
-            p.Buttons(("Default Angles", () => Change(x => { x.Tilt = null; x.Heading = null; })));
-            p.Note("Roll angle: how far each craft is rolled toward you. Flock angle: the direction they fly across the screen.", small: true);
+            if (scene != "starlink")
+                p.Slider("Z-axis angle", -90, 90, () => SaverConfig.Load(scene).Approach ?? 0,
+                    v => Change(x => { var a = Math.Round(v / 5) * 5; x.Approach = a == 0 ? (double?)null : a; }), SaverConfig.ApproachText);
+            p.Buttons(("Default Angles", () => Change(x => { x.Tilt = null; x.Heading = null; x.Approach = null; })));
+            p.Note("Roll angle: how far each craft is rolled toward you. Flock angle: the direction they fly across the screen." +
+                   (scene != "starlink" ? " Z-axis angle: 0° flies sideways; + toward you, − away from you." : ""), small: true);
             p.Check("Stunts (barrel rolls, veers, climbs and dives)", () => SaverConfig.Load(scene).Stunts, v => Change(x => x.Stunts = v));
             p.Header("Scene");
             var choices = ScreenSavers.Choices(scene);

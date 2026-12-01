@@ -1222,6 +1222,12 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
                      set: { v in change { $0.heading = v.rounded() } }, value: { SaverConfig.headingText($0) },
                      caption: "the direction they fly across the screen",
                      trailing: p.makeButton("Default") { change { $0.heading = nil }; p.refresh() })
+            p.slider("Z-axis angle", min: -90, max: 90, get: { o.approach ?? 0 },
+                     set: { v in change { let a = (v / 5).rounded() * 5; $0.approach = a == 0 ? nil : a } },
+                     value: { SaverConfig.approachText($0) },
+                     caption: "0° flies sideways; + toward you, − away from you",
+                     trailing: p.makeButton("Default") { change { $0.approach = nil }; p.refresh() },
+                     visible: { current.scene != "starlink" })
             p.check("Stunts (barrel rolls, veers, climbs and dives)", get: { o.stunts }, set: { v in change { $0.stunts = v } })
 
             p.header("Scene", visible: { !isRace() })

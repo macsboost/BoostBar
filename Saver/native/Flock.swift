@@ -23,6 +23,9 @@ struct SaverConfig {
     /// Flock angle in degrees (0 = right, 90 = up): the direction the flock flies across the screen. nil = the
     /// classic down-left (~207.5°).
     var heading: Double? = nil
+    /// Flying Cars and Starships: Z-axis angle in degrees, how far the flight path is turned out of the screen.
+    /// nil or 0 = the classic sideways flight; up to +90 they fly toward the viewer, down to -90 away.
+    var approach: Double? = nil
     /// Starlink: fly in two crossing sets of orbital lanes (ascending and descending passes) — an X pattern.
     var crossing = false
     /// Starlink: red laser links between nearby satellites, make-before-break, from the four corner terminals.
@@ -64,6 +67,18 @@ final class Flock: NSObject, SCNSceneRendererDelegate {
         return simd_normalize(SIMD3<Float>(rx, ry, 0))
     }
     private var perp: SIMD3<Float> { SIMD3(-dir.y, dir.x, 0) }
+    /// The Z-axis angle in radians (0 = sideways, + toward the viewer, − away); Starlink always flies sideways.
+    private var app: Float {
+        guard kind != .starlink, let a = cfg.approach, a.isFinite else { return 0 }
+        return Float(max(-90, min(90, a)) * .pi / 180)
+    }
+    private var deep: Bool { abs(app) > 1e-4 }
+    /// The direction the craft actually fly: `dir` turned out of the screen by the Z-axis angle (= dir at 0).
+    private lazy var vel: SIMD3<Float> = {
+        let a: Float = app
+        let c: Float = cos(a), s: Float = sin(a)
+        return simd_normalize(SIMD3<Float>(dir.x * c, dir.y * c, s))
+    }()
     /// Half the view box (plus margins) along the flight direction and across it.
     private func alongHalf(_ w: Float, _ h: Float) -> Float { abs(dir.x) * w + abs(dir.y) * h }
     private func acrossHalf(_ w: Float, _ h: Float) -> Float { abs(perp.x) * w + abs(perp.y) * h }
@@ -83,8 +98,11 @@ final class Flock: NSObject, SCNSceneRendererDelegate {
     }
     private var lat: SIMD3<Float> { simd_normalize(perp * 0.45 + SIMD3(0, 0, 0.9)) }
     private let fov: Float = 28
+    /// The roll eases off as the path turns into the screen: head-on, a craft flies level.
     private var tilt: Float {
-        Float((cfg.tilt ?? (kind == .starlink ? -66 : kind == .starships ? -11.5 : -32)) * .pi / 180)
+        let roll = Float((cfg.tilt ?? (kind == .starlink ? -66 : kind == .starships ? -11.5 : -32)) * .pi / 180)
+        let level: Float = cos(app)
+        return roll * level
     }
 
     init(kind: Kind, cfg: SaverConfig, resources: URL) {
@@ -994,20 +1012,82 @@ final class Flock: NSObject, SCNSceneRendererDelegate {
         return lo + Float(c.lvl) * step + jitter
     }
 
-    private func spawn(_ c: Craft, initial: Bool) {
-        if c.lane < 0 { c.d = dir }
-        c.z = levelZ(c)
-        let (w, h) = viewHalf(c.z)
-        c.speed = (6 + .random(in: 0...4)) * Float(cfg.speed)
-        let mY: Float = kind == .starlink ? 17 : kind == .starships ? 10 : 6
-        let mX: Float = kind == .starlink ? 19 : kind == .starships ? 13 : 8
+    // MARK: Z-axis angle: flying toward or away from the viewer
+
+    // With a Z-axis angle the craft fly straight lines through the whole view volume instead of across one depth: in
+    // from far away (or from beside the camera, when flying away), through the usual flight levels, and out past the
+    // edge of the screen. Far off they shrink to nothing, so nobody pops in or out.
+    private let zFar: Float = -140
+    private let zFade: Float = 30
+    private let camZ: Float = 52
+    /// There's a lot more sky to cross in depth.
+    private var depthPace: Float { 1 + 1.5 * abs(sin(app)) }
+    /// Inside the view (plus margins mx, my) and at least zn in front of the camera.
+    private func inFlight(_ x: Float, _ y: Float, _ z: Float, _ mx: Float, _ my: Float, _ zn: Float) -> Bool {
+        if z >= camZ - zn { return false }
+        let (w, h) = viewHalf(z)
+        return abs(x) <= w + mx && abs(y) <= h + my
+    }
+
+    private func spawnDepth(_ c: Craft, initial: Bool) {
+        let v: SIMD3<Float> = vel
+        let ships = kind == .starships
+        let mx: Float = ships ? 13 : 8, my: Float = ships ? 10 : 6, step: Float = 2
+        let lo: Float = ships || c.roadster ? -40 : -62.5, hi: Float = 5
+        // room for the craft itself where its path passes the camera: its width, plus its length seen from the side
+        let span: Float = ships && !c.roadster ? shipLength * 0.5 + plumeLength : 2.6
+        let side: Float = cos(app)
+        let miss: Float = (radius[kind] ?? 2) + span * side
+        let zc: Float = camZ - 6
+        let (cw, ch) = viewHalf(zc)
+        // a point in view at the usual flight levels that the path goes through…
+        var p0 = SIMD3<Float>(0, 0, lo)
+        for _ in 0..<40 {
+            let z0 = Float.random(in: lo...hi)
+            let (w, h) = viewHalf(z0)
+            p0 = SIMD3<Float>(Float.random(in: -1...1) * w, Float.random(in: -1...1) * h, z0)
+            // …on a path that passes beside the camera, not through the lens
+            let tc: Float = (zc - z0) / v.z
+            let px: Float = p0.x + v.x * tc
+            let py: Float = p0.y + v.y * tc
+            if abs(px) > cw + miss || abs(py) > ch + miss { break }
+        }
+        // back along the path to where it comes into view (or to the far limit)
+        var p = p0
+        var back: Float = 0
+        while back < 600, p.z > zFar, inFlight(p.x, p.y, p.z, mx, my, 2) { p -= v * step; back += step }
         if initial {
-            c.x = .random(in: -1...1) * w * 1.1
-            c.y = .random(in: -1...1) * h * 1.1
+            // at the start they're spread along their paths, wherever those are in view
+            var f = p0
+            var fwd: Float = 0
+            while fwd < 600, f.z > zFar, inFlight(f.x, f.y, f.z, 0, 0, 2) { f += v * step; fwd += step }
+            let s = Float.random(in: 0...(back + fwd))
+            p += v * s
+        }
+        c.x = p.x; c.y = p.y; c.z = p.z
+        c.lvl = -1
+        c.d = v
+        c.speed = (6 + .random(in: 0...4)) * Float(cfg.speed) * depthPace
+    }
+
+    private func spawn(_ c: Craft, initial: Bool) {
+        if deep, c.lane < 0 {
+            spawnDepth(c, initial: initial)
         } else {
-            // come in just past the upstream edge, anywhere across the flock's path
-            let p = upstreamPoint(w + mX, h + mY, spread: 1)
-            c.x = p.x; c.y = p.y
+            if c.lane < 0 { c.d = dir }
+            c.z = levelZ(c)
+            let (w, h) = viewHalf(c.z)
+            c.speed = (6 + .random(in: 0...4)) * Float(cfg.speed)
+            let mY: Float = kind == .starlink ? 17 : kind == .starships ? 10 : 6
+            let mX: Float = kind == .starlink ? 19 : kind == .starships ? 13 : 8
+            if initial {
+                c.x = .random(in: -1...1) * w * 1.1
+                c.y = .random(in: -1...1) * h * 1.1
+            } else {
+                // come in just past the upstream edge, anywhere across the flock's path
+                let p = upstreamPoint(w + mX, h + mY, spread: 1)
+                c.x = p.x; c.y = p.y
+            }
         }
         c.phase = .random(in: 0...(2 * .pi))
         c.dep = initial ? .random(in: 0...9) : 0      // new arrivals come in stowed
@@ -1154,7 +1234,9 @@ final class Flock: NSObject, SCNSceneRendererDelegate {
             c.x += c.d.x * adv + c.kx * dt
             c.y += c.d.y * adv + c.ky * dt
             let (zLo, zHi) = layer(c)
-            if !c.close { c.z = max(zLo, min(closeupZ ?? zHi, c.z + c.kz * dt)) }
+            let deepC = deep && !c.close && c.lane < 0      // (the close-encounter ship keeps crossing sideways)
+            if deepC { c.z += c.d.z * adv + c.kz * dt }
+            else if !c.close { c.z = max(zLo, min(closeupZ ?? zHi, c.z + c.kz * dt)) }
             c.kx *= damp; c.ky *= damp; c.kz *= damp
             c.wob *= exp(-1.6 * dt)
             let (w, h) = viewHalf(c.z)
@@ -1162,6 +1244,8 @@ final class Flock: NSObject, SCNSceneRendererDelegate {
                 if simd_dot(SIMD2(c.x, c.y), SIMD2(c.d.x, c.d.y)) > laneLength(lanes[c.lane]) { relane(c) }
             } else if c.close {
                 if offDownstream(c.x, c.y, w + closeMargin, h + closeMargin) { endClose(c, t); continue }
+            } else if deepC {
+                if c.z < zFar - 4 || !inFlight(c.x, c.y, c.z, marginX, marginY, 0.5) { spawn(c, initial: false) }
             } else if offDownstream(c.x, c.y, w + marginX, h + marginY) { spawn(c, initial: false) }
             let tf = Float(t)
             let tumbling = c.roadster && !cfg.roadsterStable
@@ -1229,6 +1313,11 @@ final class Flock: NSObject, SCNSceneRendererDelegate {
                 c.core?.simdScale = SIMD3(repeating: 0.9 + 0.3 * (fl - 0.85))
             }
             c.g.simdPosition = pos
+            if deepC {
+                // shrinks away to nothing far off
+                let far = Float(ease(Double((c.z - zFar) / zFade)))
+                c.g.simdScale = SIMD3<Float>(repeating: max(0.001, far))
+            }
             c.g.simdOrientation = q
         }
         bump(t)
