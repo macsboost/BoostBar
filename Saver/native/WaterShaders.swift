@@ -255,7 +255,8 @@ enum WaterShaders {
         \(surfStruct(k))
         out.vU = float4(_geometry.texcoords[0], _geometry.texcoords[1]); out.vWp = _geometry.position.xz;
         float4 sS; float2 sR;
-        float e = surfEta(_geometry.position.xz, P, sS, sR);
+        \(debug.contains("zeroamp") ? "P.sA.w = 0.0; P.sB.w = 0.0;" : "")
+        float e = surfEta(\(debug.contains("worldp") ? "(scn_node.modelTransform * _geometry.position).xz" : "_geometry.position.xz"), P, sS, sR);
         float lift = 0.012 + 0.0006 * length(uCamG.xyz - _geometry.position.xyz);   // (SceneKit has no polygon offset: the foam sits a hair above the sea instead)
         \(debug.contains("noeta") ? "e = 0.0;" : "")
         \(debug.contains("nolift") ? "lift = 0.0;" : "")
