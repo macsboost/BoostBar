@@ -774,13 +774,14 @@ final class WaterRace: NSObject, SCNSceneRendererDelegate {
         func v3(_ a: Float, _ b: Float, _ c: Float) -> NSValue { NSValue(scnVector3: SCNVector3(CGFloat(a), CGFloat(b), CGFloat(c))) }
         func v4(_ i: Int) -> NSValue { NSValue(scnVector4: SCNVector4(CGFloat(u[i]), CGFloat(u[i + 1]), CGFloat(u[i + 2]), CGFloat(u[i + 3]))) }
         let t = NSNumber(value: u[0]), sunV = v3(u[1], u[2], u[3]), camV = v3(camPos.x, camPos.y, camPos.z)
+        let camV4 = NSValue(scnVector4: SCNVector4(CGFloat(camPos.x), CGFloat(camPos.y), CGFloat(camPos.z), 1))
         var surf: [(String, NSValue)] = []
         var k = 4
         for i in 0..<surfK.NS { surf.append(("uSw\(i)", v4(k))); k += 4 }
         k = 32
         for i in 0..<surfK.NC { surf.append(("uCw\(i)", v4(k))); k += 4 }
         k = 48
-        for i in 0..<surfK.NB { surf.append(("uBar\(i)", v3(u[k], u[k + 1], u[k + 2]))); k += 3 }
+        for i in 0..<surfK.NB { surf.append(("uBar\(i)", NSValue(scnVector4: SCNVector4(CGFloat(u[k]), CGFloat(u[k + 1]), CGFloat(u[k + 2]), 0)))); k += 3 }   // (every argument a geometry modifier has is a float4: SceneKit lays them out without surprises then)
         k = 57
         for n in ["A", "B", "C", "D", "E"] { surf.append(("uS\(n)", v4(k))); k += 4 }
         for (tag, list) in shaderMats {
@@ -792,13 +793,13 @@ final class WaterRace: NSObject, SCNSceneRendererDelegate {
                     for (key, v) in surf { m.setValue(v, forKey: key) }
                     m.setValue(t, forKey: "uT"); m.setValue(NSNumber(value: u[80]), forKey: "uWash"); m.setValue(NSNumber(value: u[78]), forKey: "uTw"); m.setValue(NSNumber(value: u[79]), forKey: "uNt")
                     m.setValue(sunV, forKey: "uSun"); m.setValue(camV, forKey: "uCam"); m.setValue(v3(u[81], u[82], u[83]), forKey: "uCraft")
-                    if tag == "wake" { m.setValue(camV, forKey: "uCamG") }
+                    if tag == "wake" { m.setValue(camV4, forKey: "uCamG") }
                 case "sand":
                     for (key, v) in surf { m.setValue(v, forKey: key) }
                     m.setValue(sunV, forKey: "uSun"); m.setValue(camV, forKey: "uCam")
                 case "foam":
                     for (key, v) in surf { m.setValue(v, forKey: key) }
-                    m.setValue(t, forKey: "uT"); m.setValue(camV, forKey: "uCamG")
+                    m.setValue(t, forKey: "uT"); m.setValue(camV4, forKey: "uCamG")
                 default: break
                 }
             }

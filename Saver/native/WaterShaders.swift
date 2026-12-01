@@ -246,7 +246,7 @@ enum WaterShaders {
     /// The ribbon's per-point data rides in two sets of texture coordinates: (where across, age) and (strength, how much
     /// of the wake body shows).
     static func foamGeometry(_ k: Surf) -> String {
-        surf(k) + "\n#pragma arguments\n" + surfArgs(k) + "float3 uCamG;\n" + """
+        surf(k) + "\n#pragma arguments\n" + surfArgs(k) + "float4 uCamG;\n" + """
         #pragma varyings
         float4 vU;
         float2 vWp;
@@ -256,7 +256,7 @@ enum WaterShaders {
         out.vU = float4(_geometry.texcoords[0], _geometry.texcoords[1]); out.vWp = _geometry.position.xz;
         float4 sS; float2 sR;
         float e = surfEta(_geometry.position.xz, P, sS, sR);
-        float lift = 0.012 + 0.0006 * length(uCamG - _geometry.position.xyz);   // (SceneKit has no polygon offset: the foam sits a hair above the sea instead)
+        float lift = 0.012 + 0.0006 * length(uCamG.xyz - _geometry.position.xyz);   // (SceneKit has no polygon offset: the foam sits a hair above the sea instead)
         \(debug.contains("noeta") ? "e = 0.0;" : "")
         \(debug.contains("nolift") ? "lift = 0.0;" : "")
         _geometry.position.y += e + lift;
@@ -285,7 +285,7 @@ enum WaterShaders {
     }
     """
     static func wakeGeometry(_ k: Surf) -> String {
-        surf(k) + "\n#pragma arguments\n" + surfArgs(k) + "float3 uCamG;\n" + """
+        surf(k) + "\n#pragma arguments\n" + surfArgs(k) + "float4 uCamG;\n" + """
         #pragma varyings
         float3 vW;
         float3 vNm;
@@ -300,7 +300,7 @@ enum WaterShaders {
         p.y += e; out.vWv = s; out.vWr = r;
         float3 n = normalize(_geometry.normal);
         out.vNm = normalize(float3(n.x / max(n.y, 0.2) - (ex - e) / 0.6, 1.0, n.z / max(n.y, 0.2) - (ez - e) / 0.4)); out.vW = p; out.vA = _geometry.texcoords[1].y;
-        float lift = 0.008 + 0.0005 * length(uCamG - p);
+        float lift = 0.008 + 0.0005 * length(uCamG.xyz - p);
         \(debug.contains("noeta") ? "p.y -= e;" : "")
         \(debug.contains("nolift") ? "lift = 0.0;" : "")
         _geometry.position.y = p.y + lift;
