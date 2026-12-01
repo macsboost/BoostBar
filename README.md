@@ -154,7 +154,7 @@ Set them in **BoostBar ▸ Settings ▸ Screen Saver**: pick the screen saver at
   <img src="docs/media/jet-racers.jpg" width="720" alt="BoostBar Watercraft Racing screen saver: watercraft #8 and #16 racing past the beach">
 </p>
 
-**BoostBar Watercraft Racing** is a race, not a flock. Three watercraft — Skeeter on #16, Skison on #8 and Jorge on #3 — line up behind a rubber band, the band snaps, and they race a buoy course for about two minutes: red buoys are left turns, green are right, and two checkered buoys mark the finish. Every race gets a new course. A director cuts between chase, trackside, onboard, helicopter, buoy and finish-line cameras, a leaderboard keeps the gaps, and the winner spins out in a wall of spray and celebrates.
+**BoostBar Watercraft Racing** is the MACSBOOST Watercraft Racing game, playing itself. Skeeter (#16), Skison (#8) and Jorge (#3) line up behind a rubber band off a beach town — boardwalk, sky wheel, pier and billboards — while the MACSBOOST blimp drifts overhead with its LED screen calling the race. The band snaps and they race a new buoy course every time, in flat water or in surf: on **Mayhem** the 12 ft sets break right across the course, riders get thrown, swim back and climb on again. A director cuts between chase, trackside, onboard, helmet, helicopter, buoy, blimp and finish-line cameras, a leaderboard keeps the gaps (and marks the holeshot), and the winner celebrates under his name in lights on the blimp. It is the game's own scene and race code, under the game's licence ([PolyForm Noncommercial 1.0.0](Saver/watercraft/LICENSE.md)); on the Mac it is drawn natively with Metal.
 
 <p align="center">
   <img src="docs/media/jet-racers-winner.jpg" width="720" alt="The winner of a Watercraft Racing race standing on the ski, celebrating, under a banner with the finishing time">
@@ -164,6 +164,7 @@ Its options, in **BoostBar ▸ Settings ▸ Screen Saver** (and in the saver's o
 
 - **Winner:** *Random* runs a fair race that any of the three can win. Pick a racer and that racer wins every race — still a real race, with a different course and a different fight each time.
 - **Celebration:** *Random*, or always one of: stand and shake arms, take a bow, the formal bow with one arm up, a backflip off the seat, the dab, the shopping cart dance, the lawn mower, the sprinkler, or the crane kick.
+- **Water:** *Mayhem* (12 ft surf, the default), *Surf* (5 ft), *Flat*, or *Random* (a different sea each race).
 - **Camera** and **Follow:** leave it to the director, or hold one camera, on the race leader or on one racer.
 - **Leaderboard** and **Camera captions** on or off.
 
