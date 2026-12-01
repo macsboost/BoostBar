@@ -139,11 +139,12 @@ do {
     for l in a.race.log.prefix(20) { print("  script:", l) }
 }
 if quick {
-    for hide in ["", "wake", "foam", "vc", "MeshStandardMaterial", "MeshBasicMaterial"] {
-        var c = WaterRaceConfig(); c.camera = "side"; c.follow = "8"; c.water = "flat"; c.testSeed = 12345
-        let k = Take("flat_side_hide_" + (hide.isEmpty ? "none" : hide.replacingOccurrences(of: ",", with: "+")), c)
-        k.race.hide = Set(hide.split(separator: ",").map(String.init))
-        k.run(1); k.skip(30, settle: 3); k.shot("a")
+    for seed in [11, 22, 33, 44] {
+        for cam in ["side", "chase"] {
+            var c = WaterRaceConfig(); c.camera = cam; c.follow = "8"; c.water = "flat"; c.testSeed = seed
+            let k = Take("flat_\(cam)_\(seed)", c)
+            k.run(1); k.skip(30, settle: 3); k.shot("a"); k.run(2.5); k.shot("b")
+        }
     }
     print(failed ? "FAILED" : "DONE"); exit(failed ? 1 : 0)
 }

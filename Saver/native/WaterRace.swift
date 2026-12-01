@@ -293,7 +293,7 @@ final class WaterRace: NSObject, SCNSceneRendererDelegate {
     }
     private let plain = ProcessInfo.processInfo.environment["WATER_PLAIN"] != nil
     /// For checks: leave out what is drawn with these materials ("wake", "foam", "vc" for vertex-coloured ones).
-    var hide: Set<String> = []
+    var hide: Set<String> = Set((ProcessInfo.processInfo.environment["WATER_HIDE"] ?? "").split(separator: ",").map(String.init))
 
     /// What the script logged (for checks).
     var log: [String] { nx?.objectForKeyedSubscript("log")?.toArray() as? [String] ?? [] }
