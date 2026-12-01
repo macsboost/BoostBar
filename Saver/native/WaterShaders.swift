@@ -6,8 +6,6 @@ import Foundation
 /// with them in the browser: shaders that tone-map end in jrFilm (ACES, as the page's renderer), and ones that write
 /// their colour straight to the screen end in jrDec, so SceneKit's sRGB output shows the same value.
 enum WaterShaders {
-    /// For checks (WATER_DEBUG): "noeta" leaves the waves out of the wake ribbons, "nolift" their lift off the sea.
-    static let debug = ProcessInfo.processInfo.environment["WATER_DEBUG"] ?? ""
     /// The surf model's constants, from the script (they are numbers in its GLSL).
     struct Surf { var BR = 0.4, BETA = 0.84, SKW = 0.6, RL = 30.0, RU = 0.5, SG = 0.1, NS = 7, NC = 4, NB = 3 }
 

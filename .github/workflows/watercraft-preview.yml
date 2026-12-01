@@ -34,7 +34,7 @@ jobs:
         run: |
           swiftc -O tools/watercraft_check/main.swift Saver/native/WaterRace.swift Saver/native/WaterShaders.swift Saver/native/Canvas2D.swift -o build/watercraft_check 2>&1 | grep -v "^\s*$" | head -80
           test -x build/watercraft_check
-          ./build/watercraft_check build/wc out/watercraft quick || echo "::error::the native Watercraft Racing check failed"
+          ./build/watercraft_check build/wc out/watercraft ${{ inputs.quick && 'quick' || '' }} || echo "::error::the native Watercraft Racing check failed"
           # anything SceneKit or Metal complained about while it ran (a shader that failed to compile shows up here)
           log show --last 10m --style compact --predicate 'process == "watercraft_check"' 2>/dev/null > build/wc_log.txt || true
           grep -i "error\|failed\|warning" build/wc_log.txt | grep -v "MobileGestalt\|CoreFSCache" | cut -c1-600 | sort | uniq -c | sort -rn | head -60 || true

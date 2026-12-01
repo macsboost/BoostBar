@@ -118,15 +118,6 @@ probeVertexData()
 
 let quick = CommandLine.arguments.count > 3
 
-if quick {
-    for (seed, water) in [(11, "flat"), (44, "flat"), (11, "mayhem"), (44, "surf")] {
-        for cam in ["side", "chase"] {
-            var c = WaterRaceConfig(); c.camera = cam; c.follow = "8"; c.water = water; c.testSeed = seed
-            let k = Take("\(water)_\(cam)_\(seed)", c)
-            k.run(1); k.skip(30, settle: 3); k.shot("a"); k.run(2.5); k.shot("b")
-        }
-    }
-}
 // a race as it plays by default (12 ft surf): the opening, the line-up, the start, and a few moments out on the course
 do {
     let a = Take("race", WaterRaceConfig())
@@ -147,12 +138,16 @@ do {
     let s0 = Date(); a.race.skip(seconds: 10); print(String(format: "race: %.1f ms to run 10 s of racing (no drawing)", Date().timeIntervalSince(s0) * 1000))
     for l in a.race.log.prefix(20) { print("  script:", l) }
 }
-if quick {
-    var c = WaterRaceConfig(); c.camera = "side"; c.follow = "8"; c.water = "flat"; c.testSeed = 11
-    let k = Take("after_mayhem_flat_side_11", c)
-    k.run(1); k.skip(30, settle: 3); k.shot("a"); k.run(2.5); k.shot("b")
-    print(failed ? "FAILED" : "DONE"); exit(failed ? 1 : 0)
+
+// wakes and spray close up, on each kind of water (the same races every run)
+for (seed, water) in [(11, "flat"), (11, "mayhem"), (44, "surf")] {
+    for cam in ["side", "chase"] {
+        var c = WaterRaceConfig(); c.camera = cam; c.follow = "8"; c.water = water; c.testSeed = seed
+        let k = Take("\(water)_\(cam)", c)
+        k.run(1); k.skip(30, settle: 5.5); k.shot("a")
+    }
 }
+if quick { print(failed ? "FAILED" : "DONE"); exit(failed ? 1 : 0) }
 
 // the winner option and the celebrations: #8 set to win on 5 ft surf, backflip; the blimp's screen
 do {
@@ -174,16 +169,10 @@ for (id, celebration, water) in [("16", "bow2", "flat"), ("3", "dab", "mayhem")]
 }
 
 // the fixed cameras, mid-race
-for cam in ["chase", "onboard", "side", "heli", "blimp", "helmet", "top", "marquee"] {
+for cam in ["onboard", "heli", "blimp", "helmet", "top", "marquee", "buoy", "orbit", "far", "front"] {
     var c = WaterRaceConfig(); c.camera = cam; c.follow = "16"; c.board = cam != "blimp"
     let k = Take("cam_\(cam)", c)
     k.run(1); k.skip(40, settle: 2.5); k.shot("a")
-}
-// wakes and spray on flat water, close up
-for cam in ["chase", "side", "orbit"] {
-    var c = WaterRaceConfig(); c.camera = cam; c.follow = "8"; c.water = "flat"
-    let k = Take("flat_\(cam)", c)
-    k.run(1); k.skip(30, settle: 3); k.shot("a")
 }
 print(failed ? "FAILED" : "DONE")
 exit(failed ? 1 : 0)
