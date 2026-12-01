@@ -1,0 +1,125 @@
+// Renders the native Watercraft Racing screen saver off-screen with Metal (SCNRenderer) — the same SceneKit code and
+// game script the .saver runs — and writes JPEG frames, so CI can check it without a screen saver host.
+//   swiftc -O tools/watercraft_check/main.swift Saver/native/WaterRace.swift Saver/native/WaterShaders.swift Saver/native/Canvas2D.swift -o watercraft_check
+//   watercraft_check <resources dir> <out dir> [quick]     resources: watercraft.js (tools/build_watercraft.py), fish.png, word.png
+import AppKit
+import Metal
+import SceneKit
+
+let res = URL(fileURLWithPath: CommandLine.arguments[1]), outDir = URL(fileURLWithPath: CommandLine.arguments[2])
+let device: MTLDevice = {
+    guard let d = MTLCreateSystemDefaultDevice() else { print("NO METAL DEVICE"); exit(1) }
+    return d
+}()
+print("METAL:", device.name)
+let size = CGSize(width: 1280, height: 720)
+var failed = false
+
+/// A frame as JPEG, showing what reaches the screen. The frame buffer's alpha is dropped rather than flattened: a
+/// screen saver's view is opaque, and JPEG conversion would otherwise wash every see-through thing (spray, wakes, the
+/// scoreboard) towards white.
+func jpeg(_ img: NSImage, quality: Double = 0.8) -> Data? {
+    guard let cg = img.cgImage(forProposedRect: nil, context: nil, hints: nil), let space = cg.colorSpace, let provider = cg.dataProvider else { return nil }
+    let first = [CGImageAlphaInfo.premultipliedFirst, .first, .noneSkipFirst].contains(cg.alphaInfo)
+    let info = (cg.bitmapInfo.rawValue & ~CGBitmapInfo.alphaInfoMask.rawValue) | (first ? CGImageAlphaInfo.noneSkipFirst : CGImageAlphaInfo.noneSkipLast).rawValue
+    guard let opaque = CGImage(width: cg.width, height: cg.height, bitsPerComponent: cg.bitsPerComponent, bitsPerPixel: cg.bitsPerPixel, bytesPerRow: cg.bytesPerRow,
+                               space: space, bitmapInfo: CGBitmapInfo(rawValue: info), provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent) else { return nil }
+    return NSBitmapImageRep(cgImage: opaque).representation(using: .jpeg, properties: [.compressionFactor: quality])
+}
+
+final class Take {
+    let name: String
+    let race: WaterRace
+    let renderer: SCNRenderer
+    var t = 0.0
+
+    init(_ name: String, _ cfg: WaterRaceConfig) {
+        self.name = name
+        let start = Date()
+        race = WaterRace(cfg: cfg, resources: res)
+        if let e = race.error { print("SCENE ERROR \(name):", e); failed = true }
+        for l in race.log.prefix(20) { print("  script:", l) }
+        print("\(name): started in \(Int(Date().timeIntervalSince(start) * 1000)) ms")
+        race.setView(size: size, scale: 1)
+        renderer = SCNRenderer(device: device, options: nil)
+        renderer.scene = race.scene
+        renderer.pointOfView = race.camera
+        race.step(to: 0)
+    }
+
+    var state: [String: Any] { (try? JSONSerialization.jsonObject(with: Data(race.state.utf8))) as? [String: Any] ?? [:] }
+    var order: [Int] { (state["order"] as? [NSNumber] ?? []).map(\.intValue) }
+
+    /// Plays on for a while, frame by frame.
+    func run(_ seconds: Double) {
+        let end = t + seconds
+        while t < end { t += 1.0 / 30; race.step(to: t) }
+    }
+
+    /// Jumps the race ahead without drawing, then plays a moment so the picture catches up.
+    func skip(_ seconds: Double, settle: Double = 2) { race.skip(seconds: seconds); run(settle) }
+
+    /// Jumps to the moment the first racer crosses the line.
+    func toFinish() {
+        var n = 0
+        while order.isEmpty && n < 700 { race.skip(seconds: 0.5); n += 1 }
+        run(1.0 / 30)
+    }
+
+    func shot(_ label: String) {
+        let img = renderer.snapshot(atTime: t, with: size, antialiasingMode: .multisampling4X)
+        guard let jpg = jpeg(img) else { print("NO IMAGE \(name)_\(label)"); failed = true; return }
+        try? jpg.write(to: outDir.appendingPathComponent("\(name)_\(label).jpg"))
+        let s = state
+        print("\(name)_\(label): phase \(s["phase"] ?? "?") t \(s["t"] ?? 0) shot \(s["shot"] ?? "?") order \(order) celebration \(s["celeb"] ?? "?")")
+    }
+}
+
+try? FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+
+let quick = CommandLine.arguments.count > 3
+
+// a race as it plays by default (12 ft surf): the opening, the line-up, the start, and a few moments out on the course
+do {
+    let a = Take("race", WaterRaceConfig())
+    a.run(1.5); a.shot("opening")
+    a.run(5); a.shot("lineup")
+    var n = 0
+    while (a.state["phase"] as? String) == "grid" && n < 900 { a.run(1.0 / 30); n += 1 }
+    a.run(0.3); a.shot("start")
+    a.skip(12); a.shot("lap_a")
+    a.skip(14); a.shot("lap_b")
+    let start = Date(); var frames = 0
+    for _ in 0..<300 { a.t += 1.0 / 60; a.race.step(to: a.t); frames += 1 }
+    print(String(format: "race: %.2f ms per frame for the game script and scene updates (no drawing)", Date().timeIntervalSince(start) * 1000 / Double(frames)))
+    for l in a.race.log.prefix(20) { print("  script:", l) }
+}
+if quick { print(failed ? "FAILED" : "DONE"); exit(failed ? 1 : 0) }
+
+// the winner option and the celebrations: #8 set to win on 5 ft surf, backflip; the blimp's screen
+do {
+    var c = WaterRaceConfig(); c.winner = "8"; c.celebration = "backflip"; c.captions = true; c.water = "surf"
+    let b = Take("win8", c)
+    b.run(1); b.toFinish()
+    if b.order.first != 8 { print("WRONG WINNER: wanted 8, got \(b.order)"); failed = true }
+    b.run(2.0); b.shot("finish")
+    b.run(3.0); b.shot("celebrate_a")
+    b.run(3.0); b.shot("celebrate_b")
+    b.run(4.0); b.shot("celebrate_c")
+}
+for (id, celebration, water) in [("16", "bow2", "flat"), ("3", "dab", "mayhem")] {
+    var c = WaterRaceConfig(); c.winner = id; c.celebration = celebration; c.water = water
+    let w = Take("win\(id)_\(water)", c)
+    w.run(1); w.toFinish()
+    if w.order.first != Int(id) { print("WRONG WINNER: wanted \(id), got \(w.order)"); failed = true }
+    w.run(5.6); w.shot("a")
+}
+
+// the fixed cameras, mid-race
+for cam in ["chase", "onboard", "side", "heli", "blimp", "helmet", "top", "marquee"] {
+    var c = WaterRaceConfig(); c.camera = cam; c.follow = "16"; c.board = cam != "blimp"
+    let k = Take("cam_\(cam)", c)
+    k.run(1); k.skip(40, settle: 2.5); k.shot("a")
+}
+print(failed ? "FAILED" : "DONE")
+exit(failed ? 1 : 0)
