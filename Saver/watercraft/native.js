@@ -250,11 +250,13 @@
     let id = texIds.get(t); if (id) return id;
     id = texList.push(t) - 1; texIds.set(t, id); t.__nxVer = -1; return id;
   }
-  function geoVer(g) { let v = (g.index ? g.index.version * 7 : 0) + g.drawRange.start * 3 + Math.min(g.drawRange.count, 1e9) + g.groups.length * 11; for (const k in g.attributes) v += g.attributes[k].version * 13; return v; }
+  const attrUid = new WeakMap(); let nextUid = 1;
+  const av = (at) => { let u = attrUid.get(at); if (!u) attrUid.set(at, (u = nextUid++)); return u * 1e7 + at.version; }; // (an attribute's identity and version: a new one counts as changed)
+  function geoVer(g) { let v = (g.index ? av(g.index) * 7 : 0) + g.drawRange.start * 3 + Math.min(g.drawRange.count, 1e9) + g.groups.length * 11; for (const k in g.attributes) v += av(g.attributes[k]) * 13; return v; }
   function geoRec(id) {
     const g = geoList[id], a = {};
-    for (const k in g.attributes) { const at = g.attributes[k]; if (at.isInterleavedBufferAttribute) continue; a[k] = [at.itemSize, at.count, !!at.normalized]; }
-    return { id, a, idx: g.index ? g.index.count : 0, dr: [g.drawRange.start, Math.min(g.drawRange.count, 2147483647)], gr: g.groups.map((x) => [x.start, x.count, x.materialIndex || 0]) };
+    for (const k in g.attributes) { const at = g.attributes[k]; if (at.isInterleavedBufferAttribute) continue; a[k] = [at.itemSize, at.count, !!at.normalized, av(at)]; }
+    return { id, a, idx: g.index ? g.index.count : 0, iv: g.index ? av(g.index) : 0, dr: [g.drawRange.start, Math.min(g.drawRange.count, 2147483647)], gr: g.groups.map((x) => [x.start, x.count, x.materialIndex || 0]) };
   }
   function texRec(id) {
     const t = texList[id], im = t.image;

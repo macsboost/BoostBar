@@ -141,6 +141,7 @@ final class WaterRace: NSObject, SCNSceneRendererDelegate {
     }
     private var objs: [Int: Obj] = [:]
     private struct Geo {
+        var vers: [String: Int] = [:]   // (each attribute's and the index's version when fetched: unchanged ones are kept, not fetched again)
         var pos: [Float] = [], nor: [Float]? = nil, uv: [Float]? = nil, col: [Float]? = nil, colN = 4
         var idx: [UInt32] = [], hasIndex = false
         var groups: [(start: Int, count: Int, mat: Int)] = [], range = (start: 0, count: Int.max)
@@ -502,13 +503,18 @@ final class WaterRace: NSObject, SCNSceneRendererDelegate {
 
     private func loadGeo(_ r: [String: Any]) {
         let id = int(r["id"])
+        let old = geos[id]
         var g = Geo()
         let attrs = r["a"] as? [String: [Any]] ?? [:]
+        for (k, a) in attrs where a.count > 3 { g.vers[k] = int(a[3]) }
+        g.vers["@index"] = int(r["iv"])
+        func same(_ name: String) -> Bool { old != nil && old?.vers[name] == g.vers[name] && attrs[name] != nil }
         func get(_ name: String) -> [Float]? { attrs[name] == nil ? nil : typed(call("attr", [id, name]), Float.self) }
-        g.pos = get("position") ?? []
-        g.nor = get("normal")
-        g.uv = get("uv")
-        if let u = get("u") {   // the wake ribbon's own data: (across, age, strength), with the body's opacity from the colour
+        g.pos = same("position") ? old!.pos : get("position") ?? []
+        g.nor = same("normal") ? old!.nor : get("normal")
+        g.uv = same("uv") ? old!.uv : get("uv")
+        if attrs["u"] != nil, same("u"), same("color") || attrs["color"] == nil, let o = old { g.col = o.col; g.colN = o.colN }
+        else if let u = get("u") {   // the wake ribbon's own data: (across, age, strength), with the body's opacity from the colour
             let n = g.count, c = get("color"), cn = int(attrs["color"]?.first)
             var col = [Float](repeating: 1, count: n * 4)
             for i in 0..<n where i * 3 + 2 < u.count {
@@ -516,8 +522,10 @@ final class WaterRace: NSObject, SCNSceneRendererDelegate {
                 if let c, cn == 4, i * 4 + 3 < c.count { col[i * 4 + 3] = c[i * 4 + 3] }
             }
             g.col = col; g.colN = 4
-        } else if let c = get("color") { g.col = c; g.colN = max(3, int(attrs["color"]?.first)) }
-        if int(r["idx"]) > 0, let i = typed(call("index", [id]), UInt32.self) { g.idx = i; g.hasIndex = true }
+        } else if same("color"), let o = old { g.col = o.col; g.colN = o.colN }
+        else if let c = get("color") { g.col = c; g.colN = max(3, int(attrs["color"]?.first)) }
+        if int(r["idx"]) > 0, let o = old, o.hasIndex, o.vers["@index"] == g.vers["@index"], o.idx.count == int(r["idx"]) { g.idx = o.idx; g.hasIndex = true }
+        else if int(r["idx"]) > 0, let i = typed(call("index", [id]), UInt32.self) { g.idx = i; g.hasIndex = true }
         else { g.idx = (0..<UInt32(g.count)).map { $0 } }
         for gr in r["gr"] as? [[NSNumber]] ?? [] where gr.count == 3 { g.groups.append((gr[0].intValue, gr[1].intValue, gr[2].intValue)) }
         if let dr = r["dr"] as? [NSNumber], dr.count == 2 { g.range = (dr[0].intValue, dr[1].intValue) }
