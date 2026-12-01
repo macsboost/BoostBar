@@ -158,6 +158,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// The distance from the bar's right edge to the notch, and a new reading waiting to be confirmed.
     private var barRoom: CGFloat?
     private var roomCandidate: (room: CGFloat, at: Date)?
+    /// The space macOS adds around each menu bar item, beyond the length asked for (16 points on macOS 27).
+    private var itemPad: CGFloat = 16
+    /// Extra room kept clear of the notch, learned each time macOS put the whole bar away anyway (reset when the
+    /// clearance is changed in Settings).
+    private var learnedMargin: CGFloat = CGFloat(UserDefaults.standard.double(forKey: "barLearnedMargin"))
+    private var hiddenSeen = 0
+    private var marginChangedAt = Date.distantPast
 
     private lazy var settingsWindow = SettingsWindow(app: self)
 
@@ -567,7 +574,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
         if split || Prefs.fitBar { logBar("tick") }
-        setFitWatching(Prefs.fitBar)
+        setFitWatching(Prefs.fitBar || Prefs.splitBar)
         graphView.needsDisplay = true
     }
 
@@ -633,11 +640,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
            NSScreen.screens.contains(where: { $0.auxiliaryTopRightArea != nil }) {
             barRoom = CGFloat(saved)
         }
-        defer { graphView.splitBudget = barRoom.map { $0.isFinite ? max(20, ($0 - CGFloat(Prefs.notchClearance)).rounded(.down)) : $0 } }
+        // An item's length is what's inside it; macOS draws it itemPad wider. The clearance (and anything learned) is
+        // kept between the notch and the item's outer edge, where macOS 27 puts its » button.
+        defer { graphView.splitBudget = barRoom.map { $0.isFinite ? max(20, ($0 - CGFloat(Prefs.notchClearance) - learnedMargin - itemPad).rounded(.down)) : $0 } }
         guard let item, item.isVisible, let w = item.button?.window else { return }
         guard let (screen, edge) = BarFit.notchEdge(for: [w]) else {
             if w.screen != nil { barRoom = .infinity }      // no notch on this display: nothing to make way for
             return
+        }
+        // Readings are only taken while every BoostBar item is placed in the menu bar and none overlap: macOS stacks
+        // put-away items on top of one another, and a reading taken then (an edge 8 points short) stuck before.
+        let frames = (splitActive ? slices.values.filter { $0.item.isVisible }.map { $0.item } : [item]).compactMap { $0.button?.window?.frame }
+        let top = screen.frame.midY
+        let placed = frames.allSatisfy { $0.minY > top }
+        let overlap = frames.count == 2 && frames[0].insetBy(dx: 1, dy: 0).intersects(frames[1].insetBy(dx: 1, dy: 0))
+        guard placed, !overlap else { roomCandidate = nil; return }
+        let pad = w.frame.width - item.length
+        if pad >= 0, pad <= 40, abs(pad - itemPad) >= 1 {
+            BarLog.shared.event("menu bar item padding is \(Int(pad)) (was \(Int(itemPad)))")
+            itemPad = pad
         }
         let right = w.frame.maxX
         guard right > edge + 20, right <= screen.frame.maxX + 1 else { roomCandidate = nil; return }
@@ -668,6 +689,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func logBar(_ why: String) {
         var parts: [String] = []
         parts.append("split=\(Prefs.splitBar ? 1 : 0) fit=\(Prefs.fitBar ? 1 : 0) clearance=\(Int(Prefs.notchClearance))")
+        parts.append("pad=\(Int(itemPad)) learned=\(Int(learnedMargin))")
         parts.append("room=\(barRoom.map { $0.isFinite ? String(Int($0)) : "inf" } ?? "nil") pending=\(roomCandidate.map { String(Int($0.room)) } ?? "-") budget=\(graphView.splitBudget.map { $0.isFinite ? String(Int($0)) : "inf" } ?? "nil") compact=\(graphView.compact) barLength=\(Int(barLength(compact: graphView.compact)))")
         let screens = NSScreen.screens.map { s -> String in
             let a = s.auxiliaryTopRightArea, l = s.auxiliaryTopLeftArea
@@ -782,9 +804,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Picks the squeeze step from the room there is: the least squeezing at which the whole bar fits. Worked out
     /// from widths alone, so it settles in one go and never chases what macOS does with the items.
     private func checkFit() {
-        guard !menuIsOpen, Prefs.fitBar else { return }
+        guard !menuIsOpen else { return }
         updateBudget()
-        guard let budget = graphView.splitBudget else { return }
+        checkHidden()
+        guard Prefs.fitBar, let budget = graphView.splitBudget else { return }
         let limit = compactLimit
         let now = min(graphView.compact, limit)
         var level = 0
@@ -798,6 +821,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NotificationCenter.default.post(name: .boostBarStateChanged, object: nil)
     }
 
+    /// macOS put the bar's right-hand item (or the one-piece bar) away behind its » button: it now sits to the left of
+    /// the notch even with the menu bar collapsed. The room it measured wasn't enough after all, so keep 8 more points
+    /// clear and lay the bar out again (up to 64 extra; seen twice running, at least 4 seconds after the last change).
+    private func checkHidden() {
+        guard let item = splitActive ? slices["right"]?.item : statusItem, item.isVisible, let w = item.button?.window,
+              let screen = w.screen, let right = screen.auxiliaryTopRightArea, let left = screen.auxiliaryTopLeftArea,
+              w.frame.minY > screen.frame.midY else { hiddenSeen = 0; return }
+        let shift = right.minX >= screen.frame.minX + 1 ? 0 : screen.frame.minX     // local or global coordinates (see BarFit)
+        guard w.frame.maxX <= left.maxX + shift + 1 else { hiddenSeen = 0; return }
+        hiddenSeen += 1
+        guard hiddenSeen >= 2, Date().timeIntervalSince(marginChangedAt) > 4, learnedMargin < 64 else { return }
+        hiddenSeen = 0
+        marginChangedAt = Date()
+        learnedMargin += 8
+        UserDefaults.standard.set(Double(learnedMargin), forKey: "barLearnedMargin")
+        BarLog.shared.event("whole bar put away by macOS (right item at \(Int(w.frame.minX))..\(Int(w.frame.maxX)), length \(Int(item.length))): keeping \(Int(learnedMargin)) more points clear")
+        refreshStatus()
+        NotificationCenter.default.post(name: .boostBarStateChanged, object: nil)
+    }
+
+    /// The clearance was changed by hand: forget what was learned on top of it.
+    func notchClearanceChanged() {
+        learnedMargin = 0
+        UserDefaults.standard.removeObject(forKey: "barLearnedMargin")
+        applySettings()
+    }
+
     /// One line for Settings on how the bar sits against the notch.
     var fitSummary: String {
         guard Prefs.fitBar || Prefs.splitBar else { return "" }
@@ -807,7 +857,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let state = step == 0 ? "" : step == 1 ? " The stacked labels are hidden to fit."
             : step == 2 ? " Labels are hidden and dials are slim bars to fit."
             : " Labels are hidden, dials are slim bars and \(step - 2) piece\(step == 3 ? " is" : "s are") put away to fit."
-        return String(format: "Room beside the notch: %.0f points. BoostBar is %.0f points long.", budget, barLength(compact: step)) + state
+        let room = barRoom.map { $0.isFinite ? String(format: "%.0f", $0) : "?" } ?? "?"
+        let learned = learnedMargin > 0 ? String(format: " (%.0f more learned)", learnedMargin) : ""
+        return "Room beside the notch: \(room) points, \(Int(Prefs.notchClearance))\(learned) kept clear. BoostBar is \(Int(barLength(compact: step))) points long." + state
     }
 
     /// "62°" over the fan, the GPU or "CPU", for the temperature readout.
