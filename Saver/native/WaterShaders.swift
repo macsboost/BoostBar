@@ -380,7 +380,7 @@ enum WaterShaders {
     #pragma varyings
     float4 vCol;
     #pragma body
-    _surface.diffuse.rgb *= in.vCol.rgb;
+    _surface.diffuse *= in.vCol;   // (colour, and alpha where the colours have it, as three.js does)
     """
     /// The finish three.js gives its materials: the hemisphere light's fill (lit materials), ACES tone mapping, then
     /// the scene's haze over that, as the page's shaders do it (after tone mapping, in display colour).

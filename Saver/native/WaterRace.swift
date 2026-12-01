@@ -289,6 +289,8 @@ final class WaterRace: NSObject, SCNSceneRendererDelegate {
             + "; camera \(camera.simdWorldPosition) fov \(camera.camera?.fieldOfView ?? 0)"
     }
     private let plain = ProcessInfo.processInfo.environment["WATER_PLAIN"] != nil
+    /// For checks: leave out what is drawn with these materials ("wake", "foam", "vc" for vertex-coloured ones).
+    var hide: Set<String> = []
 
     /// What the script logged (for checks).
     var log: [String] { nx?.objectForKeyedSubscript("log")?.toArray() as? [String] ?? [] }
@@ -543,6 +545,7 @@ final class WaterRace: NSObject, SCNSceneRendererDelegate {
         if o.kind == "p" { return }
         let ms = b.mids.compactMap { mats[$0] }
         guard !ms.isEmpty, g.count > 0 else { o.node.geometry = nil; return }
+        if !hide.isEmpty, ms.contains(where: { hide.contains($0.tag) || ($0.vc && hide.contains("vc")) || hide.contains($0.rec["type"] as? String ?? "") }) { o.node.geometry = nil; return }
         if o.kind == "i" {   // an instanced mesh: its copies baked into one geometry
             guard let inst = typed(call("inst", [s]), Float.self) else { return }
             let colors = typed(call("instColor", [s]), Float.self)
