@@ -142,7 +142,7 @@ final class WaterRace: NSObject, SCNSceneRendererDelegate {
     private var objs: [Int: Obj] = [:]
     private struct Geo {
         var vers: [String: Int] = [:]   // (each attribute's and the index's version when fetched: unchanged ones are kept, not fetched again)
-        var pos: [Float] = [], nor: [Float]? = nil, uv: [Float]? = nil, col: [Float]? = nil, colN = 4
+        var pos: [Float] = [], nor: [Float]? = nil, uv: [Float]? = nil, uv2: [Float]? = nil, col: [Float]? = nil, colN = 4
         var idx: [UInt32] = [], hasIndex = false
         var groups: [(start: Int, count: Int, mat: Int)] = [], range = (start: 0, count: Int.max)
         var count: Int { pos.count / 3 }
@@ -513,15 +513,15 @@ final class WaterRace: NSObject, SCNSceneRendererDelegate {
         g.pos = same("position") ? old!.pos : get("position") ?? []
         g.nor = same("normal") ? old!.nor : get("normal")
         g.uv = same("uv") ? old!.uv : get("uv")
-        if attrs["u"] != nil, same("u"), same("color") || attrs["color"] == nil, let o = old { g.col = o.col; g.colN = o.colN }
-        else if let u = get("u") {   // the wake ribbon's own data: (across, age, strength), with the body's opacity from the colour
+        if attrs["u"] != nil, same("u"), same("color") || attrs["color"] == nil, let o = old { g.uv = o.uv; g.uv2 = o.uv2 }
+        else if let u = get("u") {   // the wake ribbon's own data — (across, age) and (strength, how much of the body shows) — as texture coordinates, which nothing colour-manages
             let n = g.count, c = get("color"), cn = int(attrs["color"]?.first)
-            var col = [Float](repeating: 1, count: n * 4)
+            var a = [Float](repeating: 0, count: n * 2), b = [Float](repeating: 1, count: n * 2)
             for i in 0..<n where i * 3 + 2 < u.count {
-                col[i * 4] = u[i * 3]; col[i * 4 + 1] = u[i * 3 + 1]; col[i * 4 + 2] = u[i * 3 + 2]
-                if let c, cn == 4, i * 4 + 3 < c.count { col[i * 4 + 3] = c[i * 4 + 3] }
+                a[i * 2] = u[i * 3]; a[i * 2 + 1] = u[i * 3 + 1]; b[i * 2] = u[i * 3 + 2]
+                if let c, cn == 4, i * 4 + 3 < c.count { b[i * 2 + 1] = c[i * 4 + 3] }
             }
-            g.col = col; g.colN = 4
+            g.uv = a; g.uv2 = b
         } else if same("color"), let o = old { g.col = o.col; g.colN = o.colN }
         else if let c = get("color") { g.col = c; g.colN = max(3, int(attrs["color"]?.first)) }
         if int(r["idx"]) > 0, let o = old, o.hasIndex, o.vers["@index"] == g.vers["@index"], o.idx.count == int(r["idx"]) { g.idx = o.idx; g.hasIndex = true }
@@ -563,13 +563,14 @@ final class WaterRace: NSObject, SCNSceneRendererDelegate {
                 let base = UInt32(i * vc)
                 idx += g.idx.map { $0 + base }
             }
-            g = Geo(pos: pos, nor: g.nor == nil ? nil : nor, uv: g.uv == nil ? nil : uv, col: col.isEmpty ? nil : col, colN: 4, idx: idx, hasIndex: true, groups: [], range: (0, Int.max))
+            g = Geo(pos: pos, nor: g.nor == nil ? nil : nor, uv: g.uv == nil ? nil : uv, uv2: nil, col: col.isEmpty ? nil : col, colN: 4, idx: idx, hasIndex: true, groups: [], range: (0, Int.max))
             if !col.isEmpty, !instColors.contains(s) { instColors.insert(s); for mid in b.mids { if var m = mats[mid], !m.vc { m.vc = true; mats[mid] = m; finish(mid) } } }
         }
-        let wantsColor = ms.contains { $0.vc || $0.tag == "foam" || $0.tag == "wake" }
+        let wantsColor = ms.contains { $0.vc }
         var src = [Self.source(g.pos, .vertex, 3)]
         if let n = g.nor, n.count == g.pos.count { src.append(Self.source(n, .normal, 3)) }
         if let u = g.uv, u.count / 2 == g.count { src.append(Self.source(u, .texcoord, 2)) }
+        if let u = g.uv2, u.count / 2 == g.count { src.append(Self.source(u, .texcoord, 2)) }
         if wantsColor, let c = g.col, c.count / g.colN == g.count {
             var c4 = c
             if g.colN == 3 { c4 = []; c4.reserveCapacity(g.count * 4); for i in 0..<g.count { c4 += [c[i * 3], c[i * 3 + 1], c[i * 3 + 2], 1] } }

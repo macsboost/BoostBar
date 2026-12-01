@@ -241,8 +241,8 @@ enum WaterShaders {
 
     // MARK: wakes (two materials on one ribbon: the water lifted into the humps, and the foam over it)
 
-    /// The ribbon's per-point data rides in its vertex colour: (where across, age, strength) for the foam, and in
-    /// alpha how much of the wake body shows.
+    /// The ribbon's per-point data rides in two sets of texture coordinates: (where across, age) and (strength, how much
+    /// of the wake body shows).
     static func foamGeometry(_ k: Surf) -> String {
         surf(k) + "\n#pragma arguments\n" + surfArgs(k) + "float3 uCamG;\n" + """
         #pragma varyings
@@ -251,7 +251,7 @@ enum WaterShaders {
         #pragma body
         {
         \(surfStruct(k))
-        out.vU = _geometry.color; out.vWp = _geometry.position.xz;
+        out.vU = float4(_geometry.texcoords[0], _geometry.texcoords[1]); out.vWp = _geometry.position.xz;
         float4 sS; float2 sR;
         float e = surfEta(_geometry.position.xz, P, sS, sR);
         float lift = 0.012 + 0.0006 * length(uCamG - _geometry.position.xyz);   // (SceneKit has no polygon offset: the foam sits a hair above the sea instead)
@@ -295,7 +295,7 @@ enum WaterShaders {
         float e = surfEta(p.xz, P, s, r), ex = surfEta(p.xz + float2(0.6, 0.0), P, s2, r2), ez = surfEta(p.xz + float2(0.0, 0.4), P, s2, r2);
         p.y += e; out.vWv = s; out.vWr = r;
         float3 n = normalize(_geometry.normal);
-        out.vNm = normalize(float3(n.x / max(n.y, 0.2) - (ex - e) / 0.6, 1.0, n.z / max(n.y, 0.2) - (ez - e) / 0.4)); out.vW = p; out.vA = _geometry.color.a;
+        out.vNm = normalize(float3(n.x / max(n.y, 0.2) - (ex - e) / 0.6, 1.0, n.z / max(n.y, 0.2) - (ez - e) / 0.4)); out.vW = p; out.vA = _geometry.texcoords[1].y;
         float lift = 0.008 + 0.0005 * length(uCamG - p);
         _geometry.position.y = p.y + lift;
         }
