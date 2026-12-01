@@ -1004,8 +1004,8 @@ float oxF(vec2 p) { float v = 0.0, a = 0.5; for (int k = 0; k < 4; k++) { v += a
   // With a Z-axis angle the craft fly straight lines through the whole view volume instead of across one depth: in
   // from far away (or from beside the camera, when flying away), through the usual flight levels, and out past the
   // edge of the screen. Far off they shrink to nothing, so nobody pops in or out.
-  const Z_FAR = -140, Z_FADE = 30, CAM_Z = 52;
-  const DEPTH_PACE = 1 + 1.5 * Math.abs(Math.sin(APP)); // there's a lot more sky to cross in depth
+  const Z_FAR = -300, Z_FADE = 60, CAM_Z = 52;
+  const DEPTH_PACE = 1 + 2.5 * Math.abs(Math.sin(APP)); // there's a lot more sky to cross in depth
   // Inside the view (plus margins mx, my) and at least zn in front of the camera.
   function inFlight(x, y, z, mx, my, zn) {
     if (z >= CAM_Z - zn) return false;

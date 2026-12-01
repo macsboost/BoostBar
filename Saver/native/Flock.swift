@@ -1017,11 +1017,11 @@ final class Flock: NSObject, SCNSceneRendererDelegate {
     // With a Z-axis angle the craft fly straight lines through the whole view volume instead of across one depth: in
     // from far away (or from beside the camera, when flying away), through the usual flight levels, and out past the
     // edge of the screen. Far off they shrink to nothing, so nobody pops in or out.
-    private let zFar: Float = -140
-    private let zFade: Float = 30
+    private let zFar: Float = -300
+    private let zFade: Float = 60
     private let camZ: Float = 52
     /// There's a lot more sky to cross in depth.
-    private var depthPace: Float { 1 + 1.5 * abs(sin(app)) }
+    private var depthPace: Float { 1 + 2.5 * abs(sin(app)) }
     /// Inside the view (plus margins mx, my) and at least zn in front of the camera.
     private func inFlight(_ x: Float, _ y: Float, _ z: Float, _ mx: Float, _ my: Float, _ zn: Float) -> Bool {
         if z >= camZ - zn { return false }
