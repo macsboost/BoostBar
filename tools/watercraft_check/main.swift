@@ -118,6 +118,15 @@ probeVertexData()
 
 let quick = CommandLine.arguments.count > 3
 
+if quick {
+    for seed in [11, 44] {
+        for cam in ["side"] {
+            var c = WaterRaceConfig(); c.camera = cam; c.follow = "8"; c.water = "flat"; c.testSeed = seed
+            let k = Take("flat_\(cam)_\(seed)", c)
+            k.run(1); k.skip(30, settle: 3); k.shot("a"); k.run(2.5); k.shot("b")
+        }
+    }
+}
 // a race as it plays by default (12 ft surf): the opening, the line-up, the start, and a few moments out on the course
 do {
     let a = Take("race", WaterRaceConfig())
@@ -139,13 +148,9 @@ do {
     for l in a.race.log.prefix(20) { print("  script:", l) }
 }
 if quick {
-    for seed in [11, 44] {
-        for cam in ["side"] {
-            var c = WaterRaceConfig(); c.camera = cam; c.follow = "8"; c.water = "flat"; c.testSeed = seed
-            let k = Take("flat_\(cam)_\(seed)", c)
-            k.run(1); k.skip(30, settle: 3); k.shot("a"); k.run(2.5); k.shot("b")
-        }
-    }
+    var c = WaterRaceConfig(); c.camera = "side"; c.follow = "8"; c.water = "flat"; c.testSeed = 11
+    let k = Take("after_mayhem_flat_side_11", c)
+    k.run(1); k.skip(30, settle: 3); k.shot("a"); k.run(2.5); k.shot("b")
     print(failed ? "FAILED" : "DONE"); exit(failed ? 1 : 0)
 }
 
