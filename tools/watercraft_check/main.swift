@@ -119,10 +119,10 @@ probeVertexData()
 let quick = CommandLine.arguments.count > 3
 
 if quick {
-    for seed in [11, 44] {
-        for cam in ["side"] {
-            var c = WaterRaceConfig(); c.camera = cam; c.follow = "8"; c.water = "flat"; c.testSeed = seed
-            let k = Take("flat_\(cam)_\(seed)", c)
+    for (seed, water) in [(11, "flat"), (44, "flat"), (11, "mayhem"), (44, "surf")] {
+        for cam in ["side", "chase"] {
+            var c = WaterRaceConfig(); c.camera = cam; c.follow = "8"; c.water = water; c.testSeed = seed
+            let k = Take("\(water)_\(cam)_\(seed)", c)
             k.run(1); k.skip(30, settle: 3); k.shot("a"); k.run(2.5); k.shot("b")
         }
     }

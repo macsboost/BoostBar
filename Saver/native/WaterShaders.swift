@@ -246,22 +246,17 @@ enum WaterShaders {
     /// The ribbon's per-point data rides in two sets of texture coordinates: (where across, age) and (strength, how much
     /// of the wake body shows).
     static func foamGeometry(_ k: Surf) -> String {
-        surf(k) + "\n#pragma arguments\n" + surfArgs(k) + "float4 uCamG;\n" + """
+        """
+        #pragma arguments
+        float4 uCamG;
         #pragma varyings
         float4 vU;
         float2 vWp;
         #pragma body
         {
-        \(surfStruct(k))
         out.vU = float4(_geometry.texcoords[0], _geometry.texcoords[1]); out.vWp = _geometry.position.xz;
-        float4 sS; float2 sR;
-        \(debug.contains("zeroamp") ? "P.sA.w = 0.0; P.sB.w = 0.0;" : "")
-        float e = surfEta(\(debug.contains("worldp") ? "(scn_node.modelTransform * _geometry.position).xz" : "_geometry.position.xz"), P, sS, sR);
-        \(debug.contains("nanguard") ? "if (isnan(e) || isinf(e)) e = 0.0;" : "")
-        \(debug.contains("showsa") ? "e = (abs(P.sA.y) < 1e-6 ? 3.0 : 0.0) + (abs(P.sE.x) < 1e-6 ? 6.0 : 0.0) + (P.sA.w != 0.0 ? 12.0 : 0.0) + (P.sB.w != 0.0 ? 24.0 : 0.0);" : "")
+        float e = _geometry.texcoords[2].x;   // (the wave height under the ribbon, from the script)
         float lift = 0.012 + 0.0006 * length(uCamG.xyz - _geometry.position.xyz);   // (SceneKit has no polygon offset: the foam sits a hair above the sea instead)
-        \(debug.contains("noeta") ? "e = 0.0;" : "")
-        \(debug.contains("nolift") ? "lift = 0.0;" : "")
         _geometry.position.y += e + lift;
         }
         """
@@ -288,24 +283,21 @@ enum WaterShaders {
     }
     """
     static func wakeGeometry(_ k: Surf) -> String {
-        surf(k) + "\n#pragma arguments\n" + surfArgs(k) + "float4 uCamG;\n" + """
+        """
+        #pragma arguments
+        float4 uCamG;
         #pragma varyings
         float3 vW;
         float3 vNm;
         float vA;
-        float4 vWv;
-        float2 vWr;
+        float vI;
         #pragma body
         {
-        \(surfStruct(k))
-        float3 p = _geometry.position.xyz; float4 s; float4 s2; float2 r; float2 r2;
-        float e = surfEta(p.xz, P, s, r), ex = surfEta(p.xz + float2(0.6, 0.0), P, s2, r2), ez = surfEta(p.xz + float2(0.0, 0.4), P, s2, r2);
-        p.y += e; out.vWv = s; out.vWr = r;
-        float3 n = normalize(_geometry.normal);
-        out.vNm = normalize(float3(n.x / max(n.y, 0.2) - (ex - e) / 0.6, 1.0, n.z / max(n.y, 0.2) - (ez - e) / 0.4)); out.vW = p; out.vA = _geometry.texcoords[1].y;
+        float3 p = _geometry.position.xyz;
+        p.y += _geometry.texcoords[2].x;   // (the wave height under the ribbon, and below how much white water there is, from the script)
+        out.vI = _geometry.texcoords[2].y;
+        out.vNm = normalize(_geometry.normal); out.vW = p; out.vA = _geometry.texcoords[1].y;
         float lift = 0.008 + 0.0005 * length(uCamG.xyz - p);
-        \(debug.contains("noeta") ? "p.y -= e;" : "")
-        \(debug.contains("nolift") ? "lift = 0.0;" : "")
         _geometry.position.y = p.y + lift;
         }
         """
@@ -319,11 +311,10 @@ enum WaterShaders {
     float3 vW;
     float3 vNm;
     float vA;
-    float4 vWv;
-    float2 vWr;
+    float vI;
     #pragma body
     {
-    float3 w = in.vW; float3 Nm = in.vNm; float A = in.vA; float4 wv = in.vWv; float2 wr = in.vWr;
+    float3 w = in.vW; float3 Nm = in.vNm; float A = in.vA;
     float t = uT, tw = uTw, nt = uNt; float3 sun = uSun, cam = uCam;
     if (A < 0.004) discard_fragment();
     float3 v = cam - w; float dist = length(v); v /= dist; float2 q = w.xz; float2 fw = fwidth(q); float fp = max(fw.x, fw.y);
@@ -339,8 +330,7 @@ enum WaterShaders {
     float3 c = mix(body, sk, F);
     c += mix(float3(1.0, 0.93, 0.8), float3(1.0, 0.5, 0.2), tw) * pow(max(dot(R, sun), 0.0), mix(320.0, 90.0, tw)) * mix(7.0, 4.0, tw) * mix(1.0, 0.12, smoothstep(150.0, 1400.0, dist)) * (1.0 - nt) + nt * float3(0.55, 0.62, 0.8) * pow(max(dot(R, sun), 0.0), 260.0) * 2.5;
     float f = 1.0 - exp(-pow(dist / 5200.0, 2.0)); c = mix(c, mix(pow(mix(float3(0.79, 0.84, 0.88), float3(0.34, 0.29, 0.40), tw), float3(2.2)), float3(0.004, 0.006, 0.014), nt), f);
-    float ph = atan2(wv.y, wv.x + 1e-6), b = wv.z, I = b * smoothstep(mix(-0.5, -2.6, b), -0.2, ph) * exp(-max(ph, 0.0) * 1.7); I = max(I, 0.2 * smoothstep(1.0, 2.5, wr.x) * smoothstep(0.05, 0.4, wr.y));
-    float wh = smoothstep(0.04, 0.45, I);
+    float wh = smoothstep(0.04, 0.45, in.vI);
     float al = clamp(A * (1.0 - 0.85 * wh), 0.0, 1.0);
     _output.color = float4(jrFilm(mix(c, float3(0.9, 0.93, 0.95) * lum, wh * 0.6)) * al, al);
     }

@@ -292,9 +292,37 @@
 
   /* One frame: run the saver, then report. Returns '' when nothing but places changed (they are in NX.xf), otherwise
      a JSON list of what did: { add: [...], rm: [...], bind: [...], geo: [...], gup: [...], mat: [...], tex: [...], tup: [...] } */
+  /* The wake ribbons ride the waves. In the browser their shaders work out the wave height at every point; SceneKit's
+     Metal versions of that gave wild heights on these ribbons (and not on the sea, from the same code), so here the
+     height, and how much white water there is, are worked out once a row from the race's own surf model and handed
+     over with the ribbon as an extra attribute ('nxw': wave height, white water). */
+  const WAKE_C = 15, ss = (a, b, x) => { const t = Math.min(Math.max((x - a) / (b - a), 0), 1); return t * t * (3 - 2 * t); }, so = {};
+  function wakeWaves() {
+    const race = W.race, surf = race && race.surf;
+    for (const r of W.allRacers) {
+      const g = r.tm && r.tm.geometry; if (!g || !r.tp) continue;
+      const rows = Math.min(Math.floor(g.drawRange.count / ((WAKE_C - 1) * 6)) + 1, r.tp.length / (WAKE_C * 3));
+      let a = g.attributes.nxw;
+      if (!a) { a = new THREE.BufferAttribute(new Float32Array(r.tp.length / 3 * 2), 2); g.setAttribute('nxw', a); }
+      const w = a.array;
+      for (let i = 0; i < rows; i++) {
+        const m = (i * WAKE_C + 7) * 3, x = r.tp[m], z = r.tp[m + 2];
+        let eta = 0, I = 0;
+        if (surf) {
+          surf.sample(x, -z, so); eta = so.eta;
+          const s2 = (so.front ? -1 : 1) * Math.sqrt(Math.max(0, 1 - so.crest * so.crest)), ph = Math.atan2(s2, so.crest + 1e-6), b = so.brk; // (as the wake shader has it)
+          I = b * ss(-0.5 + (-2.6 + 0.5) * b, -0.2, ph) * Math.exp(-Math.max(ph, 0) * 1.7);
+          I = Math.max(I, 0.2 * ss(1, 2.5, so.q) * ss(0.05, 0.4, so.depth));
+        }
+        for (let j = 0, o = i * WAKE_C * 2; j < WAKE_C; j++, o += 2) { w[o] = eta; w[o + 1] = I; }
+      }
+      a.needsUpdate = true;
+    }
+  }
   const geoUsed = [], matUsed = [], texUsed = [], instSlots = new Set(); // (ids drawn by anything, in the order first seen)
   function report() {
     frameNo++;
+    wakeWaves();
     const d = { add: [], rm: [], bind: [], geo: [], gup: [], mat: [], tex: [], tup: [] };
     const visit = (o, parentSlot) => {
       let s = o.__nxSlot;

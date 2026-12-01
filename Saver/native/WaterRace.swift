@@ -145,7 +145,7 @@ final class WaterRace: NSObject, SCNSceneRendererDelegate {
     private var objs: [Int: Obj] = [:]
     private struct Geo {
         var vers: [String: Int] = [:]   // (each attribute's and the index's version when fetched: unchanged ones are kept, not fetched again)
-        var pos: [Float] = [], nor: [Float]? = nil, uv: [Float]? = nil, uv2: [Float]? = nil, col: [Float]? = nil, colN = 4
+        var pos: [Float] = [], nor: [Float]? = nil, uv: [Float]? = nil, uv2: [Float]? = nil, uv3: [Float]? = nil, col: [Float]? = nil, colN = 4
         var idx: [UInt32] = [], hasIndex = false
         var groups: [(start: Int, count: Int, mat: Int)] = [], range = (start: 0, count: Int.max)
         var count: Int { pos.count / 3 }
@@ -518,6 +518,7 @@ final class WaterRace: NSObject, SCNSceneRendererDelegate {
         g.pos = same("position") ? old!.pos : get("position") ?? []
         g.nor = same("normal") ? old!.nor : get("normal")
         g.uv = same("uv") ? old!.uv : get("uv")
+        g.uv3 = attrs["nxw"] == nil ? nil : same("nxw") ? old!.uv3 : get("nxw")   // (the wake ribbon's wave height and white water)
         if attrs["u"] != nil, same("u"), same("color") || attrs["color"] == nil, let o = old { g.uv = o.uv; g.uv2 = o.uv2 }
         else if let u = get("u") {   // the wake ribbon's own data — (across, age) and (strength, how much of the body shows) — as texture coordinates, which nothing colour-manages
             let n = g.count, c = get("color"), cn = int(attrs["color"]?.first)
@@ -569,7 +570,7 @@ final class WaterRace: NSObject, SCNSceneRendererDelegate {
                 let base = UInt32(i * vc)
                 idx += g.idx.map { $0 + base }
             }
-            g = Geo(pos: pos, nor: g.nor == nil ? nil : nor, uv: g.uv == nil ? nil : uv, uv2: nil, col: col.isEmpty ? nil : col, colN: 4, idx: idx, hasIndex: true, groups: [], range: (0, Int.max))
+            g = Geo(pos: pos, nor: g.nor == nil ? nil : nor, uv: g.uv == nil ? nil : uv, uv2: nil, uv3: nil, col: col.isEmpty ? nil : col, colN: 4, idx: idx, hasIndex: true, groups: [], range: (0, Int.max))
             if !col.isEmpty, !instColors.contains(s) { instColors.insert(s); for mid in b.mids { if var m = mats[mid], !m.vc { m.vc = true; mats[mid] = m; finish(mid) } } }
         }
         let wantsColor = ms.contains { $0.vc }
@@ -577,6 +578,7 @@ final class WaterRace: NSObject, SCNSceneRendererDelegate {
         if let n = g.nor, n.count == g.pos.count { src.append(Self.source(n, .normal, 3)) }
         if let u = g.uv, u.count / 2 == g.count { src.append(Self.source(u, .texcoord, 2)) }
         if let u = g.uv2, u.count / 2 == g.count { src.append(Self.source(u, .texcoord, 2)) }
+        if let u = g.uv3, u.count / 2 == g.count { src.append(Self.source(u, .texcoord, 2)) }
         if wantsColor, let c = g.col, c.count / g.colN == g.count {
             var c4 = c
             if g.colN == 3 { c4 = []; c4.reserveCapacity(g.count * 4); for i in 0..<g.count { c4 += [c[i * 3], c[i * 3 + 1], c[i * 3 + 2], 1] } }
@@ -790,7 +792,7 @@ final class WaterRace: NSObject, SCNSceneRendererDelegate {
                 case "sky":
                     m.setValue(NSNumber(value: u[84]), forKey: "uSkyT"); m.setValue(NSNumber(value: u[85]), forKey: "uSkyTw"); m.setValue(sunV, forKey: "uSun")
                 case "sea", "wake":
-                    for (key, v) in surf { m.setValue(v, forKey: key) }
+                    if tag == "sea" { for (key, v) in surf { m.setValue(v, forKey: key) } }
                     m.setValue(t, forKey: "uT"); m.setValue(NSNumber(value: u[80]), forKey: "uWash"); m.setValue(NSNumber(value: u[78]), forKey: "uTw"); m.setValue(NSNumber(value: u[79]), forKey: "uNt")
                     m.setValue(sunV, forKey: "uSun"); m.setValue(camV, forKey: "uCam"); m.setValue(v3(u[81], u[82], u[83]), forKey: "uCraft")
                     if tag == "wake" { m.setValue(camV4, forKey: "uCamG") }
@@ -798,7 +800,6 @@ final class WaterRace: NSObject, SCNSceneRendererDelegate {
                     for (key, v) in surf { m.setValue(v, forKey: key) }
                     m.setValue(sunV, forKey: "uSun"); m.setValue(camV, forKey: "uCam")
                 case "foam":
-                    for (key, v) in surf { m.setValue(v, forKey: key) }
                     m.setValue(t, forKey: "uT"); m.setValue(camV4, forKey: "uCamG")
                 default: break
                 }
