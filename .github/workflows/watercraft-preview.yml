@@ -46,8 +46,8 @@ jobs:
       - name: Parts left out (WATER_HIDE), to find what draws what
         continue-on-error: true
         run: |
-          for h in wake foam vc; do
-            WATER_HIDE=$h ./build/watercraft_check build/wc out/hide_$h quick | grep -v "^IMG\|probe" | head -5
+          for h in noeta nolift; do
+            WATER_DEBUG=$h ./build/watercraft_check build/wc out/hide_$h quick | grep -v "^IMG\|probe" | head -5
             for f in out/hide_$h/flat_*.jpg; do
               sips -s format jpeg -s formatOptions 60 --resampleWidth 640 "$f" --out "build/wc_s.jpg" >/dev/null 2>&1 || continue
               echo "IMG_BEGIN hide_${h}_$(basename "$f")"; base64 -b 4000 -i build/wc_s.jpg; echo "IMG_END"

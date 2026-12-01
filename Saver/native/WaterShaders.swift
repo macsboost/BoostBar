@@ -6,6 +6,8 @@ import Foundation
 /// with them in the browser: shaders that tone-map end in jrFilm (ACES, as the page's renderer), and ones that write
 /// their colour straight to the screen end in jrDec, so SceneKit's sRGB output shows the same value.
 enum WaterShaders {
+    /// For checks (WATER_DEBUG): "noeta" leaves the waves out of the wake ribbons, "nolift" their lift off the sea.
+    static let debug = ProcessInfo.processInfo.environment["WATER_DEBUG"] ?? ""
     /// The surf model's constants, from the script (they are numbers in its GLSL).
     struct Surf { var BR = 0.4, BETA = 0.84, SKW = 0.6, RL = 30.0, RU = 0.5, SG = 0.1, NS = 7, NC = 4, NB = 3 }
 
@@ -255,6 +257,8 @@ enum WaterShaders {
         float4 sS; float2 sR;
         float e = surfEta(_geometry.position.xz, P, sS, sR);
         float lift = 0.012 + 0.0006 * length(uCamG - _geometry.position.xyz);   // (SceneKit has no polygon offset: the foam sits a hair above the sea instead)
+        \(debug.contains("noeta") ? "e = 0.0;" : "")
+        \(debug.contains("nolift") ? "lift = 0.0;" : "")
         _geometry.position.y += e + lift;
         }
         """
@@ -297,6 +301,8 @@ enum WaterShaders {
         float3 n = normalize(_geometry.normal);
         out.vNm = normalize(float3(n.x / max(n.y, 0.2) - (ex - e) / 0.6, 1.0, n.z / max(n.y, 0.2) - (ez - e) / 0.4)); out.vW = p; out.vA = _geometry.texcoords[1].y;
         float lift = 0.008 + 0.0005 * length(uCamG - p);
+        \(debug.contains("noeta") ? "p.y -= e;" : "")
+        \(debug.contains("nolift") ? "lift = 0.0;" : "")
         _geometry.position.y = p.y + lift;
         }
         """
