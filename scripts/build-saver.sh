@@ -19,8 +19,8 @@ case "$SCENE" in
   starlink)  ID=com.macsboost.boostbar.starlink;  NAME="BoostBar Starlink";    EXEC=BoostBarStarlink;  CLASS=BoostBarStarlinkView
              MODULE=BoostBarStarlink;  FLAGS=(-D STARLINK);  CREDIT="Stylised Starlink V2 and V3 models by MacsBoost. Not affiliated with SpaceX." ;;
   jetrace)   ID=com.macsboost.boostbar.jetrace;   NAME="BoostBar Watercraft Racing";  EXEC=BoostBarWatercraftRacing; CLASS=BoostBarJetRaceView
-             MODULE=BoostBarWatercraftRacing; FLAGS=();             CREDIT="Watercraft models by MacsBoost."
-             SOURCES=(Saver/BoostBarJetRaceView.swift Saver/native/GLB.swift Saver/native/JetRace.swift) ;;
+             MODULE=BoostBarWatercraftRacing; FLAGS=();             CREDIT="MACSBOOST Watercraft Racing scene and models by MacsBoost (PolyForm Noncommercial 1.0.0)."
+             SOURCES=(Saver/BoostBarJetRaceView.swift Saver/native/WaterRace.swift Saver/native/WaterShaders.swift Saver/native/Canvas2D.swift) ;;
   *) echo "unknown scene $SCENE"; exit 1 ;;
 esac
 
@@ -33,8 +33,10 @@ case "$SCENE" in
   cars)      cp Saver/native/X1_*.glb "$OUT/Contents/Resources/" ;;
   starships) cp Saver/src/Starship.glb Saver/src/Roadster.glb "$OUT/Contents/Resources/" ;;
   starlink)  cp Saver/src/Starlink.glb "$OUT/Contents/Resources/" ;;
-  # the race itself is a script (run in JavaScriptCore, with three.js for its maths); SceneKit draws these models
-  jetrace)   cp Saver/src/jetrace/*.glb Saver/src/jetrace/rigs.json Saver/src/jetrace.js "$W/three.min.js" "$OUT/Contents/Resources/" ;;
+  # the game's scene is a script (run in JavaScriptCore with three.js and the models inside it); SceneKit draws it
+  jetrace)   python3 tools/build_watercraft.py "$W/three.min.js" "$W/GLTFLoader.js" "$W/watercraft"
+             cp "$W/watercraft/watercraft.js" "$W/watercraft/watercraft-finder.js" Saver/watercraft/game/assets/fish.png Saver/watercraft/game/assets/word.png "$OUT/Contents/Resources/"
+             cp Saver/watercraft/LICENSE.md "$OUT/Contents/Resources/Watercraft LICENSE.md" ;;
 esac
 sed -e "s/__VERSION__/$VERSION/" -e "s/__BUILD__/$BUILD/" -e "s/__ID__/$ID/" -e "s/__NAME__/$NAME/g" \
     -e "s/__EXEC__/$EXEC/" -e "s/__CLASS__/$CLASS/" -e "s/__CREDIT__/$CREDIT/" Saver/Info.plist > "$OUT/Contents/Info.plist"

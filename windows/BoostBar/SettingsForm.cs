@@ -587,6 +587,8 @@ namespace BoostBar
                 p.Note("Random runs a fair race: any of the three can win. Pick a racer and every race is one that racer wins.", small: true);
                 Choice("Winner celebration", JetRace.Celebrations, x => x.Celebration, (x, v) => x.Celebration = v);
                 p.Note("After the finish the winner spins out, then celebrates. Random picks a different celebration each race.", small: true);
+                Choice("Water", JetRace.Waters, x => x.Water, (x, v) => x.Water = v);
+                p.Note("Mayhem is 12 ft surf breaking on the course: riders get thrown, swim back and climb on again.", small: true);
                 p.Header("Coverage");
                 Choice("Camera", JetRace.Cameras, x => x.Camera, (x, v) => x.Camera = v);
                 Choice("Follow", JetRace.Follows, x => x.Follow, (x, v) => x.Follow = v);

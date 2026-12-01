@@ -1165,6 +1165,8 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             p.note("Random runs a fair race: any of the three can win. Pick a racer and every race is one that racer wins.")
             choice("Celebration", J.celebrations, \.celebration)
             p.note("After the finish the winner spins out, then celebrates. Random picks a different celebration each race.")
+            choice("Water", J.waters, \.water)
+            p.note("Mayhem is 12 ft surf breaking on the course: riders get thrown, swim back and climb on again.")
             p.header("Coverage", visible: isRace)
             choice("Camera", J.cameras, \.camera)
             choice("Follow", J.follows, \.follow)

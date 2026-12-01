@@ -1,0 +1,52 @@
+name: Watercraft Racing Saver Preview
+
+# Renders the Watercraft Racing screen saver natively (SceneKit/Metal, as the .saver runs it) and its page in headless
+# Chrome, and saves the frames, so changes can be checked without installing the saver.
+on:
+  workflow_dispatch:
+    inputs:
+      quick:
+        description: "Only the first race (faster)"
+        type: boolean
+        default: false
+  push:
+    branches-ignore: [main]   # (on main, Screen Saver Preview runs the quick check)
+    paths: ["Saver/watercraft/**", "Saver/native/WaterRace.swift", "Saver/native/WaterShaders.swift", "Saver/native/Canvas2D.swift", "tools/watercraft_check/**", "tools/build_watercraft.py", ".github/workflows/watercraft-preview.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  preview:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the saver's script and page
+        run: |
+          mkdir -p build/saver build/wc out/watercraft
+          curl -fsSL https://cdn.jsdelivr.net/npm/three@0.147.0/build/three.min.js -o build/saver/three.min.js
+          curl -fsSL https://cdn.jsdelivr.net/npm/three@0.147.0/examples/js/loaders/GLTFLoader.js -o build/saver/GLTFLoader.js
+          python3 tools/build_watercraft.py build/saver/three.min.js build/saver/GLTFLoader.js build/wc
+          cp Saver/watercraft/game/assets/fish.png Saver/watercraft/game/assets/word.png build/wc/
+          node tools/watercraft_native_test.js build/wc/watercraft.js 8 | cut -c1-400
+      - name: Native (SceneKit/Metal)
+        run: |
+          swiftc -O tools/watercraft_check/main.swift Saver/native/WaterRace.swift Saver/native/WaterShaders.swift Saver/native/Canvas2D.swift -o build/watercraft_check 2>&1 | grep -v "^\s*$" | head -80
+          test -x build/watercraft_check
+          ./build/watercraft_check build/wc out/watercraft ${{ inputs.quick && 'quick' || '' }} || echo "::error::the native Watercraft Racing check failed"
+          # anything SceneKit or Metal complained about while it ran (a shader that failed to compile shows up here)
+          log show --last 10m --style compact --predicate 'process == "watercraft_check"' 2>/dev/null > build/wc_log.txt || true
+          grep -i "error\|failed\|warning" build/wc_log.txt | grep -v "MobileGestalt\|CoreFSCache" | cut -c1-600 | sort | uniq -c | sort -rn | head -60 || true
+          # the frames, in the log (artifact downloads are not reachable from everywhere)
+          for f in out/watercraft/*.jpg; do
+            sips -s format jpeg -s formatOptions 70 --resampleWidth 960 "$f" --out "build/wc_s.jpg" >/dev/null 2>&1 || continue
+            echo "IMG_BEGIN $(basename "$f")"; base64 -b 4000 -i build/wc_s.jpg; echo "IMG_END"
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: watercraft-preview
+          path: |
+            out/watercraft/*.jpg
+            build/wc_log.txt

@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ["Saver/**", "tools/native_check/**", "tools/jetrace_check/**", "tools/jetrace_test.js", "tools/build_saver_html.py", "tools/macsboost_livery.py", ".github/workflows/saver-preview.yml"]
+    paths: ["Saver/**", "tools/native_check/**", "tools/watercraft_check/**", "tools/build_watercraft.py", "tools/build_saver_html.py", "tools/macsboost_livery.py", ".github/workflows/saver-preview.yml"]
 
 permissions:
   contents: read
@@ -37,17 +37,14 @@ jobs:
             sips --resampleWidth 720 "build/$n.jpg" --out "build/${n}_s.jpg" >/dev/null 2>&1 || true
             echo "IMG_BEGIN ${n}.jpg"; base64 -i "build/${n}_s.jpg" | tr -d '\n'; echo; echo "IMG_END"
           done
-      - name: Jet Racers (race script test, native frames, the .saver bundle)
+      - name: Watercraft Racing (native frames, the .saver bundle)
         run: |
-          node tools/jetrace_test.js build/saver/three.min.js 30
           python3 tools/build_saver_html.py build/saver/three.min.js build/saver/GLTFLoader.js out/jetrace.html jetrace
-          mkdir -p build/jet_res out/jetrace
-          cp Saver/src/jetrace/*.glb Saver/src/jetrace/rigs.json Saver/src/jetrace.js build/saver/three.min.js build/jet_res/
-          swiftc -O tools/jetrace_check/main.swift Saver/native/GLB.swift Saver/native/JetRace.swift -o build/jetrace_check
-          ./build/jetrace_check build/jet_res out/jetrace || echo "::error::the native Jet Racers check failed"
-          # anything SceneKit or Metal complained about while it ran (a shader that failed to compile shows up here)
-          log show --last 4m --style compact --predicate 'process == "jetrace_check"' 2>/dev/null > build/jet_log.txt || true
-          grep -i "error:\|failed compiling" build/jet_log.txt | cut -c1-300 | sort | uniq -c | head -40 || true
+          mkdir -p build/wc out/jetrace
+          python3 tools/build_watercraft.py build/saver/three.min.js build/saver/GLTFLoader.js build/wc
+          cp Saver/watercraft/game/assets/fish.png Saver/watercraft/game/assets/word.png build/wc/
+          swiftc -O tools/watercraft_check/main.swift Saver/native/WaterRace.swift Saver/native/WaterShaders.swift Saver/native/Canvas2D.swift -o build/watercraft_check
+          ./build/watercraft_check build/wc out/jetrace quick || echo "::error::the native Watercraft Racing check failed"
           for f in out/jetrace/*.jpg; do
             sips -s format jpeg -s formatOptions 55 --resampleWidth 640 "$f" --out "build/jet_s.jpg" >/dev/null 2>&1 || continue
             echo "IMG_BEGIN $(basename "$f")"; base64 -b 4000 -i build/jet_s.jpg; echo "IMG_END"
