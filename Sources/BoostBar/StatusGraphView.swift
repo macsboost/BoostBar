@@ -258,6 +258,9 @@ final class StatusGraphView: NSView {
     private(set) var weatherRect = NSRect.zero
     private static let weatherGlyphWidth: CGFloat = 15
     private static let weatherFont = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium)
+    private static let batteryFont = NSFont.monospacedDigitSystemFont(ofSize: 9, weight: .medium)
+    private static let batterySmallFont = NSFont.systemFont(ofSize: 8.5, weight: .heavy)
+    private static let thermalSmallFont = NSFont.systemFont(ofSize: 8, weight: .heavy)
 
     // MARK: Symbol bitmaps
 
@@ -345,6 +348,17 @@ final class StatusGraphView: NSView {
     private var netBlockWidth: CGFloat {
         (netShowsGraph ? Self.graphWidth : 0) + (netShowsGraph && netShowsText ? 4 : 0) + (netShowsText ? netTextWidth : 0)
     }
+    /// Text widths, measured once per string and font: layout runs every second and measuring text is the costly part.
+    private static var textWidths: [String: CGFloat] = [:]
+    static func textWidth(_ s: String, _ font: NSFont) -> CGFloat {
+        let key = "\(font.fontName)|\(font.pointSize)|\(s)"
+        if let w = textWidths[key] { return w }
+        let w = NSAttributedString(string: s, attributes: [.font: font]).size().width
+        if textWidths.count > 400 { textWidths.removeAll() }
+        textWidths[key] = w
+        return w
+    }
+
     /// Room for the speed text: measured from the widest typical reading in the chosen unit, so no slack is left.
     private var netTextWidth: CGFloat {
         let font = NSFont.monospacedDigitSystemFont(ofSize: 9, weight: .medium)
@@ -354,9 +368,7 @@ final class StatusGraphView: NSView {
         case .auto, .kilo: samples = ["888 K\(u)"]
         case .mega: samples = ["88.88 M\(u)"]
         }
-        let w = samples.flatMap { ["▲ " + $0, "▼ " + $0] }.map {
-            NSAttributedString(string: $0, attributes: [.font: font]).size().width
-        }.max() ?? 50
+        let w = samples.flatMap { ["▲ " + $0, "▼ " + $0] }.map { Self.textWidth($0, font) }.max() ?? 50
         return ceil(w)
     }
     /// Just wide enough for the widest watts reading, so no slack pads either side of it.
@@ -397,9 +409,12 @@ final class StatusGraphView: NSView {
         return pts.count == eyeRects.count ? pts : nil
     }
 
+    private var laidOutHeight: CGFloat = -1
+
     /// Lays out the segments and returns the total width the status item needs.
     @discardableResult
     func layoutSegments(height h: CGFloat) -> CGFloat {
+        laidOutHeight = h
         var x = Self.pad
         alertRect = .zero; memoryRect = .zero; thermalRect = .zero; boostRect = .zero; weatherRect = .zero
         if alertBadge {
@@ -502,9 +517,7 @@ final class StatusGraphView: NSView {
                     gap(4)
                     label("TMP")
                     let f = NSFont.monospacedDigitSystemFont(ofSize: 9, weight: .medium)
-                    let tw = max(NSAttributedString(string: thermalTop, attributes: [.font: f]).size().width,
-                                 NSAttributedString(string: thermalBottom, attributes: [.font: NSFont.systemFont(ofSize: 8, weight: .heavy)]).size().width,
-                                 NSAttributedString(string: "88°", attributes: [.font: f]).size().width)
+                    let tw = max(Self.textWidth(thermalTop, f), Self.textWidth(thermalBottom, Self.thermalSmallFont), Self.textWidth("88°", f))
                     let spark = thermalSpark.isEmpty ? 0 : Self.sparkWidth + 3
                     thermalRect = NSRect(x: x, y: 0, width: spark + ceil(tw) + 1, height: h)
                     x = thermalRect.maxX
@@ -513,8 +526,7 @@ final class StatusGraphView: NSView {
                 if showWeather {
                     gap(prev == .disks ? 6 : 5)
                     label("WX")
-                    let tw = max(NSAttributedString(string: weatherText, attributes: [.font: Self.weatherFont]).size().width,
-                                 NSAttributedString(string: "88°", attributes: [.font: Self.weatherFont]).size().width)
+                    let tw = max(Self.textWidth(weatherText, Self.weatherFont), Self.textWidth("88°", Self.weatherFont))
                     weatherRect = NSRect(x: x, y: 0, width: Self.weatherGlyphWidth + 2 + ceil(tw) + 1, height: h)
                     x = weatherRect.maxX
                 }
@@ -770,7 +782,9 @@ final class StatusGraphView: NSView {
         if ownRange { drawRange = dirtyRect.minX...max(dirtyRect.minX, dirtyRect.maxX) }
         defer { if ownRange { drawRange = nil } }
         let h = bounds.height
-        layoutSegments(height: h)
+        // The layout is worked out when something changes it (the app lays the bar out each second and on every
+        // setting change); a redraw only lays out again if the height has changed since.
+        if laidOutHeight != h { layoutSegments(height: h) }
         let label = NSColor.labelColor
         let mid = h / 2
 
@@ -1121,9 +1135,10 @@ final class StatusGraphView: NSView {
         let top = b.direction == .idle ? (b.externalConnected ? (b.systemWatts.map(BatteryMonitor.formatWatts) ?? "0.0W") : "0.0W")
                                        : BatteryMonitor.formatWatts(b.watts)
         let bottom = b.direction == .charging ? "IN" : b.direction == .discharging ? "OUT" : (b.externalConnected ? "AC" : "IDLE")
-        let f = NSFont.monospacedDigitSystemFont(ofSize: 9, weight: .medium)
-        let w = max(NSAttributedString(string: top, attributes: [.font: f]).size().width,
-                    NSAttributedString(string: bottom, attributes: [.font: NSFont.systemFont(ofSize: 8.5, weight: .heavy)]).size().width)
+        // A slot as wide as "8.8W" and "OUT" at least: crossing 10 W ("9.9W" to "10W") or swapping IN and OUT used
+        // to change the bar's width by a few points, and every change makes macOS lay out the menu bar again.
+        let w = max(Self.textWidth(top, Self.batteryFont), Self.textWidth(bottom, Self.batterySmallFont),
+                    Self.textWidth("8.8W", Self.batteryFont), Self.textWidth("OUT", Self.batterySmallFont))
         return ceil(w) + 1
     }
 
