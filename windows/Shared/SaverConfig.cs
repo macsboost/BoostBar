@@ -86,9 +86,10 @@ namespace BoostBar
         {
             switch (scene)
             {
-                case "starships": return new SaverOptions { Count = 6, Roadster = true };
-                case "starlink": return new SaverOptions { Count = 5, Liveries = new List<string> { "v15", "v2", "v3", "deploy" }, Crossing = true, Lasers = true };
-                default: return new SaverOptions { Count = 7, Liveries = new List<string> { "macsboost", "yonder", "xxone" } };
+                // set up the way Mac McAlpine runs them (December 2026), until the options are first saved
+                case "starships": return new SaverOptions { Count = 15, Speed = 0.97, Approach = -40, Roadster = true, CloseEncounter = true };
+                case "starlink": return new SaverOptions { Count = 35, Liveries = new List<string> { "v15", "v2", "v3", "deploy" }, Crossing = true, Lasers = true };
+                default: return new SaverOptions { Count = 16, Speed = 0.98, Approach = 75, Clouds = true, Liveries = new List<string> { "macsboost", "yonder", "xxone" } };
             }
         }
 
@@ -128,7 +129,8 @@ namespace BoostBar
                 o.Stars = d.Bool("stars") ?? o.Stars;
                 if (d.TryGetValue("tilt", out var t) && t != null) o.Tilt = d.Num("tilt", DefaultTilt(scene));
                 if (d.TryGetValue("heading", out var hd) && hd != null) o.Heading = d.Num("heading", DefaultHeading);
-                if (d.TryGetValue("approach", out var ap) && ap != null) o.Approach = d.Num("approach", 0);
+                // saved options without an angle mean the classic sideways flight (not the new default's angle)
+                o.Approach = d.TryGetValue("approach", out var ap) && ap != null ? d.Num("approach", 0) : (double?)null;
                 o.Crossing = d.Bool("crossing") ?? o.Crossing;
                 o.Lasers = d.Bool("lasers") ?? o.Lasers;
                 o.Clouds = d.Bool("clouds") ?? false;

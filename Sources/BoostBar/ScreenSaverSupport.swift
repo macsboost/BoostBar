@@ -69,12 +69,13 @@ enum SaverConfig {
     }
     static var url: URL { realHome.appendingPathComponent("Library/Screen Savers/BoostBar Screen Savers.json") }
 
+    /// What a saver starts with until its options are first saved: set up the way Mac McAlpine runs them (December 2026).
     static func defaults(for scene: String) -> SaverOptions {
         switch scene {
-        case "starships": return SaverOptions(count: 6, liveries: [], roadster: true)
-        case "starlink": return SaverOptions(count: 5, liveries: ["v15", "v2", "v3", "deploy"], crossing: true, lasers: true)
+        case "starships": return SaverOptions(count: 15, speed: 0.97, liveries: [], approach: -40, roadster: true, closeEncounter: true)
+        case "starlink": return SaverOptions(count: 35, liveries: ["v15", "v2", "v3", "deploy"], crossing: true, lasers: true)
         case "jetrace": return SaverOptions(count: 3, liveries: [], winner: "random", celebration: "random", camera: "director", follow: "leader", water: "mayhem", board: true, captions: false)
-        default: return SaverOptions(count: 7, liveries: ["macsboost", "yonder", "xxone"])
+        default: return SaverOptions(count: 16, speed: 0.98, liveries: ["macsboost", "yonder", "xxone"], approach: 75, clouds: true)
         }
     }
 

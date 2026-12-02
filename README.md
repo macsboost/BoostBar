@@ -272,6 +272,8 @@ Keep the app in /Applications. Launch at login and in-place updates need it ther
 
 A first install starts set up the way MacsBoost runs it: large googly eyes; the network as a graph only; the CPU spectrum analyzer at 10 readings a second; GPU and memory as slim bars; the disk lights, weather and an extra boost gauge (just for show, named inside the dial), in that order; the bar split in two around the notch; the display kept awake; hot corners top left (keep awake) and top right (screen saver); and reverse scrolling on (direct download only), which asks for the Accessibility permission on first run. Weather asks for your location, or you can type a place. Everything can be changed in Settings, and updating keeps the settings you already have.
 
+The screen savers start the same way (Mac and Windows): Flying Cars with 16 cars at 0.98× speed, angled 75° toward you, in the daytime sky with clouds; Starships with 15 ships at 0.97×, angled 40° away, with the roadster and close encounters; Starlink with 35 satellites in crossing lanes with laser links. Options you have already saved stay as they are.
+
 ### Permissions
 
 - **Reverse scrolling** needs **System Settings ▸ Privacy & Security ▸ Accessibility ▸ BoostBar**. Whenever reverse scrolling is on but this permission is off (first run, after an update, or if it gets switched off), BoostBar shows a guide picture of exactly which switch to turn on, with a button that opens that settings page. The guide closes itself once the permission is on.

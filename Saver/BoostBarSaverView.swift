@@ -28,7 +28,11 @@ class BoostBarSceneView: ScreenSaverView {
     static let liveriesTitle = "Satellites to fly"
     static let hasOxidation = false
     static let flapTitle = "Flap speed"
-    static let defaultCount = 5
+    static let defaultCount = 35
+    static let defaultSpeed = 1.0
+    static let defaultApproach: Double? = nil
+    static let defaultClouds = false
+    static let defaultCloseEncounter = false
     #elseif STARSHIPS
     static let scene = "starships"
     static let moduleName = "com.macsboost.boostbar.starships"
@@ -38,7 +42,11 @@ class BoostBarSceneView: ScreenSaverView {
     static let title = "BoostBar Starships"
     static let things = "Starships"
     static let allLiveries: [(id: String, name: String)] = []
-    static let defaultCount = 6
+    static let defaultCount = 15
+    static let defaultSpeed = 0.97
+    static let defaultApproach: Double? = -40
+    static let defaultClouds = false
+    static let defaultCloseEncounter = true
     #else
     static let scene = "cars"
     static let moduleName = "com.macsboost.boostbar.saver"
@@ -48,7 +56,11 @@ class BoostBarSceneView: ScreenSaverView {
     static let liveriesTitle = "Liveries"
     static let hasOxidation = false
     static let flapTitle = "Fan speed"
-    static let defaultCount = 7
+    static let defaultCount = 16
+    static let defaultSpeed = 0.98
+    static let defaultApproach: Double? = 75
+    static let defaultClouds = true
+    static let defaultCloseEncounter = false
     #endif
 
     private var sheet: NSWindow?
@@ -62,7 +74,7 @@ class BoostBarSceneView: ScreenSaverView {
 
     private var defaults: UserDefaults {
         let d = ScreenSaverDefaults(forModuleWithName: Self.moduleName) ?? UserDefaults.standard
-        d.register(defaults: ["liveries": Self.allLiveries.map(\.id).joined(separator: ","), "count": Self.defaultCount, "speed": 1.0, "flapSpeed": 1.0, "stunts": true, "stars": true, "oxidation": 0.35])
+        d.register(defaults: ["liveries": Self.allLiveries.map(\.id).joined(separator: ","), "count": Self.defaultCount, "speed": Self.defaultSpeed, "flapSpeed": 1.0, "stunts": true, "stars": true, "oxidation": 0.35])
         return d
     }
 
@@ -96,7 +108,7 @@ class BoostBarSceneView: ScreenSaverView {
         if let o = boostBarOptions() {
             c.liveries = o["liveries"] as? [String] ?? []
             c.count = o["count"] as? Int ?? Self.defaultCount
-            c.speed = o["speed"] as? Double ?? 1
+            c.speed = o["speed"] as? Double ?? Self.defaultSpeed
             c.flapSpeed = o["flapSpeed"] as? Double ?? 1
             c.stunts = o["stunts"] as? Bool ?? true
             c.stars = o["stars"] as? Bool ?? true
@@ -122,6 +134,10 @@ class BoostBarSceneView: ScreenSaverView {
             c.crossing = Self.scene == "starlink"
             c.lasers = Self.scene == "starlink"
             c.roadster = Self.scene == "starships"
+            // the options only BoostBar's Settings has, at their defaults until it saves them
+            c.approach = Self.defaultApproach
+            c.clouds = Self.defaultClouds
+            c.closeEncounter = Self.defaultCloseEncounter
         }
         if isPreview { c.count = min(c.count, 5) }
         return c
