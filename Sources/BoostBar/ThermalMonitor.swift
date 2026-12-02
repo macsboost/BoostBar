@@ -38,20 +38,40 @@ final class ThermalMonitor {
     }
 
     #if !APPSTORE
+    // The sensors are read on a queue of their own: the HID call blocks for a noticeable time and used to hold up the
+    // main thread every second. Readings are taken every 3 seconds and published back on the main thread.
     private let smc = SMC()
     private let hid = HIDTemperatures()
+    private let queue = DispatchQueue(label: "BoostBar.thermal", qos: .utility)
+    private var reading = false
+    private var readAt: TimeInterval = -100
+    private static let readEvery: TimeInterval = 3
+    private typealias Reading = (cpu: Double?, gpu: Double?, hot: (name: String, value: Double)?, fans: [Fan])
     #endif
 
     init() {
         #if !APPSTORE
-        read()
+        apply(read())          // once at launch, so the app knows straight away whether there are any readings
+        readAt = ProcessInfo.processInfo.systemUptime
         #endif
     }
 
-    /// Call once a second.
+    /// Call once a second: the history takes the latest reading each second; the sensors are read every few seconds.
     func sample() {
         #if !APPSTORE
-        read()
+        let now = ProcessInfo.processInfo.systemUptime
+        if !reading, now - readAt >= Self.readEvery {
+            reading = true
+            readAt = now
+            queue.async { [weak self] in
+                guard let self else { return }
+                let r = self.read()
+                DispatchQueue.main.async {
+                    self.apply(r)
+                    self.reading = false
+                }
+            }
+        }
         #endif
         cpuHistory.append(cpu ?? 0)
         gpuHistory.append(gpu ?? 0)
@@ -59,8 +79,14 @@ final class ThermalMonitor {
     }
 
     #if !APPSTORE
-    private func read() {
-        var c: Double?, g: Double?, hot: (name: String, value: Double)?
+    private func apply(_ r: Reading) {
+        cpu = r.cpu; gpu = r.gpu; hottest = r.hot; fans = r.fans
+        available = r.cpu != nil || r.gpu != nil || !r.fans.isEmpty
+    }
+
+    /// Reads every sensor (on the thermal queue, apart from the first reading at launch).
+    private func read() -> Reading {
+        var c: Double?, g: Double?, hot: (name: String, value: Double)?, fanList: [Fan] = []
         if let sensors = hid?.read(), !sensors.isEmpty {
             // M1-class: per-cluster sensors ("pACC MTR Temp Sensor3", "GPU MTR Temp Sensor1"); later chips: the die ("PMU tdie4")
             func maxOf(_ f: (String) -> Bool) -> Double? { sensors.filter { f($0.name) }.map(\.value).max() }
@@ -76,10 +102,9 @@ final class ThermalMonitor {
                 if let v = c { hot = (name: "CPU", value: v) }
             }
             if g == nil { g = ["TG0D", "TG0P", "TG0H", "TGDD"].compactMap { smc.temperature($0) }.max() }
-            fans = smc.fans()
+            fanList = smc.fans()
         }
-        cpu = c; gpu = g; hottest = hot
-        available = c != nil || g != nil || !fans.isEmpty
+        return (c, g, hot, fanList)
     }
     #endif
 }
