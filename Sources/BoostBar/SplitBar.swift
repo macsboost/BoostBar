@@ -32,6 +32,7 @@ final class BarSliceView: NSView {
         guard let m = master, let ctx = NSGraphicsContext.current?.cgContext else { return }
         // the master isn't in a window, so it takes the menu bar's light or dark look from here
         if m.appearance?.name != effectiveAppearance.name { m.appearance = effectiveAppearance }
+        m.sliceScale = window?.backingScaleFactor ?? 2
         for p in placed {
             // only the part of each span that is dirty: the master then draws just the modules in it
             let local = NSRect(x: p.x - 1, y: 0, width: p.span.maxX - p.span.minX + 2, height: bounds.height).intersection(dirtyRect)

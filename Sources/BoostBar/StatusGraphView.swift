@@ -259,6 +259,48 @@ final class StatusGraphView: NSView {
     private static let weatherGlyphWidth: CGFloat = 15
     private static let weatherFont = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium)
 
+    // MARK: Symbol bitmaps
+
+    /// The screen scale to rasterize at: this view's window's, or (drawn through a split bar's slices) theirs.
+    var sliceScale: CGFloat = 2
+    private var drawScale: CGFloat { window?.backingScaleFactor ?? sliceScale }
+    /// SF Symbols tinted one color and rasterized once, by name, size, weight, screen scale and color (which
+    /// follows the bar's light or dark look). Drawing a symbol image re-rasterizes its vector glyph every time.
+    private static var symbolBitmaps: [String: NSImage] = [:]
+
+    private func symbolBitmap(_ name: String, fallback: String, pointSize: CGFloat, weight: NSFont.Weight, color: NSColor) -> NSImage? {
+        let scale = drawScale
+        var rgba = (r: CGFloat(0), g: CGFloat(0), b: CGFloat(0), a: CGFloat(0))
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            let c = color.usingColorSpace(.sRGB) ?? color
+            c.getRed(&rgba.r, green: &rgba.g, blue: &rgba.b, alpha: &rgba.a)
+        }
+        let key = String(format: "%@|%.1f|%.2f|%.1f|%.3f,%.3f,%.3f,%.3f", name, pointSize, weight.rawValue, scale, rgba.r, rgba.g, rgba.b, rgba.a)
+        if let img = Self.symbolBitmaps[key] { return img }
+        guard let base = NSImage(systemSymbolName: name, accessibilityDescription: nil) ?? NSImage(systemSymbolName: fallback, accessibilityDescription: nil)
+        else { return nil }
+        let sym = base.withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: pointSize, weight: weight)) ?? base
+        let sz = sym.size
+        guard sz.width > 0, sz.height > 0,
+              let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(ceil(sz.width * scale)), pixelsHigh: Int(ceil(sz.height * scale)),
+                                         bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                         colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
+              let ctx = NSGraphicsContext(bitmapImageRep: rep) else { return nil }
+        rep.size = sz
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = ctx
+        let r = NSRect(origin: .zero, size: sz)
+        sym.draw(in: r)
+        NSColor(srgbRed: rgba.r, green: rgba.g, blue: rgba.b, alpha: rgba.a).set()
+        r.fill(using: .sourceAtop)
+        NSGraphicsContext.restoreGraphicsState()
+        let img = NSImage(size: sz)
+        img.addRepresentation(rep)
+        if Self.symbolBitmaps.count > 48 { Self.symbolBitmaps.removeAll() }
+        Self.symbolBitmaps[key] = img
+        return img
+    }
+
     /// A small red badge at the left end while an alert (Settings ▸ Alerts) is tripped.
     var alertBadge = false
     private(set) var alertRect = NSRect.zero
@@ -782,17 +824,8 @@ final class StatusGraphView: NSView {
                 drawNetwork(in: networkRect, up: up, down: down, upText: upText, downText: downText, label: label, font: font)
             } else {
                 for (row, r) in zip(netRows, netRowRects.map(\.rect)) {
-                    if let img = NSImage(systemSymbolName: row.symbol, accessibilityDescription: nil)
-                        ?? NSImage(systemSymbolName: "network", accessibilityDescription: nil) {
-                        let cfg = NSImage.SymbolConfiguration(pointSize: 9, weight: .semibold)
-                        let sym = img.withSymbolConfiguration(cfg) ?? img
-                        let tinted = NSImage(size: sym.size, flipped: false) { rect in
-                            sym.draw(in: rect)
-                            label.withAlphaComponent(0.85).set()
-                            rect.fill(using: .sourceAtop)
-                            return true
-                        }
-                        let sz = sym.size
+                    if let tinted = symbolBitmap(row.symbol, fallback: "network", pointSize: 9, weight: .semibold, color: label.withAlphaComponent(0.85)) {
+                        let sz = tinted.size
                         tinted.draw(in: NSRect(x: r.minX + (Self.linkIconWidth - 2 - sz.width) / 2, y: (r.height - sz.height) / 2,
                                                width: sz.width, height: sz.height))
                     }
@@ -1422,18 +1455,9 @@ final class StatusGraphView: NSView {
         let fade: CGFloat = weatherDim ? 0.45 : 1
         let color = (weatherTint ?? label).withAlphaComponent(fade)
         let g = NSRect(x: r.minX, y: 0, width: Self.weatherGlyphWidth, height: r.height)
-        if let img = NSImage(systemSymbolName: weatherSymbol, accessibilityDescription: nil)
-            ?? NSImage(systemSymbolName: "cloud.fill", accessibilityDescription: nil) {
-            let cfg = NSImage.SymbolConfiguration(pointSize: 11, weight: .medium)
-            let sym = img.withSymbolConfiguration(cfg) ?? img
-            let tinted = NSImage(size: sym.size, flipped: false) { rect in
-                sym.draw(in: rect)
-                color.withAlphaComponent(1).set()
-                rect.fill(using: .sourceAtop)
-                return true
-            }
+        if let tinted = symbolBitmap(weatherSymbol, fallback: "cloud.fill", pointSize: 11, weight: .medium, color: color.withAlphaComponent(1)) {
             // keep the glyph inside its column whatever the symbol's shape
-            var sz = sym.size
+            var sz = tinted.size
             let k = min(1, g.width / max(sz.width, 1), (r.height - 4) / max(sz.height, 1))
             sz = NSSize(width: sz.width * k, height: sz.height * k)
             tinted.draw(in: NSRect(x: g.midX - sz.width / 2, y: (r.height - sz.height) / 2, width: sz.width, height: sz.height),
