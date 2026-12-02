@@ -529,10 +529,11 @@ final class StatusGraphView: NSView {
                 }
             case .weather:
                 if showWeather {
-                    gap(prev == .disks ? 6 : 5)
+                    // the glyph has air of its own in its column, so less of a gap than the gauges need
+                    gap(prev == .disks ? 3 : 4)
                     label("WX")
                     let tw = max(Self.textWidth(weatherText, Self.weatherFont), Self.textWidth("88°", Self.weatherFont))
-                    weatherRect = NSRect(x: x, y: 0, width: Self.weatherGlyphWidth + 2 + ceil(tw) + 1, height: h)
+                    weatherRect = NSRect(x: x, y: 0, width: Self.weatherGlyphWidth + 2 + ceil(tw), height: h)
                     x = weatherRect.maxX
                 }
             case .boost:
