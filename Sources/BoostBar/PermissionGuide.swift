@@ -24,6 +24,7 @@ final class PermissionGuide: NSObject, NSWindowDelegate {
         pollTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             if ScrollReverser.hasPermission { self?.close() }
         }
+        pollTimer?.tolerance = 0.15
     }
 
     func close() {
@@ -101,6 +102,7 @@ final class AccessibilitySettingsIllustration: NSView {
     override init(frame: NSRect) {
         super.init(frame: frame)
         timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30, repeats: true) { [weak self] _ in self?.tick() }
+        timer?.tolerance = 0.004
     }
     required init?(coder: NSCoder) { fatalError() }
     deinit { timer?.invalidate() }

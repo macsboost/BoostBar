@@ -65,6 +65,7 @@ final class ScrollReverser {
             self.waitForPermission()
             self.onNeedsPermission?()
         }
+        healthTimer?.tolerance = 0.75
         onStateChange?()
     }
 
@@ -95,6 +96,7 @@ final class ScrollReverser {
             self.permissionTimer = nil
             self.start()
         }
+        permissionTimer?.tolerance = 0.3
         onStateChange?()
     }
 

@@ -595,7 +595,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if !Prefs.fitBar { graphView.compact = 0 }
         let width = graphView.layoutSegments(height: h)
         let split = Prefs.splitBar
-        if split || Prefs.fitBar { updateBudget() } else { graphView.splitBudget = nil }
+        // the room beside the notch is measured by the fit check (see runFitCheck), not on every tick
+        if split || Prefs.fitBar { if graphView.splitBudget == nil { updateBudget() } } else { graphView.splitBudget = nil }
         let slots = split ? graphView.slots(totalWidth: width) : []
         let layoutKey = "\(split)|\(graphView.compact)|\(slots.map { "\($0.id):\($0.spans)" }.joined(separator: ","))|\(width)|\(graphView.networkRect)|\(graphView.batteryRect)|\(graphView.diskRect)|\(graphView.eyesRect)|\(graphView.cpuRect)|\(graphView.gpuRect)|\(graphView.memoryRect)|\(graphView.thermalRect)|\(graphView.boostRect)|\(graphView.weatherRect)|\(graphView.alertRect)|\(Prefs.netUnit.rawValue)"
         if layoutKey != lastLayoutKey {
@@ -606,8 +607,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     "\(s.id) \(Int(BarSliceView.length(for: s.spans)))pt " + graphView.extents.filter { e in s.spans.contains { e.minX >= $0.minX - 0.5 && e.maxX <= $0.maxX + 0.5 } }.map { $0.seg.rawValue }.joined(separator: "+")
                 }.joined(separator: " | "))
             }
+            if split || Prefs.fitBar { scheduleFitCheck(soon: true) }
         }
-        if split || Prefs.fitBar { logBar("tick") }
         setFitWatching(Prefs.fitBar || Prefs.splitBar)
         graphView.needsDisplay = true
     }
@@ -737,9 +738,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } else {
             parts.append("BAR{\(describe(statusItem))}")
         }
-        // other apps' menu bar items, left to right (positions only), so the » button and neighbors can be seen coming and going
+        // other apps' menu bar items, left to right (positions only), so the » button and neighbors can be seen coming
+        // and going: only when the log is copied (asking the window server for every window is too costly to do often)
         let mine = Int(ProcessInfo.processInfo.processIdentifier)
-        if let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] {
+        if why == "copied", let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] {
             var spans: [(Double, String)] = []
             for info in list {
                 guard (info[kCGWindowLayer as String] as? Int) == 25, let b = info[kCGWindowBounds as String] as? [String: Any],
@@ -816,14 +818,70 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // MARK: - Fitting beside the notch
 
+    // The fit check runs when something may have moved the bar: its items' windows moving, resizing or changing
+    // visibility, the displays changing, or the bar's own layout changing. Between those it looks again every 2
+    // seconds, doubling up to every 16 seconds while nothing is changing.
+    private var fitInterval: TimeInterval = 2
+    private var fitObservers: [NSObjectProtocol] = []
+    private var lastFitState = ""
+
     private func setFitWatching(_ on: Bool) {
-        if !on { fitTimer?.invalidate(); fitTimer = nil; return }
-        guard fitTimer == nil else { return }
-        let t = Timer(timeInterval: 2, repeats: true) { [weak self] _ in self?.checkFit() }
-        t.tolerance = 0.5
+        if !on {
+            fitTimer?.invalidate(); fitTimer = nil
+            fitObservers.forEach { NotificationCenter.default.removeObserver($0) }
+            fitObservers = []
+            return
+        }
+        if fitObservers.isEmpty {
+            let nc = NotificationCenter.default
+            let ours: (Notification) -> Bool = { [weak self] n in
+                guard let self, let w = n.object as? NSWindow else { return false }
+                return w === self.statusItem.button?.window || self.slices.values.contains { $0.item.button?.window === w }
+            }
+            for name in [NSWindow.didMoveNotification, NSWindow.didResizeNotification, NSWindow.didChangeOcclusionStateNotification] {
+                fitObservers.append(nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] n in
+                    if ours(n) { self?.scheduleFitCheck(soon: true) }
+                })
+            }
+            fitObservers.append(nc.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
+                self?.scheduleFitCheck(soon: true)
+            })
+        }
+        if fitTimer == nil { scheduleFitCheck(soon: true) }
+    }
+
+    /// Soon: a second from now (a burst of moves while macOS rearranges the bar ends up as one check), and back to
+    /// checking every 2 seconds. Otherwise: after the current interval.
+    private func scheduleFitCheck(soon: Bool) {
+        if soon { fitInterval = 2 }
+        let delay = soon ? 1 : fitInterval
+        fitTimer?.invalidate()
+        let t = Timer(timeInterval: delay, repeats: false) { [weak self] _ in self?.runFitCheck() }
+        t.tolerance = delay * 0.2
         RunLoop.main.add(t, forMode: .common)
         fitTimer = t
-        DispatchQueue.main.async { [weak self] in self?.checkFit() }
+    }
+
+    /// Where the bar stands, for telling whether a check found anything new.
+    private var fitState: String {
+        let frames = ([statusItem] + slices.values.map { $0.item }).filter { $0.isVisible }
+            .compactMap { $0.button?.window?.frame }.map { "\(Int($0.minX))..\(Int($0.maxX)),\(Int($0.minY))" }.sorted()
+        return "\(barRoom ?? -1)|\(graphView.splitBudget ?? -1)|\(graphView.compact)|\(learnedMargin)|\(itemPad)|" + frames.joined(separator: " ")
+    }
+
+    private func runFitCheck() {
+        fitTimer = nil
+        guard Prefs.fitBar || Prefs.splitBar else { return }
+        checkFit()
+        let state = fitState
+        let was = fitInterval
+        // still settling (a reading waiting to be confirmed, or the bar seen put away once): keep looking closely
+        if state != lastFitState || roomCandidate != nil || hiddenSeen > 0 { fitInterval = 2 } else { fitInterval = min(16, fitInterval * 2) }
+        lastFitState = state
+        if fitInterval != was, fitInterval == 16 || fitInterval == 2 {
+            BarLog.shared.event(fitInterval == 16 ? "layout check: nothing changing, now every 16 s" : "layout check: back to every 2 s")
+        }
+        scheduleFitCheck(soon: false)
     }
 
     /// The most the bar may be squeezed. Split, only the look is squeezed (labels, slim bars) and what still doesn't
@@ -839,7 +897,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// from widths alone, so it settles in one go and never chases what macOS does with the items.
     private func checkFit() {
         guard !menuIsOpen else { return }
+        let before = graphView.splitBudget
         updateBudget()
+        logBar("tick")
+        if graphView.splitBudget != before { refreshStatus() }      // more or less room: lay the bar out again
         checkHidden()
         guard Prefs.fitBar, let budget = graphView.splitBudget else { return }
         let limit = compactLimit

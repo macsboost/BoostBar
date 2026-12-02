@@ -677,6 +677,7 @@ final class StatusGraphView: NSView {
         guard press == nil else { return }
         press = Press(start: p, mouse: NSEvent.mouseLocation, seg: segment(at: p))
         let t = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in self?.tickPress() }
+        t.tolerance = (1.0 / 60) * 0.1
         RunLoop.main.add(t, forMode: .common)
         pressTimer = t
     }
@@ -731,6 +732,7 @@ final class StatusGraphView: NSView {
         guard hoverPoll == nil else { return }
         wasDown = leftDown   // a button already held on the way in is not a press on the bar
         let t = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] _ in self?.pollHover() }
+        t.tolerance = (1.0 / 30) * 0.1
         RunLoop.main.add(t, forMode: .common)
         hoverPoll = t
     }

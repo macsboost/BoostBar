@@ -29,7 +29,7 @@ final class HotCorners {
         let on = !watched.subtracting([.none]).isEmpty
         if on, timer == nil {
             let t = Timer(timeInterval: 0.08, repeats: true) { [weak self] _ in self?.tick() }
-            t.tolerance = 0.02
+            t.tolerance = 0.012
             RunLoop.main.add(t, forMode: .common)
             timer = t
         } else if !on {
