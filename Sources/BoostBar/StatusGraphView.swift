@@ -96,10 +96,13 @@ final class StatusGraphView: NSView {
     /// Only what falls in this span is drawn (set while one slice is being painted).
     var drawRange: ClosedRange<CGFloat>?
 
+    /// Does a module fall in what is being drawn? Counted 3 points wider each side: a module's outline can sit just
+    /// outside its rect, and the area AppKit clears for a neighbour's repaint is rounded out to whole pixels, so a
+    /// module right next to the repainted one is drawn again too (clipped to the cleared area).
     private func vis(_ r: NSRect) -> Bool {
         guard !r.isEmpty else { return false }
         guard let d = drawRange else { return true }
-        return r.maxX > d.lowerBound && r.minX < d.upperBound
+        return r.maxX + 3 > d.lowerBound && r.minX - 3 < d.upperBound
     }
 
     // A rect passed here repaints only the modules it touches: draw(_:) skips the rest, and in a split bar the rect
@@ -287,9 +290,11 @@ final class StatusGraphView: NSView {
         guard sz.width > 0, sz.height > 0,
               let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(ceil(sz.width * scale)), pixelsHigh: Int(ceil(sz.height * scale)),
                                          bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
-                                         colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
-              let ctx = NSGraphicsContext(bitmapImageRep: rep) else { return nil }
+                                         colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { return nil }
+        // the size in points must be set before the context is made from it, or the context draws at one pixel per
+        // point and the symbol comes out a fraction of its size in the lower-left corner
         rep.size = sz
+        guard let ctx = NSGraphicsContext(bitmapImageRep: rep) else { return nil }
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = ctx
         let r = NSRect(origin: .zero, size: sz)
