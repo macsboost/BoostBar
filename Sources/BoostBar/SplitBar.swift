@@ -134,7 +134,20 @@ final class BarLog {
     private func add(_ text: String) {
         lines.append("\(stamp.string(from: Date())) \(text)")
         if lines.count > 3000 { lines.removeFirst(lines.count - 2000) }
-        if let url { try? lines.suffix(2000).joined(separator: "\n").write(to: url, atomically: true, encoding: .utf8) }
+        // written out at most every 10 seconds, not on every line
+        guard !writePending else { return }
+        writePending = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in self?.flush() }
+    }
+
+    private var writePending = false
+
+    /// Writes the record to its file now.
+    func flush() {
+        writePending = false
+        guard let url else { return }
+        let text = lines.suffix(2000).joined(separator: "\n")
+        DispatchQueue.global(qos: .utility).async { try? text.write(to: url, atomically: true, encoding: .utf8) }
     }
 
     /// The most recent part of the record, with what it was running on at the top.

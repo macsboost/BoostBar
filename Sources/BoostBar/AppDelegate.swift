@@ -14,7 +14,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let peek = ProcessPeek()
     let alerts = AlertCenter()
     /// The memory gauge's and the extra boost gauge's needles glide to each reading like the GPU's.
-    private var needleTimer: Timer?
     private var memShown = 0.0, boostShown = 0.0, boostTarget = 0.0
     private var startupDisk: (name: String, freeFraction: Double, free: Int64)?
     private var diskCheckedAt: TimeInterval = -100
@@ -22,96 +21,128 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// glide toward each reading at 20 frames a second, redrawing only the meter (and only while something moves).
     /// The damping is automatic: the glide's time constant follows the update rate (slow updates get a long, smooth
     /// sweep; fast ones a quick one), with a floor so the kernel's coarse tick counts don't make the needle jitter.
-    private var cpuTimer: Timer?
+    /// Glides at 20 frames a second (or as fast as readings come, up to 60) while the meter moves; with nothing
+    /// moving it only takes readings, at the rate set, and glides again as soon as one is visibly different.
+    private lazy var cpuPacer = Pacer("cpu meter", fast: 0.05, slow: 0.2, settle: 4) { [weak self] in self?.cpuStep() ?? false }
     private var cpuSince = 1.0
-    private var cpuFrameInterval = 0.05
     private var cpuLastFrame = ProcessInfo.processInfo.systemUptime
     private var cpuShown = 0.0, cpuCoresShown: [Double] = []
     /// Peak hold: each core's marker jumps up with the bar, stays for the hold time, then falls.
     private var cpuPeaks: [Double] = [], cpuPeakAt: [TimeInterval] = []
 
     private func setCPUMeterRunning(_ on: Bool) {
-        if !on { cpuTimer?.invalidate(); cpuTimer = nil; return }
-        // animate at 20 fps, or as fast as the readings come in, up to 60 fps
-        let interval = 1 / min(60, max(20, Prefs.cpuRate))
-        if cpuTimer != nil && abs(interval - cpuFrameInterval) < 0.0005 { return }
-        cpuTimer?.invalidate()
-        cpuFrameInterval = interval
-        let t = Timer(timeInterval: interval, repeats: true) { [weak self] _ in self?.cpuStep() }
-        t.tolerance = interval * 0.2
-        RunLoop.main.add(t, forMode: .common)
-        cpuTimer = t
+        if !on { cpuPacer.stop(); return }
+        // animate at 20 fps, or as fast as the readings come in, up to 60 fps; between moves, a reading's interval
+        let rate = Prefs.cpuRate
+        cpuPacer.setIntervals(fast: 1 / min(60, max(20, rate)), slow: 1 / rate)
+        cpuPacer.start()
     }
 
     /// The GPU boost gauge reads once a second; its needle glides to each reading at 20 frames a second, redrawing
-    /// only the gauge and only while it is moving.
-    private var gpuTimer: Timer?
+    /// only the gauge, and the timer stops once the needle is there (each new reading wakes it).
+    private lazy var gpuPacer = Pacer("gpu gauge", fast: 0.05, slow: nil, settle: 4) { [weak self] in
+        guard let self else { return false }
+        let d = self.gpu.utilization - self.gpuShown
+        guard abs(d) > 0.002 else { return false }
+        self.gpuShown += d * 0.14
+        self.graphView.gpuLevel = self.gpuShown
+        self.graphView.setNeedsDisplay(self.graphView.gpuRect.insetBy(dx: -2, dy: 0))
+        return true
+    }
     private var gpuShown = 0.0
 
     private func setGPUGaugeRunning(_ on: Bool) {
-        if !on { gpuTimer?.invalidate(); gpuTimer = nil; return }
-        guard gpuTimer == nil else { return }
-        let t = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
-            guard let self else { return }
-            let d = self.gpu.utilization - self.gpuShown
-            guard abs(d) > 0.002 else { return }
-            self.gpuShown += d * 0.14
-            self.graphView.gpuLevel = self.gpuShown
-            self.graphView.setNeedsDisplay(self.graphView.gpuRect.insetBy(dx: -2, dy: 0))
-        }
-        t.tolerance = 0.02
-        RunLoop.main.add(t, forMode: .common)
-        gpuTimer = t
+        if on { gpuPacer.start() } else { gpuPacer.stop() }
     }
+
+    /// The memory and extra boost gauges' needles: like the GPU's, they glide to each reading and then stop
+    /// (the boost gauge "just for show" never stops: its idle wobble is always moving).
+    private lazy var needlePacer = Pacer("gauges", fast: 0.05, slow: nil, settle: 4) { [weak self] in self?.needleStep() ?? false }
 
     private func setNeedlesRunning(_ on: Bool) {
-        if !on { needleTimer?.invalidate(); needleTimer = nil; return }
-        guard needleTimer == nil else { return }
-        let t = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
-            guard let self else { return }
-            if self.graphView.showMemory, Prefs.memoryStyle == 1 {
-                let d = self.memory.usedFraction - self.memShown
-                if abs(d) > 0.002 {
-                    self.memShown += d * 0.14
-                    self.graphView.memoryLevel = self.memShown
-                    self.graphView.setNeedsDisplay(self.graphView.memoryRect.insetBy(dx: -2, dy: 0))
-                }
-            }
-            if self.graphView.showBoost {
-                var target = self.boostTarget
-                if Prefs.boostMetric == .show {
-                    // just for show: a lively idle with a little wobble, revving up with whatever the Mac is doing
-                    let t = ProcessInfo.processInfo.systemUptime
-                    target = min(1, target + 0.025 * sin(t * 7.3) + 0.015 * sin(t * 2.1))
-                }
-                let d = target - self.boostShown
-                if abs(d) > 0.002 {
-                    self.boostShown += d * (Prefs.boostMetric == .show ? 0.22 : 0.14)
-                    self.graphView.boostLevel = self.boostShown
-                    self.graphView.setNeedsDisplay(self.graphView.boostRect.insetBy(dx: -2, dy: 0))
-                }
-            }
-        }
-        t.tolerance = 0.02
-        RunLoop.main.add(t, forMode: .common)
-        needleTimer = t
+        if on { needlePacer.start() } else { needlePacer.stop() }
     }
 
-    private func cpuStep() {
+    private func needleStep() -> Bool {
+        var moved = false
+        if graphView.showMemory, Prefs.memoryStyle == 1 {
+            let d = memory.usedFraction - memShown
+            if abs(d) > 0.002 {
+                memShown += d * 0.14
+                graphView.memoryLevel = memShown
+                graphView.setNeedsDisplay(graphView.memoryRect.insetBy(dx: -2, dy: 0))
+                moved = true
+            }
+        }
+        if graphView.showBoost {
+            var target = boostTarget
+            if Prefs.boostMetric == .show {
+                // just for show: a lively idle with a little wobble, revving up with whatever the Mac is doing
+                let t = ProcessInfo.processInfo.systemUptime
+                target = min(1, target + 0.025 * sin(t * 7.3) + 0.015 * sin(t * 2.1))
+            }
+            let d = target - boostShown
+            if abs(d) > 0.002 {
+                boostShown += d * (Prefs.boostMetric == .show ? 0.22 : 0.14)
+                graphView.boostLevel = boostShown
+                graphView.setNeedsDisplay(graphView.boostRect.insetBy(dx: -2, dy: 0))
+                moved = true
+            }
+        }
+        return moved
+    }
+
+    /// While the screen sleeps (or another user's session is in front) nothing in the bar can be seen: the eyes,
+    /// meters and disk lights stop until it wakes.
+    private func watchScreenSleep() {
+        let nc = NSWorkspace.shared.notificationCenter
+        let pauses: [(Notification.Name, String)] = [(NSWorkspace.screensDidSleepNotification, "screen asleep"),
+                                                     (NSWorkspace.sessionDidResignActiveNotification, "session switched away")]
+        let resumes: [(Notification.Name, String)] = [(NSWorkspace.screensDidWakeNotification, "screen awake"),
+                                                      (NSWorkspace.sessionDidBecomeActiveNotification, "session back")]
+        for (name, why) in pauses {
+            nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in self?.pauseAnimations(why) }
+        }
+        for (name, why) in resumes {
+            nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in self?.resumeAnimations(why) }
+        }
+    }
+
+    private func pauseAnimations(_ why: String) {
+        eyes.pause(why); cpuPacer.pause(why); gpuPacer.pause(why); needlePacer.pause(why); disk.pause(why)
+    }
+
+    private func resumeAnimations(_ why: String) {
+        eyes.resume(why); cpuPacer.resume(why); gpuPacer.resume(why); needlePacer.resume(why); disk.resume(why)
+        refreshStatus()
+    }
+
+    /// New readings arrived (once a second): wake the needles that have somewhere to go.
+    private func wakeNeedles() {
+        if abs(gpu.utilization - gpuShown) > 0.002 { gpuPacer.wake() }
+        let memMoves = graphView.showMemory && Prefs.memoryStyle == 1 && abs(memory.usedFraction - memShown) > 0.002
+        let boostMoves = graphView.showBoost && (Prefs.boostMetric == .show || abs(boostTarget - boostShown) > 0.002)
+        if memMoves || boostMoves { needlePacer.wake() }
+    }
+
+    /// One frame of the CPU meter; true if it moved.
+    private func cpuStep() -> Bool {
         let now = ProcessInfo.processInfo.systemUptime
-        let dt = min(0.1, max(0.001, now - cpuLastFrame)), rate = Prefs.cpuRate
+        let elapsed = max(0.001, now - cpuLastFrame), dt = min(0.1, elapsed), rate = Prefs.cpuRate
         cpuLastFrame = now
-        cpuSince += dt
+        cpuSince += elapsed
         if cpuSince >= 1 / rate - 0.004 { cpuSince = 0; cpu.sample() }
         // automatic damping: a glide of about two-thirds of a reading's interval, never shorter than 60 ms (the
         // kernel counts CPU time in 10 ms ticks, so very fast readings of one core are coarse and need smoothing)
         let k = 1 - exp(-dt / max(0.06, 0.65 / rate))
-        var moved = abs(cpu.total - cpuShown) > 0.002
-        cpuShown += (cpu.total - cpuShown) * k
+        // The meter glides while a reading is visibly away from what is shown (0.6% of the dial, 1% of a core's
+        // bar: a fifth of a point); closer than that it holds still, so a quiet Mac's jitter doesn't keep it busy.
+        var moved = false
+        if abs(cpu.total - cpuShown) > 0.006 { cpuShown += (cpu.total - cpuShown) * k; moved = true }
         if cpuCoresShown.count != cpu.cores.count { cpuCoresShown = cpu.cores; moved = true }
-        for i in cpuCoresShown.indices {
-            if abs(cpu.cores[i] - cpuCoresShown[i]) > 0.004 { moved = true }
+        for i in cpuCoresShown.indices where abs(cpu.cores[i] - cpuCoresShown[i]) > 0.01 {
             cpuCoresShown[i] += (cpu.cores[i] - cpuCoresShown[i]) * k
+            moved = true
         }
         let hold = Prefs.cpuStyle == 1 ? Prefs.cpuPeakHold : 0
         if hold > 0 {
@@ -127,10 +158,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         } else if !cpuPeaks.isEmpty { cpuPeaks = []; moved = true }
         graphView.cpuPeaks = cpuPeaks
-        guard moved else { return }
+        guard moved else { return false }
         graphView.cpu = cpuShown
         graphView.cpuCores = cpuCoresShown
         graphView.setNeedsDisplay(graphView.cpuRect.insetBy(dx: -1, dy: 0))
+        return true
     }
     private let eyes = EyesAnimator()
     #if !APPSTORE
@@ -184,6 +216,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // MARK: - Lifecycle
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        watchScreenSleep()
         Prefs.registerDefaults()
         if let i = CommandLine.arguments.firstIndex(of: "--snapshot-settings"), i + 1 < CommandLine.arguments.count {
             settingsWindow.snapshot(to: CommandLine.arguments[i + 1])   // layout check: render every Settings tab, then quit
@@ -398,6 +431,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         feedEmotions()
         checkAlerts()
         refreshStatus()
+        wakeNeedles()
         if HoverPanel.shared.isVisible, let t = hoverTarget, let c = hoverContent(for: t) {
             HoverPanel.shared.update(c)
         }

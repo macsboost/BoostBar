@@ -150,11 +150,12 @@ final class EyesAnimator {
         guard force || emotions.contains(e) else { return }
         let now = ProcessInfo.processInfo.systemUptime
         triggered = (e, now, now + seconds)
+        pacer.wake()
     }
 
     /// Settings: the pointer left an emotion's checkbox, so stop previewing it.
     func endPreview(_ e: Emotion) {
-        if triggered?.emotion == e { triggered = nil }
+        if triggered?.emotion == e { triggered = nil; pacer.wake() }
     }
 
     /// The mood to show right now, strongest first, and how strongly (sleepy deepens with idle time).
@@ -194,17 +195,40 @@ final class EyesAnimator {
         return nil
     }
 
-    private var timer: Timer?
+    /// 30 frames a second while the eyes move. With nothing moving (pointer still, no blink or mood under way) they
+    /// look once a second for a blink or a mood; the pointer moving wakes them at once (see `watchPointer`).
+    private lazy var pacer = Pacer("eyes", fast: 1.0 / 30, slow: 1.0, settle: 12) { [weak self] in self?.step() ?? false }
+    private var pointerMonitors: [Any] = []
+
+    /// The pointer moving anywhere (in other apps or this one) brings the eyes to full speed. Mouse movement can be
+    /// watched without any permission.
+    private func watchPointer(_ on: Bool) {
+        if on, pointerMonitors.isEmpty {
+            let kinds: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged, .rightMouseDragged]
+            if let g = NSEvent.addGlobalMonitorForEvents(matching: kinds, handler: { [weak self] _ in self?.pacer.wake() }) { pointerMonitors.append(g) }
+            if let l = NSEvent.addLocalMonitorForEvents(matching: kinds, handler: { [weak self] e in self?.pacer.wake(); return e }) { pointerMonitors.append(l) }
+        } else if !on {
+            pointerMonitors.forEach(NSEvent.removeMonitor)
+            pointerMonitors = []
+        }
+    }
     private var pos: [CGPoint] = []
     private var vel: [CGPoint] = []
     private var lastMouse = NSPoint(x: CGFloat.nan, y: CGFloat.nan)
     private var nextBlink: TimeInterval = 0
     private var blinkUntil: TimeInterval = 0
 
-    var isRunning: Bool { timer != nil }
+    var isRunning: Bool { pacer.isRunning }
+    func pause(_ why: String) { pacer.pause(why) }
+    func resume(_ why: String) { pacer.resume(why) }
 
     /// Eyes squeeze shut while the Mac is being shaken…
-    var shaking = false { didSet { if oldValue && !shaking { dizzyUntil = ProcessInfo.processInfo.systemUptime + 1.8 } } }
+    var shaking = false {
+        didSet {
+            if oldValue && !shaking { dizzyUntil = ProcessInfo.processInfo.systemUptime + 1.8 }
+            if shaking != oldValue { pacer.wake() }
+        }
+    }
     /// …then pop open with the pupils spinning for a moment.
     private var dizzyUntil: TimeInterval = 0
 
@@ -229,15 +253,8 @@ final class EyesAnimator {
             m.start(queue: .global(qos: .utility))
             pathMonitor = m
         }
-        if on, timer == nil {
-            let t = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] _ in self?.step() }
-            t.tolerance = 0.005
-            RunLoop.main.add(t, forMode: .common)
-            timer = t
-        } else if !on, let t = timer {
-            t.invalidate()
-            timer = nil
-        }
+        if on { pacer.start() } else { pacer.stop() }
+        watchPointer(on)
     }
 
     /// Follows the pointer's heading; returns true while the eyes are in wheel mode (and advances the wheel).
@@ -300,8 +317,9 @@ final class EyesAnimator {
         return true
     }
 
-    private func step() {
-        guard let v = view, let centers = v.eyeCentersOnScreen(), !centers.isEmpty else { return }
+    /// One frame; true if anything about the eyes changed.
+    private func step() -> Bool {
+        guard let v = view, let centers = v.eyeCentersOnScreen(), !centers.isEmpty else { return false }
         let mouse = NSEvent.mouseLocation
         if pos.count != centers.count {
             pos = Array(repeating: .zero, count: centers.count)
@@ -361,7 +379,7 @@ final class EyesAnimator {
             v.eyesClosed = shaking
             v.setNeedsDisplay(v.eyesRect.insetBy(dx: -4, dy: -4))     // just the eyes (and a sweat drop beside them)
             lastMouse = mouse
-            return
+            return true
         }
         if v.wheelAngle != nil {
             v.wheelAngle = nil
@@ -443,5 +461,6 @@ final class EyesAnimator {
             v.eyesClosed = closed
             v.setNeedsDisplay(v.eyesRect.insetBy(dx: -4, dy: -4))     // just the eyes (and a sweat drop beside them)
         }
+        return changed
     }
 }

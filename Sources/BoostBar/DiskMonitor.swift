@@ -47,7 +47,11 @@ final class DiskMonitor {
     var onLEDChange: (() -> Void)?
     var onDrivesChanged: (() -> Void)?
 
-    private var fastTimer: Timer?
+    /// Samples at half the LED time while a drive is busy; after a second with no activity, 4 times a second (any
+    /// activity then lights the LED and goes back to full speed).
+    private lazy var pacer = Pacer("disk lights", fast: 0.0175, slow: 0.25, settle: 57) { [weak self] in self?.fastTick() ?? false }
+    func pause(_ why: String) { pacer.pause(why) }
+    func resume(_ why: String) { pacer.resume(why) }
     private var slowTimer: Timer?
     private var lastOps: [String: UInt64] = [:]
     private var lastActivity: [String: TimeInterval] = [:]
@@ -70,28 +74,27 @@ final class DiskMonitor {
     // MARK: Polling
 
     private func reschedule() {
-        fastTimer?.invalidate()
-        fastTimer = nil
         let anyOn = isActive && drives.contains(where: { enabledKeys.contains($0.key) })
         if !anyOn {
+            pacer.stop()
             if !lit.isEmpty { lit.removeAll(); onLEDChange?() }
             return
         }
         // Sample at half the LED duration (bounded) so short blinks aren't missed.
         let interval = min(max(ledDurationMs / 2000, 0.015), 0.1)
-        let t = Timer(timeInterval: interval, repeats: true) { [weak self] _ in self?.fastTick() }
-        t.tolerance = interval * 0.2
-        RunLoop.main.add(t, forMode: .common)
-        fastTimer = t
+        pacer.setIntervals(fast: interval, slow: max(interval, 0.25))
+        pacer.start()
     }
 
-    private func fastTick() {
+    /// One look at the drives; true while any is busy or an LED is lit (so the pace stays up).
+    private func fastTick() -> Bool {
+        var active = false
         let now = ProcessInfo.processInfo.systemUptime
         var newLit = Set<String>()
         for d in drives where enabledKeys.contains(d.key) {
             guard let s = Self.stats(d.driver) else { continue }
             let ops = s.readOps &+ s.writeOps
-            if let prev = lastOps[d.key], ops != prev { lastActivity[d.key] = now }
+            if let prev = lastOps[d.key], ops != prev { lastActivity[d.key] = now; active = true }
             lastOps[d.key] = ops
             if let a = lastActivity[d.key], (now - a) * 1000 < ledDurationMs { newLit.insert(d.key) }
         }
@@ -99,6 +102,7 @@ final class DiskMonitor {
             lit = newLit
             onLEDChange?()
         }
+        return active || !lit.isEmpty
     }
 
     private func secondTick() {
