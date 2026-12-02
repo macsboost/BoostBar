@@ -89,13 +89,36 @@ enum Prefs {
         static let weatherRadarSpan = "weatherRadarSpan"
     }
 
+    /// The bar's order before December 2026, kept for installs that never rearranged it.
+    private static let formerOrder = ["eyes", "network", "battery", "cpu", "gpu", "memory", "thermal", "weather", "boost", "disks"]
+
     static func registerDefaults() {
-        // Fresh install (BoostBar has never run here): start with the googly eyes on and large,
-        // and medium disk LEDs. Existing users keep whatever they had.
-        if d.object(forKey: "supportShownOnce") == nil && d.object(forKey: K.showEyes) == nil {
+        let fresh = d.object(forKey: "supportShownOnce") == nil && d.object(forKey: K.showEyes) == nil
+        // Existing installs that never rearranged the bar keep the order they have always had (the default changed).
+        if !fresh, d.object(forKey: K.segmentOrder) == nil { d.set(formerOrder, forKey: K.segmentOrder) }
+        // Fresh install (BoostBar has never run here): start set up the way Mac McAlpine runs it (December 2026).
+        // Existing users keep whatever they had.
+        if fresh {
             d.set(true, forKey: K.showEyes)
-            d.set(2, forKey: K.eyeSize)
-            if d.object(forKey: "ledSize") == nil { d.set(1, forKey: "ledSize") }
+            d.set(2, forKey: K.eyeSize)                     // large googly eyes
+            if d.object(forKey: "ledSize") == nil { d.set(1, forKey: "ledSize") }   // medium disk LEDs
+            d.set(1, forKey: K.netDisplay)                  // network: graph only
+            d.set(10.0, forKey: K.cpuRate)                  // CPU: 10 readings a second
+            d.set(-0.54, forKey: K.cpuBackdrop)
+            d.set(2, forKey: K.gpuStyle)                    // GPU and memory: slim single bars
+            d.set(2, forKey: K.memoryStyle)
+            d.set(true, forKey: K.thermalSpark)
+            d.set(true, forKey: K.showBoost)                // the extra boost gauge, just for show, named inside the dial
+            d.set(BoostMetric.show.rawValue, forKey: K.boostMetric)
+            d.set(true, forKey: "gaugeLabels")
+            d.set(true, forKey: K.showWeather)
+            d.set(true, forKey: "splitBar")                 // in two around the notch
+            d.set(true, forKey: K.keepDisplayAwake)
+            d.set(Corner.topLeft.rawValue, forKey: K.cornerAwake)
+            d.set(Corner.topRight.rawValue, forKey: K.cornerSaver)
+            #if !APPSTORE
+            d.set(true, forKey: K.reverseScroll)
+            #endif
         }
         d.register(defaults: [
             K.reverseScroll: false,

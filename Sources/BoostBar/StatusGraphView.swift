@@ -9,7 +9,7 @@ final class StatusGraphView: NSView {
 
     /// The reorderable pieces of the status item.
     enum Segment: String, CaseIterable { case eyes, network, battery, disks, cpu, gpu, memory, thermal, boost, weather }
-    static let defaultOrder: [Segment] = [.eyes, .network, .battery, .cpu, .gpu, .memory, .thermal, .weather, .boost, .disks]
+    static let defaultOrder: [Segment] = [.eyes, .network, .battery, .cpu, .gpu, .memory, .disks, .weather, .boost, .thermal]
 
     /// Left-to-right order of the segments (drag one to change it).
     var order: [Segment] = StatusGraphView.defaultOrder
