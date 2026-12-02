@@ -37,20 +37,27 @@ jobs:
           node tools/record_saver.mjs "$PWD/out/saver.html" out/frames 30 12 cars
           node tools/record_saver.mjs "$PWD/out/starships.html" out/ships 30 12 starships
           node tools/record_saver.mjs "$PWD/out/starlink.html" out/sats 30 12 starlink
+          # the Z-axis angle: the cars flying toward the viewer, the ships away
+          node tools/record_saver.mjs "$PWD/out/saver.html" out/toward 30 10 cars '{"approach":60}'
+          node tools/record_saver.mjs "$PWD/out/starships.html" out/away 30 10 starships '{"approach":-60}'
       - name: Encode
         run: |
-          sudo apt-get install -y -qq ffmpeg >/dev/null || true
+          # (the runner's package index goes stale: without the update, apt asks for packages that are gone)
+          command -v ffmpeg >/dev/null || { sudo apt-get update -qq; sudo apt-get install -y -qq ffmpeg >/dev/null; }
           mkdir -p docs/media Saver/thumbs/starships Saver/thumbs/starlink
           pip install --quiet pillow numpy
-          enc() { # frames-dir name
+          enc() { # frames-dir name [nostill]
             ffmpeg -y -loglevel error -framerate 30 -i "$1/f%04d.png" -c:v libx264 -pix_fmt yuv420p -crf 20 -preset slow -movflags +faststart "docs/media/$2.mp4"
             ffmpeg -y -loglevel error -framerate 30 -i "$1/f%04d.png" -vf "fps=15,scale=720:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=128:stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle" "docs/media/$2.gif"
+            [ -n "$3" ] && return 0
             python3 tools/pick_frame.py "$1" 1.78 0.75 "/tmp/$2-still.png"
             ffmpeg -y -loglevel error -i "/tmp/$2-still.png" -vf "scale=1280:-2:flags=lanczos" -q:v 3 "docs/media/$2.jpg"
           }
           enc out/frames flying-cars
           enc out/ships starships
           enc out/sats starlink
+          enc out/toward flying-cars-toward nostill
+          enc out/away starships-away nostill
           # System Settings thumbnails: centre crop of the busiest frame at 90x58 / 180x116 / 300x194
           for pair in "ships:starships" "sats:starlink"; do
             python3 tools/pick_frame.py "out/${pair%%:*}" 1.55 0.55 /tmp/thumb.png
