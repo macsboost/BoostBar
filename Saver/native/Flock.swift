@@ -1021,7 +1021,7 @@ final class Flock: NSObject, SCNSceneRendererDelegate {
     private let zFade: Float = 60
     private let camZ: Float = 52
     /// There's a lot more sky to cross in depth.
-    private var depthPace: Float { 1 + 2.5 * abs(sin(app)) }
+    private var depthPace: Float { 1 + 1.5 * abs(sin(app)) }
     /// Inside the view (plus margins mx, my) and at least zn in front of the camera.
     private func inFlight(_ x: Float, _ y: Float, _ z: Float, _ mx: Float, _ my: Float, _ zn: Float) -> Bool {
         if z >= camZ - zn { return false }
