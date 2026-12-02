@@ -47,9 +47,9 @@ final class DiskMonitor {
     var onLEDChange: (() -> Void)?
     var onDrivesChanged: (() -> Void)?
 
-    /// Samples at half the LED time while a drive is busy; after a second with no activity, 4 times a second (any
+    /// Samples at half the LED time while a drive is busy; after a second with no activity, 20 times a second (any
     /// activity then lights the LED and goes back to full speed).
-    private lazy var pacer = Pacer("disk lights", fast: 0.0175, slow: 0.25, settle: 57) { [weak self] in self?.fastTick() ?? false }
+    private lazy var pacer = Pacer("disk lights", fast: 0.0175, slow: 0.05, settle: 57) { [weak self] in self?.fastTick() ?? false }
     func pause(_ why: String) { pacer.pause(why) }
     func resume(_ why: String) { pacer.resume(why) }
     private var slowTimer: Timer?
@@ -82,7 +82,7 @@ final class DiskMonitor {
         }
         // Sample at half the LED duration (bounded) so short blinks aren't missed.
         let interval = min(max(ledDurationMs / 2000, 0.015), 0.1)
-        pacer.setIntervals(fast: interval, slow: max(interval, 0.25))
+        pacer.setIntervals(fast: interval, slow: max(interval, 0.05))
         pacer.start()
     }
 
