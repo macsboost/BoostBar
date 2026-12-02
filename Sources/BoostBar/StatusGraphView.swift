@@ -124,7 +124,7 @@ final class StatusGraphView: NSView {
     }
 
     /// The pointer is at `p` (in this view's coordinates); used by the slices, which get the mouse events themselves.
-    func hover(at p: NSPoint) { onHover?(target(at: p)) }
+    func hover(at p: NSPoint) { watchPointer(); onHover?(target(at: p)) }
     func hoverEnded() { onExit?() }
 
     private func shows(_ seg: Segment) -> Bool {
@@ -650,11 +650,17 @@ final class StatusGraphView: NSView {
     private var hoverOffset: NSPoint?
     /// Asked before a press seen by polling starts (the app says no while its menu is open).
     var canBeginPress: (() -> Bool)?
+    /// Split around the notch, this view isn't in a window: the app maps a point on screen to this strip through
+    /// whichever of its two items is under it (nil when neither is).
+    var screenToStrip: ((NSPoint) -> NSPoint?)?
+    /// The order changed in the middle of a drag (a split bar lays its two items out again).
+    var onDragMoved: (() -> Void)?
 
     private var leftDown: Bool { NSEvent.pressedMouseButtons & 1 != 0 }
 
     /// The pointer in this view's coordinates.
     private func pointerInView() -> NSPoint? {
+        if let map = screenToStrip { return map(NSEvent.mouseLocation) }
         guard let w = window else { return nil }
         let m = NSEvent.mouseLocation
         if let o = hoverOffset { return convert(NSPoint(x: m.x - o.x, y: m.y - o.y), from: nil) }
@@ -667,10 +673,12 @@ final class StatusGraphView: NSView {
 
     /// A mouse-down (or, on macOS 27, possibly an already finished click) on the status item, from the app's event
     /// monitor or the status button's action.
-    func trackMouse(from event: NSEvent) {
+    func trackMouse(from event: NSEvent) { trackMouse(at: convert(event.locationInWindow, from: nil)) }
+
+    /// The same, for a point already on this strip (a split bar's items map their own clicks to it).
+    func trackMouse(at p: NSPoint) {
         guard Date() >= handledUntil else { return }          // the timer already dealt with this press
         guard canBeginPress?() ?? true else { return }
-        let p = convert(event.locationInWindow, from: nil)
         if leftDown { beginPress(at: p); return }
         guard press == nil else { return }
         handledUntil = Date().addingTimeInterval(0.35)
@@ -696,8 +704,10 @@ final class StatusGraphView: NSView {
     private func tickPress() {
         guard var s = press else { pressTimer?.invalidate(); pressTimer = nil; return }
         if leftDown {
-            // Moved since the press, measured on screen so it holds whatever the status window reports about itself.
-            let p = NSPoint(x: s.start.x + NSEvent.mouseLocation.x - s.mouse.x, y: s.start.y)
+            // Where the pointer is on the strip: through the split bar's items when it's over one (the gap between
+            // them doesn't count), otherwise as moved on screen since the press, whatever the status window reports.
+            let mapped = screenToStrip?(NSEvent.mouseLocation)
+            let p = NSPoint(x: mapped?.x ?? (s.start.x + NSEvent.mouseLocation.x - s.mouse.x), y: s.start.y)
             if !s.dragged, let seg = s.seg, visibleSegmentCount > 1, abs(p.x - s.start.x) > 3 {
                 s.dragged = true
                 press = s
@@ -719,8 +729,10 @@ final class StatusGraphView: NSView {
             if newOrder != order {
                 order = newOrder
                 layoutSegments(height: bounds.height)
+                onDragMoved?()
             }
             display()   // the status button may be running its own tracking loop, which holds back normal redraws
+            if window == nil { needsDisplay = true }      // split: repaint through the two items
             return
         }
 
@@ -732,6 +744,7 @@ final class StatusGraphView: NSView {
             NSCursor.pop()
             dragging = nil
             display()
+            if window == nil { needsDisplay = true }
             onReorder?(order)
         } else {
             click(s.seg)

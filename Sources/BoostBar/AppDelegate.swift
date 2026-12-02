@@ -238,7 +238,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         graphView.onHover = { [weak self] t in self?.hoverChanged(t) }
         graphView.onExit = { [weak self] in self?.hideHover() }
-        graphView.onClick = { [weak self] in self?.openMenu() }
+        // a click opens the menu under whichever of the split bar's two items was pressed (or under the bar)
+        graphView.onClick = { [weak self] in
+            guard let self else { return }
+            let pt = NSEvent.mouseLocation
+            let under = self.slices.values.first { $0.item.isVisible && ($0.item.button?.window?.frame.insetBy(dx: 0, dy: -4).contains(pt) ?? false) }?.item
+            self.openMenu(on: self.splitActive ? (self.pressedSlice ?? under) : nil)
+            self.pressedSlice = nil
+        }
         graphView.onEyesClick = { [weak self] in self?.hideHover(); self?.showAbout() }
         graphView.onDragBegan = { [weak self] in self?.hideHover() }
         graphView.onReorder = { [weak self] order in self?.setOrder(order) }
@@ -282,10 +289,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // Catch mouse-downs on our status item before the status button does, so we can tell a
         // click (open the menu) from a drag (reorder pieces). ⌘-drag is left to macOS.
         mouseMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] e in
-            guard let self, let w = self.statusItem.button?.window, e.window === w,
-                  !e.modifierFlags.contains(.command), !self.menuIsOpen else { return e }
-            self.graphView.trackMouse(from: e)
-            return nil
+            guard let self, !e.modifierFlags.contains(.command), !self.menuIsOpen, let w = e.window else { return e }
+            if w === self.statusItem.button?.window, !self.splitActive {
+                self.graphView.trackMouse(from: e)
+                return nil
+            }
+            // one of the split bar's two items: the same click-or-drag, on the strip they both show
+            if let hit = self.slices.values.first(where: { $0.item.isVisible && $0.item.button?.window === w }),
+               let p = hit.view.masterPoint(hit.view.convert(e.locationInWindow, from: nil)) {
+                self.pressedSlice = hit.item
+                self.graphView.trackMouse(at: p)
+                return nil
+            }
+            return e
         }
         // macOS 27 can keep the mouse-down to itself; a press anywhere is checked against the bar's position instead.
         globalMouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseDown) { [weak self] _ in
@@ -623,6 +639,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             splitActive = true
             graphView.removeFromSuperview()
             statusItem.isVisible = false
+            graphView.screenToStrip = { [weak self] pt in self?.stripPoint(fromScreen: pt) }
+            graphView.onDragMoved = { [weak self] in self?.refreshStatus() }      // pieces can move between the two items
             graphView.toScreen = { [weak self] r in
                 guard let self else { return nil }
                 for s in self.slices.values where s.item.isVisible { if let out = s.view.screenRect(forMaster: r) { return out } }
@@ -769,6 +787,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             splitActive = false
             for s in slices.values { s.item.isVisible = false }
             graphView.toScreen = nil
+            graphView.screenToStrip = nil
+            graphView.onDragMoved = nil
             graphView.onInvalidate = nil
             graphView.appearance = nil
             statusItem.isVisible = true
@@ -794,16 +814,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return shown.max { ($0.window?.frame.minX ?? 0) < ($1.window?.frame.minX ?? 0) } ?? statusItem.button
     }
 
+    /// The split bar's item a click landed on (the menu opens under it).
+    private weak var pressedSlice: NSStatusItem?
+
+    /// A split bar's item was pressed and the app's own event monitor didn't see it (macOS 27 can keep the
+    /// mouse-down to itself): a left press goes to the same click-or-drag tracking as the one-piece bar (a click on
+    /// the eyes opens About, a drag reorders); a right press opens the menu.
     @objc private func sliceDown(_ sender: Any?) {
         guard !menuIsOpen, let button = sender as? NSStatusBarButton,
               let hit = slices.first(where: { $0.value.item.button === button }) else { return }
-        // a click on the eyes opens About, as it does on the one-piece bar
-        if let e = NSApp.currentEvent, e.type == .leftMouseDown, e.window === button.window,
-           let p = hit.value.view.masterPoint(hit.value.view.convert(e.locationInWindow, from: nil)), graphView.segment(at: p) == .eyes {
-            hideHover(); showAbout()
-            return
+        let e = NSApp.currentEvent
+        if e?.type == .rightMouseDown { openMenu(on: hit.value.item); return }
+        let view = hit.value.view
+        let local: NSPoint
+        if let e, e.window === button.window { local = view.convert(e.locationInWindow, from: nil) }
+        else if let w = button.window { local = view.convert(w.convertPoint(fromScreen: NSEvent.mouseLocation), from: nil) }
+        else { openMenu(on: hit.value.item); return }
+        guard let p = view.masterPoint(local) else { openMenu(on: hit.value.item); return }
+        pressedSlice = hit.value.item
+        graphView.trackMouse(at: p)
+    }
+
+    /// A point on screen, on the strip, through whichever of the split bar's two items is under it.
+    private func stripPoint(fromScreen pt: NSPoint) -> NSPoint? {
+        for s in slices.values where s.item.isVisible {
+            guard let w = s.view.window else { continue }
+            let local = s.view.convert(w.convertPoint(fromScreen: pt), from: nil)
+            guard s.view.bounds.insetBy(dx: 0, dy: -4).contains(local) else { continue }
+            if let p = s.view.masterPoint(local) { return p }
         }
-        openMenu(on: hit.value.item)
+        return nil
     }
 
     /// Puts the two halves back side by side (forgetting where they were ⌘-dragged to).
