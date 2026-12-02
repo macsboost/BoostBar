@@ -359,7 +359,7 @@ final class EyesAnimator {
             v.pupilOffsets = pos
             face = EyeFace(); v.eyeFace = face
             v.eyesClosed = shaking
-            v.needsDisplay = true
+            v.setNeedsDisplay(v.eyesRect.insetBy(dx: -4, dy: -4))     // just the eyes (and a sweat drop beside them)
             lastMouse = mouse
             return
         }
@@ -441,7 +441,7 @@ final class EyesAnimator {
             v.pupilOffsets = pos
             v.eyeFace = face
             v.eyesClosed = closed
-            v.needsDisplay = true
+            v.setNeedsDisplay(v.eyesRect.insetBy(dx: -4, dy: -4))     // just the eyes (and a sweat drop beside them)
         }
     }
 }

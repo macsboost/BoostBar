@@ -288,7 +288,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         disk.onLEDChange = { [weak self] in
             guard let self else { return }
             self.graphView.litKeys = self.disk.lit
-            self.graphView.needsDisplay = true
+            self.graphView.setNeedsDisplay(self.graphView.diskRect.insetBy(dx: -3, dy: 0))   // just the LEDs
         }
         disk.onDrivesChanged = { [weak self] in
             self?.applySettings()
@@ -596,8 +596,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             graphView.onInvalidate = { [weak self] r in
                 guard let self else { return }
                 for s in self.slices.values where s.item.isVisible {
-                    if let r, !s.view.shows(r) { continue }
-                    s.view.needsDisplay = true
+                    // a module's rect goes through as a rect, so only that module is repainted
+                    if let r { s.view.setNeedsDisplay(forMaster: r) } else { s.view.needsDisplay = true }
                 }
             }
         }

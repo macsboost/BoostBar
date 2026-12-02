@@ -102,8 +102,17 @@ final class StatusGraphView: NSView {
         return r.maxX > d.lowerBound && r.minX < d.upperBound
     }
 
-    override var needsDisplay: Bool { didSet { if needsDisplay { onInvalidate?(nil) } } }
-    override func setNeedsDisplay(_ invalidRect: NSRect) { super.setNeedsDisplay(invalidRect); onInvalidate?(invalidRect) }
+    // A rect passed here repaints only the modules it touches: draw(_:) skips the rest, and in a split bar the rect
+    // is handed to the slices as a rect too (see BarSliceView.setNeedsDisplay(forMaster:)). AppKit may set
+    // needsDisplay itself while taking a rect; that must not turn into a whole-bar repaint.
+    private var invalidatingRect = false
+    override var needsDisplay: Bool { didSet { if needsDisplay, !invalidatingRect { onInvalidate?(nil) } } }
+    override func setNeedsDisplay(_ invalidRect: NSRect) {
+        invalidatingRect = true
+        super.setNeedsDisplay(invalidRect)
+        invalidatingRect = false
+        onInvalidate?(invalidRect)
+    }
 
     private func screen(_ r: NSRect) -> NSRect? {
         if let toScreen { return toScreen(r) }
@@ -714,6 +723,10 @@ final class StatusGraphView: NSView {
     // MARK: Drawing
 
     override func draw(_ dirtyRect: NSRect) {
+        // Only the modules that touch the dirty rect are drawn (a slice sets drawRange itself).
+        let ownRange = drawRange == nil
+        if ownRange { drawRange = dirtyRect.minX...max(dirtyRect.minX, dirtyRect.maxX) }
+        defer { if ownRange { drawRange = nil } }
         let h = bounds.height
         layoutSegments(height: h)
         let label = NSColor.labelColor

@@ -33,13 +33,26 @@ final class BarSliceView: NSView {
         // the master isn't in a window, so it takes the menu bar's light or dark look from here
         if m.appearance?.name != effectiveAppearance.name { m.appearance = effectiveAppearance }
         for p in placed {
+            // only the part of each span that is dirty: the master then draws just the modules in it
+            let local = NSRect(x: p.x - 1, y: 0, width: p.span.maxX - p.span.minX + 2, height: bounds.height).intersection(dirtyRect)
+            guard !local.isEmpty else { continue }
+            let shift = p.x - p.span.minX
+            let lo = max(p.span.minX, local.minX - shift), hi = min(p.span.maxX, local.maxX - shift)
             ctx.saveGState()
-            ctx.clip(to: NSRect(x: p.x - 1, y: 0, width: p.span.maxX - p.span.minX + 2, height: bounds.height))
-            ctx.translateBy(x: p.x - p.span.minX, y: 0)
-            m.drawRange = p.span.minX...max(p.span.minX, p.span.maxX)
-            m.draw(NSRect(x: p.span.minX, y: 0, width: p.span.maxX - p.span.minX, height: bounds.height))
+            ctx.clip(to: local)
+            ctx.translateBy(x: shift, y: 0)
+            m.drawRange = lo...max(lo, hi)
+            m.draw(NSRect(x: lo, y: 0, width: max(0, hi - lo), height: bounds.height))
             m.drawRange = nil
             ctx.restoreGState()
+        }
+    }
+
+    /// Repaints only where a rect on the master strip shows in this item.
+    func setNeedsDisplay(forMaster r: NSRect) {
+        for p in placed where r.maxX >= p.span.minX - 1 && r.minX <= p.span.maxX + 1 {
+            let lo = max(r.minX, p.span.minX - 1), hi = min(r.maxX, p.span.maxX + 1)
+            setNeedsDisplay(NSRect(x: lo + p.x - p.span.minX, y: 0, width: hi - lo, height: bounds.height))
         }
     }
 
