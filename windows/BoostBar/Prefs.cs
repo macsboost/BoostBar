@@ -11,17 +11,18 @@ namespace BoostBar
     enum Corner { None = 0, TopLeft, TopRight, BottomLeft, BottomRight }
 
     /// What the extra boost gauge reads (same numbers as the Mac's). Temperature and fan are offered where the PC shares them.
-    enum BoostMetric { Memory = 0, Network = 1, Battery = 2, Temperature = 3, Fan = 4, Cpu = 5, Gpu = 6, Show = 7 }
+    enum BoostMetric { Memory = 0, Network = 1, Battery = 2, Temperature = 3, Fan = 4, Cpu = 5, Gpu = 6, Show = 7, Download = 8 }
 
     static class BoostMetrics
     {
-        public static readonly BoostMetric[] Offered = { BoostMetric.Memory, BoostMetric.Network, BoostMetric.Battery, BoostMetric.Cpu, BoostMetric.Gpu, BoostMetric.Temperature, BoostMetric.Fan, BoostMetric.Show };
+        public static readonly BoostMetric[] Offered = { BoostMetric.Memory, BoostMetric.Network, BoostMetric.Download, BoostMetric.Battery, BoostMetric.Cpu, BoostMetric.Gpu, BoostMetric.Temperature, BoostMetric.Fan, BoostMetric.Show };
         public static string Title(BoostMetric m)
         {
             switch (m)
             {
                 case BoostMetric.Memory: return "Memory in use";
                 case BoostMetric.Network: return "Network (upload + download, 1 KB/s … 1 GB/s)";
+                case BoostMetric.Download: return "Network download only (1 KB/s … 1 GB/s)";
                 case BoostMetric.Battery: return "Battery power in or out (0 … 100 W)";
                 case BoostMetric.Cpu: return "CPU load";
                 case BoostMetric.Gpu: return "GPU load";
@@ -36,6 +37,7 @@ namespace BoostBar
             {
                 case BoostMetric.Memory: return "MEM";
                 case BoostMetric.Network: return "NET";
+                case BoostMetric.Download: return "DWN";
                 case BoostMetric.Battery: return "PWR";
                 case BoostMetric.Cpu: return "CPU";
                 case BoostMetric.Gpu: return "GPU";
@@ -94,7 +96,8 @@ namespace BoostBar
         // Network
         public static bool ShowNetwork { get => GetBool("showNetwork", true); set => SetBool("showNetwork", value); }
         /// What the taskbar shows for the network: 0 = graph and numbers, 1 = graph only, 2 = numbers only.
-        public static int NetDisplay { get => Math.Min(2, Math.Max(0, GetInt("networkDisplay", 0))); set => SetInt("networkDisplay", value); }
+        /// 0 graph and numbers, 1 graph only, 2 numbers only, 3 a slim bar (upload up, download down from a middle line).
+        public static int NetDisplay { get => Math.Min(3, Math.Max(0, GetInt("networkDisplay", 0))); set => SetInt("networkDisplay", value); }
         public static bool NetSplit { get => GetBool("networkGraphPerConnection", true); set => SetBool("networkGraphPerConnection", value); }
         public static bool UseBits { get => GetBool("useBits", false); set => SetBool("useBits", value); }
         public static Fmt.NetUnit NetUnit { get => GetInt("networkUnit", 0) == 2 ? Fmt.NetUnit.Mega : Fmt.NetUnit.Auto; set => SetInt("networkUnit", (int)value); }

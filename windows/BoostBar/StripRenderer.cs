@@ -144,10 +144,11 @@ namespace BoostBar
             }
         }
         const float TriangleWidth = 6;
-        bool NetShowsGraph => NetDisplay != 2;
-        bool NetShowsText => NetDisplay != 1;
-        /// Width of one network block: the graph, the numbers, or both with a gap between.
-        float NetBlockWidth => (NetShowsGraph ? GraphWidth : 0) + (NetShowsGraph && NetShowsText ? 4 : 0) + (NetShowsText ? NetTextWidth : 0);
+        bool NetShowsGraph => NetDisplay == 0 || NetDisplay == 1;
+        bool NetShowsText => NetDisplay == 0 || NetDisplay == 2;
+        bool NetSlim => NetDisplay == 3;
+        /// Width of one network block: the graph, the numbers, or both with a gap between (or one slim bar).
+        float NetBlockWidth => NetSlim ? 6 : (NetShowsGraph ? GraphWidth : 0) + (NetShowsGraph && NetShowsText ? 4 : 0) + (NetShowsText ? NetTextWidth : 0);
 
         float BatteryTextWidth
         {
@@ -208,8 +209,9 @@ namespace BoostBar
                             var start = x;
                             for (var i = 0; i < NetRows.Count; i++)
                             {
-                                if (i > 0) x += 5;
-                                var r = new RectangleF(x, 0, LinkIconWidth + NetBlockWidth, h);
+                                // slim bars stand side by side without the link icons (hovering says which is which)
+                                if (i > 0) x += NetSlim ? 2 : 5;
+                                var r = new RectangleF(x, 0, (NetSlim ? 0 : LinkIconWidth) + NetBlockWidth, h);
                                 netRowRects.Add((NetRows[i].Id, r));
                                 x = r.Right;
                             }
@@ -407,7 +409,17 @@ namespace BoostBar
             if (ShowWeather && !WeatherRect.IsEmpty) DrawWeather(g, WeatherRect, ink);
             if (ShowNetwork)
             {
-                if (netRowRects.Count == 0) DrawNetwork(g, NetworkRect, Up, Down, UpText, DownText, ink);
+                if (NetSlim)
+                {
+                    if (netRowRects.Count == 0) DrawNetworkBar(g, NetworkRect, Up.Length > 0 ? Up[Up.Length - 1] : 0, Down.Length > 0 ? Down[Down.Length - 1] : 0);
+                    else
+                        for (var i = 0; i < Math.Min(NetRows.Count, netRowRects.Count); i++)
+                        {
+                            var row = NetRows[i];
+                            DrawNetworkBar(g, netRowRects[i].Rect, row.Up.Length > 0 ? row.Up[row.Up.Length - 1] : 0, row.Down.Length > 0 ? row.Down[row.Down.Length - 1] : 0);
+                        }
+                }
+                else if (netRowRects.Count == 0) DrawNetwork(g, NetworkRect, Up, Down, UpText, DownText, ink);
                 else
                     for (var i = 0; i < Math.Min(NetRows.Count, netRowRects.Count); i++)
                     {
@@ -687,6 +699,28 @@ namespace BoostBar
         }
 
         /// One slim bar in the boost colours (the GPU's single-bar style), the same size as the memory meter's.
+        /// The network as one slim bar: a black line across the middle, upload growing up from it and download down,
+        /// each on a logarithmic scale from 1 KB/s (nothing) to 1 GB/s (the full half).
+        void DrawNetworkBar(Graphics g, RectangleF r, double up, double down)
+        {
+            var gr = new RectangleF(r.X + 0.5f, 3, r.Width - 1, r.Height - 6);
+            if (CpuBackdrop != 0)
+                using (var b = new SolidBrush(BackdropColor)) FillRound(g, b, RectangleF.Inflate(gr, 1.5f, 1.5f), 3);
+            using (var slot = new SolidBrush(A(MeterInk, 0.14))) g.FillRectangle(slot, gr);
+            float Level(double v) => (float)Math.Min(1, Math.Max(0, Math.Log10(Math.Max(v, 1000) / 1000) / 6));
+            var mid = gr.Y + gr.Height / 2;     // y grows downward here: upload goes above mid, download below
+            var half = gr.Height / 2 - 0.5f;
+            var lu = Level(up); var ld = Level(down);
+            if (lu > 0)
+            {
+                var bh = Math.Max(1, half * lu);
+                using (var b = new SolidBrush(PlateTrace(UpColor))) g.FillRectangle(b, gr.X, mid - 0.5f - bh, gr.Width, bh);
+            }
+            if (ld > 0)
+                using (var b = new SolidBrush(PlateTrace(DownColor))) g.FillRectangle(b, gr.X, mid + 0.5f, gr.Width, Math.Max(1, half * ld));
+            using (var b = new SolidBrush(Color.Black)) g.FillRectangle(b, gr.X, mid - 0.5f, gr.Width, 1);
+        }
+
         void DrawSingleBar(Graphics g, RectangleF r, double value, Color? color)
         {
             var gr = new RectangleF(r.X + 0.5f, 3, r.Width - 1, r.Height - 6);

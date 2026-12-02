@@ -194,7 +194,7 @@ enum Prefs {
     }
     /// What the menu bar shows for the network: 0 = graph and numbers, 1 = graph only, 2 = numbers only.
     static var netDisplay: Int {
-        get { min(2, max(0, d.integer(forKey: K.netDisplay))) }
+        get { min(3, max(0, d.integer(forKey: K.netDisplay))) }
         set { d.set(newValue, forKey: K.netDisplay) }
     }
     static var showNetwork: Bool { get { bool(K.showNetwork) } set { set(newValue, K.showNetwork) } }
@@ -422,12 +422,13 @@ extension Notification.Name {
 
 /// What the extra boost gauge (Settings ▸ Menu Bar ▸ Extra Boost Gauge) reads.
 enum BoostMetric: Int, CaseIterable {
-    case memory, network, battery, temperature, fan, cpu, gpu, show
+    case memory, network, battery, temperature, fan, cpu, gpu, show, download
 
     var title: String {
         switch self {
         case .memory: return "Memory in use"
         case .network: return "Network (upload + download, 1 KB/s … 1 GB/s)"
+        case .download: return "Network download only (1 KB/s … 1 GB/s)"
         case .battery: return "Battery power in or out (0 … 100 W)"
         case .temperature: return "CPU temperature (30 … 105 °C)"
         case .fan: return "Fan speed"
@@ -442,6 +443,7 @@ enum BoostMetric: Int, CaseIterable {
         switch self {
         case .memory: return "MEM"
         case .network: return "NET"
+        case .download: return "DWN"
         case .battery: return "PWR"
         case .temperature: return "TMP"
         case .fan: return "FAN"
@@ -453,10 +455,11 @@ enum BoostMetric: Int, CaseIterable {
 
     /// The readings this edition can offer (the App Store edition can't read temperatures or fans).
     static var offered: [BoostMetric] {
+        let all: [BoostMetric] = [.memory, .network, .download, .battery, .temperature, .fan, .cpu, .gpu, .show]
         #if APPSTORE
-        return allCases.filter { $0 != .temperature && $0 != .fan }
+        return all.filter { $0 != .temperature && $0 != .fan }
         #else
-        return allCases
+        return all
         #endif
     }
 }

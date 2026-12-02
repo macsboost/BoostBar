@@ -112,6 +112,7 @@ namespace BoostBar
                     s.CpuStyle = 0; s.Bloodshot = true; s.Awake = AwakeState.KeepAwake; s.EyesShowAwake = true;
                     s.Battery = new BatteryReading { Watts = 42, Direction = BatteryReading.Dir.Charging, Percent = 51, ExternalConnected = true };
                     s.UpColor = Palette.Resolve("Boost Green", Color.White); s.DownColor = Palette.Resolve("Lime", Color.White);
+                    s.NetDisplay = 3; s.BoostLabel = "DWN";     // the network as one slim bar; the boost gauge on download only
                 }
                 if (variant == 2)
                 {
@@ -122,6 +123,7 @@ namespace BoostBar
                         new StripRenderer.NetRow { Id = "2", Kind = NetLink.LinkKind.WiFi, Up = Wave(3000), Down = Wave(80000), UpText = "0.00 MB/s", DownText = "0.08 MB/s" },
                     }.ToList();
                     s.Battery = new BatteryReading { Direction = BatteryReading.Dir.Idle, Percent = 100, ExternalConnected = true, FullyCharged = true };
+                    if (light) s.NetDisplay = 3;   // a slim bar for each connection
                 }
                 return s;
             }

@@ -977,6 +977,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         switch Prefs.boostMetric {
         case .memory: return memory.usedFraction
         case .network: return min(1, max(0, log10(max(net.currentUp + net.currentDown, 1000) / 1000) / 6))
+        case .download: return min(1, max(0, log10(max(net.currentDown, 1000) / 1000) / 6))
         case .battery: return min(1, abs(battery?.watts ?? 0) / 100)
         case .temperature: return thermal.cpu.map { min(1, max(0, ($0 - 30) / 75)) } ?? 0
         case .fan: return thermal.fanFraction ?? 0
@@ -1181,7 +1182,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .boost:
             switch Prefs.boostMetric {
             case .memory: return hoverContent(for: .memory)
-            case .network: return hoverContent(for: .network(nil))
+            case .network, .download: return hoverContent(for: .network(nil))
             case .battery: return hoverContent(for: .battery)
             case .temperature, .fan: return hoverContent(for: .thermal)
             case .gpu: return hoverContent(for: .gpu)

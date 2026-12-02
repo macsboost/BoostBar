@@ -347,11 +347,15 @@ final class StatusGraphView: NSView {
     var netBits = false
     /// Network display: 0 = graph and numbers, 1 = graph only, 2 = numbers only.
     var netDisplay = 0
-    private var netShowsGraph: Bool { netDisplay != 2 }
-    private var netShowsText: Bool { netDisplay != 1 }
+    /// 0 graph and numbers, 1 graph only, 2 numbers only, 3 a slim bar (upload up, download down from a middle line).
+    private var netShowsGraph: Bool { netDisplay == 0 || netDisplay == 1 }
+    private var netShowsText: Bool { netDisplay == 0 || netDisplay == 2 }
+    private var netSlim: Bool { netDisplay == 3 }
+    private static let slimBarWidth: CGFloat = 6
     /// Width of one network block: the graph, the numbers, or both with a gap between.
     private var netBlockWidth: CGFloat {
-        (netShowsGraph ? Self.graphWidth : 0) + (netShowsGraph && netShowsText ? 4 : 0) + (netShowsText ? netTextWidth : 0)
+        if netSlim { return Self.slimBarWidth }
+        return (netShowsGraph ? Self.graphWidth : 0) + (netShowsGraph && netShowsText ? 4 : 0) + (netShowsText ? netTextWidth : 0)
     }
     /// Text widths, measured once per string and font: layout runs every second and measuring text is the costly part.
     private static var textWidths: [String: CGFloat] = [:]
@@ -475,8 +479,9 @@ final class StatusGraphView: NSView {
                     if netRows.count >= 2 {
                         let start = x
                         for (i, row) in netRows.enumerated() {
-                            if i > 0 { x += 5 }
-                            let r = NSRect(x: x, y: 0, width: Self.linkIconWidth + netBlockWidth, height: h)
+                            // slim bars stand side by side without the link icons (hovering says which is which)
+                            if i > 0 { x += netSlim ? 2 : 5 }
+                            let r = NSRect(x: x, y: 0, width: (netSlim ? 0 : Self.linkIconWidth) + netBlockWidth, height: h)
                             netRowRects.append((row.id, r))
                             x = r.maxX
                         }
@@ -843,7 +848,10 @@ final class StatusGraphView: NSView {
         if showWeather, vis(weatherRect) { drawWeather(in: weatherRect, label: label) }
         if showNetwork, vis(networkRect) {
             if netRowRects.isEmpty {
-                drawNetwork(in: networkRect, up: up, down: down, upText: upText, downText: downText, label: label, font: font)
+                if netSlim { drawNetworkBar(in: networkRect, up: up.last ?? 0, down: down.last ?? 0) }
+                else { drawNetwork(in: networkRect, up: up, down: down, upText: upText, downText: downText, label: label, font: font) }
+            } else if netSlim {
+                for (row, r) in zip(netRows, netRowRects.map(\.rect)) { drawNetworkBar(in: r, up: row.up.last ?? 0, down: row.down.last ?? 0) }
             } else {
                 for (row, r) in zip(netRows, netRowRects.map(\.rect)) {
                     if let tinted = symbolBitmap(row.symbol, fallback: "network", pointSize: 9, weight: .semibold, color: label.withAlphaComponent(0.85)) {
@@ -1576,6 +1584,30 @@ final class StatusGraphView: NSView {
         }
         line("▲", upColor, upText).draw(at: NSPoint(x: tx, y: mid - 0.5))
         line("▼", downColor, downText).draw(at: NSPoint(x: tx, y: mid - 11))
+    }
+
+    /// The network as one slim bar: a black line across the middle, upload growing up from it and download down,
+    /// each on a logarithmic scale from 1 KB/s (nothing) to 1 GB/s (the full half).
+    private func drawNetworkBar(in r: NSRect, up: Double, down: Double) {
+        let plateInk = ink(netPlate), light = onLight(netPlate)
+        let g = NSRect(x: r.minX + 0.5, y: 3, width: r.width - 1, height: r.height - 6)
+        fillPlate(netPlate, around: g)
+        plateInk.withAlphaComponent(0.14).setFill()
+        NSBezierPath(rect: g).fill()
+        func level(_ v: Double) -> CGFloat { CGFloat(min(1, max(0, log10(max(v, 1000) / 1000) / 6))) }
+        let mid = g.midY, half = g.height / 2 - 0.5
+        let lu = level(up), ld = level(down)
+        if lu > 0 {
+            traceColor(upColor, onLight: light, ink: plateInk).setFill()
+            NSBezierPath(rect: NSRect(x: g.minX, y: mid + 0.5, width: g.width, height: max(1, half * lu))).fill()
+        }
+        if ld > 0 {
+            traceColor(downColor, onLight: light, ink: plateInk).setFill()
+            let bh = max(1, half * ld)
+            NSBezierPath(rect: NSRect(x: g.minX, y: mid - 0.5 - bh, width: g.width, height: bh)).fill()
+        }
+        NSColor.black.setFill()
+        NSBezierPath(rect: NSRect(x: g.minX, y: mid - 0.5, width: g.width, height: 1)).fill()
     }
 
     private func drawBattery(_ b: BatteryReading, in r: NSRect, label: NSColor, font: NSFont) {

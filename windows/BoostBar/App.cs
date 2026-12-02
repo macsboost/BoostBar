@@ -274,6 +274,7 @@ namespace BoostBar
             {
                 case BoostMetric.Memory: return Mem.UsedFraction;
                 case BoostMetric.Network: return net;
+                case BoostMetric.Download: return Math.Min(1, Math.Max(0, Math.Log10(Math.Max(Net.CurrentDown, 1000) / 1000) / 6));
                 case BoostMetric.Battery: return Math.Min(1, Math.Abs(Battery?.Watts ?? 0) / 100);
                 case BoostMetric.Cpu: return Cpu.Total;
                 case BoostMetric.Gpu: return Gpu.Utilization;
@@ -774,7 +775,8 @@ namespace BoostBar
                         case BoostMetric.Fan: return HoverContentFor(new HoverTarget { Kind = HoverTarget.K.Thermal });
                         case BoostMetric.Memory: return HoverContentFor(new HoverTarget { Kind = HoverTarget.K.Memory });
                         case BoostMetric.Gpu: return HoverContentFor(new HoverTarget { Kind = HoverTarget.K.Gpu });
-                        case BoostMetric.Network: return HoverContentFor(new HoverTarget { Kind = HoverTarget.K.Network });
+                        case BoostMetric.Network:
+                        case BoostMetric.Download: return HoverContentFor(new HoverTarget { Kind = HoverTarget.K.Network });
                         case BoostMetric.Battery: return HoverContentFor(new HoverTarget { Kind = HoverTarget.K.Battery });
                         default: return HoverContentFor(new HoverTarget { Kind = HoverTarget.K.Cpu });
                     }

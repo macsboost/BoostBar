@@ -644,6 +644,12 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
                         }
                         v.splitBudget = nil
                         v.alertBadge = false
+                        // the network as a slim bar (upload up, download down from a black middle line)
+                        let nd = v.netDisplay
+                        v.netDisplay = 3
+                        v.frame = NSRect(x: 0, y: 0, width: v.layoutSegments(height: 22), height: 22)
+                        save(v, "\(name)_netbar")
+                        v.netDisplay = nd
                         for c in [1, 2, 5] {
                             v.compact = c
                             v.frame = NSRect(x: 0, y: 0, width: v.layoutSegments(height: 22), height: 22)
@@ -923,11 +929,11 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             guard let self else { return }
             p.header("Network Speed")
             p.check("Show network speed", get: { Prefs.showNetwork }, set: { Prefs.showNetwork = $0; app.applySettings() })
-            p.popup("Display", items: ["Graph and numbers", "Graph only", "Numbers only"],
+            p.popup("Display", items: ["Graph and numbers", "Graph only", "Numbers only", "Slim bar (upload up, download down)"],
                     get: { Prefs.netDisplay }, set: { Prefs.netDisplay = $0; app.applySettings(); p.refresh() })
             p.popup("Smallest unit", items: ["KB/s (steps up to MB/s, GB/s when faster)", "MB/s (steps up to GB/s when faster)"],
                     get: { Prefs.netUnit == .mega ? 1 : 0 }, set: { Prefs.netUnit = $0 == 1 ? .mega : .auto; app.applySettings() },
-                    enabled: { Prefs.netDisplay != 1 })       // the numbers' unit: nothing to set with the graph alone
+                    enabled: { Prefs.netDisplay == 0 || Prefs.netDisplay == 2 })   // the numbers' unit: nothing to set without numbers
             p.check("Show bits per second (Kb/s, Mb/s) instead of bytes", get: { Prefs.useBits }, set: { Prefs.useBits = $0; app.applySettings() })
             p.popup("Connections", items: ["Combined (all connections together)", "Separate (one each for LAN, Wi‑Fi, …)"],
                     get: { Prefs.netSplit ? 1 : 0 }, set: { Prefs.netSplit = $0 == 1; app.applySettings() })
