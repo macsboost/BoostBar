@@ -130,6 +130,13 @@ The pack starts with **BoostBar Flying Cars**, a screen saver in the spirit of t
 
 Set them in **BoostBar ▸ Settings ▸ Screen Saver**: pick the screen saver at the top, then how many fly, **Speed** across the screen, **Flap speed** (fan speed for the flying cars), **Angle** (how far they're rolled toward you), **Z-axis angle** (Flying Cars and Starships: 0° is the classic sideways flight; turn it up to fly them toward you, down to fly them away), **Stunts** on/off (barrel rolls, veers, climbs and dives), stars, plus liveries (Flying Cars), V2/V3 (Starlink) and **Oxidation** (Starships). **Install & Show in System Settings** copies the screen saver into your Screen Savers folder and opens System Settings ▸ Wallpaper; click it under **Other** (at the end) to use it — macOS doesn't let apps choose the screen saver for you.
 
+<table align="center">
+  <tr>
+    <td align="center"><a href="docs/media/flying-cars-toward.mp4"><img src="docs/media/flying-cars-toward.gif" width="400" alt="Flying Cars screen saver with the Z-axis angle turned up: X1 SkyRacers flying toward you"></a><br><b>Z-axis angle +60°</b><br><sub>flying toward you</sub></td>
+    <td align="center"><a href="docs/media/starships-away.mp4"><img src="docs/media/starships-away.gif" width="400" alt="Starships screen saver with the Z-axis angle turned down: Starships flying away from you"></a><br><b>Z-axis angle −60°</b><br><sub>flying away from you</sub></td>
+  </tr>
+</table>
+
 ## Starships screen saver 🚀
 
 <p align="center">
