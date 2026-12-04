@@ -33,7 +33,6 @@ struct SaverConfig {
     /// Flying Cars: Santa at the controls; Starships: a Santa hat on the roadster's driver. "auto" is December only,
     /// "on" is all year. (The models carry him as a node named Santa: tools/santa_glb.py.)
     var santa = "auto"
-    var santaGlassTest = 0   // TEMP: canopy treatments to compare in the preview
     var santaOn: Bool { santa == "on" || (santa != "off" && Calendar.current.component(.month, from: Date()) == 12) }
 }
 
@@ -344,16 +343,11 @@ final class Flock: NSObject, SCNSceneRendererDelegate {
             for id in ids {
                 let root = try GLB.load(res.appendingPathComponent("X1_\(id).glb")).root
                 root.childNode(withName: "Santa", recursively: true)?.isHidden = !cfg.santaOn   // Santa flies them in December
-                if cfg.santaOn {   // …under clearer glass, so he can be seen at the controls
-                    let canopy = root.childNode(withName: "Canopy", recursively: true)
-                    print("santa canopy:", canopy?.name ?? "none", canopy?.geometry?.materials.map { "\($0.name ?? "?") t=\($0.transparency)" } ?? [], "santa:", root.childNode(withName: "Santa", recursively: true)?.childNodes.count ?? -1)
-                    switch cfg.santaGlassTest {
-                    case 1: canopy?.isHidden = true
-                    case 2: canopy?.geometry?.materials.forEach { m in
-                        m.transparency = 0.2; m.metalness.contents = NSNumber(value: 0); m.roughness.contents = NSNumber(value: 0.3)
-                        m.diffuse.contents = NSColor(srgbRed: 0.05, green: 0.07, blue: 0.1, alpha: 1) }
-                    case 3: canopy?.geometry?.materials.forEach { m in m.lightingModel = .constant; m.transparency = 0.15 }
-                    default: canopy?.geometry?.materials.forEach { $0.transparency = 0.2 }
+                if cfg.santaOn {
+                    // …under clear glass, so he can be seen at the controls. (The canopy's own glass comes out opaque
+                    // with SceneKit's physically based shading; flat-lit and mostly see-through, it shows what is inside.)
+                    root.childNode(withName: "Canopy", recursively: true)?.geometry?.materials.forEach { m in
+                        m.lightingModel = .constant; m.transparency = 0.18
                     }
                 }
                 tpl[id] = root
