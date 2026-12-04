@@ -22,6 +22,7 @@ struct SaverOptions: Codable {
     var roadster: Bool? = nil // Starships: the red roadster with a spacesuited driver
     var roadsterStable: Bool? = nil // …flying level with the ships instead of tumbling
     var closeEncounter: Bool? = nil // Starships: now and then one passes right in front of the camera
+    var santa: String? = nil  // Santa (the riders' hats, Santa flying the cars, Starman's hat): "auto" = December only (nil too), "on" = all year
     // Watercraft Racing: who wins ("random", or a racer's number: that racer wins every race), how the winner celebrates,
     // the water (flat, or surf up to MAYHEM's 12 ft), and how the race is shown. The values are the ones
     // Saver/watercraft/saver.js understands (see JetRaceChoices).
@@ -56,6 +57,9 @@ enum JetRaceChoices {
     ]
     static let waters: [Choice] = [
         ("mayhem", "Mayhem (12 ft surf)"), ("surf", "Surf (5 ft)"), ("flat", "Flat"), ("random", "Random"),
+    ]
+    static let santas: [Choice] = [
+        ("auto", "Auto (in December)"), ("on", "On"),
     ]
     static func index(_ list: [Choice], _ id: String?) -> Int { list.firstIndex { $0.id == id } ?? 0 }
     static func valid(_ list: [Choice], _ id: String?) -> String { list[index(list, id)].id }
@@ -120,10 +124,10 @@ enum SaverConfig {
         let o = options(for: scene)
         if scene == "jetrace" {
             let J = JetRaceChoices.self
-            return "window.SAVER_CONFIG={winner:\"\(J.valid(J.winners, o.winner))\",celebration:\"\(J.valid(J.celebrations, o.celebration))\",camera:\"\(J.valid(J.cameras, o.camera))\",follow:\"\(J.valid(J.follows, o.follow))\",water:\"\(J.valid(J.waters, o.water))\",board:\(o.board ?? true),captions:\(o.captions ?? false),preview:false};"
+            return "window.SAVER_CONFIG={winner:\"\(J.valid(J.winners, o.winner))\",celebration:\"\(J.valid(J.celebrations, o.celebration))\",camera:\"\(J.valid(J.cameras, o.camera))\",follow:\"\(J.valid(J.follows, o.follow))\",water:\"\(J.valid(J.waters, o.water))\",santa:\"\(J.valid(J.santas, o.santa))\",board:\(o.board ?? true),captions:\(o.captions ?? false),preview:false};"
         }
         let livs = o.liveries.map { "\"\($0)\"" }.joined(separator: ",")
-        return "window.SAVER_CONFIG={liveries:[\(livs)],count:\(o.count),speed:\(o.speed),flapSpeed:\(o.flapSpeed),stunts:\(o.stunts),stars:\(o.stars),oxidation:\(o.oxidation),crossing:\(o.crossing ?? (scene == "starlink")),lasers:\(o.lasers ?? (scene == "starlink")),clouds:\(o.clouds ?? false),roadster:\(o.roadster ?? (scene == "starships")),roadsterStable:\(o.roadsterStable ?? false),closeEncounter:\(o.closeEncounter ?? false),tilt:\(o.tilt ?? defaultTilt(for: scene)),heading:\(o.heading ?? defaultHeading),approach:\(scene == "starlink" ? 0 : o.approach ?? 0),preview:false};"
+        return "window.SAVER_CONFIG={santa:\"\(o.santa == "on" ? "on" : "auto")\",liveries:[\(livs)],count:\(o.count),speed:\(o.speed),flapSpeed:\(o.flapSpeed),stunts:\(o.stunts),stars:\(o.stars),oxidation:\(o.oxidation),crossing:\(o.crossing ?? (scene == "starlink")),lasers:\(o.lasers ?? (scene == "starlink")),clouds:\(o.clouds ?? false),roadster:\(o.roadster ?? (scene == "starships")),roadsterStable:\(o.roadsterStable ?? false),closeEncounter:\(o.closeEncounter ?? false),tilt:\(o.tilt ?? defaultTilt(for: scene)),heading:\(o.heading ?? defaultHeading),approach:\(scene == "starlink" ? 0 : o.approach ?? 0),preview:false};"
     }
 }
 

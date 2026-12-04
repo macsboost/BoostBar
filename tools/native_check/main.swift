@@ -71,6 +71,8 @@ var sats = SaverConfig(); sats.count = 5
 shoot(.starlink, sats, "native_sats", seconds: 4)
 var c1 = SaverConfig(); c1.count = 3; c1.liveries = ["macsboost"]
 shoot(.cars, c1, "close_car", seconds: 1.3, closeup: 14)
+var cs = c1; cs.santa = "on"; cs.stunts = false     // Santa at the controls, whatever the month
+shoot(.cars, cs, "santa_car", seconds: 1.3, closeup: 8)
 var c2 = SaverConfig(); c2.count = 1; c2.oxidation = 0.6; c2.tilt = 30; c2.stunts = false
 shoot(.starships, c2, "close_ship", seconds: 1.3, closeup: 22)
 var c4 = SaverConfig(); c4.count = 1; c4.oxidation = 0.0; c4.stunts = false

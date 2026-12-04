@@ -326,6 +326,33 @@ final class StatusGraphView: NSView {
     var pirate = false
     /// Eyelashes: 0 none, 1 natural, 2 fake.
     var lashes = 0
+    /// Santa hat on the eyes: 0 in December, 1 always, 2 never. The eyes keep their size: the white fur brim sits
+    /// across the top of them like a hat pulled down, and the red tail hangs down beside the last eye to a pom.
+    var santaMode = 2
+    /// Whether the hat is on (worked out at each layout, so the layout and the drawing agree).
+    private(set) var santaOn = false
+    /// How far the pom has swung from hanging straight down (radians, + away from the eyes). EyesAnimator swings it.
+    var santaSwing: CGFloat = 0
+    static func santaWanted(_ mode: Int) -> Bool {
+        mode == 1 || (mode == 0 && Calendar.current.component(.month, from: Date()) == 12)
+    }
+    /// The pom may swing this far toward the eyes (over them) and this far away (there is a neighbour that side).
+    static let santaSwingRange: ClosedRange<CGFloat> = -1.3...0.35
+    /// The hat's measurements for these eyes, in this view's coordinates: the brim, where the tail hangs from, how
+    /// long it is and the pom's radius.
+    private func santaParts() -> (brim: NSRect, pivot: NSPoint, length: CGFloat, pom: CGFloat)? {
+        guard santaOn, let first = eyeRects.first, let last = eyeRects.last else { return nil }
+        let h = laidOutHeight > 0 ? laidOutHeight : bounds.height
+        let pom = max(2.2, eyeDims.width * 0.22), bh = max(3, (first.height * 0.26).rounded())
+        let top = min(first.maxY + 1, h - 0.5)
+        let brim = NSRect(x: first.minX - 1, y: top - bh, width: last.maxX - first.minX + 2, height: bh)
+        return (brim, NSPoint(x: last.maxX + pom * 0.6, y: top - bh * 0.35), min(first.height * 0.62, h * 0.5), pom)
+    }
+    /// Where the tail hangs from, on screen, with its length and the pom's radius: for swinging the pom.
+    func santaOnScreen() -> (pivot: CGPoint, length: CGFloat, pom: CGFloat)? {
+        guard let s = santaParts(), let r = screen(NSRect(x: s.pivot.x, y: s.pivot.y, width: 0, height: 0)) else { return nil }
+        return (r.origin, s.length, s.pom)
+    }
     var pupilOffsets: [CGPoint] = []
     /// Set while the pupils ride the internal wheel (circle-to-spin); nil = normal.
     var wheelAngle: CGFloat?
@@ -469,7 +496,11 @@ final class StatusGraphView: NSView {
                     for i in 0..<count {
                         eyeRects.append(NSRect(x: x + lp + CGFloat(i) * (e.width + 1), y: (h - eh) / 2 - lv / 2, width: e.width, height: eh))
                     }
-                    eyesRect = NSRect(x: x, y: 0, width: CGFloat(count) * e.width + CGFloat(count - 1) + lp * 2, height: h)
+                    // the Santa hat's tail and pom hang beside the last eye: room for them, and for the pom to swing out a little
+                    santaOn = Self.santaWanted(santaMode)
+                    var sr: CGFloat = 0
+                    if let s = santaParts() { sr = max(0, ceil(s.pom * 0.6 + s.length * sin(Self.santaSwingRange.upperBound) + s.pom + 0.5) - lp) }
+                    eyesRect = NSRect(x: x, y: 0, width: CGFloat(count) * e.width + CGFloat(count - 1) + lp * 2 + sr, height: h)
                     x = eyesRect.maxX
                 }
             case .network:
@@ -881,7 +912,56 @@ final class StatusGraphView: NSView {
         }
         if showsBattery, vis(batteryRect), let b = battery { drawBattery(b, in: batteryRect, label: label, font: font) }
         if showsDisks, vis(diskRect) { drawDisks(label: label) }
-        if showEyes, vis(eyesRect) { drawEyes(); drawLashes(); drawEyepatch() }
+        if showEyes, vis(eyesRect) { drawEyes(); drawLashes(); drawEyepatch(); drawSantaHat() }
+    }
+
+    /// The Santa hat: a sliver of red crown above the brim where the bar has room, the red tail over and down beside
+    /// the last eye to its pom, and the fluffy white brim across the top of the eyes.
+    private func drawSantaHat() {
+        guard let s = santaParts(), let first = eyeRects.first, let last = eyeRects.last else { return }
+        let lift = min(eyeFace.lift, bounds.height - first.maxY)
+        let brim = s.brim.offsetBy(dx: 0, dy: lift), pivot = NSPoint(x: s.pivot.x, y: s.pivot.y + lift)
+        let top = brim.maxY, ceilY = bounds.height
+        let red = NSColor(srgbRed: 0.83, green: 0.07, blue: 0.10, alpha: 1), dark = NSColor(srgbRed: 0.45, green: 0.02, blue: 0.05, alpha: 1)
+        let edge = NSColor(white: 0.35, alpha: 0.55)
+        // the crown: what shows of it over the brim
+        if top < ceilY - 0.75 {
+            let crown = NSBezierPath()
+            crown.move(to: NSPoint(x: brim.minX + 1, y: top - 1))
+            crown.curve(to: NSPoint(x: brim.maxX - 0.5, y: top - 1),
+                        controlPoint1: NSPoint(x: brim.minX + brim.width * 0.2, y: top + (ceilY - top) * 2.2),
+                        controlPoint2: NSPoint(x: brim.maxX - brim.width * 0.1, y: top + (ceilY - top) * 2.0))
+            crown.close()
+            red.setFill(); crown.fill()
+        }
+        // the tail: from the crown, over the end of the brim and down to the pom, wherever it has swung to
+        let a = max(Self.santaSwingRange.lowerBound, min(Self.santaSwingRange.upperBound, santaSwing))
+        let c = NSPoint(x: pivot.x + s.length * sin(a), y: pivot.y - s.length * cos(a))
+        let tail = NSBezierPath()
+        tail.move(to: NSPoint(x: last.midX + last.width * 0.15, y: top - 0.8))
+        tail.curve(to: c, controlPoint1: NSPoint(x: pivot.x + 0.5, y: min(top + 0.8, ceilY - 0.6)),
+                   controlPoint2: NSPoint(x: pivot.x + (c.x - pivot.x) * 0.4, y: pivot.y + (c.y - pivot.y) * 0.4))
+        tail.lineCapStyle = .round; tail.lineJoinStyle = .round
+        let tw = max(2, brim.height * 0.62)
+        dark.setStroke(); tail.lineWidth = tw + 0.8; tail.stroke()
+        red.setStroke(); tail.lineWidth = tw; tail.stroke()
+        // the brim: a row of puffs
+        let d = brim.height + 0.6, n = max(3, Int((brim.width / (brim.height * 0.8)).rounded()))
+        let puffs = NSBezierPath()
+        for k in 0..<n {
+            let cx = brim.minX + d / 2 + (brim.width - d) * CGFloat(k) / CGFloat(n - 1)
+            puffs.appendOval(in: NSRect(x: cx - d / 2, y: brim.midY - d / 2 + (k % 2 == 0 ? 0 : 0.35), width: d, height: d))
+        }
+        puffs.windingRule = .nonZero
+        edge.setStroke(); puffs.lineWidth = 1; puffs.stroke()
+        NSGraphicsContext.saveGraphicsState()
+        puffs.addClip()
+        NSGradient(starting: .white, ending: NSColor(white: 0.84, alpha: 1))?.draw(in: brim.insetBy(dx: -1, dy: -1), angle: -90)
+        NSGraphicsContext.restoreGraphicsState()
+        // the pom
+        let pom = NSBezierPath(ovalIn: NSRect(x: c.x - s.pom, y: c.y - s.pom, width: s.pom * 2, height: s.pom * 2))
+        edge.setStroke(); pom.lineWidth = 1; pom.stroke()
+        NSGradient(starting: .white, ending: NSColor(white: 0.82, alpha: 1))?.draw(in: pom, angle: -90)
     }
 
     private func drawEyes() {

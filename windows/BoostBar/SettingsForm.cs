@@ -552,13 +552,17 @@ namespace BoostBar
             p.Check("Bloodshot while keeping the PC awake", () => Prefs.BloodshotAwake, v => Prefs.BloodshotAwake = v);
             p.Check("Pirate eyepatch", () => Prefs.Pirate, v => Prefs.Pirate = v);
             p.Popup("Lashes", new[] { "None", "Natural", "Fake" }, () => Prefs.Lashes, i => Prefs.Lashes = i);
+            p.Popup("Santa hat", new[] { "Auto (in December)", "On", "Off" }, () => Prefs.SantaHat, i => Prefs.SantaHat = i);
+            p.Note("A fur brim across the top of the eyes and a pom hanging beside them. Move the pointer over the pom to bat it about.", small: true);
+            p.Check("Amazon picks all year (a click on the eyes opens MacsBoost's Amazon page)", () => Prefs.EyesShop, v => Prefs.EyesShop = v);
+            p.Note("On by default. While the eyes wear the Santa hat a click opens the Santa toy picks either way; with this off, a click opens the About window the rest of the year. Both pages are on macsboost.com.", small: true);
             p.Header("Emotions");
             p.CheckGrid(Emotions.All.Select(e => (Emotions.Title(e), Emotions.When(e),
                 (Func<bool>)(() => !Prefs.EmotionsOff.Contains(e)),
                 (Action<bool>)(v => { var off = Prefs.EmotionsOff; if (v) off.Remove(e); else off.Add(e); Prefs.EmotionsOff = off; }))).ToArray(),
                 enabled: () => Prefs.ShowEyes, hover: (i, on) => App.Shared?.PreviewEmotion(Emotions.All[i], on));   // hover a name to see the eyes do it
             p.Note("Sleepy when idle, alarmed or angry when the CPU is slammed, sweating after a minute flat out, happy on the charger, sad with no network, suspicious of a lingering pointer, a one-eye skeptical squint when you whip the pointer around, startled by a new drive, bored now and then — and hearts for a tip. Hover over a name to see the eyes do it (and when it shows).", small: true);
-            p.Note("Click the eyes to open the About window. Circle the pointer over them two and a half times to spin them. A tribute to the classic desktop toys that kept an eye on your cursor.", small: true);
+            p.Note("Click the eyes to open MacsBoost's Amazon picks on macsboost.com (the toy picks while they wear the Santa hat), or the About window with that turned off. Circle the pointer over them two and a half times to spin them. A tribute to the classic desktop toys that kept an eye on your cursor.", small: true);
         }
 
         void BuildSaver(Pane p)
@@ -589,6 +593,8 @@ namespace BoostBar
                 p.Note("After the finish the winner spins out, then celebrates. Random picks a different celebration each race.", small: true);
                 Choice("Water", JetRace.Waters, x => x.Water, (x, v) => x.Water = v);
                 p.Note("Mayhem is 12 ft surf breaking on the course: riders get thrown, swim back and climb on again.", small: true);
+                Choice("Santa hats", JetRace.Santas, x => x.Santa, (x, v) => x.Santa = v);
+                p.Note("In December the riders wear Santa hats over their helmets. On keeps them on all year.", small: true);
                 p.Header("Coverage");
                 Choice("Camera", JetRace.Cameras, x => x.Camera, (x, v) => x.Camera = v);
                 Choice("Follow", JetRace.Follows, x => x.Follow, (x, v) => x.Follow = v);
@@ -625,6 +631,8 @@ namespace BoostBar
                 p.Check("Roadster with Starman", () => SaverConfig.Load(scene).Roadster, v => Change(x => x.Roadster = v));
                 p.Check("Stabilized (flies level with the ships instead of tumbling)", () => SaverConfig.Load(scene).RoadsterStable, v => Change(x => x.RoadsterStable = v), indent: true,
                         enabled: () => SaverConfig.Load(scene).Roadster);
+                p.Check("Santa hat on Starman all year (in December he wears one anyway)", () => SaverConfig.Load(scene).Santa == "on", v => Change(x => x.Santa = v ? "on" : "auto"), indent: true,
+                        enabled: () => SaverConfig.Load(scene).Roadster);
                 p.Check("Close encounter", () => SaverConfig.Load(scene).CloseEncounter, v => Change(x => x.CloseEncounter = v));
             }
             if (scene == "starlink")
@@ -632,6 +640,7 @@ namespace BoostBar
                 p.Check("Crossing orbits (strings of satellites in an X pattern)", () => SaverConfig.Load(scene).Crossing, v => Change(x => x.Crossing = v));
                 p.Check("Laser links between nearby satellites", () => SaverConfig.Load(scene).Lasers, v => Change(x => x.Lasers = v));
             }
+            if (scene == "cars") p.Check("Santa at the controls all year (in December he flies them anyway)", () => SaverConfig.Load(scene).Santa == "on", v => Change(x => x.Santa = v ? "on" : "auto"));
             if (scene == "cars") p.Check("Clouds (a blue daytime sky)", () => SaverConfig.Load(scene).Clouds, v => Change(x => x.Clouds = v));
             p.Check("Stars in the background", () => SaverConfig.Load(scene).Stars, v => Change(x => x.Stars = v));
             p.Note("Changes apply the next time the screen saver starts, and in Preview. Not affiliated with SpaceX; the X1 SkyRacer, its liveries and the Starship come from the X1 SkyRacer Flying Car Race Sim.", small: true);

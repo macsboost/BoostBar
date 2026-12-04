@@ -122,6 +122,7 @@ class BoostBarSceneView: ScreenSaverView {
             c.roadster = o["roadster"] as? Bool ?? (Self.scene == "starships")   // Starman rides along unless turned off
             c.roadsterStable = o["roadsterStable"] as? Bool ?? false
             c.closeEncounter = o["closeEncounter"] as? Bool ?? false
+            c.santa = o["santa"] as? String ?? "auto"
         } else {
             let d = defaults
             c.liveries = (d.string(forKey: "liveries") ?? "").split(separator: ",").map(String.init)

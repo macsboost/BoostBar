@@ -214,6 +214,45 @@ final class EyesAnimator {
     }
     private var pos: [CGPoint] = []
     private var vel: [CGPoint] = []
+
+    // MARK: The Santa hat's pom
+    // It hangs on the end of the hat's tail beside the eyes, a weight on a string. Move the pointer over it and it
+    // is batted the way the pointer is going; rest the pointer on it and it ducks out from under. Then it swings
+    // until it settles.
+    private var pomAngle: CGFloat = 0, pomVel: CGFloat = 0
+    private var pomAt: TimeInterval = 0, pomMouse = NSPoint(x: CGFloat.nan, y: CGFloat.nan)
+
+    /// One frame of the pom; true if it moved.
+    private func swingPom(_ v: StatusGraphView, mouse: NSPoint, now: TimeInterval) -> Bool {
+        guard let s = v.santaOnScreen() else {
+            pomAngle = 0; pomVel = 0; pomMouse.x = .nan
+            if v.santaSwing != 0 { v.santaSwing = 0; return true }
+            return false
+        }
+        let dt = CGFloat(pomAt == 0 ? 1.0 / 30 : min(0.1, max(0.004, now - pomAt)))
+        pomAt = now
+        let tx = cos(pomAngle), ty = sin(pomAngle)                  // the way the pom goes as the angle grows
+        let c = CGPoint(x: s.pivot.x + s.length * ty, y: s.pivot.y - s.length * tx)
+        let dx = mouse.x - c.x, dy = mouse.y - c.y, d = hypot(dx, dy), reach = s.pom + 6
+        if !pomMouse.x.isNaN, d < reach {
+            let near = 1 - d / reach
+            // batted along with the pointer…
+            let along = ((mouse.x - pomMouse.x) * tx + (mouse.y - pomMouse.y) * ty) / dt / s.length
+            pomVel += max(-9, min(9, along * 0.45)) * near
+            // …and it slips away from a pointer sitting on it
+            pomVel += -(dx * tx + dy * ty) / max(d, 0.5) * 60 * near * dt
+        }
+        pomMouse = mouse
+        pomVel += -70 * sin(pomAngle) * dt                           // its weight: back toward hanging straight down
+        pomVel = max(-16, min(16, pomVel * exp(-1.5 * dt)))
+        pomAngle += pomVel * dt
+        let range = StatusGraphView.santaSwingRange
+        if pomAngle > range.upperBound { pomAngle = range.upperBound; pomVel *= -0.55 }   // it bounces off its neighbour
+        if pomAngle < range.lowerBound { pomAngle = range.lowerBound; pomVel *= -0.55 }
+        if abs(pomVel) < 0.03, abs(pomAngle) < 0.004 { pomAngle = 0; pomVel = 0 }
+        if v.santaSwing != pomAngle { v.santaSwing = pomAngle; return true }
+        return false
+    }
     private var lastMouse = NSPoint(x: CGFloat.nan, y: CGFloat.nan)
     private var nextBlink: TimeInterval = 0
     private var blinkUntil: TimeInterval = 0
@@ -372,6 +411,7 @@ final class EyesAnimator {
         }
 
         let now = ProcessInfo.processInfo.systemUptime
+        if swingPom(v, mouse: mouse, now: now) { changed = true }
         if trackCircles(mouse: mouse, mid: mid, halfSpan: (centers.last!.x - centers.first!.x) / 2 + v.pupilTravel.width + 6, now: now) {
             v.wheelAngle = wheelAngle
             v.pupilOffsets = pos

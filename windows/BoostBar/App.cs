@@ -198,7 +198,7 @@ namespace BoostBar
             strip.EyesShowAwake = Prefs.BloodshotAwake && !Prefs.Bloodshot;
             strip.VerticalLabels = Prefs.VerticalLabels; strip.GaugeLabels = Prefs.GaugeLabels;
             strip.CpuBarColor = Prefs.BarColor("cpu"); strip.GpuBarColor = Prefs.BarColor("gpu"); strip.MemBarColor = Prefs.BarColor("memory");
-            strip.Pirate = Prefs.Pirate; strip.Lashes = Prefs.Lashes;
+            strip.Pirate = Prefs.Pirate; strip.Lashes = Prefs.Lashes; strip.SantaMode = Prefs.SantaHat;
             strip.LedSize = Prefs.LedSize;
             strip.UpColor = Prefs.UpColor;
             strip.DownColor = Prefs.DownColor;
@@ -485,6 +485,19 @@ namespace BoostBar
             Toast.FlashNear("⚡  Maximum Boost! Thanks", b, !window.TaskbarOnTop && (window.Embedded || b.Y > Screen.FromRectangle(b).Bounds.Height / 2));
         }
 
+        /// MacsBoost's shopping pages, on macsboost.com: the Santa toy picks, and the everyday Amazon page. The Amazon
+        /// links (with the Associates tag) live on those pages, not in the app: Amazon doesn't allow them in installed software.
+        public const string SantaShopPage = "https://macsboost.com/santa/?ref=boostbar", ShopPage = "https://macsboost.com/amazon/?ref=boostbar";
+
+        /// Clicking the eyes: in Santa season (the hat is on) the toy picks; otherwise the Amazon page, unless that is
+        /// turned off in Settings ▸ Eyes, when it is the About window as before.
+        void EyesClicked()
+        {
+            if (StripRenderer.SantaWanted(Prefs.SantaHat)) Shell.Open(SantaShopPage);
+            else if (Prefs.EyesShop) Shell.Open(ShopPage);
+            else AboutForm.ShowShared();
+        }
+
         void EyesStep()
         {
             if (strip.EyeRects.Count == 0) return;
@@ -494,7 +507,12 @@ namespace BoostBar
             var centers = strip.EyeRects.Select(r => new PointF(b.X + (r.X + r.Width / 2) * z, b.Y + (r.Y + r.Height / 2 + yOff) * z)).ToArray();
             eyes.Zoom = z;
             Native.GetCursorPos(out var p);
-            if (eyes.Step(strip, centers, new PointF(p.X, p.Y)))
+            // the Santa hat's pom, beside the eyes: swung by the pointer
+            var hat = strip.SantaParts();
+            var pomMoved = hat.HasValue
+                ? eyes.SwingPom(strip, new PointF(b.X + hat.Value.Pivot.X * z, b.Y + (hat.Value.Pivot.Y + yOff) * z), hat.Value.Length * z, hat.Value.Pom * z, new PointF(p.X, p.Y))
+                : eyes.SwingPom(strip, null, 0, 0, new PointF(p.X, p.Y));
+            if (eyes.Step(strip, centers, new PointF(p.X, p.Y)) | pomMoved)
             {
                 MarkDirty();
                 eyesIdleFrames = 0;
@@ -569,7 +587,7 @@ namespace BoostBar
                 MarkDirty();
                 return;
             }
-            if (seg == Segment.Eyes) { HideHover(); AboutForm.ShowShared(); }
+            if (seg == Segment.Eyes) { HideHover(); EyesClicked(); }
             else ShowMenu(Cursor.Position);
         }
 

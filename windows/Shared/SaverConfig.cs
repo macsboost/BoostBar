@@ -24,6 +24,8 @@ namespace BoostBar
         // MAYHEM's 12 ft), and how the race is shown.
         public string Winner = "random", Celebration = "random", Camera = "director", Follow = "leader", Water = "mayhem";
         public bool Board = true, Captions;
+        /// Santa (the riders' hats, Santa flying the cars, Starman's hat): "auto" = December only, "on" = all year.
+        public string Santa = "auto";
     }
 
     /// The Watercraft Racing screen saver's choices: the value the scene page understands, and the name shown in Settings.
@@ -52,6 +54,10 @@ namespace BoostBar
         public static readonly (string Id, string Name)[] Waters =
         {
             ("mayhem", "Mayhem (12 ft surf)"), ("surf", "Surf (5 ft)"), ("flat", "Flat"), ("random", "Random"),
+        };
+        public static readonly (string Id, string Name)[] Santas =
+        {
+            ("auto", "Auto (in December)"), ("on", "On"),
         };
         public static int Index((string Id, string Name)[] list, string id) { var i = Array.FindIndex(list, x => x.Id == id); return i < 0 ? 0 : i; }
         public static string Valid((string Id, string Name)[] list, string id) => list[Index(list, id)].Id;
@@ -144,6 +150,7 @@ namespace BoostBar
                 o.Camera = Str("camera", JetRace.Cameras, o.Camera);
                 o.Follow = Str("follow", JetRace.Follows, o.Follow);
                 o.Water = Str("water", JetRace.Waters, o.Water);
+                o.Santa = Str("santa", JetRace.Santas, o.Santa);
                 o.Board = d.Bool("board") ?? o.Board;
                 o.Captions = d.Bool("captions") ?? o.Captions;
                 if (d.TryGetValue("liveries", out var l) && l is System.Collections.IEnumerable list)
@@ -168,7 +175,7 @@ namespace BoostBar
                     ["crossing"] = o.Crossing, ["lasers"] = o.Lasers, ["clouds"] = o.Clouds,
                     ["roadster"] = o.Roadster, ["roadsterStable"] = o.RoadsterStable, ["closeEncounter"] = o.CloseEncounter,
                     ["winner"] = o.Winner, ["celebration"] = o.Celebration, ["camera"] = o.Camera, ["follow"] = o.Follow, ["water"] = o.Water,
-                    ["board"] = o.Board, ["captions"] = o.Captions,
+                    ["board"] = o.Board, ["captions"] = o.Captions, ["santa"] = o.Santa,
                     ["savedAt"] = (DateTime.UtcNow - new DateTime(1970, 1, 1)).TotalSeconds,
                 };
                 if (o.Tilt.HasValue) d["tilt"] = o.Tilt.Value;
@@ -193,9 +200,9 @@ namespace BoostBar
             if (scene == "jetrace")
                 return "window.SAVER_CONFIG={winner:\"" + JetRace.Valid(JetRace.Winners, o.Winner) + "\",celebration:\"" + JetRace.Valid(JetRace.Celebrations, o.Celebration) +
                        "\",camera:\"" + JetRace.Valid(JetRace.Cameras, o.Camera) + "\",follow:\"" + JetRace.Valid(JetRace.Follows, o.Follow) + "\",water:\"" + JetRace.Valid(JetRace.Waters, o.Water) +
-                       "\",board:" + B(o.Board) + ",captions:" + B(o.Captions) + ",preview:" + B(preview) + "};";
+                       "\",santa:\"" + JetRace.Valid(JetRace.Santas, o.Santa) + "\",board:" + B(o.Board) + ",captions:" + B(o.Captions) + ",preview:" + B(preview) + "};";
             var livs = string.Join(",", o.Liveries.Select(x => "\"" + x.Replace("\"", "") + "\""));
-            return "window.SAVER_CONFIG={liveries:[" + livs + "],count:" + o.Count + ",speed:" + N(o.Speed) +
+            return "window.SAVER_CONFIG={santa:\"" + JetRace.Valid(JetRace.Santas, o.Santa) + "\",liveries:[" + livs + "],count:" + o.Count + ",speed:" + N(o.Speed) +
                    ",flapSpeed:" + N(o.FlapSpeed) + ",stunts:" + B(o.Stunts) + ",stars:" + B(o.Stars) +
                    ",oxidation:" + N(o.Oxidation) + ",crossing:" + B(o.Crossing) + ",lasers:" + B(o.Lasers) +
                    ",clouds:" + B(o.Clouds) + ",roadster:" + B(o.Roadster) + ",roadsterStable:" + B(o.RoadsterStable) + ",closeEncounter:" + B(o.CloseEncounter) +
