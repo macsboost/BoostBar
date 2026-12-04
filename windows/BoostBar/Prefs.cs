@@ -249,6 +249,8 @@ namespace BoostBar
         public static int Lashes { get => Math.Min(2, Math.Max(0, GetInt("eyeLashes", 0))); set => SetInt("eyeLashes", value); }
         public static bool Pirate { get => GetBool("pirateEyes", false); set => SetBool("pirateEyes", value); }
         /// Santa hat on the eyes: 0 in December (the default), 1 always, 2 never.
+        /// Clicking the eyes outside Santa season opens MacsBoost's Amazon page (macsboost.com) instead of About.
+        public static bool EyesShop { get => GetBool("eyesShopLink", true); set => SetBool("eyesShopLink", value); }
         public static int SantaHat { get => Math.Min(2, Math.Max(0, GetInt("eyesSantaHat", 0))); set => SetInt("eyesSantaHat", value); }
         public static readonly string[] SizeNames = { "Small", "Medium", "Large" };
 

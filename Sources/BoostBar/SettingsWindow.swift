@@ -1139,6 +1139,8 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             p.popup("Lashes", items: ["None", "Natural", "Fake"], get: { Prefs.lashes }, set: { Prefs.lashes = $0; app.applySettings() })
             p.popup("Santa hat", items: ["Auto (in December)", "On", "Off"], get: { Prefs.santaHat }, set: { Prefs.santaHat = $0; app.applySettings() })
             p.note("A fur brim across the top of the eyes and a pom hanging beside them. Move the pointer over the pom to bat it about.")
+            p.check("Clicking the eyes opens MacsBoost's Amazon picks", get: { Prefs.eyesShop }, set: { Prefs.eyesShop = $0 })
+            p.note("On macsboost.com. While the eyes wear the Santa hat, a click always opens the Santa toy picks. Turned off, a click opens the About window the rest of the year.")
             p.header("Emotions")
             // one box, two columns: each mood is set off by something the Mac is doing (hover a name to see what)
             let all = Emotion.allCases
@@ -1168,7 +1170,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
                 for (i, e) in all.enumerated() { moodBoxes[i].state = off.contains(e) ? .off : .on; moodBoxes[i].isEnabled = Prefs.showEyes }
             })
             p.note("Sleepy when idle, alarmed or angry when the CPU is slammed, sweating when hot, happy on the charger, sad with no network, suspicious of a lingering pointer, a one-eye skeptical squint when you whip the pointer around, startled by a new drive, bored now and then — and hearts for a tip. Hover over a name to see the eyes do it (and when it shows).")
-            p.footnote("Click the eyes to open the About window. Circle the pointer over them two and a half times to spin them. On a MacBook with a motion sensor, shake the Mac to make them dizzy. A tribute to the classic desktop toys that kept an eye on your cursor.")
+            p.footnote("Click the eyes to open MacsBoost's Amazon picks on macsboost.com (the toy picks while they wear the Santa hat), or the About window with that turned off. Circle the pointer over them two and a half times to spin them. On a MacBook with a motion sensor, shake the Mac to make them dizzy. A tribute to the classic desktop toys that kept an eye on your cursor.")
         })
 
         #if !APPSTORE

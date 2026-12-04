@@ -485,6 +485,19 @@ namespace BoostBar
             Toast.FlashNear("⚡  Maximum Boost! Thanks", b, !window.TaskbarOnTop && (window.Embedded || b.Y > Screen.FromRectangle(b).Bounds.Height / 2));
         }
 
+        /// MacsBoost's shopping pages, on macsboost.com: the Santa toy picks, and the everyday Amazon page. The Amazon
+        /// links (with the Associates tag) live on those pages, not in the app: Amazon doesn't allow them in installed software.
+        public const string SantaShopPage = "https://macsboost.com/santa/?ref=boostbar", ShopPage = "https://macsboost.com/amazon/?ref=boostbar";
+
+        /// Clicking the eyes: in Santa season (the hat is on) the toy picks; otherwise the Amazon page, unless that is
+        /// turned off in Settings ▸ Eyes, when it is the About window as before.
+        void EyesClicked()
+        {
+            if (StripRenderer.SantaWanted(Prefs.SantaHat)) Shell.Open(SantaShopPage);
+            else if (Prefs.EyesShop) Shell.Open(ShopPage);
+            else AboutForm.ShowShared();
+        }
+
         void EyesStep()
         {
             if (strip.EyeRects.Count == 0) return;
@@ -574,7 +587,7 @@ namespace BoostBar
                 MarkDirty();
                 return;
             }
-            if (seg == Segment.Eyes) { HideHover(); AboutForm.ShowShared(); }
+            if (seg == Segment.Eyes) { HideHover(); EyesClicked(); }
             else ShowMenu(Cursor.Position);
         }
 

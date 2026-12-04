@@ -49,6 +49,7 @@ enum Prefs {
         static let pirate = "pirateEyes"
         static let lashes = "eyeLashes"
         static let santaHat = "eyesSantaHat"
+        static let eyesShop = "eyesShopLink"
         static let cornerAwake = "hotCornerKeepAwake"
         static let cornerSleep = "hotCornerSleepNow"
         static let cornerSaver = "hotCornerScreenSaver"
@@ -155,6 +156,7 @@ enum Prefs {
             K.shakeEyes: true,
             K.netSplit: true,
             K.pirate: false,
+            K.eyesShop: true,
             K.showMemory: true,
             K.memoryStyle: 0,           // history chart with a swap strip
             K.memBackdrop: -0.6,
@@ -304,6 +306,8 @@ enum Prefs {
     static var lashes: Int { get { min(max(d.integer(forKey: K.lashes), 0), 2) } set { d.set(newValue, forKey: K.lashes) } }
     static var pirate: Bool { get { bool(K.pirate) } set { set(newValue, K.pirate) } }
     /// Santa hat on the eyes: 0 in December (the default), 1 always, 2 never.
+    /// Clicking the eyes outside Santa season opens MacsBoost's Amazon page (macsboost.com) instead of About.
+    static var eyesShop: Bool { get { bool(K.eyesShop) } set { set(newValue, K.eyesShop) } }
     static var santaHat: Int { get { min(max(d.integer(forKey: K.santaHat), 0), 2) } set { d.set(newValue, forKey: K.santaHat) } }
     static var allowCrossEye: Bool { get { bool(K.crossEye) } set { set(newValue, K.crossEye) } }
 

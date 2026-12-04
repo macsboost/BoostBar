@@ -246,7 +246,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.openMenu(on: self.splitActive ? (self.pressedSlice ?? under) : nil)
             self.pressedSlice = nil
         }
-        graphView.onEyesClick = { [weak self] in self?.hideHover(); self?.showAbout() }
+        graphView.onEyesClick = { [weak self] in self?.hideHover(); self?.eyesClicked() }
         graphView.onDragBegan = { [weak self] in self?.hideHover() }
         graphView.onReorder = { [weak self] order in self?.setOrder(order) }
         if let button = statusItem.button {
@@ -1612,6 +1612,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc func showAbout() { SupportWindow.shared.show() }
+
+    /// MacsBoost's shopping pages, on macsboost.com: the Santa toy picks, and the everyday Amazon page. The Amazon
+    /// links (with the Associates tag) live on those pages, not in the app: Amazon doesn't allow them in installed software.
+    static let santaShopPage = URL(string: "https://macsboost.com/santa/?ref=boostbar")!
+    static let shopPage = URL(string: "https://macsboost.com/amazon/?ref=boostbar")!
+
+    /// Clicking the eyes: in Santa season (the hat is on) the toy picks; otherwise the Amazon page, unless that is
+    /// turned off in Settings ▸ Eyes, when it is the About window as before.
+    func eyesClicked() {
+        if StatusGraphView.santaWanted(Prefs.santaHat) { NSWorkspace.shared.open(Self.santaShopPage) }
+        else if Prefs.eyesShop { NSWorkspace.shared.open(Self.shopPage) }
+        else { showAbout() }
+    }
 
     func toggleInstallPing() {
         InstallPing.isEnabled.toggle()
