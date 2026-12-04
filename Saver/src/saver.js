@@ -476,7 +476,7 @@
               o.material.color.set(0x6f8aa0);
               o.material.roughness = 0.05;
               o.material.metalness = 0.2;
-              o.material.opacity = 0.55;
+              o.material.opacity = SANTA ? 0.28 : 0.55; // (clearer glass with Santa at the controls, so he can be seen)
               o.material.transparent = true;
               o.material.depthWrite = false;
             }

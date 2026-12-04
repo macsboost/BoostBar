@@ -343,6 +343,9 @@ final class Flock: NSObject, SCNSceneRendererDelegate {
             for id in ids {
                 let root = try GLB.load(res.appendingPathComponent("X1_\(id).glb")).root
                 root.childNode(withName: "Santa", recursively: true)?.isHidden = !cfg.santaOn   // Santa flies them in December
+                if cfg.santaOn {   // …under clearer glass, so he can be seen at the controls
+                    root.childNode(withName: "Canopy", recursively: true)?.geometry?.materials.forEach { $0.transparency = 0.2 }
+                }
                 tpl[id] = root
             }
             for i in 0..<n {
