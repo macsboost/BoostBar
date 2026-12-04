@@ -1139,8 +1139,8 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             p.popup("Lashes", items: ["None", "Natural", "Fake"], get: { Prefs.lashes }, set: { Prefs.lashes = $0; app.applySettings() })
             p.popup("Santa hat", items: ["Auto (in December)", "On", "Off"], get: { Prefs.santaHat }, set: { Prefs.santaHat = $0; app.applySettings() })
             p.note("A fur brim across the top of the eyes and a pom hanging beside them. Move the pointer over the pom to bat it about.")
-            p.check("Clicking the eyes opens MacsBoost's Amazon picks", get: { Prefs.eyesShop }, set: { Prefs.eyesShop = $0 })
-            p.note("On macsboost.com. While the eyes wear the Santa hat, a click always opens the Santa toy picks. Turned off, a click opens the About window the rest of the year.")
+            p.check("Amazon picks all year (a click on the eyes opens MacsBoost's Amazon page)", get: { Prefs.eyesShop }, set: { Prefs.eyesShop = $0 })
+            p.note("On by default. While the eyes wear the Santa hat a click opens the Santa toy picks either way; with this off, a click opens the About window the rest of the year. Both pages are on macsboost.com.")
             p.header("Emotions")
             // one box, two columns: each mood is set off by something the Mac is doing (hover a name to see what)
             let all = Emotion.allCases

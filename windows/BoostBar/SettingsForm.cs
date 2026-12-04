@@ -554,8 +554,8 @@ namespace BoostBar
             p.Popup("Lashes", new[] { "None", "Natural", "Fake" }, () => Prefs.Lashes, i => Prefs.Lashes = i);
             p.Popup("Santa hat", new[] { "Auto (in December)", "On", "Off" }, () => Prefs.SantaHat, i => Prefs.SantaHat = i);
             p.Note("A fur brim across the top of the eyes and a pom hanging beside them. Move the pointer over the pom to bat it about.", small: true);
-            p.Check("Clicking the eyes opens MacsBoost's Amazon picks", () => Prefs.EyesShop, v => Prefs.EyesShop = v);
-            p.Note("On macsboost.com. While the eyes wear the Santa hat, a click always opens the Santa toy picks. Turned off, a click opens the About window the rest of the year.", small: true);
+            p.Check("Amazon picks all year (a click on the eyes opens MacsBoost's Amazon page)", () => Prefs.EyesShop, v => Prefs.EyesShop = v);
+            p.Note("On by default. While the eyes wear the Santa hat a click opens the Santa toy picks either way; with this off, a click opens the About window the rest of the year. Both pages are on macsboost.com.", small: true);
             p.Header("Emotions");
             p.CheckGrid(Emotions.All.Select(e => (Emotions.Title(e), Emotions.When(e),
                 (Func<bool>)(() => !Prefs.EmotionsOff.Contains(e)),
