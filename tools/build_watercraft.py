@@ -26,7 +26,7 @@ def read(p): return open(p, encoding="utf-8").read()
 # ---- the game's renderer: the demo's script with the game's patches ----
 js = read(os.path.join(GAME, "renderer.js"))
 js = js[js.index("/* ===== race core:"):]
-GAME_FILES = {"src/sea.js": "sea.js", "src/town.js": "town.js", "src/blimp.js": "blimp.js", "src/tricks.js": "tricks.js"}
+GAME_FILES = {"src/sea.js": "sea.js", "src/town.js": "town.js", "src/blimp.js": "blimp.js", "src/tricks.js": "tricks.js", "src/santa.js": "santa.js"}
 def game_open(p, *a, **k):
     return open(os.path.join(GAME, GAME_FILES.get(p, p)), *a, encoding="utf-8", **k)
 env = {"js": js, "open": game_open, "re": re}
@@ -45,7 +45,7 @@ rep("  const loadGLB = (id) => new Promise((res, rej) => {", "  const loadGLB = 
 rep("    finally { try { window.createImageBitmap = cib; } catch (e) {} }\n  });", "    finally { try { window.createImageBitmap = cib; } catch (e) {} }\n  }));")
 # the game's settings panel is BoostBar's: the saver keeps its own options (saver.js)
 rep("  const S = { camera: 'director', follow: 'leader', celeb: 'random', board: true, caption: false };",
-    "  const S = { camera: 'director', follow: 'leader', celeb: 'random', board: true, caption: false, winner: 'random', water: 'mayhem' };")
+    "  const S = { camera: 'director', follow: 'leader', celeb: 'random', board: true, caption: false, winner: 'random', water: 'mayhem', santa: 'auto' };")
 # the cameras a screen saver can hold: the demo's, plus the game's high chase, helmet, blimp cam and blimp screen
 rep("['blimp', 'Overhead'], ['buoy', 'Buoy cam'], ['orbit', 'Drone orbit'], ['finish', 'Finish line']];",
     "['blimp', 'Overhead'], ['buoy', 'Buoy cam'], ['orbit', 'Drone orbit'], ['finish', 'Finish line'], ['far', 'High chase'], ['helmet', 'Helmet cam'], ['top', 'MACSBOOST Blimp Cam'], ['marquee', 'MACSBOOST blimp screen']];")

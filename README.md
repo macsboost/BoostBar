@@ -95,6 +95,8 @@ A small native macOS menu bar app from [MacsBoost](https://macsboost.com). It ha
 
 The googly eyes go **bloodshot** while BoostBar is keeping your Mac awake, so you can tell at a glance — they clear up again when Keep Awake turns off (Settings ▸ Eyes ▸ Bloodshot while keeping the Mac awake). The eyes can also wear **eyelashes** — natural or fake — under Settings ▸ Eyes ▸ Looks, on Mac and Windows.
 
+**In December it is Santa season.** The eyes wear a Santa hat: a white fur brim across the top of them (the eyes stay the size you picked) and the red tail hanging down beside them to a pom. Move the pointer over the pom and it is batted about, then swings until it settles (Settings ▸ Eyes ▸ Santa hat: Auto, On or Off). In the screen savers the Watercraft Racing riders wear Santa hats over their helmets, with a pom that streams back at speed and floats in the air; Santa himself flies the Flying Cars; and Starman's roadster driver gets a hat too. Each saver's Santa option is Auto (December only) or On (all year), in Settings ▸ Screen Saver.
+
 ## BoostBar for Windows 🪟
 
 The same strip — googly eyes, network graph, battery watts, CPU meter and disk lights — sits **on the Windows taskbar**, just left of the clock and tray icons. It follows the taskbar's light or dark theme, hovering any piece opens its chart, left-click opens the menu (click the eyes for About), and you can drag a piece along the taskbar to reorder it. Prefer it elsewhere? **Settings ▸ Taskbar ▸ Show BoostBar ▸ As a floating bar** gives a bar you can drag anywhere (hold Shift while dragging to rearrange its pieces instead). There's also a tray icon with the same menu.

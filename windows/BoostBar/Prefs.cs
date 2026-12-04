@@ -248,6 +248,8 @@ namespace BoostBar
         /// Eyelashes: 0 none, 1 natural, 2 fake.
         public static int Lashes { get => Math.Min(2, Math.Max(0, GetInt("eyeLashes", 0))); set => SetInt("eyeLashes", value); }
         public static bool Pirate { get => GetBool("pirateEyes", false); set => SetBool("pirateEyes", value); }
+        /// Santa hat on the eyes: 0 in December (the default), 1 always, 2 never.
+        public static int SantaHat { get => Math.Min(2, Math.Max(0, GetInt("eyesSantaHat", 0))); set => SetInt("eyesSantaHat", value); }
         public static readonly string[] SizeNames = { "Small", "Medium", "Large" };
 
         // Layout

@@ -18,7 +18,7 @@ final class BoostBarJetRaceView: ScreenSaverView {
 
     private var defaults: UserDefaults {
         let d = ScreenSaverDefaults(forModuleWithName: Self.moduleName) ?? UserDefaults.standard
-        d.register(defaults: ["winner": "random", "celebration": "random", "camera": "director", "follow": "leader", "water": "mayhem", "board": true, "captions": false])
+        d.register(defaults: ["winner": "random", "celebration": "random", "camera": "director", "follow": "leader", "water": "mayhem", "santa": "auto", "board": true, "captions": false])
         return d
     }
 
@@ -55,6 +55,7 @@ final class BoostBarJetRaceView: ScreenSaverView {
             c.camera = o["camera"] as? String ?? c.camera
             c.follow = o["follow"] as? String ?? c.follow
             c.water = o["water"] as? String ?? c.water
+            c.santa = o["santa"] as? String ?? c.santa
             c.board = o["board"] as? Bool ?? c.board
             c.captions = o["captions"] as? Bool ?? c.captions
         } else {
@@ -64,6 +65,7 @@ final class BoostBarJetRaceView: ScreenSaverView {
             c.camera = d.string(forKey: "camera") ?? c.camera
             c.follow = d.string(forKey: "follow") ?? c.follow
             c.water = d.string(forKey: "water") ?? c.water
+            c.santa = d.string(forKey: "santa") ?? c.santa
             c.board = d.bool(forKey: "board")
             c.captions = d.bool(forKey: "captions")
         }
@@ -149,12 +151,12 @@ final class BoostBarJetRaceView: ScreenSaverView {
     override var hasConfigureSheet: Bool { true }
 
     private static let choices: [(key: String, label: String, items: [(id: String, name: String)])] = [
-        ("winner", "Winner", WaterRaceConfig.winners), ("celebration", "Celebration", WaterRaceConfig.celebrations), ("water", "Water", WaterRaceConfig.waters),
+        ("winner", "Winner", WaterRaceConfig.winners), ("celebration", "Celebration", WaterRaceConfig.celebrations), ("water", "Water", WaterRaceConfig.waters), ("santa", "Santa hats", WaterRaceConfig.santas),
         ("camera", "Camera", WaterRaceConfig.cameras), ("follow", "Follow", WaterRaceConfig.follows),
     ]
 
     override var configureSheet: NSWindow? {
-        let height: CGFloat = 336
+        let height: CGFloat = 372
         let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: height), styleMask: [.titled], backing: .buffered, defer: false)
         w.title = Self.title
         let v = NSView(frame: w.contentRect(forFrameRect: w.frame))

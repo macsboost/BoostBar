@@ -14,19 +14,20 @@
   let fallShown = -99;
 
   /* ---------- options ----------
-     A screen saver host sets SAVER_CONFIG = { winner, celebration, camera, follow, water, board, captions } from
+     A screen saver host sets SAVER_CONFIG = { winner, celebration, camera, follow, water, santa, board, captions } from
      BoostBar's settings (the macOS saver passes the same to JR.init). On its own in a browser the page keeps its own,
      edited in the gear panel. */
   const HOSTED = !!window.SAVER_CONFIG || NATIVE;
   const WATERS = [['mayhem', 'Mayhem (12 ft surf)'], ['surf', 'Surf (5 ft)'], ['flat', 'Flat'], ['random', 'Random']];
   const WATER_FT = { flat: 0, surf: 5, mayhem: 12 };
+  const SANTAS = [['auto', 'Auto (in December)'], ['on', 'On']]; // the riders' Santa hats (game/santa.js)
   const WINNERS = [['random', 'Random (a fair race)'], ['16', 'Skeeter (#16) always wins'], ['8', 'Skison (#8) always wins'], ['3', 'Jorge (#3) always wins']];
   const CELEB_NAMES = [['random', 'Random'], ['shake', 'Stand and shake arms'], ['bow', 'Take a bow'], ['bow2', 'Formal bow, one arm up'], ['backflip', 'Backflip off the seat'], ['dab', 'Dab'],
     ['cart', 'Shopping cart dance'], ['mower', 'Lawn mower'], ['sprinkler', 'Sprinkler'], ['crane', 'Crane kick']];
   const FOLLOWS = [['leader', 'Race leader'], ['16', 'Skeeter (#16)'], ['8', 'Skison (#8)'], ['3', 'Jorge (#3)']];
   function configure(c) {
     if (!c) return;
-    for (const [k, f] of [['camera', 'camera'], ['follow', 'follow'], ['winner', 'winner'], ['celebration', 'celeb'], ['water', 'water']]) if (c[k] != null) S[f] = String(c[k]);
+    for (const [k, f] of [['camera', 'camera'], ['follow', 'follow'], ['winner', 'winner'], ['celebration', 'celeb'], ['water', 'water'], ['santa', 'santa']]) if (c[k] != null) S[f] = String(c[k]);
     if (c.board != null) S.board = !!c.board;
     if (c.captions != null) S.caption = !!c.captions;
   }
@@ -37,6 +38,9 @@
     if (S.winner !== 'random' && !IDS.includes(+S.winner)) S.winner = 'random';
     if (S.celeb !== 'random' && !CELEBS.includes(S.celeb)) S.celeb = 'random';
     if (!WATERS.some((w) => w[0] === S.water)) S.water = 'mayhem';
+    if (S.santa !== 'on') S.santa = 'auto';
+    if (HOSTED || !/[?&]santa\b/.test(String(window.location.search || ''))) SANTA.mode = S.santa; // (in a browser, ?santa=on or off still decides)
+    SANTA.at = -1e9;
   }
   if (window.SAVER_CONFIG) configure(window.SAVER_CONFIG);
   else if (!NATIVE) try { Object.assign(S, JSON.parse(localStorage.getItem('boostbar-watercraft') || '{}')); } catch (e) {}
@@ -205,14 +209,15 @@
     if (HOSTED) { $('gear').style.display = 'none'; $('panel').style.display = 'none'; }
     else {
       const fill = (id, list) => { const s = $(id); list.forEach(([v, n]) => s.add(new Option(n, v))); return s; };
-      const selCam = fill('selCam', CAMS), selFol = fill('selFol', FOLLOWS), selWin = fill('selWin', WINNERS), selCel = fill('selCel', CELEB_NAMES), selWat = fill('selWat', WATERS);
-      const syncUI = () => { selCam.value = S.camera; selFol.value = S.follow; selWin.value = S.winner; selCel.value = S.celeb; selWat.value = S.water; $('chkBoard').checked = S.board; $('chkCap').checked = S.caption; };
+      const selCam = fill('selCam', CAMS), selFol = fill('selFol', FOLLOWS), selWin = fill('selWin', WINNERS), selCel = fill('selCel', CELEB_NAMES), selWat = fill('selWat', WATERS), selSan = fill('selSan', SANTAS);
+      const syncUI = () => { selCam.value = S.camera; selFol.value = S.follow; selWin.value = S.winner; selCel.value = S.celeb; selWat.value = S.water; selSan.value = S.santa; $('chkBoard').checked = S.board; $('chkCap').checked = S.caption; };
       syncUI();
       selCam.onchange = () => { S.camera = selCam.value; saveS(); };
       selFol.onchange = () => { S.follow = selFol.value; saveS(); };
       selWin.onchange = () => { S.winner = selWin.value; saveS(); };
       selCel.onchange = () => { S.celeb = selCel.value; saveS(); };
       selWat.onchange = () => { S.water = selWat.value; saveS(); restart(); };
+      selSan.onchange = () => { S.santa = selSan.value; saveS(); SANTA.mode = S.santa; SANTA.at = -1e9; };
       $('chkBoard').onchange = () => { S.board = $('chkBoard').checked; saveS(); hudT = 0; };
       $('chkCap').onchange = () => { S.caption = $('chkCap').checked; saveS(); hudT = 0; };
       $('btnNew').onclick = () => restart();

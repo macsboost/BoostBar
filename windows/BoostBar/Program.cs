@@ -107,6 +107,7 @@ namespace BoostBar
                 s.AlertBadge = variant == 2;
                 if (variant == 2 && !light) { s.CpuStyle = 2; s.GpuBarColor = Color.FromArgb(10, 132, 255); s.MemBarColor = Color.FromArgb(191, 90, 242); }
                 s.LitKeys.Add("a");
+                if (variant < 2) { s.SantaMode = 1; s.SantaSwing = variant == 1 ? -0.9f : 0; }   // the Santa hat on the eyes: at rest, and with the pom swung over them
                 if (variant == 1)
                 {
                     s.CpuStyle = 0; s.Bloodshot = true; s.Awake = AwakeState.KeepAwake; s.EyesShowAwake = true;

@@ -70,6 +70,27 @@ namespace BoostBar
         public int EyeSize = 1; public bool SingleEye, Bloodshot, Pirate;
         /// Eyelashes: 0 none, 1 natural, 2 fake.
         public int Lashes;
+        /// Santa hat on the eyes: 0 in December, 1 always, 2 never. The eyes keep their size: the white fur brim sits
+        /// across the top of them like a hat pulled down, and the red tail hangs down beside the last eye to a pom.
+        public int SantaMode = 2;
+        /// Whether the hat is on (worked out at each layout, so the layout and the drawing agree).
+        public bool SantaOn { get; private set; }
+        /// How far the pom has swung from hanging straight down (radians, + away from the eyes). EyesAnimator swings it.
+        public float SantaSwing;
+        public static bool SantaWanted(int mode) => mode == 1 || (mode == 0 && DateTime.Now.Month == 12);
+        /// The pom may swing this far toward the eyes (over them) and this far away (there is a neighbour that side).
+        public const float SantaSwingMin = -1.3f, SantaSwingMax = 0.35f;
+        /// The hat's measurements for these eyes, in the strip's own units: the brim, where the tail hangs from, how
+        /// long it is and the pom's radius.
+        public (RectangleF Brim, PointF Pivot, float Length, float Pom)? SantaParts()
+        {
+            if (!SantaOn || !ShowEyes || EyeRects.Count == 0) return null;
+            var first = EyeRects[0]; var last = EyeRects[EyeRects.Count - 1];
+            var pom = Math.Max(2.2f, EyeDims.Width * 0.22f); var bh = Math.Max(3f, (float)Math.Round(first.Height * 0.26f));
+            var top = Math.Max(first.Y - 1, 0.5f);
+            var brim = new RectangleF(first.X - 1, top, last.Right - first.X + 2, bh);
+            return (brim, new PointF(last.Right + pom * 0.6f, top + bh * 0.35f), Math.Min(first.Height * 0.62f, EyesRect.Height * 0.5f), pom);
+        }
         public PointF[] PupilOffsets = new PointF[0];
         public float? WheelAngle;
         public bool EyesClosed;
@@ -199,6 +220,14 @@ namespace BoostBar
                         var count = SingleEye ? 1 : 2;
                         for (var i = 0; i < count; i++) EyeRects.Add(new RectangleF(x + lp + i * (e.Width + 1), (h - eh) / 2 + lv / 2, e.Width, eh));
                         EyesRect = new RectangleF(x, 0, count * e.Width + (count - 1) + lp * 2, h);
+                        // the Santa hat's tail and pom hang beside the last eye: room for them, and for the pom to swing out a little
+                        SantaOn = SantaWanted(SantaMode);
+                        var sp = SantaParts();
+                        if (sp.HasValue)
+                        {
+                            var sr = Math.Max(0f, (float)Math.Ceiling(sp.Value.Pom * 0.6f + sp.Value.Length * Math.Sin(SantaSwingMax) + sp.Value.Pom + 0.5f) - lp);
+                            EyesRect = new RectangleF(x, 0, EyesRect.Width + sr, h);
+                        }
                         x = EyesRect.Right;
                         break;
                     case Segment.Network:
@@ -436,7 +465,66 @@ namespace BoostBar
             }
             if (ShowsBattery) DrawBattery(g, Battery, BatteryRect, ink);
             if (ShowsDisks) DrawDisks(g, ink);
-            if (ShowEyes) { DrawEyes(g); DrawLashes(g); DrawEyepatch(g); }
+            if (ShowEyes) { DrawEyes(g); DrawLashes(g); DrawEyepatch(g); DrawSantaHat(g); }
+        }
+
+        /// The Santa hat: a sliver of red crown above the brim where the strip has room, the red tail over and down
+        /// beside the last eye to its pom, and the fluffy white brim across the top of the eyes.
+        void DrawSantaHat(Graphics g)
+        {
+            var parts = SantaParts();
+            if (!parts.HasValue) return;
+            var s = parts.Value;
+            var first = EyeRects[0]; var last = EyeRects[EyeRects.Count - 1];
+            var lift = Math.Min((Face ?? new EyeFace()).Lift, first.Y);
+            var brim = new RectangleF(s.Brim.X, s.Brim.Y - lift, s.Brim.Width, s.Brim.Height);
+            var pivot = new PointF(s.Pivot.X, s.Pivot.Y - lift);
+            var top = brim.Y;
+            var red = Color.FromArgb(212, 18, 26); var dark = Color.FromArgb(115, 5, 13); var edge = Color.FromArgb(140, 90, 90, 90);
+            // the crown: what shows of it over the brim
+            if (top > 0.75f)
+                using (var crown = new GraphicsPath())
+                using (var b = new SolidBrush(red))
+                {
+                    crown.AddBezier(brim.X + 1, top + 1, brim.X + brim.Width * 0.2f, top - top * 2.2f, brim.Right - brim.Width * 0.1f, top - top * 2.0f, brim.Right - 0.5f, top + 1);
+                    crown.CloseFigure();
+                    g.FillPath(b, crown);
+                }
+            // the tail: from the crown, over the end of the brim and down to the pom, wherever it has swung to
+            var a = Math.Max(SantaSwingMin, Math.Min(SantaSwingMax, SantaSwing));
+            var c = new PointF(pivot.X + s.Length * (float)Math.Sin(a), pivot.Y + s.Length * (float)Math.Cos(a));
+            var tw = Math.Max(2f, brim.Height * 0.62f);
+            var p0 = new PointF(last.X + last.Width * 0.65f, top + 0.8f);
+            var c1 = new PointF(pivot.X + 0.5f, Math.Max(top - 0.8f, 0.6f));
+            var c2 = new PointF(pivot.X + (c.X - pivot.X) * 0.4f, pivot.Y + (c.Y - pivot.Y) * 0.4f);
+            using (var outline = new Pen(dark, tw + 0.8f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+            using (var cloth = new Pen(red, tw) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+            {
+                g.DrawBezier(outline, p0, c1, c2, c);
+                g.DrawBezier(cloth, p0, c1, c2, c);
+            }
+            // the brim: a row of puffs
+            var d = brim.Height + 0.6f; var n = Math.Max(3, (int)Math.Round(brim.Width / (brim.Height * 0.8f)));
+            using (var puffs = new GraphicsPath(FillMode.Winding))
+            using (var pen = new Pen(edge, 1f))
+            using (var lg = new LinearGradientBrush(new RectangleF(brim.X - 1, brim.Y - 1.5f, brim.Width + 2, brim.Height + 3), Color.White, Color.FromArgb(214, 214, 214), 90f))
+            {
+                for (var k = 0; k < n; k++)
+                {
+                    var cx = brim.X + d / 2 + (brim.Width - d) * k / (n - 1);
+                    puffs.AddEllipse(cx - d / 2, brim.Y + brim.Height / 2 - d / 2 - (k % 2 == 0 ? 0 : 0.35f), d, d);
+                }
+                g.DrawPath(pen, puffs);
+                g.FillPath(lg, puffs);
+            }
+            // the pom
+            var pr = new RectangleF(c.X - s.Pom, c.Y - s.Pom, s.Pom * 2, s.Pom * 2);
+            using (var pen = new Pen(edge, 1f))
+            using (var lg = new LinearGradientBrush(RectangleF.Inflate(pr, 0.5f, 0.5f), Color.White, Color.FromArgb(209, 209, 209), 90f))
+            {
+                g.DrawEllipse(pen, pr);
+                g.FillEllipse(lg, pr);
+            }
         }
 
         static void FillRound(Graphics g, Brush b, RectangleF r, float rad)

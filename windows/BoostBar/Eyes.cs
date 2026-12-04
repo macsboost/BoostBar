@@ -192,6 +192,49 @@ namespace BoostBar
         double acc, lastFrame;
         PointF[] prevPos = new PointF[0], shown = new PointF[0];
 
+        // ---- the Santa hat's pom ----
+        // It hangs on the end of the hat's tail beside the eyes, a weight on a string. Move the pointer over it and it
+        // is batted the way the pointer is going; rest the pointer on it and it ducks out from under. Then it swings
+        // until it settles.
+        double pomAngle, pomVel, pomAt;
+        PointF? pomMouse;
+
+        /// One frame of the pom; true if it moved. `pivot` (where the tail hangs from), `length` and `pom` (its radius)
+        /// are in screen pixels, like `mouse`; null when the hat is off.
+        public bool SwingPom(StripRenderer v, PointF? pivot, float length, float pom, PointF mouse)
+        {
+            if (!pivot.HasValue || length <= 0)
+            {
+                pomAngle = pomVel = 0; pomMouse = null;
+                if (v.SantaSwing != 0) { v.SantaSwing = 0; return true; }
+                return false;
+            }
+            var now = clock.Elapsed.TotalSeconds;
+            var dt = pomAt == 0 ? 1.0 / 60 : Math.Min(0.1, Math.Max(0.004, now - pomAt));
+            pomAt = now;
+            double tx = Math.Cos(pomAngle), ty = -Math.Sin(pomAngle);     // the way the pom goes as the angle grows (y runs down the screen)
+            double cx = pivot.Value.X + length * Math.Sin(pomAngle), cy = pivot.Value.Y + length * Math.Cos(pomAngle);
+            double dx = mouse.X - cx, dy = mouse.Y - cy, d = Math.Sqrt(dx * dx + dy * dy), reach = pom + 6 * Zoom;
+            if (pomMouse.HasValue && d < reach)
+            {
+                var near = 1 - d / reach;
+                // batted along with the pointer…
+                var along = ((mouse.X - pomMouse.Value.X) * tx + (mouse.Y - pomMouse.Value.Y) * ty) / dt / length;
+                pomVel += Math.Max(-9, Math.Min(9, along * 0.45)) * near;
+                // …and it slips away from a pointer sitting on it
+                pomVel += -(dx * tx + dy * ty) / Math.Max(d, 0.5) * 60 * near * dt;
+            }
+            pomMouse = mouse;
+            pomVel += -70 * Math.Sin(pomAngle) * dt;                        // its weight: back toward hanging straight down
+            pomVel = Math.Max(-16, Math.Min(16, pomVel * Math.Exp(-1.5 * dt)));
+            pomAngle += pomVel * dt;
+            if (pomAngle > StripRenderer.SantaSwingMax) { pomAngle = StripRenderer.SantaSwingMax; pomVel *= -0.55; }   // it bounces off its neighbour
+            if (pomAngle < StripRenderer.SantaSwingMin) { pomAngle = StripRenderer.SantaSwingMin; pomVel *= -0.55; }
+            if (Math.Abs(pomVel) < 0.03 && Math.Abs(pomAngle) < 0.004) { pomAngle = 0; pomVel = 0; }
+            if (v.SantaSwing != (float)pomAngle) { v.SantaSwing = (float)pomAngle; return true; }
+            return false;
+        }
+
         public bool Step(StripRenderer v, PointF[] centers, PointF mouse)
         {
             if (centers.Length == 0) return false;

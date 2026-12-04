@@ -16,6 +16,8 @@ struct WaterRaceConfig {
     var follow = "leader"
     /// "mayhem" (12 ft surf), "surf" (5 ft), "flat" or "random".
     var water = "mayhem"
+    /// The riders' Santa hats: "auto" (in December) or "on" (all year).
+    var santa = "auto"
     var board = true
     var captions = false
     /// For checks: the same races and camera shots every run.
@@ -41,8 +43,12 @@ struct WaterRaceConfig {
         ("mayhem", "Mayhem (12 ft surf)"), ("surf", "Surf (5 ft)"), ("flat", "Flat"), ("random", "Random"),
     ]
 
+    static let santas: [(id: String, name: String)] = [
+        ("auto", "Auto (in December)"), ("on", "On"),
+    ]
+
     var json: String {
-        var d: [String: Any] = ["winner": winner, "celebration": celebration, "camera": camera, "follow": follow, "water": water, "board": board, "captions": captions]
+        var d: [String: Any] = ["winner": winner, "celebration": celebration, "camera": camera, "follow": follow, "water": water, "santa": santa, "board": board, "captions": captions]
         if let testSeed { d["testSeed"] = testSeed }
         return (try? JSONSerialization.data(withJSONObject: d)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
     }

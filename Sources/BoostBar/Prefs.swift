@@ -48,6 +48,7 @@ enum Prefs {
         static let verticalLabels = "verticalLabels"
         static let pirate = "pirateEyes"
         static let lashes = "eyeLashes"
+        static let santaHat = "eyesSantaHat"
         static let cornerAwake = "hotCornerKeepAwake"
         static let cornerSleep = "hotCornerSleepNow"
         static let cornerSaver = "hotCornerScreenSaver"
@@ -302,6 +303,8 @@ enum Prefs {
     /// Eyelashes: 0 none, 1 natural, 2 fake.
     static var lashes: Int { get { min(max(d.integer(forKey: K.lashes), 0), 2) } set { d.set(newValue, forKey: K.lashes) } }
     static var pirate: Bool { get { bool(K.pirate) } set { set(newValue, K.pirate) } }
+    /// Santa hat on the eyes: 0 in December (the default), 1 always, 2 never.
+    static var santaHat: Int { get { min(max(d.integer(forKey: K.santaHat), 0), 2) } set { d.set(newValue, forKey: K.santaHat) } }
     static var allowCrossEye: Bool { get { bool(K.crossEye) } set { set(newValue, K.crossEye) } }
 
     static let sizeNames = ["Small", "Medium", "Large"]

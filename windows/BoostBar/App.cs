@@ -198,7 +198,7 @@ namespace BoostBar
             strip.EyesShowAwake = Prefs.BloodshotAwake && !Prefs.Bloodshot;
             strip.VerticalLabels = Prefs.VerticalLabels; strip.GaugeLabels = Prefs.GaugeLabels;
             strip.CpuBarColor = Prefs.BarColor("cpu"); strip.GpuBarColor = Prefs.BarColor("gpu"); strip.MemBarColor = Prefs.BarColor("memory");
-            strip.Pirate = Prefs.Pirate; strip.Lashes = Prefs.Lashes;
+            strip.Pirate = Prefs.Pirate; strip.Lashes = Prefs.Lashes; strip.SantaMode = Prefs.SantaHat;
             strip.LedSize = Prefs.LedSize;
             strip.UpColor = Prefs.UpColor;
             strip.DownColor = Prefs.DownColor;
@@ -494,7 +494,12 @@ namespace BoostBar
             var centers = strip.EyeRects.Select(r => new PointF(b.X + (r.X + r.Width / 2) * z, b.Y + (r.Y + r.Height / 2 + yOff) * z)).ToArray();
             eyes.Zoom = z;
             Native.GetCursorPos(out var p);
-            if (eyes.Step(strip, centers, new PointF(p.X, p.Y)))
+            // the Santa hat's pom, beside the eyes: swung by the pointer
+            var hat = strip.SantaParts();
+            var pomMoved = hat.HasValue
+                ? eyes.SwingPom(strip, new PointF(b.X + hat.Value.Pivot.X * z, b.Y + (hat.Value.Pivot.Y + yOff) * z), hat.Value.Length * z, hat.Value.Pom * z, new PointF(p.X, p.Y))
+                : eyes.SwingPom(strip, null, 0, 0, new PointF(p.X, p.Y));
+            if (eyes.Step(strip, centers, new PointF(p.X, p.Y)) | pomMoved)
             {
                 MarkDirty();
                 eyesIdleFrames = 0;

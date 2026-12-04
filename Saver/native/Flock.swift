@@ -30,6 +30,10 @@ struct SaverConfig {
     var crossing = false
     /// Starlink: red laser links between nearby satellites, make-before-break, from the four corner terminals.
     var lasers = false
+    /// Flying Cars: Santa at the controls; Starships: a Santa hat on the roadster's driver. "auto" is December only,
+    /// "on" is all year. (The models carry him as a node named Santa: tools/santa_glb.py.)
+    var santa = "auto"
+    var santaOn: Bool { santa == "on" || (santa != "off" && Calendar.current.component(.month, from: Date()) == 12) }
 }
 
 /// BoostBar's Flying Bread screen savers, drawn natively with SceneKit (Metal): the same flock, stunts, bumping,
@@ -336,7 +340,11 @@ final class Flock: NSObject, SCNSceneRendererDelegate {
             var ids = cfg.liveries.filter(all.contains)
             if ids.isEmpty { ids = all }
             var tpl: [String: SCNNode] = [:]
-            for id in ids { tpl[id] = try GLB.load(res.appendingPathComponent("X1_\(id).glb")).root }
+            for id in ids {
+                let root = try GLB.load(res.appendingPathComponent("X1_\(id).glb")).root
+                root.childNode(withName: "Santa", recursively: true)?.isHidden = !cfg.santaOn   // Santa flies them in December
+                tpl[id] = root
+            }
             for i in 0..<n {
                 let c = Craft()
                 let root = tpl[ids[i % ids.count]]!.clone()
@@ -1153,8 +1161,12 @@ final class Flock: NSObject, SCNSceneRendererDelegate {
         let m = try GLB.load(res.appendingPathComponent("Roadster.glb"))
         guard let car = m.root.childNode(withName: "roadster", recursively: true) else { throw GLBError.badFile("no roadster node") }
         car.removeFromParentNode()
+        // the driver's Santa hat (December, or always): left out of the bounds, so the car tumbles about the same point with it on
+        let hat = car.childNode(withName: "Santa", recursively: true), hatParent = hat?.parent
+        hat?.removeFromParentNode()
         let b = car.deepBounds() ?? (SIMD3(0, 0, 0), SIMD3(0, 1, 0))
         car.simdPosition -= (b.min + b.max) / 2                  // tumble about its middle
+        if cfg.santaOn, let hat { (hatParent ?? car).addChildNode(hat) }
         let pivot = SCNNode(); pivot.simdScale = SIMD3(repeating: 1.6); pivot.addChildNode(car)
         let c = Craft()
         let root = SCNNode(); root.addChildNode(pivot)

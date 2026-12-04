@@ -589,6 +589,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         graphView.cpuBarColor = Prefs.barColor("cpu"); graphView.gpuBarColor = Prefs.barColor("gpu"); graphView.memBarColor = Prefs.barColor("memory")
         graphView.pirate = Prefs.pirate
         graphView.lashes = Prefs.lashes
+        graphView.santaMode = Prefs.santaHat
         graphView.ledSize = diskSettings.ledSize
         graphView.upColor = Prefs.upColor
         graphView.downColor = Prefs.downColor

@@ -717,6 +717,44 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
                 try? png.write(to: URL(fileURLWithPath: dir).appendingPathComponent("menubar_emotions\(lash == 0 ? "" : lash == 1 ? "_natural" : "_fake")_\(dark ? "dark" : "light").png"))
             }
         } }
+        // the Santa hat: each eye size at rest, then the pom swung in and out, a single eye, lashes, a few moods; dark and light bars
+        for dark in [true, false] {
+            var startled = EyeFace.pose(.startled); startled.lift = 1.5
+            let cells: [(size: Int, swing: CGFloat, single: Bool, lash: Int, pirate: Bool, face: EyeFace)] = [
+                (0, 0, false, 0, false, EyeFace()), (1, 0, false, 0, false, EyeFace()), (2, 0, false, 0, false, EyeFace()),
+                (2, -1.1, false, 0, false, EyeFace()), (2, 0.35, false, 0, false, EyeFace()), (1, -0.6, true, 0, false, EyeFace()),
+                (2, 0, false, 2, false, EyeFace()), (2, 0, false, 0, true, EyeFace()), (2, 0, false, 0, false, EyeFace.pose(.sleepy, level: 0.7)),
+                (2, 0, false, 0, false, EyeFace.pose(.happy)), (1, 0, false, 0, false, startled),
+            ]
+            let cellW = 56, scale = 6, barH = 24
+            guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: cellW * cells.count * scale, pixelsHigh: barH * scale, bitsPerSample: 8, samplesPerPixel: 4,
+                                             hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { continue }
+            rep.size = NSSize(width: cellW * cells.count, height: barH)
+            guard let ctx = NSGraphicsContext(bitmapImageRep: rep) else { continue }
+            NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = ctx
+            (dark ? NSColor(white: 0.13, alpha: 1) : NSColor(white: 0.93, alpha: 1)).setFill()
+            NSRect(x: 0, y: 0, width: cellW * cells.count, height: barH).fill()
+            NSGraphicsContext.restoreGraphicsState()
+            for (k, c) in cells.enumerated() {
+                let v = StatusGraphView(frame: .zero)
+                v.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+                v.showNetwork = false; v.showBattery = false; v.showDisks = false; v.showCPU = false; v.showGPU = false
+                v.showEyes = true; v.eyeSize = c.size; v.singleEye = c.single; v.lashes = c.lash; v.pirate = c.pirate
+                v.santaMode = 1; v.santaSwing = c.swing
+                v.eyeFace = c.face
+                v.pupilOffsets = [CGPoint(x: 1, y: 0), CGPoint(x: 1, y: 0)]
+                let w = v.layoutSegments(height: CGFloat(barH))
+                v.frame = NSRect(x: 0, y: 0, width: w, height: CGFloat(barH))
+                guard let one = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { continue }
+                v.cacheDisplay(in: v.bounds, to: one)
+                NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = ctx
+                one.draw(in: NSRect(x: CGFloat(k * cellW) + (CGFloat(cellW) - w) / 2, y: 0, width: w, height: CGFloat(barH)))
+                NSGraphicsContext.restoreGraphicsState()
+            }
+            if let png = rep.representation(using: .png, properties: [:]) {
+                try? png.write(to: URL(fileURLWithPath: dir).appendingPathComponent("menubar_santa_\(dark ? "dark" : "light").png"))
+            }
+        }
         // one pass per bundled screen saver (the App Store edition has none: a single pass)
         #if APPSTORE
         let saverScenes = [""]
@@ -1099,6 +1137,8 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             p.check("Pirate eyepatch", get: { Prefs.pirate }, set: { Prefs.pirate = $0; app.applySettings() },
                     enabled: { !Prefs.singleEye })
             p.popup("Lashes", items: ["None", "Natural", "Fake"], get: { Prefs.lashes }, set: { Prefs.lashes = $0; app.applySettings() })
+            p.popup("Santa hat", items: ["Auto (in December)", "On", "Off"], get: { Prefs.santaHat }, set: { Prefs.santaHat = $0; app.applySettings() })
+            p.note("A fur brim across the top of the eyes and a pom hanging beside them. Move the pointer over the pom to bat it about.")
             p.header("Emotions")
             // one box, two columns: each mood is set off by something the Mac is doing (hover a name to see what)
             let all = Emotion.allCases
@@ -1173,6 +1213,8 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             p.note("After the finish the winner spins out, then celebrates. Random picks a different celebration each race.")
             choice("Water", J.waters, \.water)
             p.note("Mayhem is 12 ft surf breaking on the course: riders get thrown, swim back and climb on again.")
+            choice("Santa hats", J.santas, \.santa)
+            p.note("In December the riders wear Santa hats over their helmets. On keeps them on all year.")
             p.header("Coverage", visible: isRace)
             choice("Camera", J.cameras, \.camera)
             choice("Follow", J.follows, \.follow)
@@ -1251,6 +1293,11 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
                     enabled: { o.roadster ?? true }, visible: { current.scene == "starships" })
             p.check("Close encounter", get: { o.closeEncounter ?? false },
                     set: { v in change { $0.closeEncounter = v } }, visible: { current.scene == "starships" })
+            p.check("Santa hat on Starman all year (in December he wears one anyway)", indent: true,
+                    get: { o.santa == "on" }, set: { v in change { $0.santa = v ? "on" : "auto" } },
+                    enabled: { o.roadster ?? true }, visible: { current.scene == "starships" })
+            p.check("Santa at the controls all year (in December he flies them anyway)",
+                    get: { o.santa == "on" }, set: { v in change { $0.santa = v ? "on" : "auto" } }, visible: { current.scene == "cars" })
             p.check("Clouds (a blue daytime sky)", get: { o.clouds ?? false },
                     set: { v in change { $0.clouds = v }; p.refresh() }, visible: { current.scene == "cars" })
             p.check("Stars in the background", get: { o.stars }, set: { v in change { $0.stars = v } },

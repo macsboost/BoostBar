@@ -23,6 +23,14 @@
   // Starlink: crossing orbits and laser links are on unless turned off
   if (SATS) { if (CFG.crossing == null) CFG.crossing = true; if (CFG.lasers == null) CFG.lasers = true; }
   if (SHIPS && CFG.roadster == null) CFG.roadster = true; // Starman rides along unless turned off
+  // Santa (CFG.santa: 'auto' is December only, 'on' all year; ?santa=on or off in the address decides for a page on
+  // its own): he flies the Flying Cars, and the roadster's driver wears his hat. The models carry him as a node named
+  // Santa (tools/santa_glb.py).
+  const SANTA = (() => {
+    let m = CFG.santa === 'on' ? 'on' : 'auto';
+    try { const q = String(location.search || '').match(/[?&]santa(?:=([a-z0-9]*))?(?=&|$)/i); if (q) { const v = (q[1] || 'on').toLowerCase(); m = v === 'off' || v === '0' ? 'off' : v === 'auto' ? 'auto' : 'on'; } } catch (e) {}
+    return m === 'on' || (m === 'auto' && new Date().getMonth() === 11);
+  })();
   // Flock angle (CFG.heading, degrees, 0 = right, 90 = up): the direction the flock flies across the screen.
   // The default, ~207.5°, is down and to the left, like the flying bread. Any angle works.
   const HEAD0 = (Math.atan2(-0.52, -1) * 180) / Math.PI + 360;
@@ -458,6 +466,7 @@
             mixer.update(0);
           }
           root.traverse((o) => {
+            if (o.name === 'Santa') o.visible = SANTA; // at the controls in December
             if (!o.isMesh) return;
             o.frustumCulled = false;
             if (o.material && !o.material.transparent) o.material.side = THREE.DoubleSide;
@@ -1210,8 +1219,12 @@ float oxF(vec2 p) { float v = 0.0, a = 0.5; for (int k = 0; k < 4; k++) { v += a
     return new Promise((res, rej) =>
       new THREE.GLTFLoader().parse(u8.buffer, '', (g) => {
         const car = g.scene.getObjectByName('roadster') || g.scene;
+        // the driver's Santa hat (December, or always): left out of the bounds, so the car tumbles about the same point with it on
+        const hat = car.getObjectByName('Santa'), hatParent = hat && hat.parent;
+        if (hat) hatParent.remove(hat);
         const mid = new THREE.Box3().setFromObject(car).getCenter(new THREE.Vector3());
         car.position.sub(mid);
+        if (hat && SANTA) hatParent.add(hat);
         const wheels = [];
         car.traverse((o) => {
           if (o.isMesh) { o.frustumCulled = false; o.material.side = THREE.DoubleSide; }
