@@ -10,7 +10,7 @@
   const HAT_SEG = [0.08, 0.08, 0.075];      // the tail's three pieces, metres (for a rider of ordinary size)
   const HAT_R = [0.046, 0.036, 0.027, 0.021]; // its thickness at each joint
   const HAT_INV = [0, 1, 1, 0.3];           // 1 / mass at each joint: the crown is fixed, the pom is the heavy end
-  const HAT_DRAG = [0, 1.1, 1.0, 0.5];      // how hard the air slows each (1/s): the heavy pom gives way least
+  const HAT_DRAG = [0, 1.6, 1.5, 1.0];      // how hard the air slows each (1/s): the heavy pom gives way least
   const HAT_POM = 0.047;
   /* One step of the tail. c = { p, q, live }: the four joints now and a step ago (x, y, z each; joint 0 is the top of
      the crown). a: where the top of the crown is now; u: the way the crown points; side: the rider's left; hc, hr: the
@@ -40,8 +40,8 @@
           p[o + k] += v + (k === 1 ? -9.81 * h * h : 0) + fl * (w1 * side[k] + (k === 1 ? w2 * 0.6 : 0));
         }
       }
-      // the first piece is the stiff end of the crown: it is held nearly upright on the hat
-      { const st = 1 - Math.exp(-30 * h); p[3] += (ax + u[0] * HAT_SEG[0] * s - p[3]) * st; p[4] += (ay + u[1] * HAT_SEG[0] * s - p[4]) * st; p[5] += (az + u[2] * HAT_SEG[0] * s - p[5]) * st; }
+      // the first piece is the stiff end of the crown: it tries to stand up on the hat, and is laid back by the wind
+      { const st = 1 - Math.exp(-9 * h); p[3] += (ax + u[0] * HAT_SEG[0] * s - p[3]) * st; p[4] += (ay + u[1] * HAT_SEG[0] * s - p[4]) * st; p[5] += (az + u[2] * HAT_SEG[0] * s - p[5]) * st; }
       for (let it = 0; it < 5; it++) {
         p[0] = ax; p[1] = ay; p[2] = az;
         for (let i = 0; i < 3; i++) { // each piece keeps its length; the lighter end gives
@@ -66,7 +66,7 @@
   let hatMats = null;
   function santaHat(body) {
     const k = body.k || 1, head = body.J.Head;
-    if (!hatMats) hatMats = { red: new THREE.MeshStandardMaterial({ color: 0xc8121c, roughness: 0.85 }), fur: new THREE.MeshStandardMaterial({ color: 0xf6f6f1, roughness: 0.95 }) };
+    if (!hatMats) hatMats = { red: new THREE.MeshStandardMaterial({ color: 0xb30d17, roughness: 0.85 }), fur: new THREE.MeshStandardMaterial({ color: 0xf6f6f1, roughness: 0.95 }) };
     const g = new THREE.Group(); g.name = 'SantaHat';
     g.position.set(0, 0.172 * k, 0.004 * k); g.rotation.x = -0.2; g.scale.setScalar(k); // tipped back so the brim clears the visor peak
     const fluff = (geo, amp) => { // fur: a lumpy outline (the shading stays smooth)
