@@ -72,7 +72,7 @@
 
 ---
 
-A small native macOS menu bar app from [MacsBoost](https://macsboost.com). It has no Dock icon and uses about 1% CPU or less.
+A small native macOS menu bar app from [MacsBoost](https://macsboost.com). It has no Dock icon, uses negligible CPU, and has been optimized for performance.
 
 ```
  ● ▕▔▔▔▔▔▔▔▔▔▔▏ ▲ 42 KB/s
