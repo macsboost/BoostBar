@@ -5,8 +5,22 @@
 <h1 align="center">BoostBar</h1>
 
 <p align="center">
+  <img src="docs/media/starships-starman.gif" width="720" alt="The BoostBar Starships screen saver: a fleet of Starships flying past, with Starman's red roadster tumbling among them">
+</p>
+
+<p align="center">
+  <b>BoostBar: a free flying bread tribute for your Mac menu bar and Windows taskbar, with a pack of four screen savers.</b>
+</p>
+
+<p align="center">
+  <a href="https://github.com/macsboost/BoostBar/releases/latest/download/BoostBar.zip">Download for Mac</a> ·
+  <a href="https://github.com/macsboost/BoostBar/releases/latest/download/BoostBar-Setup.exe">Download for Windows</a> ·
+  <a href="https://biz-cord.com/boostbar">Download page</a>
+</p>
+
+<p align="center">
   <a href="https://github.com/macsboost/BoostBar/releases/latest/download/BoostBar.zip">
-    <img src="https://img.shields.io/badge/⬇%20Download%20BoostBar-FREE%20for%20macOS-56BE37?style=for-the-badge&labelColor=0e0f0e" height="56" alt="Download BoostBar — free for macOS">
+    <img src="https://img.shields.io/badge/⬇%20Download%20BoostBar-FREE%20for%20macOS-56BE37?style=for-the-badge&labelColor=0e0f0e" height="56" alt="Download BoostBar, free for macOS">
   </a>
 </p>
 
@@ -17,7 +31,7 @@
 
 <p align="center">
   <a href="https://github.com/macsboost/BoostBar/releases/latest/download/BoostBar-Setup.exe">
-    <img src="https://img.shields.io/badge/⬇%20Download%20BoostBar-FREE%20for%20Windows-0078D4?style=for-the-badge&labelColor=0e0f0e" height="44" alt="Download BoostBar — free for Windows">
+    <img src="https://img.shields.io/badge/⬇%20Download%20BoostBar-FREE%20for%20Windows-0078D4?style=for-the-badge&labelColor=0e0f0e" height="44" alt="Download BoostBar, free for Windows">
   </a><br>
   <sub><b><a href="https://github.com/macsboost/BoostBar/releases/latest/download/BoostBar-Setup.exe">BoostBar-Setup.exe</a></b> · Windows 10 (1809+) and 11 · <a href="#boostbar-for-windows">details</a></sub>
 </p>
@@ -36,7 +50,7 @@
 </p>
 
 1. Download **BoostBar.zip** from [Releases](https://github.com/macsboost/BoostBar/releases), unzip it, and drag BoostBar to Applications.
-2. The first time BoostBar runs it asks to download the screen savers — click **Download**. (Or later: **Settings…** ▸ **Screen Saver** ▸ **Download & Install**.)
+2. The first time BoostBar runs it asks to download the screen savers: click **Download**. (Or later: **Settings…** ▸ **Screen Saver** ▸ **Download & Install**.)
 3. In **Settings ▸ Screen Saver**, pick **Watercraft Racing** and set its options.
 4. Click **Use in System Settings…**, then in Wallpaper click **Screen Saver…** and pick **BoostBar Watercraft Racing** under Other.
 
@@ -45,7 +59,7 @@
 </p>
 
 <p align="center">
-  <i>“This is the greatest utility since flying bread.”</i><br><sub>— SeaNet</sub>
+  <i>“This is the greatest utility since flying bread.”</i><br><sub>SeaNet</sub>
 </p>
 
 <p align="center">
@@ -58,7 +72,7 @@
 </p>
 <p align="center">
   <img src="docs/media/menubar-hover.png" width="520" alt="Hovering the disk light opens a 60-second read/write chart for the drive">
-  <br><sub>Hover any piece for its chart — here the disk light: the drive, free space, and the last minute of reads and writes</sub>
+  <br><sub>Hover any piece for its chart. Here, the disk light: the drive, free space, and the last minute of reads and writes</sub>
 </p>
 
 <h3 align="center">The Greatest Thing Since Flying Bread Screensaver Pack</h3>
@@ -79,12 +93,12 @@ A small native macOS menu bar app from [MacsBoost](https://macsboost.com). It ha
    ▕▁▁▁▁▁▁▁▁▁▁▏ ▼ 1.3 MB/s
 ```
 
-- **Live bandwidth graph:** the last 30 seconds of traffic in one box. Upload grows up from the center line and download grows down, in MacsBoost green and lime by default (Settings ▸ Network & Disks ▸ Network Colors has white, red/blue and any color you like). The current rates sit beside the graph. You can switch between KB/s and Kb/s. **Display ▸ Slim bar** shows the network as one slim bar instead, like the other slim meters: a black line across the middle, upload growing up from it and download down, on a scale from 1 KB/s to 1 GB/s — one bar for all connections, or one for each when **Connections** is set to separate.
+- **Live bandwidth graph:** the last 30 seconds of traffic in one box. Upload grows up from the center line and download grows down, in MacsBoost green and lime by default (Settings ▸ Network & Disks ▸ Network Colors has white, red/blue and any color you like). The current rates sit beside the graph. You can switch between KB/s and Kb/s. **Display ▸ Slim bar** shows the network as one slim bar instead, like the other slim meters: a black line across the middle, upload growing up from it and download down, on a scale from 1 KB/s to 1 GB/s, one bar for all connections, or one for each when **Connections** is set to separate.
 - **One graph per connection:** with Ethernet and Wi‑Fi (or an iPhone hotspot, USB LAN adapter…) connected at once, each gets its own little graph with an icon, and hovering one shows that connection's 5-minute chart. Prefer one combined graph? Settings ▸ Network ▸ Graphs.
 - **Battery power readout:** shows how many watts are going into the battery (green **IN**) or out of it (orange **OUT**). Hover over it to see the estimated time until full or empty, plus what the power adapter is supplying on Apple Silicon Macs.
 - **Googly eyes:** a pair of eyes (or a single cyclops eye) that follow your mouse from the menu bar, with springy pupils and the occasional blink. Small, medium or large.
 - **Settings window** (⌘, from the menu) with tabs for General, Sleep, Network, Battery, CPU, Memory, Sensors, Disks, Eyes, Alerts, Screen Saver and Scrolling. Keep Awake stays in the menu for one-click access.
-- **Keep it visible beside the notch (Mac):** when the menu bar runs out of room, macOS hides whole items from the left, and a wide BoostBar disappears completely. **Settings ▸ Menu Bar ▸ Split the bar into two menu bar items** breaks it in two so the right-hand item stays when the whole bar wouldn't fit: that item holds every piece that fits between it and the notch, and the left one only the overflow (keep what matters most on the right). **Squeeze the bar to fit beside the notch** shrinks it when it is longer than the room there is — stacked labels first, then dials and charts become slim bars, then (in one piece) pieces are put away from the left — and grows it back when there is room. **Notch clearance** sets how much room both leave there (macOS 27 puts its expand button beside the notch when anything overflows). Both are off until you turn them on.
+- **Keep it visible beside the notch (Mac):** when the menu bar runs out of room, macOS hides whole items from the left, and a wide BoostBar disappears completely. **Settings ▸ Menu Bar ▸ Split the bar into two menu bar items** breaks it in two so the right-hand item stays when the whole bar wouldn't fit: that item holds every piece that fits between it and the notch, and the left one only the overflow (keep what matters most on the right). **Squeeze the bar to fit beside the notch** shrinks it when it is longer than the room there is: stacked labels first, then dials and charts become slim bars, then (in one piece) pieces are put away from the left, and grows it back when there is room. **Notch clearance** sets how much room both leave there (macOS 27 puts its expand button beside the notch when anything overflows). Both are off until you turn them on.
 - **Rearrange the pieces:** drag a piece left or right right in the menu bar. Settings ▸ Menu Bar ▸ Layout ▸ Reset Order puts it back. (On Windows a floating bar moves as a whole when dragged: hold Shift to rearrange its pieces.)
 - **Choose what's shown:** the network graph and the battery readout can each be turned on or off from the menu.
 - **Reverse mouse scrolling:** flips the wheel direction in every app. You can keep the trackpad's natural scrolling, or reverse it too, plus optional horizontal scrolling.
@@ -93,31 +107,31 @@ A small native macOS menu bar app from [MacsBoost](https://macsboost.com). It ha
 - **Launch at login:** a checkbox in the menu that uses the native macOS login-item API.
 - **Self-updating:** checks GitHub Releases at launch, or when you pick **Check for Updates…**. It can download, swap, and relaunch in one click.
 
-The googly eyes go **bloodshot** while BoostBar is keeping your Mac awake, so you can tell at a glance — they clear up again when Keep Awake turns off (Settings ▸ Eyes ▸ Bloodshot while keeping the Mac awake). The eyes can also wear **eyelashes** — natural or fake — under Settings ▸ Eyes ▸ Looks, on Mac and Windows.
+The googly eyes go **bloodshot** while BoostBar is keeping your Mac awake, so you can tell at a glance. They clear up again when Keep Awake turns off (Settings ▸ Eyes ▸ Bloodshot while keeping the Mac awake). The eyes can also wear **eyelashes**, natural or fake, under Settings ▸ Eyes ▸ Looks, on Mac and Windows.
 
 **In December it is Santa season.** The eyes wear a Santa hat: a white fur brim across the top of them (the eyes stay the size you picked) and the red tail hanging down beside them to a pom. Move the pointer over the pom and it is batted about, then swings until it settles (Settings ▸ Eyes ▸ Santa hat: Auto, On or Off). Click the eyes for MacsBoost's toy picks on macsboost.com; the rest of the year a click opens MacsBoost's Amazon picks, or the About window if you turn that off in Settings ▸ Eyes. In the screen savers the Watercraft Racing riders wear Santa hats over their helmets, with a pom that streams back at speed and floats in the air; Santa himself flies the Flying Cars; and Starman's roadster driver gets a hat too. Each saver's Santa option is Auto (December only) or On (all year), in Settings ▸ Screen Saver.
 
 ## BoostBar for Windows 🪟
 
-The same strip — googly eyes, network graph, battery watts, CPU meter and disk lights — sits **on the Windows taskbar**, just left of the clock and tray icons. It follows the taskbar's light or dark theme, hovering any piece opens its chart, left-click opens the menu (click the eyes for About), and you can drag a piece along the taskbar to reorder it. Prefer it elsewhere? **Settings ▸ Taskbar ▸ Show BoostBar ▸ As a floating bar** gives a bar you can drag anywhere (hold Shift while dragging to rearrange its pieces instead). There's also a tray icon with the same menu.
+The same strip, with the googly eyes, network graph, battery watts, CPU meter and disk lights, sits **on the Windows taskbar**, just left of the clock and tray icons. It follows the taskbar's light or dark theme, hovering any piece opens its chart, left-click opens the menu (click the eyes for About), and you can drag a piece along the taskbar to reorder it. Prefer it elsewhere? **Settings ▸ Taskbar ▸ Show BoostBar ▸ As a floating bar** gives a bar you can drag anywhere (hold Shift while dragging to rearrange its pieces instead). There's also a tray icon with the same menu.
 
-- **Install:** download [BoostBar-Setup.exe](https://github.com/macsboost/BoostBar/releases/latest/download/BoostBar-Setup.exe) and run it. It installs just for you in `%LOCALAPPDATA%\Programs\BoostBar` — no admin prompt — and can start BoostBar when you sign in. The installer isn't code-signed, so Windows SmartScreen may say it "protected your PC": click **More info ▸ Run anyway**.
+- **Install:** download [BoostBar-Setup.exe](https://github.com/macsboost/BoostBar/releases/latest/download/BoostBar-Setup.exe) and run it. It installs just for you in `%LOCALAPPDATA%\Programs\BoostBar` with no admin prompt, and can start BoostBar when you sign in. The installer isn't code-signed, so Windows SmartScreen may say it "protected your PC": click **More info ▸ Run anyway**.
 - **Keep Awake** keeps the PC (and optionally the display) awake, indefinitely or for 15 min to 8 h.
 - **Stay awake with the lid closed** (laptops) sets the power plan's lid action to *Do nothing*, plugged in and on battery, and puts your old setting back when you turn it off. Like on the Mac it stays on after quitting until you turn it off.
 - **Reverse mouse scrolling** in every app, with no permission needed. (Touchpads keep their own setting in Windows Settings.)
 - **Hot corners** for Keep Awake, Sleep now and the screen saver.
-- **Screen savers:** Flying Cars, Starships, Starlink and Watercraft Racing come in the **Greatest Thing Since Flying Bread Screensaver Pack**, a separate download. The installer offers it and installs it on its own after 10 seconds unless you click No; you can add or remove it later in Settings ▸ Screen Saver. In **Settings ▸ Screen Saver** pick one, set its options, **Preview** it, and click **Use as My Screen Saver** — Windows lets apps set it directly. They need the Microsoft Edge WebView2 Runtime, which is built into Windows 11 and nearly every Windows 10 PC.
+- **Screen savers:** Flying Cars, Starships, Starlink and Watercraft Racing come in the **Greatest Thing Since Flying Bread Screensaver Pack**, a separate download. The installer offers it and installs it on its own after 10 seconds unless you click No; you can add or remove it later in Settings ▸ Screen Saver. In **Settings ▸ Screen Saver** pick one, set its options, **Preview** it, and click **Use as My Screen Saver**: Windows lets apps set it directly. They need the Microsoft Edge WebView2 Runtime, which is built into Windows 11 and nearly every Windows 10 PC.
 - **Updates:** BoostBar checks this page at startup. The download is checked against the SHA-256 checksum published with each release before it installs (silently, if you turn on automatic updates).
 - Settings live in `HKEY_CURRENT_USER\Software\MacsBoost\BoostBar`. Not on Windows: the dizzy (shake) eyes, which need the MacBook's motion sensor.
 - **Eye emotions** work on Windows too (Settings ▸ Eyes ▸ Emotions). There the eyes sweat after the CPU has run flat out for a minute, rather than by temperature.
-- **Temperature and fan** (Settings ▸ System ▸ Show temperature): the hottest reading Windows shares without admin rights — the PC's own thermal zone, usually at or near the CPU, or the graphics card — with the graphics card's fan speed or temperature underneath. CPU and case fan speeds aren't readable without a driver, and a PC that shares no temperature at all keeps the readout hidden.
-- **Weather** (Settings ▸ Weather): the same tile, priority ladder, hover panel, radar loop and weather stations as the Mac — see Weather below. Two differences: a typed place is looked up with Open-Meteo's place search (Windows has no geocoder of its own for apps), and the radar is drawn over state and county lines from the Iowa Environmental Mesonet rather than a map picture.
+- **Temperature and fan** (Settings ▸ System ▸ Show temperature): the hottest reading Windows shares without admin rights (the PC's own thermal zone, usually at or near the CPU, or the graphics card), with the graphics card's fan speed or temperature underneath. CPU and case fan speeds aren't readable without a driver, and a PC that shares no temperature at all keeps the readout hidden.
+- **Weather** (Settings ▸ Weather): the same tile, priority ladder, hover panel, radar loop and weather stations as the Mac. See Weather below. Two differences: a typed place is looked up with Open-Meteo's place search (Windows has no geocoder of its own for apps), and the radar is drawn over state and county lines from the Iowa Environmental Mesonet rather than a map picture.
 
 Build it yourself on Windows with the .NET SDK, Python 3 and Inno Setup 6: `pwsh windows/build.ps1` → `build/win/out/BoostBar-Setup.exe`. Source is in [`windows/`](windows); GitHub Actions builds it and attaches the installer to each release.
 
 ## The Greatest Thing Since Flying Bread Screensaver Pack
 
-The four screen savers — Flying Cars, Starships, Starlink and Watercraft Racing — are their own download, so BoostBar itself stays small. On a Mac, BoostBar asks the first time it runs ("Screensavers not detected. Do you want to download them?"); on Windows the installer asks, and installs the pack on its own after 10 seconds if you don't answer. Either way, **Settings ▸ Screen Saver** has **Download & Install** and **Remove Screensavers from This Mac / PC**, which takes all four (and their options) off the computer in one click. An installed pack updates itself along with BoostBar. Downloads are checked before they're installed: on the Mac every saver must be signed by MacsBoost, on Windows the pack must match its published SHA-256 checksum.
+The four screen savers, Flying Cars, Starships, Starlink and Watercraft Racing, are their own download, so BoostBar itself stays small. On a Mac, BoostBar asks the first time it runs ("Screensavers not detected. Do you want to download them?"); on Windows the installer asks, and installs the pack on its own after 10 seconds if you don't answer. Either way, **Settings ▸ Screen Saver** has **Download & Install** and **Remove Screensavers from This Mac / PC**, which takes all four (and their options) off the computer in one click. An installed pack updates itself along with BoostBar. Downloads are checked before they're installed: on the Mac every saver must be signed by MacsBoost, on Windows the pack must match its published SHA-256 checksum.
 
 ## Flying Cars screen saver ✈️
 
@@ -126,11 +140,11 @@ The four screen savers — Flying Cars, Starships, Starlink and Watercraft Racin
   <br><sub><a href="docs/media/flying-cars.mp4">Watch in full quality (MP4)</a></sub>
 </p>
 
-The pack starts with **BoostBar Flying Cars**, a screen saver in the spirit of the classic Flying Bread. X1 SkyRacers fly across the screen in a loose flock with their rotors and thruster fans spinning, painted in MacsBoost, Yonder 01 and XXONE 51 liveries. Open **Settings ▸ Screen Saver** to preview it, install it or start it now. To pick liveries, number of cars, speed and stars, go to System Settings ▸ Screen Saver ▸ BoostBar Flying Cars ▸ Options. (Direct download only.) Tick **Clouds** for a blue daytime sky with puffy clouds drifting by at different depths — some behind the cars, some in front — in the spirit of the old After Dark screen savers.
+The pack starts with **BoostBar Flying Cars**, a screen saver in the spirit of the classic Flying Bread. X1 SkyRacers fly across the screen in a loose flock with their rotors and thruster fans spinning, painted in MacsBoost, Yonder 01 and XXONE 51 liveries. Open **Settings ▸ Screen Saver** to preview it, install it or start it now. To pick liveries, number of cars, speed and stars, go to System Settings ▸ Screen Saver ▸ BoostBar Flying Cars ▸ Options. (Direct download only.) Tick **Clouds** for a blue daytime sky with puffy clouds drifting by at different depths, some behind the cars and some in front, in the spirit of the old After Dark screen savers.
 
 ## Screen saver options
 
-Set them in **BoostBar ▸ Settings ▸ Screen Saver**: pick the screen saver at the top, then how many fly, **Speed** across the screen, **Flap speed** (fan speed for the flying cars), **Angle** (how far they're rolled toward you), **Z-axis angle** (Flying Cars and Starships: 0° is the classic sideways flight; turn it up to fly them toward you, down to fly them away), **Stunts** on/off (barrel rolls, veers, climbs and dives), stars, plus liveries (Flying Cars), V2/V3 (Starlink) and **Oxidation** (Starships). **Install & Show in System Settings** copies the screen saver into your Screen Savers folder and opens System Settings ▸ Wallpaper; click it under **Other** (at the end) to use it — macOS doesn't let apps choose the screen saver for you.
+Set them in **BoostBar ▸ Settings ▸ Screen Saver**: pick the screen saver at the top, then how many fly, **Speed** across the screen, **Flap speed** (fan speed for the flying cars), **Angle** (how far they're rolled toward you), **Z-axis angle** (Flying Cars and Starships: 0° is the classic sideways flight; turn it up to fly them toward you, down to fly them away), **Stunts** on/off (barrel rolls, veers, climbs and dives), stars, plus liveries (Flying Cars), V2/V3 (Starlink) and **Oxidation** (Starships). **Install & Show in System Settings** copies the screen saver into your Screen Savers folder and opens System Settings ▸ Wallpaper; click it under **Other** (at the end) to use it: macOS doesn't let apps choose the screen saver for you.
 
 <table align="center">
   <tr>
@@ -146,7 +160,7 @@ Set them in **BoostBar ▸ Settings ▸ Screen Saver**: pick the screen saver at
   <br><sub><a href="docs/media/starships.mp4">Watch in full quality (MP4)</a></sub>
 </p>
 
-**BoostBar Starships** is the second screen saver: a fleet of Starships glides across the screen Flying Bread style, all four flaps beating like the bread's wings, with the Raptors glowing. They barrel-roll, climb, dive and bump off each other just like the flying cars. An **Oxidation** slider in its Options takes the heat shield from fresh black tiles to a full post-re-entry look on the belly: frosty white streaks swept back from the nose, scorched dark tiles in the middle and rust-orange toward the rear. The model is Ship 42 from the X1 SkyRacer sim's Starbase world, built from code. Preview and install it in **Settings ▸ Screen Saver**, and set how many fly, how fast, and stars in its Options. (Direct download only. Not affiliated with SpaceX.) Tick **Roadster with Starman** to send a red open-top roadster through with them — a spacesuited driver at the wheel, one arm on the door, wheels spinning as it tumbles slowly along, or tick **Stabilized** to have it fly level with the ships (an original model, `tools/roadster_glb.py`). Tick **Close encounter** (off by default) and every few minutes one ship flaps by right in front of you, about as long as the screen is wide.
+**BoostBar Starships** is the second screen saver: a fleet of Starships glides across the screen Flying Bread style, all four flaps beating like the bread's wings, with the Raptors glowing. They barrel-roll, climb, dive and bump off each other just like the flying cars. An **Oxidation** slider in its Options takes the heat shield from fresh black tiles to a full post-re-entry look on the belly: frosty white streaks swept back from the nose, scorched dark tiles in the middle and rust-orange toward the rear. The model is Ship 42 from the X1 SkyRacer sim's Starbase world, built from code. Preview and install it in **Settings ▸ Screen Saver**, and set how many fly, how fast, and stars in its Options. (Direct download only. Not affiliated with SpaceX.) Tick **Roadster with Starman** to send a red open-top roadster through with them: a spacesuited driver at the wheel, one arm on the door, wheels spinning as it tumbles slowly along, or tick **Stabilized** to have it fly level with the ships (an original model, `tools/roadster_glb.py`). Tick **Close encounter** (off by default) and every few minutes one ship flaps by right in front of you, about as long as the screen is wide.
 
 ## Starlink screen saver 🛰
 
@@ -155,7 +169,7 @@ Set them in **BoostBar ▸ Settings ▸ Screen Saver**: pick the screen saver at
   <br><sub><a href="docs/media/starlink.mp4">Watch in full quality (MP4)</a></sub>
 </p>
 
-**BoostBar Starlink** sends Starlink V2 and V3 satellites across the screen Flying Bread style. The bus is the loaf; the long solar wings are chains of hinged modules that bend between panels, so each wingbeat rolls out from the body to the tips like a bird's — a quick downstroke, a slower upstroke, the body lifting a little on each beat. Pick **V1.5** (which creeps along in straight lines like an inchworm), **V2, V3** and/or **V3 deploying** in its Options — the deploying ones arrive with their arrays fan-folded in a stack on the bus, unfold them straight up, lay them out flat, then start flapping. Turn on **Crossing orbits** to send them along two sets of lanes that cross in an X, each leg at its own altitude, and **Laser links** for red, shimmering inter-satellite lasers that hop between neighbours — on screen and off — making each new link before breaking an old one. The models are original V2 and V3 satellites made for BoostBar (`tools/starlink_glb.py`). (Direct download only. Not affiliated with SpaceX.)
+**BoostBar Starlink** sends Starlink V2 and V3 satellites across the screen Flying Bread style. The bus is the loaf; the long solar wings are chains of hinged modules that bend between panels, so each wingbeat rolls out from the body to the tips like a bird's: a quick downstroke, a slower upstroke, the body lifting a little on each beat. Pick **V1.5** (which creeps along in straight lines like an inchworm), **V2, V3** and/or **V3 deploying** in its Options. The deploying ones arrive with their arrays fan-folded in a stack on the bus, unfold them straight up, lay them out flat, then start flapping. Turn on **Crossing orbits** to send them along two sets of lanes that cross in an X, each leg at its own altitude, and **Laser links** for red, shimmering inter-satellite lasers that hop between neighbours, on screen and off, making each new link before breaking an old one. The models are original V2 and V3 satellites made for BoostBar (`tools/starlink_glb.py`). (Direct download only. Not affiliated with SpaceX.)
 
 ## Watercraft Racing screen saver 🏁
 
@@ -163,7 +177,7 @@ Set them in **BoostBar ▸ Settings ▸ Screen Saver**: pick the screen saver at
   <img src="docs/media/jet-racers.jpg" width="720" alt="BoostBar Watercraft Racing screen saver: watercraft #8 and #16 racing past the beach">
 </p>
 
-**BoostBar Watercraft Racing** is the MACSBOOST Watercraft Racing game, playing itself. Skeeter (#16), Skison (#8) and Jorge (#3) line up behind a rubber band off a beach town — boardwalk, sky wheel, pier and billboards — while the MACSBOOST blimp drifts overhead with its LED screen calling the race. The band snaps and they race a new buoy course every time, in flat water or in surf: on **Mayhem** the 12 ft sets break right across the course, riders get thrown, swim back and climb on again. A director cuts between chase, trackside, onboard, helmet, helicopter, buoy, blimp and finish-line cameras, a leaderboard keeps the gaps (and marks the holeshot), and the winner celebrates under his name in lights on the blimp. It is the game's own scene and race code, under the game's licence ([PolyForm Noncommercial 1.0.0](Saver/watercraft/LICENSE.md)); on the Mac it is drawn natively with Metal.
+**BoostBar Watercraft Racing** is the MACSBOOST Watercraft Racing game, playing itself. Skeeter (#16), Skison (#8) and Jorge (#3) line up behind a rubber band off a beach town (boardwalk, sky wheel, pier and billboards) while the MACSBOOST blimp drifts overhead with its LED screen calling the race. The band snaps and they race a new buoy course every time, in flat water or in surf: on **Mayhem** the 12 ft sets break right across the course, riders get thrown, swim back and climb on again. A director cuts between chase, trackside, onboard, helmet, helicopter, buoy, blimp and finish-line cameras, a leaderboard keeps the gaps (and marks the holeshot), and the winner celebrates under his name in lights on the blimp. It is the game's own scene and race code, under the game's licence ([PolyForm Noncommercial 1.0.0](Saver/watercraft/LICENSE.md)); on the Mac it is drawn natively with Metal.
 
 <p align="center">
   <img src="docs/media/jet-racers-winner.jpg" width="720" alt="The winner of a Watercraft Racing race standing on the ski, celebrating, under a banner with the finishing time">
@@ -171,7 +185,7 @@ Set them in **BoostBar ▸ Settings ▸ Screen Saver**: pick the screen saver at
 
 Its options, in **BoostBar ▸ Settings ▸ Screen Saver** (and in the saver's own Options on the Mac):
 
-- **Winner:** *Random* runs a fair race that any of the three can win. Pick a racer and that racer wins every race — still a real race, with a different course and a different fight each time.
+- **Winner:** *Random* runs a fair race that any of the three can win. Pick a racer and that racer wins every race. It's still a real race, with a different course and a different fight each time.
 - **Celebration:** *Random*, or always one of: stand and shake arms, take a bow, the formal bow with one arm up, a backflip off the seat, the dab, the shopping cart dance, the lawn mower, the sprinkler, or the crane kick.
 - **Water:** *Mayhem* (12 ft surf, the default), *Surf* (5 ft), *Flat*, or *Random* (a different sea each race).
 - **Camera** and **Follow:** leave it to the director, or hold one camera, on the race leader or on one racer.
@@ -179,62 +193,62 @@ Its options, in **BoostBar ▸ Settings ▸ Screen Saver** (and in the saver's o
 
 ## CPU spectrum analyzer and boost gauge
 
-Between the battery readout and the disk light sits a **CPU spectrum analyzer**: every core gets its own slim bar, bouncing like an equalizer on a dark plate, coloured green through yellow and orange to red — on Apple silicon you can watch the efficiency and performance cores trade the load. **Peak hold** leaves a thin cap at the top of each core's last surge (1.5 s by default, up to 10 s) before it falls. Prefer a dial? **Settings ▸ CPU ▸ Style ▸ Boost gauge** swaps in a tiny half-round gauge for all cores together: a crescent that thickens toward full boost, lit up to the needle, like the gauge on the [X1 SkyRacer sim](https://x1racing.com/sim)'s loading screen. The plate behind it is the shared gauge backdrop (see Backdrop below). The colours adjust for a light or dark menu bar, hovering shows a 5-minute chart, and **Update rate** sets how often it reads the CPU, from once a second to 60 times a second on a logarithmic slider — the damping follows it automatically.
+Between the battery readout and the disk light sits a **CPU spectrum analyzer**: every core gets its own slim bar, bouncing like an equalizer on a dark plate, coloured green through yellow and orange to red. On Apple silicon you can watch the efficiency and performance cores trade the load. **Peak hold** leaves a thin cap at the top of each core's last surge (1.5 s by default, up to 10 s) before it falls. Prefer a dial? **Settings ▸ CPU ▸ Style ▸ Boost gauge** swaps in a tiny half-round gauge for all cores together: a crescent that thickens toward full boost, lit up to the needle, like the gauge on the [X1 SkyRacer sim](https://x1racing.com/sim)'s loading screen. The plate behind it is the shared gauge backdrop (see Backdrop below). The colours adjust for a light or dark menu bar, hovering shows a 5-minute chart, and **Update rate** sets how often it reads the CPU, from once a second to 60 times a second on a logarithmic slider, and the damping follows it automatically.
 
 
 ## GPU meter
 
-Next to the CPU meter sits its twin for the **GPU**: an amber chart of the last 30 seconds of GPU load on the same plate, with a slim teal strip on its right edge that fills with the memory the GPU has in use — on Apple silicon that's the GPU's share of the Mac's unified memory, on a Mac with a graphics card it's the card's VRAM. Hover over it for a 5-minute chart of load and memory, with the GPU's name and its peak. It is exactly as wide as the CPU's spectrum analyzer, with the memory strip one bar's gap from the chart. Prefer a dial? **Style ▸ Boost gauge** gives the GPU the same half-round gauge as the CPU's. It reads the graphics driver's own figures once a second and needs no permission. Turn it off in **Settings ▸ CPU ▸ GPU Meter**, and move it in General ▸ Menu Bar Layout.
+Next to the CPU meter sits its twin for the **GPU**: an amber chart of the last 30 seconds of GPU load on the same plate, with a slim teal strip on its right edge that fills with the memory the GPU has in use. On Apple silicon that's the GPU's share of the Mac's unified memory, on a Mac with a graphics card it's the card's VRAM. Hover over it for a 5-minute chart of load and memory, with the GPU's name and its peak. It is exactly as wide as the CPU's spectrum analyzer, with the memory strip one bar's gap from the chart. Prefer a dial? **Style ▸ Boost gauge** gives the GPU the same half-round gauge as the CPU's. It reads the graphics driver's own figures once a second and needs no permission. Turn it off in **Settings ▸ CPU ▸ GPU Meter**, and move it in General ▸ Menu Bar Layout.
 
-**Backdrop.** Every gauge and chart — the network graph, the CPU, GPU and memory meters and the extra boost gauge — sits on the same rounded plate, set once in **Settings ▸ Menu Bar ▸ Gauge Backdrop** (Taskbar ▸ Gauge Backdrop on Windows): a **Backdrop** slider (dark ← off → light) and a **Backdrop tint** to colour it. Whatever tint you pick is deepened on the dark side and paled on the light side, so the meters stay readable. (Before 1.3.121 each meter had its own; they now all follow the one that was the CPU meter's.)
+**Backdrop.** Every gauge and chart (the network graph, the CPU, GPU and memory meters and the extra boost gauge) sits on the same rounded plate, set once in **Settings ▸ Menu Bar ▸ Gauge Backdrop** (Taskbar ▸ Gauge Backdrop on Windows): a **Backdrop** slider (dark ← off → light) and a **Backdrop tint** to colour it. Whatever tint you pick is deepened on the dark side and paled on the light side, so the meters stay readable. (Before 1.3.121 each meter had its own; they now all follow the one that was the CPU meter's.)
 
 ## Memory meter
 
-Beside the GPU meter sits a **memory meter**: the share of memory in use over the last 30 seconds, coloured by memory pressure — green, yellow, then red, like Activity Monitor's pressure graph — with a purple strip for swap. **Settings ▸ Memory ▸ Style** swaps it for the boost gauge or one slim bar, on its own green plate (or the CPU's). Hover over it for memory in use and swap over time, with app, wired, compressed and cached memory, the pressure level and the apps using the most. On Windows it reads Task Manager's figures: load (green, yellow from 75%, red from 90%) and the commit charge.
+Beside the GPU meter sits a **memory meter**: the share of memory in use over the last 30 seconds, coloured by memory pressure (green, yellow, then red, like Activity Monitor's pressure graph), with a purple strip for swap. **Settings ▸ Memory ▸ Style** swaps it for the boost gauge or one slim bar, on its own green plate (or the CPU's). Hover over it for memory in use and swap over time, with app, wired, compressed and cached memory, the pressure level and the apps using the most. On Windows it reads Task Manager's figures: load (green, yellow from 75%, red from 90%) and the commit charge.
 
-Windows has the **GPU meter** too (Settings ▸ CPU & GPU ▸ GPU Meter): the last 30 seconds of GPU load — the busiest engine, as in Task Manager — with a strip for GPU memory in use, as a boost gauge, or as one slim bar. The CPU, GPU and memory meters all have that single-bar style, and each bar can take a color of your own in place of the automatic green-to-red. It reads Windows' own GPU performance counters (Windows 10 1709 or later), no admin rights needed.
+Windows has the **GPU meter** too (Settings ▸ CPU & GPU ▸ GPU Meter): the last 30 seconds of GPU load (the busiest engine, as in Task Manager), with a strip for GPU memory in use, as a boost gauge, or as one slim bar. The CPU, GPU and memory meters all have that single-bar style, and each bar can take a color of your own in place of the automatic green-to-red. It reads Windows' own GPU performance counters (Windows 10 1709 or later), no admin rights needed.
 
 ## Temperature and fans
 
-**Settings ▸ System ▸ Show temperature** adds a two-line readout: the hottest CPU sensor on top — amber past 70 °C, red toward 100 °C — and the fan speed (or the GPU's temperature) underneath, with an optional 30-second sparkline. Hover over it for CPU and GPU temperatures over time, the hottest sensor, each fan's speed and range, and macOS's own thermal state. BoostBar reads the same sensors as Activity Monitor-style tools, with no admin rights: the die and cluster sensors on Apple silicon, the SMC on Intel, and the fans on both. When the CPU reaches the **Running hot** temperature the eyes sweat, and 5 degrees past it they go bloodshot. The App Store edition can't reach these sensors from Apple's sandbox, and Windows doesn't share them without admin rights, so there the eyes go by macOS's thermal state or a minute of flat-out CPU instead.
+**Settings ▸ System ▸ Show temperature** adds a two-line readout: the hottest CPU sensor on top (amber past 70 °C, red toward 100 °C), and the fan speed (or the GPU's temperature) underneath, with an optional 30-second sparkline. Hover over it for CPU and GPU temperatures over time, the hottest sensor, each fan's speed and range, and macOS's own thermal state. BoostBar reads the same sensors as Activity Monitor-style tools, with no admin rights: the die and cluster sensors on Apple silicon, the SMC on Intel, and the fans on both. When the CPU reaches the **Running hot** temperature the eyes sweat, and 5 degrees past it they go bloodshot. The App Store edition can't reach these sensors from Apple's sandbox, and Windows doesn't share them without admin rights, so there the eyes go by macOS's thermal state or a minute of flat-out CPU instead.
 
 ## Weather
 
 **Settings ▸ Weather ▸ Show the weather** adds a glyph and one number: the sky and the temperature (`☀ 72°`), as small as the other meters. When the weather turns, the tile switches to whatever matters most. The glyph always shows the worst thing happening; the number only gives up the temperature for one worth acting on. The most urgent of these wins:
 
-1. **A life-safety warning** — tornado, severe thunderstorm, flash flood, hurricane: `⚠ TOR`, in red, until it expires.
-2. **Lightning nearby** — a strike within 10 miles: `⚡ 4mi`, the closest in the last 10 minutes, held for 30 minutes after the last one. Needs a weather station with a lightning sensor.
-3. **Heavy rain right now** — the rate per hour. Light rain only changes the glyph.
-4. **Strong gusts** — 30 mph and up.
-5. **Rain on the way** — a 60% chance or more in the coming hour, or a minutes countdown with Open-Meteo.
-6. **Dangerous temperature** — a heat index of 100 °F, a wind chill of 20 °F, or a freeze: the feels-like figure, in amber or blue.
-7. **Watches and advisories** — a dot on the glyph; the number stays the temperature.
+1. **A life-safety warning:** tornado, severe thunderstorm, flash flood, hurricane: `⚠ TOR`, in red, until it expires.
+2. **Lightning nearby:** a strike within 10 miles: `⚡ 4mi`, the closest in the last 10 minutes, held for 30 minutes after the last one. Needs a weather station with a lightning sensor.
+3. **Heavy rain right now:** the rate per hour. Light rain only changes the glyph.
+4. **Strong gusts:** 30 mph and up.
+5. **Rain on the way:** a 60% chance or more in the coming hour, or a minutes countdown with Open-Meteo.
+6. **Dangerous temperature:** a heat index of 100 °F, a wind chill of 20 °F, or a freeze: the feels-like figure, in amber or blue.
+7. **Watches and advisories:** a dot on the glyph; the number stays the temperature.
 
 A reading takes the tile the moment it trips and lets go only after things have stayed calm for a while, so it never flickers at a threshold. Whatever is outranked becomes a dot on the glyph. The tile greys out after 20 minutes without a fresh reading and shows `--°` after an hour. Every rung can be switched off, the thresholds are adjustable, and **Always show the temperature** pins it.
 
 **Hover** over the tile and the first line says why it shows what it shows, followed by everything else going on, the wind, humidity, pressure trend and rain, the next 24 hours (temperature as a line, chance of rain as bars) and a loop of the last 50 minutes of **radar** around you.
 
-**Where the data comes from.** The forecast and the alerts come from the US **National Weather Service** — public-domain data, no key, United States only. **Open-Meteo** covers the rest of the world: without a key its free service is for non-commercial use only, and with a key from an Open-Meteo subscription BoostBar uses your account. The radar loop is drawn over an Apple Maps picture and downloaded only while the hover panel is open. **Radar** chooses the source: RainViewer (the default: a smoothed mosaic, worldwide on the Mac), or NEXRAD from the Iowa Environmental Mesonet (fine detail, contiguous United States only). RainViewer's free tiles stop at a coarser zoom, so its closest views are softer. RainViewer offers its free radar API for personal and educational use and asks for the credit BoostBar shows in the panel. **Radar zoom** (Settings ▸ Weather ▸ Hover Panel) sets how much ground it shows — 500, 260, 100, 50 or 25 miles across — or **Automatic**, which shows 260 miles when it's clear, 100 when rain is in the forecast for the next twelve hours, and 50 when it's raining or storming where you are. BoostBar asks macOS for your location to the nearest kilometre and sends it only to the source you chose — or type a ZIP code, a town or a latitude and longitude instead.
+**Where the data comes from.** The forecast and the alerts come from the US **National Weather Service**: public-domain data, no key, United States only. **Open-Meteo** covers the rest of the world: without a key its free service is for non-commercial use only, and with a key from an Open-Meteo subscription BoostBar uses your account. The radar loop is drawn over an Apple Maps picture and downloaded only while the hover panel is open. **Radar** chooses the source: RainViewer (the default: a smoothed mosaic, worldwide on the Mac), or NEXRAD from the Iowa Environmental Mesonet (fine detail, contiguous United States only). RainViewer's free tiles stop at a coarser zoom, so its closest views are softer. RainViewer offers its free radar API for personal and educational use and asks for the credit BoostBar shows in the panel. **Radar zoom** (Settings ▸ Weather ▸ Hover Panel) sets how much ground it shows: 500, 260, 100, 50 or 25 miles across, or **Automatic**, which shows 260 miles when it's clear, 100 when rain is in the forecast for the next twelve hours, and 50 when it's raining or storming where you are. BoostBar asks macOS for your location to the nearest kilometre and sends it only to the source you chose. Or type a ZIP code, a town or a latitude and longitude instead.
 
 **Weather stations.** A station on your own network takes over the "right now" readings, while the forecast, alerts and radar still come from the source above; if it falls silent for three minutes the tile falls back. Choose one in **Settings ▸ Weather ▸ Weather Station**; once it's being received, its own readings (temperature, humidity, wind, pressure, rain and lightning) are listed there and kept current:
 
-- **Tempest** — found automatically (it broadcasts on UDP port 50222), including its lightning sensor.
-- **Ecowitt** gateways and consoles (also sold as Ambient Weather and Froggit) — type the gateway's address; BoostBar reads its local live-data page.
-- **Davis WeatherLink Live** — type its address.
+- **Tempest:** found automatically (it broadcasts on UDP port 50222), including its lightning sensor.
+- **Ecowitt** gateways and consoles (also sold as Ambient Weather and Froggit): type the gateway's address; BoostBar reads its local live-data page.
+- **Davis WeatherLink Live:** type its address.
 
 macOS asks once to let BoostBar find devices on your local network. `BoostBar --weather-selftest` checks the ladder and the parsers from a terminal.
 
 ## Alerts
 
-**Settings ▸ Alerts** watches for the things worth a heads-up: the CPU staying above 90% for a minute, memory pressure turning critical, the Mac running hot, the battery dropping to 15% on battery power, the startup disk down to 10% free, and (off by default) a network spike. Every threshold is adjustable. When one trips, the eyes react — angry, alarmed, sweating, sad or startled — a small red badge sits at the left end of BoostBar until it clears (hover over it, or open the menu, to see what tripped), and you can have macOS or Windows show a notification too, at most once every 15 minutes per alert.
+**Settings ▸ Alerts** watches for the things worth a heads-up: the CPU staying above 90% for a minute, memory pressure turning critical, the Mac running hot, the battery dropping to 15% on battery power, the startup disk down to 10% free, and (off by default) a network spike. Every threshold is adjustable. When one trips, the eyes react (angry, alarmed, sweating, sad or startled), a small red badge sits at the left end of BoostBar until it clears (hover over it, or open the menu, to see what tripped), and you can have macOS or Windows show a notification too, at most once every 15 minutes per alert.
 
 ## Boost gauge for anything
 
-**Settings ▸ Menu Bar ▸ Extra Boost Gauge** (Taskbar ▸ Extra Boost Gauge on Windows) adds one more half-round gauge that reads whatever you pick: memory in use, network speed (1 KB/s to 1 GB/s) or network download only, battery watts in or out, CPU temperature or fan speed (Mac), CPU or GPU load — or **Just for show**, a MacsBoost needle that idles with a little wobble and revs with everything the computer is doing. Hover over it for that reading's graph.
+**Settings ▸ Menu Bar ▸ Extra Boost Gauge** (Taskbar ▸ Extra Boost Gauge on Windows) adds one more half-round gauge that reads whatever you pick: memory in use, network speed (1 KB/s to 1 GB/s) or network download only, battery watts in or out, CPU temperature or fan speed (Mac), CPU or GPU load, or **Just for show**, a MacsBoost needle that idles with a little wobble and revs with everything the computer is doing. Hover over it for that reading's graph.
 
 ## Longer hover graphs and CSV export
 
-**Settings ▸ Menu Bar ▸ Hover Graphs ▸ Reach back** (Taskbar ▸ Hover Graphs on Windows) sets how far back the hover charts go: 5 minutes, 15 minutes or an hour. The CPU and memory charts also list the apps using the most (turn that off there too). BoostBar keeps the last hour of readings in memory — CPU, GPU, memory, swap, network, battery and temperatures, one a second — and **Export the Last Hour as CSV…** saves them for a spreadsheet. Nothing is written to disk unless you export it.
+**Settings ▸ Menu Bar ▸ Hover Graphs ▸ Reach back** (Taskbar ▸ Hover Graphs on Windows) sets how far back the hover charts go: 5 minutes, 15 minutes or an hour. The CPU and memory charts also list the apps using the most (turn that off there too). BoostBar keeps the last hour of readings in memory (CPU, GPU, memory, swap, network, battery and temperatures, one a second), and **Export the Last Hour as CSV…** saves them for a spreadsheet. Nothing is written to disk unless you export it.
 
 ## Updates
 
@@ -244,7 +258,7 @@ BoostBar checks GitHub for a newer release when it starts, and you can check any
 
 Circle the pointer right over the googly eyes in the menu bar two and a half times and the pupils hop onto an internal wheel: it spins on a vertical axis, so the pupils slide out of one eye and into the other, and it turns as fast (and the same way) as you're circling. Stop, and the wheel keeps coasting for a few seconds before the pupils snap back to following the pointer.
 
-**Emotions.** The eyes react to what the Mac is doing: **sleepy** lids that droop the longer it sits idle, **alarmed** pinprick pupils when the CPU pegs or the battery hits 10%, **angry** when the CPU stays in the red, a **sweat** drop when it runs hot, **happy** arcs when you plug in the charger or a big download finishes, **sad** with no network, a **suspicious** squint at a lingering pointer, a one-eyed **skeptical** squint when you whip the pointer across the screen (the eye on the pointer's side, harder the faster you go), **startled** by a new drive, a **bored** eye-roll now and then — and **heart and dollar eyes** for a tip. Each one has its own checkbox in **Settings ▸ Eyes ▸ Emotions**, — hover over a name there to see the eyes do it.
+**Emotions.** The eyes react to what the Mac is doing: **sleepy** lids that droop the longer it sits idle, **alarmed** pinprick pupils when the CPU pegs or the battery hits 10%, **angry** when the CPU stays in the red, a **sweat** drop when it runs hot, **happy** arcs when you plug in the charger or a big download finishes, **sad** with no network, a **suspicious** squint at a lingering pointer, a one-eyed **skeptical** squint when you whip the pointer across the screen (the eye on the pointer's side, harder the faster you go), **startled** by a new drive, a **bored** eye-roll now and then, and **heart and dollar eyes** for a tip. Each one has its own checkbox in **Settings ▸ Eyes ▸ Emotions**: hover over a name there to see the eyes do it.
 
 <p align="center"><img src="docs/media/eye-emotions.png" width="720" alt="The eye emotions: plain, sleepy, alarmed, angry, sweating, happy, sad; suspicious, skeptical one-eye squint, startled, bored, hearts, dollar signs"></p>
 
@@ -266,7 +280,7 @@ ditto -x -k /tmp/BoostBar.zip /Applications
 open /Applications/BoostBar.app
 ```
 
-You can also download `BoostBar.zip` from [Releases](https://github.com/macsboost/BoostBar/releases) and drag the app into **/Applications**. Release builds are signed with a Developer ID and notarized by Apple when the signing secrets below are set. Until then they are ad-hoc signed: right-click the app and choose **Open** the first time, or run `xattr -dr com.apple.quarantine /Applications/BoostBar.app`.
+You can also download `BoostBar.zip` from [Releases](https://github.com/macsboost/BoostBar/releases) and drag the app into **/Applications**. Release builds are signed with a Developer ID and notarized by Apple.
 
 Keep the app in /Applications. Launch at login and in-place updates need it there.
 
@@ -279,7 +293,7 @@ The screen savers start the same way (Mac and Windows): Flying Cars with 16 cars
 ### Permissions
 
 - **Reverse scrolling** needs **System Settings ▸ Privacy & Security ▸ Accessibility ▸ BoostBar**. Whenever reverse scrolling is on but this permission is off (first run, after an update, or if it gets switched off), BoostBar shows a guide picture of exactly which switch to turn on, with a button that opens that settings page. The guide closes itself once the permission is on.
-  Because builds are ad-hoc signed, macOS may forget this permission after an update. If scrolling stops reversing, toggle BoostBar off and on in that list, or remove it and add it again.
+  If scrolling stops reversing, toggle BoostBar off and on in that list, or remove it and add it again.
 - **Lid-closed sleep** asks for your admin password each time unless the password-free rule is installed.
 - **Weather** asks for **Location Services** the first time you turn it on (or type a place instead), and for **Local Network** access if you choose a weather station.
 
@@ -301,7 +315,7 @@ UNIVERSAL=1 ./scripts/build-app.sh   # arm64 + x86_64, needs full Xcode
 
 ## Releasing
 
-Bump `VERSION` (e.g. `1.0.1`) and push to `main`. GitHub Actions builds a universal `BoostBar.zip` and publishes release `v1.0.1`. Running copies of the app pick it up the next time they check. Pushing a `v*` tag works too.
+Bump `VERSION` (e.g. `1.3.148`) and push to `main`. GitHub Actions builds a universal `BoostBar.zip` and publishes release `v1.3.148`. Running copies of the app pick it up the next time they check. Pushing a `v*` tag works too.
 
 ## Code signing & notarization (CI)
 
@@ -315,7 +329,7 @@ The workflow signs with a **Developer ID Application** certificate and notarizes
 | `APPLE_API_KEY_ID` | the key's 10-character Key ID |
 | `APPLE_API_ISSUER_ID` | the Issuer ID (UUID) shown above the keys list |
 
-Without them, builds fall back to ad-hoc signing.
+CI signs and notarizes every release with the secrets above. Only a build without them falls back to ad-hoc signing.
 
 ## Energydrinkware ⚡
 
