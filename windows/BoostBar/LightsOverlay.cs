@@ -43,13 +43,12 @@ namespace BoostBar
         public static List<KeyValuePair<IntPtr, Native.RECT>> AppWindows()
         {
             var o = new List<KeyValuePair<IntPtr, Native.RECT>>();
-            var me = (uint)System.Diagnostics.Process.GetCurrentProcess().Id;
+            // BoostBar's own Settings and About windows count like any other: they get a string, and they hide strings behind
+            // them. (The lights, the snow, the strip and the string editor are tool windows or untitled, so they are skipped.)
             EnumWindows((h, l) =>
             {
                 if (o.Count >= 24 || !IsWindowVisible(h) || IsIconic(h) || GetWindowTextLength(h) == 0) return true;
                 if ((Native.GetWindowLong(h, -20) & Native.WS_EX_TOOLWINDOW) != 0) return true;
-                GetWindowThreadProcessId(h, out var pid);
-                if (pid == me) return true;
                 if (DwmGetWindowInt(h, 14, out var cloaked, 4) == 0 && cloaked != 0) return true;       // on another desktop, or a suspended app
                 var name = new StringBuilder(64); GetClassName(h, name, 64);
                 var c = name.ToString();

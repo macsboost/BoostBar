@@ -131,13 +131,14 @@ final class LightsController {
         // window bounds come with y running down from the top of the first display
         let f = screen.frame, sx = Double(f.minX), sy = Double((NSScreen.screens.first?.frame.height ?? f.height) - f.maxY)
         let top = Double(f.maxY - screen.visibleFrame.maxY)
-        let me = Int(ProcessInfo.processInfo.processIdentifier)
+        // BoostBar's own Settings and About windows count like any other: they get a string, and they hide strings behind them.
+        // (The lights, the snow and the string editor sit on other window layers, so they are never in this list.)
         var front: [CGRect] = []
         var out: [LightScene.Span] = []
         var seen: [(id: Int, rect: CGRect)] = []
         defer { lastWindows = seen }
         for w in list {
-            guard (w[kCGWindowLayer as String] as? Int) == 0, (w[kCGWindowOwnerPID as String] as? Int) != me,
+            guard (w[kCGWindowLayer as String] as? Int) == 0,
                   (w[kCGWindowAlpha as String] as? Double ?? 1) > 0.05, let b = w[kCGWindowBounds as String] as? [String: Any],
                   let r = CGRect(dictionaryRepresentation: b as CFDictionary), r.width > 120, r.height > 60 else { continue }
             let id = w[kCGWindowNumber as String] as? Int ?? 0
