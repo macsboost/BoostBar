@@ -110,6 +110,21 @@ enum LightsSelfTest {
             let gone = scene.render(leds: e.leds, hang: 0.0001, lit: 0, inten: 0.7, scaleBrightness: true)
             check("reeled in, the string is nearly gone", gone && scene.strips[0].buf.filter { $0 != 0 }.count < 4000)
         }
+        do {
+            var look = LightLook(); look.placement = 2
+            let spans = [LightScene.Span(x0: 100, y0: 200, x1: 500, y1: 200, sag: 4), LightScene.Span(x0: 300, y0: 60, x1: 700, y1: 320, sag: 30)]
+            let scene = LightScene(width: 800, height: 500, top: 24, bottom: 480, pixelScale: 2, look: look, spans: spans)
+            let e = LightEngine(seed: 3); e.resize(scene.bulbs.count); e.pattern = .steady; e.step(0.1)
+            check("two strings of their own: a strip each, bulbs on both", scene.strips.count == 2 && scene.bulbs.count > 20
+                  && scene.render(leds: e.leds, hang: 1, lit: 1, inten: 0.7, scaleBrightness: true) && scene.strips.allSatisfy { $0.buf.contains { $0 != 0 } })
+            check("with no strings and no screen edge there is nothing to draw", LightScene(width: 800, height: 500, top: 24, bottom: 480, pixelScale: 2, look: look).bulbs.isEmpty)
+            look.placement = 0; look.flush = true
+            let flush = LightScene(width: 800, height: 500, top: 24, bottom: 480, pixelScale: 2, look: look)
+            flush.render(leds: e.leds, hang: 1, lit: 1, inten: 0.7, scaleBrightness: true)
+            let row0 = flush.strips[0].buf.prefix(flush.strips[0].pw * 4).contains { $0 != 0 }
+            check("hidden wires: the bulbs start at the very edge", row0 && flush.bulbs.allSatisfy { $0.angle == 0 })
+            check("a hung string is saved and read back", LightString(LightString(display: 1, x0: 0.25, y0: 0.5, x1: 0.75, y1: 0.125).text) == LightString(display: 1, x0: 0.25, y0: 0.5, x1: 0.75, y1: 0.125))
+        }
         print(fails == 0 ? "lights self-test: all passed" : "lights self-test: \(fails) FAILED")
         exit(fails == 0 ? 0 : 1)
     }
@@ -180,6 +195,22 @@ enum LightsSelfTest {
             b.render(leds: e2.leds, hang: 0.55, lit: 1, inten: 0.8, scaleBrightness: true)
             paste(b, into: c, y: 235, scale: S, canvasH: c.height)
             save(c, dir, "lights_perimeter_and_reel")
+        }
+        if let c = canvas(Int(W * S), Int(420 * S)) {
+            c.setFillColor(CGColor(red: 0.07, green: 0.1, blue: 0.17, alpha: 1)); c.fill(CGRect(x: 0, y: 0, width: W * S, height: 420 * S))
+            var look = LightLook(); look.placement = 1; look.flush = true
+            let a = LightScene(width: W, height: 200, top: 0, bottom: 200, pixelScale: S, look: look)
+            a.render(leds: leds(a.bulbs.count, .steady, .classic, steps: 4).leds, hang: 1, lit: 1, inten: 0.8, scaleBrightness: true)
+            paste(a, into: c, y: 0, scale: S, canvasH: c.height)
+            look = LightLook(); look.placement = 2
+            // two app windows (the front one covering part of the back one's top edge) and a string hung by hand
+            c.setFillColor(CGColor(red: 0.2, green: 0.24, blue: 0.3, alpha: 1)); c.fill(CGRect(x: 60 * S, y: 0, width: 380 * S, height: (420 - 250) * S))
+            c.setFillColor(CGColor(red: 0.3, green: 0.33, blue: 0.4, alpha: 1)); c.fill(CGRect(x: 300 * S, y: 0, width: 400 * S, height: (420 - 290) * S))
+            let spans = [LightScene.Span(x0: 308, y0: 80, x1: 692, y1: 80, sag: 4), LightScene.Span(x0: 68, y0: 40, x1: 292, y1: 40, sag: 4), LightScene.Span(x0: 30, y0: 120, x1: 250, y1: 60, sag: 30)]
+            let b = LightScene(width: W, height: 210, top: 0, bottom: 210, pixelScale: S, look: look, spans: spans)
+            b.render(leds: leds(b.bulbs.count, .steady, .redgreen, steps: 4).leds, hang: 1, lit: 1, inten: 0.8, scaleBrightness: true)
+            paste(b, into: c, y: 210, scale: S, canvasH: c.height)
+            save(c, dir, "lights_flush_and_windows")
         }
         if let c = canvas(8 * 16 * 8, 26 * 8) {
             let g = NSGraphicsContext(cgContext: c, flipped: false)

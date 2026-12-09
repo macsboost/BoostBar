@@ -1196,7 +1196,12 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             p.slider("Bulb size", min: 60, max: 160, get: { LightPrefs.size }, set: { LightPrefs.size = $0; changed() }, value: { String(format: "%.0f%%", $0) })
             p.slider("Spacing", min: 60, max: 200, get: { LightPrefs.spacing }, set: { LightPrefs.spacing = $0; changed() }, value: { String(format: "%.0f%%", $0) })
             p.slider("Swag", min: 0, max: 30, get: { LightPrefs.swag }, set: { LightPrefs.swag = $0; changed() }, value: { String(format: "%.0f pt", $0) })
-            p.check("Run the lights around the whole screen", get: { LightPrefs.perimeter }, set: { LightPrefs.perimeter = $0; changed() })
+            p.popup("Where", items: ["Along the top of the screen", "Around the whole screen", "Over the top of each app window"],
+                    get: { LightPrefs.placement }, set: { LightPrefs.placement = $0; changed() })
+            p.check("Hide the wires (only the bulbs poke in, flush with the edge)", get: { LightPrefs.flush }, set: { LightPrefs.flush = $0; changed() })
+            p.button("Hang Your Own Strings…") { LightPrefs.enabled = true; changed(); LightStringEditor.shared.open() }
+            p.button("Take Down My Strings") { LightPrefs.strings = []; changed() }
+            p.note("Drag across the screen to hang a string anywhere, then drag its ends to move them. Your strings show alongside the choice above.")
             p.header("What the Lights Show")
             p.popup("Driven by", items: LightSource.allCases.map(\.title), get: { LightPrefs.source.rawValue },
                     set: { LightPrefs.source = LightSource(rawValue: $0) ?? .pattern; changed() })

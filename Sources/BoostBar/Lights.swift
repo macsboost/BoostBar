@@ -132,7 +132,15 @@ enum LightPrefs {
     static var glass: Double { get { f("lights.glass", 85) } set { d.set(newValue, forKey: "lights.glass") } }
     static var glow: Double { get { f("lights.glow", 70) } set { d.set(newValue, forKey: "lights.glow") } }
     static var rgbw: Bool { get { b("lights.rgbw", false) } set { d.set(newValue, forKey: "lights.rgbw") } }
-    static var perimeter: Bool { get { b("lights.perimeter", false) } set { d.set(newValue, forKey: "lights.perimeter") } }
+    /// Where the string hangs: 0 = along the top of the screen, 1 = around the whole screen, 2 = over the top of each app window.
+    static var placement: Int { get { i("lights.placement", b("lights.perimeter", false) ? 1 : 0) } set { d.set(newValue, forKey: "lights.placement") } }
+    /// No wire or sockets: just the bulbs, poking in flush from the edge.
+    static var flush: Bool { get { b("lights.flush", false) } set { d.set(newValue, forKey: "lights.flush") } }
+    /// The strings the user hung themselves: "display,x0,y0,x1,y1" (fractions of that display), separated by ";".
+    static var strings: [LightString] {
+        get { (d.string(forKey: "lights.strings") ?? "").split(separator: ";").compactMap { LightString(String($0)) } }
+        set { d.set(newValue.map(\.text).joined(separator: ";"), forKey: "lights.strings") }
+    }
     static var size: Double { get { f("lights.size", 100) } set { d.set(newValue, forKey: "lights.size") } }
     static var spacing: Double { get { f("lights.spacing", 100) } set { d.set(newValue, forKey: "lights.spacing") } }
     static var swag: Double { get { f("lights.swag", 14) } set { d.set(newValue, forKey: "lights.swag") } }
@@ -156,6 +164,19 @@ enum LightPrefs {
     static var snow: Int { get { i("lights.snow", 0) } set { d.set(newValue, forKey: "lights.snow") } }
     static var snowWisps: Bool { get { b("lights.snowWisps", true) } set { d.set(newValue, forKey: "lights.snowWisps") } }
     static var snowPiles: Bool { get { b("lights.snowPiles", false) } set { d.set(newValue, forKey: "lights.snowPiles") } }
+}
+
+/// A string of lights the user hung: two ends, as fractions of a display's width and height.
+struct LightString: Equatable {
+    var display = 0
+    var x0 = 0.0, y0 = 0.0, x1 = 0.0, y1 = 0.0
+    init(display: Int, x0: Double, y0: Double, x1: Double, y1: Double) { self.display = display; self.x0 = x0; self.y0 = y0; self.x1 = x1; self.y1 = y1 }
+    init?(_ text: String) {
+        let p = text.split(separator: ",").compactMap { Double($0) }
+        guard p.count == 5 else { return nil }
+        display = Int(p[0]); x0 = p[1]; y0 = p[2]; x1 = p[3]; y1 = p[4]
+    }
+    var text: String { String(format: "%d,%.4f,%.4f,%.4f,%.4f", display, x0, y0, x1, y1) }
 }
 
 /// A small seeded generator (xorshift64), the same on the Mac and on Windows, so a pattern run can be compared.

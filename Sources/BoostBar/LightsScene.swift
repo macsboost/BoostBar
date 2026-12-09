@@ -13,12 +13,16 @@ struct LightLook: Equatable {
     var size = 1.0
     var spacing = 1.0
     var swag = 14.0
-    var perimeter = false
+    /// 0 = along the top of the screen, 1 = around the whole screen, 2 = only the spans it is given (app windows).
+    var placement = 0
+    /// No wire or sockets: just the bulbs, poking in flush from the edge.
+    var flush = false
+    var perimeter: Bool { get { placement == 1 } set { placement = newValue ? 1 : 0 } }
 
     static var current: LightLook {
         LightLook(type: LightPrefs.type, retro: LightPrefs.retro, glass: LightPrefs.glass / 100, glow: LightPrefs.glow / 100,
                   rgbw: LightPrefs.rgbw, size: LightPrefs.size / 100, spacing: LightPrefs.spacing / 100, swag: LightPrefs.swag,
-                  perimeter: LightPrefs.perimeter)
+                  placement: LightPrefs.placement, flush: LightPrefs.flush)
     }
 }
 
@@ -30,6 +34,8 @@ struct LightLook: Equatable {
 /// hard pixel edges, like the Santa picks page this is ported from.
 final class LightScene {
     struct Bulb { var x: Double; var y: Double; var angle: Double }
+    /// A string between two points (the top of an app window, or one the user hung), sagging `sag` points in the middle.
+    struct Span: Equatable { var x0: Double; var y0: Double; var x1: Double; var y1: Double; var sag: Double }
     struct Px { var dx: Int32; var dy: Int32; var cov: UInt8; var shade: UInt8; var core: UInt8; var spec: UInt8 }
 
     final class Strip {
@@ -54,6 +60,13 @@ final class LightScene {
     private(set) var strips: [Strip] = []
     private var body: [[Px]] = []
     private var socket: [[Px]] = []
+    /// Bulbs with the same tilt share a sprite.
+    private var sprite: [Int] = []
+    /// Each bulb's own string: where it starts among the bulbs and how many it has (a string is reeled in on its own).
+    private var runStart: [Int] = []
+    private var runLen: [Int] = []
+    private var liftCount = 0
+    private var liftWires = 0
     private var kernel: [UInt8] = []
     private var kr = 0
     private var glowOff: [(x: Double, y: Double)] = []
@@ -87,13 +100,15 @@ final class LightScene {
         let sh = shape(look.type)
         var gap = sh.gap * look.spacing * max(0.6, look.size)
         if look.retro { gap = max(gap, (look.type == .strip ? 4 : (look.type == .mini || look.type == .icicle || look.type == .led ? 6 : 10)) * retroPx) }
-        let m = 6.0, y0 = top + 5
+        let m = 6.0, inset = look.retro ? 0 : sh.sh * look.size
+        // flush: each bulb's socket sits just off the screen, so only the glass pokes in
+        let y0 = look.flush ? top - inset : top + 5
         let topN = max(4, Int((w - 2 * m) / gap)), per = 7
         var bulbs: [Bulb] = [], wires: [[(x: Double, y: Double)]] = []
         func tilt(_ k: Int) -> Double {
-            guard !look.retro, look.type != .strip else { return 0 }
+            guard !look.retro, look.type != .strip, !look.flush else { return 0 }
             let h = sin(Double(k) * 12.9898) * 43758.5453
-            return (h - floor(h) - 0.5) * 0.44
+            return ((h - floor(h) - 0.5) * 4).rounded() * 0.11
         }
         if look.type == .icicle {
             let drops = [3, 5, 2, 4, 6, 3, 4]
@@ -114,16 +129,16 @@ final class LightScene {
             wires.append(main)
             return (bulbs, wires)
         }
-        let swag = look.type == .strip ? 0 : look.swag
+        let swag = look.type == .strip || look.flush ? 0 : look.swag
         for k in 0...topN {
             let x = m + (w - 2 * m) * Double(k) / Double(topN)
             bulbs.append(Bulb(x: x, y: y0 + swag * sin(.pi * Double(k % per) / Double(per)), angle: tilt(k)))
         }
         if look.perimeter {
             let sideN = max(3, Int((bottom - top - 2 * m) / gap)), H = bottom - top - 2 * m
-            for k in 1..<sideN { bulbs.append(Bulb(x: w - m - 3, y: top + m + H * Double(k) / Double(sideN), angle: .pi / 2 + tilt(k + 100))) }
-            for k in stride(from: topN, through: 0, by: -1) { bulbs.append(Bulb(x: m + (w - 2 * m) * Double(k) / Double(topN), y: bottom - m, angle: .pi + tilt(k + 200))) }
-            for k in stride(from: sideN - 1, through: 1, by: -1) { bulbs.append(Bulb(x: m + 3, y: top + m + H * Double(k) / Double(sideN), angle: 1.5 * .pi + tilt(k + 300))) }
+            for k in 1..<sideN { bulbs.append(Bulb(x: look.flush ? w + inset : w - m - 3, y: top + m + H * Double(k) / Double(sideN), angle: .pi / 2 + tilt(k + 100))) }
+            for k in stride(from: topN, through: 0, by: -1) { bulbs.append(Bulb(x: m + (w - 2 * m) * Double(k) / Double(topN), y: look.flush ? bottom + inset : bottom - m, angle: .pi + tilt(k + 200))) }
+            for k in stride(from: sideN - 1, through: 1, by: -1) { bulbs.append(Bulb(x: look.flush ? -inset : m + 3, y: top + m + H * Double(k) / Double(sideN), angle: 1.5 * .pi + tilt(k + 300))) }
         }
         var line = bulbs.map { (x: $0.x, y: $0.y) }
         if look.perimeter, let f = line.first { line.append(f) }
@@ -131,18 +146,46 @@ final class LightScene {
         return (bulbs, wires)
     }
 
-    init(width: Double, height: Double, top: Double, bottom: Double, pixelScale: Double, look: LightLook) {
+    init(width: Double, height: Double, top: Double, bottom: Double, pixelScale: Double, look: LightLook, spans: [Span] = []) {
         self.look = look; self.width = width; self.height = height
         scale = look.retro ? 1 / Self.retroPx : pixelScale
-        let l = Self.layout(w: width, top: top, bottom: bottom, look: look)
+        let l = look.placement == 2 ? (bulbs: [Bulb](), wires: [[(x: Double, y: Double)]]()) : Self.layout(w: width, top: top, bottom: bottom, look: look)
         bulbs = l.bulbs; wires = l.wires
         let sh = Self.shape(look.type)
+        if look.type == .icicle { liftCount = bulbs.count; liftWires = wires.count }
+        runStart = [Int](repeating: 0, count: bulbs.count); runLen = [Int](repeating: bulbs.count, count: bulbs.count)
         let glowR = (5 + 14 * look.glow) * look.size * sh.glow
         let reach = max(glowR + (sh.sh + sh.len) * look.size * 0.6, (sh.sh + sh.len) * look.size) + 6
-        let lowest = (bulbs.prefix { $0.angle < 1 }.map(\.y).max() ?? top) - top
+        let lowest = max(0, (l.bulbs.prefix { $0.angle < 1 }.map(\.y).max() ?? top) - top)
         let topH = min(bottom - top, (look.perimeter ? max(lowest, look.swag + 5) : lowest) + reach + 4)
         lift = topH + 20
-        strips.append(Strip(x: 0, y: top, w: width, h: topH, scale: scale))
+        if look.placement != 2 { strips.append(Strip(x: 0, y: top, w: width, h: topH, scale: scale)) }
+        // the extra strings: bulbs along each one, a wire, and a strip of its own just big enough for it
+        var gap = sh.gap * look.spacing * max(0.6, look.size)
+        if look.retro { gap = max(gap, (look.type == .strip ? 4 : (look.type == .mini || look.type == .icicle || look.type == .led ? 6 : 10)) * Self.retroPx) }
+        let drop = look.retro ? 0 : sh.sh * look.size
+        for (si, sp) in spans.enumerated() {
+            let len = ((sp.x1 - sp.x0) * (sp.x1 - sp.x0) + (sp.y1 - sp.y0) * (sp.y1 - sp.y0)).squareRoot()
+            guard len > gap * 0.8 else { continue }
+            let n = max(1, Int(len / gap)), start = bulbs.count
+            var line: [(x: Double, y: Double)] = []
+            for k in 0...n {
+                let t = Double(k) / Double(n)
+                let x = sp.x0 + (sp.x1 - sp.x0) * t, y = sp.y0 + (sp.y1 - sp.y0) * t + (look.flush ? 0 : sp.sag * 4 * t * (1 - t))
+                var tilt = 0.0
+                if !look.retro, look.type != .strip, !look.flush {
+                    let h = sin(Double(k + si * 37) * 12.9898) * 43758.5453
+                    tilt = ((h - floor(h) - 0.5) * 4).rounded() * 0.11
+                }
+                bulbs.append(Bulb(x: x, y: look.flush ? y - drop : y + 2, angle: tilt))
+                line.append((x, y + (look.flush ? 0 : 2)))
+            }
+            wires.append(line)
+            runStart.append(contentsOf: [Int](repeating: start, count: n + 1)); runLen.append(contentsOf: [Int](repeating: n + 1, count: n + 1))
+            let x0 = max(0, min(sp.x0, sp.x1) - reach), x1 = min(width, max(sp.x0, sp.x1) + reach)
+            let y0 = max(0, min(sp.y0, sp.y1) - 4), y1 = min(height, max(sp.y0, sp.y1) + (look.flush ? 0 : sp.sag) + reach + 6)
+            if x1 - x0 > 2, y1 - y0 > 2 { strips.append(Strip(x: x0, y: y0, w: x1 - x0, h: y1 - y0, scale: scale)) }
+        }
         if look.perimeter {
             let side = 6 + reach + 6
             let midY = top + topH, midH = max(1, bottom - top - topH - side)
@@ -166,7 +209,11 @@ final class LightScene {
     private func buildSprites(_ sh: Shape) {
         let S = scale, k = look.size
         let maxR = (0...20).map { sh.r(Double($0) / 20) }.max() ?? 1
+        var known: [Int: Int] = [:]
         for b in bulbs {
+            let key = Int((b.angle * 1000).rounded())
+            if let have = known[key] { sprite.append(have); continue }
+            known[key] = body.count; sprite.append(body.count)
             let ca = cos(b.angle), sa = sin(b.angle)
             let ext = Int((((sh.sh + sh.len) * k + 2) * S).rounded(.up))
             var glass: [Px] = [], sock: [Px] = []
@@ -212,7 +259,7 @@ final class LightScene {
     }
 
     private func drawWire(_ st: Strip, _ p: UnsafeMutablePointer<UInt8>, _ pts: [(x: Double, y: Double)]) {
-        guard pts.count > 1 else { return }
+        guard pts.count > 1, !look.flush else { return }
         let S = scale
         if look.retro {
             for i in 0..<(pts.count - 1) {
@@ -272,7 +319,7 @@ final class LightScene {
             // glow: a dithered halo, wider and brighter with intensity
             let R = (2 + 9 * look.glow) * br * map.glow
             if R > 1 {
-                let g = o(0, map.glowV), gx = cx + g.0, gy = cy + g.1, ir = Int(R.rounded(.up))
+                let g = o(0, map.glowV - (look.flush ? map.rows.filter { $0.contains("s") }.count : 0)), gx = cx + g.0, gy = cy + g.1, ir = Int(R.rounded(.up))
                 for dy in -ir...ir { for dx in -ir...ir {
                     let d2 = Double(dx * dx + dy * dy)
                     if d2 > R * R { continue }
@@ -288,10 +335,12 @@ final class LightScene {
             }
         }
         let lit = 0.18 + 0.82 * br, ga = look.glass
+        let skip = look.flush ? map.rows.filter { $0.contains("s") }.count : 0
         for (v, row) in map.rows.enumerated() {
             let chars = Array(row)
             for (ci, ch) in chars.enumerated() where ch != "." {
-                let d = o(ci - chars.count / 2, v), px = cx + d.0, py = cy + d.1
+                if look.flush, ch == "s" { continue }
+                let d = o(ci - chars.count / 2, v - skip), px = cx + d.0, py = cy + d.1
                 if px < 0 || py < 0 || px >= st.pw || py >= st.ph { continue }
                 let t = p + (py * st.pw + px) * 4
                 if ch == "s" {
@@ -313,11 +362,12 @@ final class LightScene {
     }
 
     private func drawSocket(_ st: Strip, _ p: UnsafeMutablePointer<UInt8>, _ i: Int, x: Double, y: Double) {
+        if look.flush { return }
         let cx = Int(((x - st.x) * scale).rounded()), cy = Int(((y - st.y) * scale).rounded())
         let brass = look.type == .globe
         var top = Int32.max
-        for s in socket[i] { top = min(top, s.dy) }
-        for s in socket[i] {
+        for s in socket[sprite[i]] { top = min(top, s.dy) }
+        for s in socket[sprite[i]] {
             let px = cx + Int(s.dx), py = cy + Int(s.dy)
             if px < 0 || py < 0 || px >= st.pw || py >= st.ph { continue }
             let sh = Double(s.shade) / 255
@@ -330,11 +380,12 @@ final class LightScene {
 
     private func drawGlass(_ st: Strip, _ p: UnsafeMutablePointer<UInt8>, _ i: Int, x: Double, y: Double, col: LRGB, br: Double, inten: Double, glowPass: Bool) {
         let cx = Int(((x - st.x) * scale).rounded()), cy = Int(((y - st.y) * scale).rounded())
-        let reach = kr + Int(glowOff[i].x.magnitude + glowOff[i].y.magnitude) + 4
+        let g = glowOff[sprite[i]]
+        let reach = kr + Int(g.x.magnitude + g.y.magnitude) + 4
         if cx < -reach || cy < -reach || cx > st.pw + reach || cy > st.ph + reach { return }
         if glowPass {
             guard br > 0.02, look.glow > 0.01 else { return }
-            let gx = cx + Int(glowOff[i].x.rounded()), gy = cy + Int(glowOff[i].y.rounded()), d = 2 * kr + 1
+            let gx = cx + Int(g.x.rounded()), gy = cy + Int(g.y.rounded()), d = 2 * kr + 1
             let amp = br * (0.45 + 0.55 * inten) * (0.35 + 0.65 * look.glow)
             let ar = Int(col.r * amp * 0.62), ag = Int(col.g * amp * 0.62), ab = Int(col.b * amp * 0.62)
             let y0 = max(0, gy - kr), y1 = min(st.ph - 1, gy + kr), x0 = max(0, gx - kr), x1 = min(st.pw - 1, gx + kr)
@@ -359,7 +410,7 @@ final class LightScene {
         }
         let lit = 0.16 + 0.84 * br, ga = look.glass
         let emit = ga + (1 - ga) * br * 0.85
-        for s in body[i] {
+        for s in body[sprite[i]] {
             let px = cx + Int(s.dx), py = cy + Int(s.dy)
             if px < 0 || py < 0 || px >= st.pw || py >= st.ph { continue }
             let cov = Double(s.cov) / 255, sh = Double(s.shade) / 255, hot = Double(s.core) / 255 * br * 0.78, sp = Double(s.spec) / 255 * (55 + 120 * br)
@@ -388,14 +439,15 @@ final class LightScene {
         let gone = 1 - max(0, min(1, hang))
         for i in 0..<n {
             let b = bulbs[i]
-            if !moving { pos[i] = (b.x, b.y, true) } else if look.type == .icicle {
+            if !moving { pos[i] = (b.x, b.y, true) } else if i < liftCount {
                 pos[i] = (b.x, b.y - gone * lift, true)
             } else {
-                // reeled in towards the first bulb: each one slides along the string, the loose end sagging behind
-                let s = Double(i) - gone * Double(n)
+                // reeled in towards its string's first bulb: each one slides along, the loose end sagging behind
+                let rs = runStart[i], rn = runLen[i]
+                let s = Double(i - rs) - gone * Double(rn)
                 if s < 0 { pos[i] = (0, 0, false) } else {
-                    let j = min(n - 1, Int(s)), f = s - Double(j), nb = bulbs[min(n - 1, j + 1)]
-                    let tail = max(0, 1 - Double(n - 1 - i) / 8)
+                    let j = rs + min(rn - 1, Int(s)), f = s - Double(j - rs), nb = bulbs[min(rs + rn - 1, j + 1)]
+                    let tail = max(0, 1 - Double(rs + rn - 1 - i) / 8)
                     let droop = 12 * look.size * tail * tail * sin(.pi / 2 * min(1, gone * 5))
                     pos[i] = (bulbs[j].x + (nb.x - bulbs[j].x) * f, bulbs[j].y + (nb.y - bulbs[j].y) * f + droop, true)
                 }
@@ -435,10 +487,12 @@ final class LightScene {
             st.buf.withUnsafeMutableBufferPointer { bp in
                 let p = bp.baseAddress!
                 if moving {
-                    if look.type == .icicle {
-                        for w in wires { drawWire(st, p, w.map { (x: $0.x, y: $0.y - gone * lift) }) }
-                    } else {
-                        drawWire(st, p, (0..<n).filter { pos[$0].show }.map { (x: pos[$0].x, y: pos[$0].y) })
+                    for w in wires.prefix(liftWires) { drawWire(st, p, w.map { (x: $0.x, y: $0.y - gone * lift) }) }
+                    var i = liftCount
+                    while i < n {
+                        let end = runStart[i] + runLen[i]
+                        drawWire(st, p, (i..<end).filter { pos[$0].show }.map { (x: pos[$0].x, y: pos[$0].y) })
+                        i = end
                     }
                 }
                 if !look.retro {

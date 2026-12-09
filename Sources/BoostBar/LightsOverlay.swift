@@ -15,9 +15,12 @@ final class LightsController {
 
     private final class Display {
         let screen: NSScreen
-        let scene: LightScene
-        var windows: [NSWindow] = []
-        init(screen: NSScreen, scene: LightScene) { self.screen = screen; self.scene = scene }
+        var scene: LightScene
+        var spans: [LightScene.Span]
+        /// One click-through window over the whole screen; each of the scene's strips is a layer in it.
+        var host: NSWindow?
+        var layers: [CALayer] = []
+        init(screen: NSScreen, scene: LightScene, spans: [LightScene.Span]) { self.screen = screen; self.scene = scene; self.spans = spans }
     }
 
     private var displays: [Display] = []
@@ -40,6 +43,7 @@ final class LightsController {
     private var snowing = 0.0
     private var statusKey = ""
     private var statusAt = 0.0
+    private var windowsAt = 0.0
 
     /// How many bulbs the main display's string has (a stream sender is set to this).
     var bulbCount: Int { displays.first?.scene.bulbs.count ?? 0 }
@@ -83,25 +87,87 @@ final class LightsController {
         return NSScreen.main.map { [$0] } ?? Array(NSScreen.screens.prefix(1))
     }
 
+    private func makeScene(_ s: NSScreen, _ look: LightLook, _ spans: [LightScene.Span]) -> LightScene {
+        let f = s.frame, v = s.visibleFrame
+        return LightScene(width: Double(f.width), height: Double(f.height), top: Double(f.maxY - v.maxY),
+                          bottom: Double(f.height - (v.minY - f.minY)), pixelScale: Double(s.backingScaleFactor), look: look, spans: spans)
+    }
+
+    /// The extra strings on a display: the ones the user hung there, and (if chosen) the top of each app window.
+    private func spans(for s: NSScreen, index: Int) -> [LightScene.Span] {
+        let w = Double(s.frame.width), h = Double(s.frame.height)
+        var out: [LightScene.Span] = []
+        for st in LightPrefs.strings where st.display == index || (st.display >= NSScreen.screens.count && index == 0) {
+            let dx = (st.x1 - st.x0) * w, dy = (st.y1 - st.y0) * h
+            out.append(.init(x0: st.x0 * w, y0: st.y0 * h, x1: st.x1 * w, y1: st.y1 * h, sag: min(70, (dx * dx + dy * dy).squareRoot() * 0.08) + LightPrefs.swag * 0.3))
+        }
+        if LightPrefs.placement == 2 { out += Self.windowSpans(on: s) }
+        return out
+    }
+
+    /// The uncovered parts of the top edge of each app window on a screen, front window first.
+    static func windowSpans(on screen: NSScreen) -> [LightScene.Span] {
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return [] }
+        // window bounds come with y running down from the top of the first display
+        let f = screen.frame, sx = Double(f.minX), sy = Double((NSScreen.screens.first?.frame.height ?? f.height) - f.maxY)
+        let top = Double(f.maxY - screen.visibleFrame.maxY)
+        let me = Int(ProcessInfo.processInfo.processIdentifier)
+        var front: [CGRect] = []
+        var out: [LightScene.Span] = []
+        for w in list {
+            guard (w[kCGWindowLayer as String] as? Int) == 0, (w[kCGWindowOwnerPID as String] as? Int) != me,
+                  (w[kCGWindowAlpha as String] as? Double ?? 1) > 0.05, let b = w[kCGWindowBounds as String] as? [String: Any],
+                  let r = CGRect(dictionaryRepresentation: b as CFDictionary), r.width > 120, r.height > 60 else { continue }
+            defer { front.append(r) }
+            guard front.count < 24 else { break }
+            let y = (Double(r.minY) - sy).rounded()
+            guard y >= top - 1, y < Double(f.height) - 30 else { continue }
+            // take away what the windows in front of this one cover
+            var parts: [(Double, Double)] = [(Double(r.minX), Double(r.maxX))]
+            for c in front where c.minY <= r.minY && c.maxY > r.minY + 2 {
+                var next: [(Double, Double)] = []
+                for (a, z) in parts {
+                    if Double(c.maxX) <= a || Double(c.minX) >= z { next.append((a, z)); continue }
+                    if Double(c.minX) > a { next.append((a, Double(c.minX))) }
+                    if Double(c.maxX) < z { next.append((Double(c.maxX), z)) }
+                }
+                parts = next
+            }
+            for (a, z) in parts {
+                let x0 = max(0, a - sx).rounded() + 8, x1 = min(Double(f.width), z - sx).rounded() - 8
+                if x1 - x0 > 70 { out.append(.init(x0: x0, y0: y, x1: x1, y1: y, sag: LightPrefs.swag * 0.3)) }
+            }
+        }
+        return out
+    }
+
     private func rebuildIfNeeded() {
         let look = LightLook.current
         let list = screens()
         let key = "\(look)|\(LightPrefs.hideFromCapture)|\(LightPrefs.overFullScreen)|" + list.map { "\($0.frame)\($0.visibleFrame)\($0.backingScaleFactor)" }.joined()
-        guard key != layoutKey else { return }
-        layoutKey = key
-        teardown()
-        for s in list {
-            let f = s.frame, v = s.visibleFrame
-            let scene = LightScene(width: Double(f.width), height: Double(f.height), top: Double(f.maxY - v.maxY),
-                                   bottom: Double(f.height - (v.minY - f.minY)), pixelScale: Double(s.backingScaleFactor), look: look)
-            displays.append(Display(screen: s, scene: scene))
+        if key != layoutKey {
+            layoutKey = key
+            for d in displays { d.host?.orderOut(nil) }
+            displays = []
+            for (i, s) in list.enumerated() {
+                let sp = spans(for: s, index: i)
+                displays.append(Display(screen: s, scene: makeScene(s, look, sp), spans: sp))
+            }
+        } else {
+            // only the strings changed (a window moved, or one was hung): that display gets a new scene, its window stays
+            for (i, d) in displays.enumerated() {
+                let sp = spans(for: d.screen, index: i)
+                guard sp != d.spans else { continue }
+                d.spans = sp; d.scene = makeScene(d.screen, look, sp)
+                if d.host != nil { syncLayers(d) }
+            }
         }
-        engine.resize(displays.map { $0.scene.bulbs.count }.max() ?? 0)
-        frameLeds = engine.leds
+        engine.resize(max(1, displays.map { $0.scene.bulbs.count }.max() ?? 0))
+        if frameLeds.count != engine.count { frameLeds = engine.leds }
     }
 
     private func teardown() {
-        for d in displays { for w in d.windows { w.orderOut(nil) } }
+        for d in displays { d.host?.orderOut(nil) }
         displays = []
         layoutKey = ""
     }
@@ -128,15 +194,33 @@ final class LightsController {
     }
 
     private func showWindows(_ d: Display) {
-        guard d.windows.isEmpty else { return }
-        let f = d.screen.frame
-        for st in d.scene.strips {
-            let r = NSRect(x: f.minX + CGFloat(st.x), y: f.maxY - CGFloat(st.y + st.h), width: CGFloat(st.w), height: CGFloat(st.h))
-            let w = Self.overlayWindow(r, below: 1, retro: d.scene.look.retro)
-            w.orderFrontRegardless()
-            d.windows.append(w)
+        guard d.host == nil else { return }
+        let w = Self.overlayWindow(d.screen.frame, below: 1, retro: false)
+        w.orderFrontRegardless()
+        d.host = w
+        syncLayers(d)
+    }
+
+    /// One layer per strip, laid where the strip is on the screen.
+    private func syncLayers(_ d: Display) {
+        guard let root = d.host?.contentView?.layer else { return }
+        let strips = d.scene.strips, h = d.screen.frame.height
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        while d.layers.count > strips.count { d.layers.removeLast().removeFromSuperlayer() }
+        while d.layers.count < strips.count { let l = CALayer(); l.contentsGravity = .resize; root.addSublayer(l); d.layers.append(l) }
+        for (i, st) in strips.enumerated() {
+            let l = d.layers[i]
+            l.frame = CGRect(x: st.x, y: Double(h) - (st.y + st.h), width: st.w, height: st.h)
+            l.magnificationFilter = d.scene.look.retro ? .nearest : .linear
+            l.minificationFilter = d.scene.look.retro ? .nearest : .linear
+            l.contents = nil
         }
+        CATransaction.commit()
         d.scene.invalidate()
+    }
+
+    private func hideWindows(_ d: Display) {
+        d.host?.orderOut(nil); d.host = nil; d.layers = []
     }
 
     // MARK: Running
@@ -170,7 +254,7 @@ final class LightsController {
 
     private func retime(fast: Bool) {
         guard !paused else { return }
-        let want = fast ? frameTime : 0.5
+        let want = fast ? frameTime : (LightPrefs.placement == 2 ? 0.25 : 0.5)
         if timer != nil, abs(want - interval) < 0.001 { return }
         timer?.invalidate()
         interval = want
@@ -195,11 +279,13 @@ final class LightsController {
         else if wantLit, lit < 1 { lit = min(1, lit + dt / (takes ? 0.6 : 0.2)); moved = true }
 
         if hang <= 0, !wantHung {
-            for d in displays where !d.windows.isEmpty { for w in d.windows { w.orderOut(nil) }; d.windows = [] }
+            for d in displays where d.host != nil { hideWindows(d) }
             retime(fast: false)
             reportStatus(now)
             return
         }
+        // app windows move: look again a few times a second
+        if LightPrefs.placement == 2, now - windowsAt > 0.25 { windowsAt = now; rebuildIfNeeded() }
         for d in displays { showWindows(d) }
 
         // the 8-bit style steps at about 12 frames a second, like an old animated GIF (the reel-in runs smoothly)
@@ -236,14 +322,14 @@ final class LightsController {
             guard disp.scene.render(leds: frameLeds, hang: hang, lit: lit, inten: engine.intensity, scaleBrightness: scaleBrightness) else { continue }
             changed = true
             CATransaction.begin(); CATransaction.setDisableActions(true)
-            for (i, st) in disp.scene.strips.enumerated() where i < disp.windows.count {
-                disp.windows[i].contentView?.layer?.contents = disp.scene.image(st)
+            for (i, st) in disp.scene.strips.enumerated() where i < disp.layers.count {
+                disp.layers[i].contents = disp.scene.image(st)
             }
             CATransaction.commit()
         }
         // a steady string draws once and then only checks in twice a second
         quiet = changed || moved ? 0 : quiet + 1
-        retime(fast: quiet < 45)
+        retime(fast: quiet < 45 || LightPrefs.placement == 2 && quiet < 46)
         reportStatus(now)
     }
 
@@ -536,6 +622,140 @@ enum LightSwitchArt {
             let l = NSBezierPath(roundedRect: lever, xRadius: 1, yRadius: 1)
             NSColor(calibratedWhite: on ? 1 : 0.9, alpha: 1).setFill(); l.fill()
             NSColor(calibratedWhite: 0.2, alpha: 0.85).setStroke(); l.lineWidth = 0.5; l.stroke()
+        }
+    }
+}
+
+// MARK: - Hanging your own strings
+
+/// A see-through sheet over every display for hanging strings by hand: drag from one point to another to hang one,
+/// drag an end to move it, Option-click (or right-click) a string to take it down.
+final class LightStringEditor {
+    static let shared = LightStringEditor()
+    private var windows: [NSWindow] = []
+    var isOpen: Bool { !windows.isEmpty }
+
+    final class Sheet: NSWindow {
+        override var canBecomeKey: Bool { true }
+    }
+
+    func open() {
+        guard windows.isEmpty else { return }
+        for (i, s) in NSScreen.screens.enumerated() {
+            let w = Sheet(contentRect: s.frame, styleMask: .borderless, backing: .buffered, defer: false)
+            w.isOpaque = false; w.backgroundColor = .clear; w.hasShadow = false; w.isReleasedWhenClosed = false
+            w.level = NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue - 2)     // under the lights, so they show as they will hang
+            w.collectionBehavior = [.canJoinAllSpaces, .stationary]
+            let v = SheetView(frame: NSRect(origin: .zero, size: s.frame.size))
+            v.display = i
+            v.onDone = { [weak self] in self?.close() }
+            w.contentView = v
+            w.makeKeyAndOrderFront(nil)
+            w.makeFirstResponder(v)
+            windows.append(w)
+        }
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func close() {
+        for w in windows { w.orderOut(nil) }
+        windows = []
+    }
+
+    final class SheetView: NSView {
+        var display = 0
+        var onDone: (() -> Void)?
+        /// Which of the saved strings is being dragged, and which end (0 or 1).
+        private var grab: (index: Int, end: Int)?
+        private lazy var done: NSButton = {
+            let b = NSButton(title: "Done", target: self, action: #selector(finish))
+            b.bezelStyle = .rounded; b.keyEquivalent = "\r"
+            return b
+        }()
+
+        override var acceptsFirstResponder: Bool { true }
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+        @objc private func finish() { onDone?() }
+        override func keyDown(with event: NSEvent) { if event.keyCode == 53 { onDone?() } else { super.keyDown(with: event) } }
+
+        override func viewDidMoveToWindow() {
+            if done.superview == nil { addSubview(done) }
+            done.sizeToFit()
+            done.frame.origin = NSPoint(x: bounds.midX - done.frame.width / 2, y: bounds.maxY - 150)
+        }
+
+        private func frac(_ p: NSPoint) -> (Double, Double) { (Double(p.x / bounds.width), Double(1 - p.y / bounds.height)) }
+        private func point(_ x: Double, _ y: Double) -> NSPoint { NSPoint(x: x * Double(bounds.width), y: (1 - y) * Double(bounds.height)) }
+        private var mine: [(index: Int, s: LightString)] { LightPrefs.strings.enumerated().filter { $0.element.display == display }.map { (index: $0.offset, s: $0.element) } }
+
+        private func save(_ all: [LightString]) {
+            LightPrefs.strings = all
+            LightsController.shared.apply()
+            needsDisplay = true
+        }
+
+        override func mouseDown(with event: NSEvent) {
+            let p = convert(event.locationInWindow, from: nil)
+            var all = LightPrefs.strings
+            if event.modifierFlags.contains(.option) { remove(at: p); return }
+            for m in mine {
+                for (e, q) in [point(m.s.x0, m.s.y0), point(m.s.x1, m.s.y1)].enumerated() where hypot(q.x - p.x, q.y - p.y) < 16 { grab = (m.index, e); return }
+            }
+            let f = frac(p)
+            all.append(LightString(display: display, x0: f.0, y0: f.1, x1: f.0, y1: f.1))
+            grab = (all.count - 1, 1)
+            LightPrefs.strings = all
+        }
+
+        override func rightMouseDown(with event: NSEvent) { remove(at: convert(event.locationInWindow, from: nil)) }
+
+        private func remove(at p: NSPoint) {
+            var all = LightPrefs.strings
+            for m in mine {
+                let a = point(m.s.x0, m.s.y0), b = point(m.s.x1, m.s.y1)
+                let vx = b.x - a.x, vy = b.y - a.y, t = max(0, min(1, ((p.x - a.x) * vx + (p.y - a.y) * vy) / max(1, vx * vx + vy * vy)))
+                if hypot(p.x - (a.x + t * vx), p.y - (a.y + t * vy)) < 22 { all.remove(at: m.index); save(all); return }
+            }
+        }
+
+        override func mouseDragged(with event: NSEvent) {
+            guard let g = grab else { return }
+            var all = LightPrefs.strings
+            guard all.indices.contains(g.index) else { return }
+            let f = frac(convert(event.locationInWindow, from: nil))
+            if g.end == 0 { all[g.index].x0 = min(1, max(0, f.0)); all[g.index].y0 = min(1, max(0, f.1)) }
+            else { all[g.index].x1 = min(1, max(0, f.0)); all[g.index].y1 = min(1, max(0, f.1)) }
+            save(all)
+        }
+
+        override func mouseUp(with event: NSEvent) {
+            defer { grab = nil }
+            guard let g = grab else { return }
+            var all = LightPrefs.strings
+            guard all.indices.contains(g.index) else { return }
+            // a click without a drag leaves no string
+            let s = all[g.index], a = point(s.x0, s.y0), b = point(s.x1, s.y1)
+            if hypot(a.x - b.x, a.y - b.y) < 40 { all.remove(at: g.index) }
+            save(all)
+        }
+
+        override func draw(_ dirtyRect: NSRect) {
+            NSColor(calibratedWhite: 0, alpha: 0.28).setFill(); bounds.fill()
+            let text = "Drag to hang a string of lights. Drag an end to move it. Option-click or right-click a string to take it down."
+            let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 15, weight: .semibold), .foregroundColor: NSColor.white]
+            let size = (text as NSString).size(withAttributes: attrs)
+            (text as NSString).draw(at: NSPoint(x: bounds.midX - size.width / 2, y: bounds.maxY - 110), withAttributes: attrs)
+            for m in mine {
+                let a = point(m.s.x0, m.s.y0), b = point(m.s.x1, m.s.y1)
+                let line = NSBezierPath(); line.move(to: a); line.line(to: b)
+                line.lineWidth = 1; line.setLineDash([4, 4], count: 2, phase: 0)
+                NSColor(calibratedWhite: 1, alpha: 0.6).setStroke(); line.stroke()
+                for q in [a, b] {
+                    let dot = NSBezierPath(ovalIn: NSRect(x: q.x - 6, y: q.y - 6, width: 12, height: 12))
+                    NSColor.white.setFill(); dot.fill()
+                    NSColor.systemGreen.setStroke(); dot.lineWidth = 2; dot.stroke()
+                }
+            }
         }
     }
 }
