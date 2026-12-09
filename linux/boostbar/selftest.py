@@ -5,7 +5,7 @@ import os
 import sys
 import time
 
-from . import alerts, corners, lights, monitors, prefs, updater, weather
+from . import alerts, corners, dbus_api, lights, monitors, prefs, updater, weather
 
 
 def selftest():
@@ -77,6 +77,18 @@ def selftest():
     e = lights.LightsEngine()
     e.pattern, e.palette = 'steady', 'warm'
     expect(not e.moving, 'steady warm lights need no frames')
+
+    # the top bar's D-Bus payload: its keys and types, and it survives JSON both ways
+    st = _Fake()
+    d = dbus_api.payload(st, st.prefs)
+    expect(dbus_api.check_payload(d) == [], 'D-Bus payload shape: %s' % dbus_api.check_payload(d))
+    st.thermal.cpu = None
+    expect(dbus_api.check_payload(dbus_api.payload(st, st.prefs)) == [], 'D-Bus payload without a temperature')
+    back = __import__('json').loads(dbus_api.to_json(d))
+    expect(back['show']['eyes'] is True and back['network']['history'][0][1] >= 0 and len(back['cpu']['history']) == dbus_api.HISTORY,
+           'D-Bus payload round trip')
+    expect(dbus_api.check_payload({'v': 1}) != [], 'check_payload catches a bad payload')
+    expect('<signal name="Readings">' in dbus_api.XML and all(a.isidentifier() for a in dbus_api.ACTIONS), 'D-Bus interface XML')
 
     # one real reading of this computer: nothing may throw
     ms = [monitors.CPU(), monitors.Memory(), monitors.Network(), monitors.Disk(), monitors.Battery(), monitors.Thermal(), monitors.GPU()]

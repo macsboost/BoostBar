@@ -117,3 +117,95 @@ jobs:
         with:
           name: BoostBar-Linux-snapshots
           path: snapshots/
+
+  gnome-top-bar:
+    # The GNOME Shell extension: its metadata and a lint, then a real GNOME Shell 46 (Ubuntu 24.04) on a virtual
+    # display with the extension and the app running, screenshotted. Builds its own copy of the .deb.
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check metadata.json
+        run: |
+          python3 - <<'PY'
+          import json, os
+          d = "linux/gnome-extension/boostbar@macsboost.com"
+          m = json.load(open(os.path.join(d, "metadata.json")))
+          assert m["uuid"] == os.path.basename(d), "uuid must match its folder"
+          assert m["shell-version"] == ["46"], "shell-version should be the tested ones: %r" % m["shell-version"]
+          for k in ("name", "description", "url"):
+              assert m.get(k), "missing " + k
+          print("metadata.json ok:", m["uuid"], m["shell-version"])
+          PY
+
+      - name: Lint the extension (ESLint with a GJS config)
+        run: |
+          npm install --no-save --no-audit --no-fund eslint@9 @eslint/js@9 >/dev/null
+          npx eslint -c linux/gnome-extension/eslint.config.mjs linux/gnome-extension
+
+      - name: Install GNOME Shell, BoostBar's needs and test tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q gnome-shell gnome-shell-extension-prefs dbus-x11 xvfb imagemagick \
+            python3-gi python3-gi-cairo python3-cairo gir1.2-gtk-3.0 gir1.2-ayatanaappindicator3-0.1 zip
+          gnome-shell --version
+
+      - name: Build and install the .deb, pack the extension zip
+        run: |
+          linux/packaging/build-deb.sh
+          sudo apt-get install -y -q ./build/linux/boostbar_*_amd64.deb
+          linux/gnome-extension/pack.sh
+          unzip -l build/linux/boostbar@macsboost.com.shell-extension.zip
+
+      - name: GNOME Shell 46 on a virtual display, with the extension and the app
+        run: |
+          mkdir -p snapshots
+          export XDG_RUNTIME_DIR="$(mktemp -d)"; chmod 700 "$XDG_RUNTIME_DIR"
+          export XDG_CONFIG_HOME="$RUNNER_TEMP/cfg" XDG_SESSION_TYPE=x11 XDG_CURRENT_DESKTOP=GNOME LIBGL_ALWAYS_SOFTWARE=1
+          dbus-run-session -- bash -ec '
+            Xvfb :93 -screen 0 1280x800x24 & XV=$!; sleep 2; export DISPLAY=:93
+            gsettings set org.gnome.shell disable-user-extensions false
+            gsettings set org.gnome.shell enabled-extensions "[\"boostbar@macsboost.com\"]"
+            gnome-shell --x11 --replace > "$RUNNER_TEMP/shell.log" 2>&1 & SH=$!
+            sleep 20
+            kill -0 $SH || { echo "::error::GNOME Shell did not start"; cat "$RUNNER_TEMP/shell.log"; exit 1; }
+            ext_state() {   # the Shell says what state the extension is in: 1 = enabled and running, 3 = error
+              gdbus call --session --dest org.gnome.Shell --object-path /org/gnome/Shell \
+                --method org.gnome.Shell.Extensions.GetExtensionInfo boostbar@macsboost.com 2>&1 | tee -a "$RUNNER_TEMP/ext.txt" | cut -c1-600
+            }
+            ext_state
+            import -window root -crop 1280x48+0+0 snapshots/topbar_not_running.png
+            boostbar > "$RUNNER_TEMP/app.log" 2>&1 & APP=$!
+            sleep 15
+            kill -0 $APP || { echo "::error::BoostBar quit"; cat "$RUNNER_TEMP/app.log"; exit 1; }
+            import -window root -crop 1280x48+0+0 snapshots/topbar.png
+            import -window root -resize 50% snapshots/topbar_desktop.png
+            echo "--- readings over D-Bus"
+            gdbus call --session --dest com.macsboost.boostbar --object-path /com/macsboost/boostbar \
+              --method com.macsboost.boostbar.Bar1.GetReadings | cut -c1-400
+            ext_state
+            kill $APP; sleep 1; kill $SH $XV || true
+          '
+          echo "--- GNOME Shell log (BoostBar lines and errors)"
+          grep -i -E "boostbar|JS ERROR|extension" "$RUNNER_TEMP/shell.log" | head -40 || true
+          echo "--- app log"; cat "$RUNNER_TEMP/app.log"
+          grep -q "'state': <1.0>" "$RUNNER_TEMP/ext.txt" || { echo "::error::the extension isn't running (state 1)"; exit 1; }
+          grep -q "JS ERROR" "$RUNNER_TEMP/shell.log" && { echo "::error::the Shell logged a JavaScript error"; exit 1; } || true
+
+      - name: Print the top bar snapshots into the log (base64, between IMG_BEGIN and IMG_END)
+        if: always()
+        run: |
+          for f in snapshots/*.png; do
+            [ -f "$f" ] || continue
+            echo "IMG_BEGIN $(basename "$f")"; base64 -w 4000 "$f"; echo "IMG_END"
+          done
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: BoostBar-Linux-gnome-top-bar
+          path: |
+            snapshots/
+            build/linux/boostbar@macsboost.com.shell-extension.zip

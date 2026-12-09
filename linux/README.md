@@ -22,8 +22,9 @@ Ubuntu's own GNOME show it without anything extra. Without a tray, the bar on th
 
 ## What it shows
 
-Linux desktops don't let an app draw inside the top bar or the taskbar, so BoostBar puts its bar in a small window that
-floats above the others. Drag it anywhere, click it for the menu, and point at a piece for its chart:
+Most Linux desktops don't let an app draw inside the top bar or the taskbar, so BoostBar puts its bar in a small
+window that floats above the others (on GNOME 46, the extension below puts it in the top bar instead). Drag the
+floating bar anywhere, click it for the menu, and point at a piece for its chart:
 
 - googly eyes that watch the pointer
 - network graph (upload above the line, download below)
@@ -53,6 +54,29 @@ The tray icon shows three little bars (CPU, memory, network) and, next to it, th
   and Windows patterns and colors (C9, mini or globe bulbs). Turn them on from the menu, Settings > Lights, or the
   switch at the end of the bar. They rest when nothing moves, slow down on battery and hold still when the
   desktop's animations are off.
+
+## GNOME top bar (beta)
+
+On GNOME 46 (Ubuntu 24.04), a GNOME Shell extension that comes with the .deb shows BoostBar in GNOME's own top bar:
+googly eyes, the network graph, CPU, memory and CPU temperature, with BoostBar's menu on a click. It avoids the
+floating bar's Wayland limits, and the eyes follow the pointer everywhere, Wayland included. The readings come from
+the BoostBar app, so the app has to be running (the extension shows a dim "BoostBar" and a Start BoostBar item when
+it isn't).
+
+Turn it on:
+
+```sh
+gnome-extensions enable boostbar@macsboost.com
+```
+
+then log out and back in (Wayland), or press Alt+F2, type `r` and press Enter (X11). The Extensions app works too.
+The first time it shows, the floating bar steps aside and the tray icon hides; "Show the Bar on the Desktop" in the
+menu brings the floating bar back. Turn it off with `gnome-extensions disable boostbar@macsboost.com`; the floating
+bar and tray icon come back, and work as before on every other desktop.
+
+Not in the top bar yet: disk, battery, GPU, weather, alerts and the lights (they're on the floating bar and in the
+menu). GNOME 42 (Ubuntu 22.04), 43 (Debian 12) and 45, 47 and later aren't supported yet: the extension is only
+marked for the version it was tested on.
 
 ## Known limits of the beta
 

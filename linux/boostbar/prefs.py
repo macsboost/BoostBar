@@ -47,6 +47,8 @@ DEFAULTS = {
     # keep awake and hot corners (corner -> action); the corners are set per desktop below
     'keep_display_awake': True,
     'corners': None,
+    # the GNOME Shell extension has shown BoostBar in the top bar at least once
+    'top_bar_seen': False,
 }
 
 

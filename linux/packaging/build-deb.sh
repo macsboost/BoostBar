@@ -16,6 +16,10 @@ SH
 chmod 755 "$PKG/usr/bin/boostbar"
 # named after the app id, so desktop notifications (alerts) are shown as BoostBar's
 cp linux/packaging/boostbar.desktop "$PKG/usr/share/applications/com.macsboost.boostbar.desktop"
+# the GNOME Shell top-bar extension (beta, GNOME 46): installed for everyone, off until turned on
+EXT=boostbar@macsboost.com
+mkdir -p "$PKG/usr/share/gnome-shell/extensions/$EXT"
+cp linux/gnome-extension/$EXT/{metadata.json,extension.js,stylesheet.css} "$PKG/usr/share/gnome-shell/extensions/$EXT/"
 for s in 16 24 32 48 64 128 256 512; do
   d="$PKG/usr/share/icons/hicolor/${s}x${s}/apps"
   mkdir -p "$d"

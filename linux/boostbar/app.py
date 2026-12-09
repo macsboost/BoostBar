@@ -16,7 +16,7 @@ gi.require_version('Gtk', '3.0')
 gi.require_version('Gdk', '3.0')
 from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
 
-from . import alerts as alerts_mod, corners as corners_mod, lights as lights_mod, monitors, power, \
+from . import alerts as alerts_mod, corners as corners_mod, dbus_api, lights as lights_mod, monitors, power, \
     prefs as prefs_mod, render, updater  # noqa: E402
 from .weather import Weather  # noqa: E402
 
@@ -352,9 +352,8 @@ class App(Gtk.Application):
         self.build_menu()
         self.build_tray()
         self.bar = BarWindow(self)
-        # with no tray to reach the menu from, the bar always shows
-        if not self.prefs['show_desktop_bar'] and self.indicator is None and self.status_icon is None:
-            self.prefs['show_desktop_bar'] = True
+        self.top_bar_at = None      # when the GNOME Shell extension last said Hello
+        self.export_dbus()
         self.apply_bar()
         self.prefs.listeners.append(self.on_pref)
         self.lights.apply()
@@ -372,6 +371,76 @@ class App(Gtk.Application):
         if self.prefs['check_updates']:
             GLib.timeout_add_seconds(15, lambda: self.check_updates(False) or False)
             GLib.timeout_add_seconds(24 * 3600, lambda: (self.prefs['check_updates'] and self.check_updates(False)) or True)
+
+    # -- the GNOME Shell extension's D-Bus interface (see dbus_api.py) ------------------------------------------
+
+    def export_dbus(self):
+        self.dbus_conn = self.get_dbus_connection()
+        if self.dbus_conn is None:
+            return
+        info = Gio.DBusNodeInfo.new_for_xml(dbus_api.XML).interfaces[0]
+        try:
+            self.dbus_conn.register_object(dbus_api.PATH, info, self.on_dbus_call, None, None)
+        except Exception as e:
+            print('BoostBar: the top bar interface could not be exported:', e)
+            self.dbus_conn = None
+
+    def payload_json(self):
+        return dbus_api.to_json(dbus_api.payload(self.state, self.prefs, self.bar_visible()))
+
+    def on_dbus_call(self, conn, sender, path, iface, method, params, invocation):
+        if method == 'GetReadings':
+            invocation.return_value(GLib.Variant('(s)', (self.payload_json(),)))
+            return
+        arg = params.unpack()[0] if params is not None and len(params.unpack()) else ''
+        invocation.return_value(None)
+        if method == 'Hello':
+            was = self.top_bar_active()
+            self.top_bar_at = time.monotonic()
+            if not was:
+                # first time in the top bar: the floating bar steps aside (the menu brings it back)
+                if not self.prefs['top_bar_seen']:
+                    self.prefs['top_bar_seen'] = True
+                    self.prefs['show_desktop_bar'] = False
+                self.apply_bar()
+                self.emit_readings()
+        elif method == 'Goodbye':
+            self.top_bar_at = None
+            self.apply_bar()
+        elif method == 'Action':
+            GLib.idle_add(self.run_action, arg)
+
+    def run_action(self, name):
+        if name == 'settings':
+            self.open_settings()
+        elif name == 'check_updates':
+            self.check_updates(True)
+        elif name == 'about':
+            self.about()
+        elif name == 'tip_jar':
+            open_url(TIP_JAR)
+        elif name == 'quit':
+            self.quit()
+        elif name == 'keep_awake':
+            self.set_keep_awake(not self.state.keep_awake.on, None)
+        elif name == 'lights':
+            self.prefs['lights_on'] = not self.prefs['lights_on']
+        elif name == 'desktop_bar':
+            self.prefs['show_desktop_bar'] = not self.bar_visible()
+        elif name == 'screensaver':
+            GLib.timeout_add(500, lambda: power.start_screensaver() and False)
+        elif name == 'lock':
+            power.lock_screen()
+        self.emit_readings()
+        return False
+
+    def emit_readings(self):
+        if self.dbus_conn is None or not self.top_bar_active():
+            return
+        try:
+            self.dbus_conn.emit_signal(None, dbus_api.PATH, dbus_api.IFACE, 'Readings', GLib.Variant('(s)', (self.payload_json(),)))
+        except Exception:
+            pass
 
     def do_shutdown(self):
         if getattr(self, 'state', None) and self.state.keep_awake:
@@ -402,15 +471,28 @@ class App(Gtk.Application):
             self.state.weather.refresh_if_due()
         self.redraw()
 
+    def top_bar_active(self):
+        """The GNOME Shell extension is showing BoostBar in the top bar (it says Hello every 10 s)."""
+        return self.top_bar_at is not None and time.monotonic() - self.top_bar_at < 30
+
+    def bar_visible(self):
+        # with no tray and no top bar to reach the menu from, the bar always shows
+        return bool(self.prefs['show_desktop_bar']) or (self.indicator is None and self.status_icon is None
+                                                        and not self.top_bar_active())
+
     def apply_bar(self):
-        if self.prefs['show_desktop_bar']:
+        if self.indicator is not None and AppIndicator is not None:
+            # in GNOME's top bar already: no second icon in the tray
+            self.indicator.set_status(AppIndicator.IndicatorStatus.PASSIVE if self.top_bar_active()
+                                      else AppIndicator.IndicatorStatus.ACTIVE)
+        if self.bar_visible():
             self.bar.show_all()
         else:
             self.bar.hide()
             self.popup.hide_now()
         if hasattr(self, 'bar_item'):
             self.bar_item.handler_block(self.bar_item_handler)
-            self.bar_item.set_active(self.prefs['show_desktop_bar'])
+            self.bar_item.set_active(self.bar_visible())
             self.bar_item.handler_unblock(self.bar_item_handler)
 
     # -- the menu and the tray -------------------------------------------------------------------------------
@@ -604,6 +686,10 @@ class App(Gtk.Application):
         self.state.weather.refresh_if_due()
         if self.state.keep_awake.tick():
             self.sync_menu()
+        if self.top_bar_at is not None and not self.top_bar_active():
+            self.top_bar_at = None          # the extension went quiet (turned off, or the Shell restarted)
+            self.apply_bar()
+        self.emit_readings()
         self.check_alerts()
         self.lights.retime()
         if self.strip.visible() != before:
@@ -738,8 +824,8 @@ class App(Gtk.Application):
                 'Your desktop has no tray for the icon (on GNOME, the AppIndicator extension adds one), so the bar is how you reach the menu.')
         d = Gtk.MessageDialog(message_type=Gtk.MessageType.INFO, text='Welcome to BoostBar for Linux (beta)')
         d.format_secondary_text(
-            'The bar is at the top right of your screen. Drag it anywhere, click it for the menu, and point at a piece '
-            'for its chart. ' + tray + ' Settings is in the menu.\n\nThis is a beta: if something looks wrong, open an '
+            'The bar is at the top right of your screen (or, with BoostBar\'s GNOME extension on, in the top bar). '
+            'Drag it anywhere, click it for the menu, and point at a piece for its chart. ' + tray + ' Settings is in the menu.\n\nThis is a beta: if something looks wrong, open an '
             'issue on GitHub.')
         d.add_button('Open Settings', 1)
         d.add_button('Got It', Gtk.ResponseType.OK)
