@@ -127,32 +127,21 @@ jobs:
             dist/BoostBar.zip
             dist/BoostBar-Screensavers-macOS.saverpack
 
-      - name: Publish GitHub release
-        # Releases when a v* tag is pushed, or when main has a VERSION with no release yet
-        # (bump VERSION + push = new release), or on a manual run.
+      - name: Put the build on a draft GitHub release
+        # When a v* tag is pushed, or when main has a VERSION with no release yet (bump VERSION + push), the files go on a
+        # DRAFT release: a person publishes it on GitHub. The updaters read /releases/latest, which never returns a draft.
+        # Any other run (a branch, a manual run on a branch) only looks the release up and says what it would do.
         if: github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
-            TAG="$GITHUB_REF_NAME"
-          elif [[ "$GITHUB_REF_NAME" == "main" ]]; then
-            TAG="v$(tr -d '[:space:]' < VERSION)"
-          else
-            echo "Not a release ref"; exit 0
-          fi
           FILES=(dist/BoostBar.zip)
           [[ -f dist/BoostBar-Screensavers-macOS.saverpack ]] && FILES+=(dist/BoostBar-Screensavers-macOS.saverpack)
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
-              gh release upload "$TAG" "${FILES[@]}" --clobber
-            elif ! gh release view "$TAG" --json assets --jq '.assets[].name' | grep -qx "BoostBar.zip"; then
-              # the Windows workflow got there first: add the Mac app to its release
-              gh release upload "$TAG" "${FILES[@]}" --clobber
-            else
-              echo "Release $TAG already exists; bump VERSION to publish a new one."
-            fi
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            ./scripts/release-draft.sh --tag-push "$GITHUB_REF_NAME" "${FILES[@]}"
+          elif [[ "$GITHUB_REF_NAME" == "main" ]]; then
+            ./scripts/release-draft.sh "v$(tr -d '[:space:]' < VERSION)" "${FILES[@]}"
           else
-            gh release create "$TAG" "${FILES[@]}" --target "$GITHUB_SHA" \
-              --title "BoostBar $TAG" --generate-notes
+            echo "Not a release ref: dry run of the release lookup"
+            ./scripts/release-draft.sh --dry-run "v$(tr -d '[:space:]' < VERSION)" "${FILES[@]}"
           fi

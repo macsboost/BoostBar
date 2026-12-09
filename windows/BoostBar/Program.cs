@@ -24,7 +24,8 @@ namespace BoostBar
             AppDomain.CurrentDomain.UnhandledException += (s, e) => Log(e.ExceptionObject as Exception);
 
             // the installer's "install the screensaver pack" (no window, before the single-instance check)
-            if (args.Contains("--install-savers")) return SaverPack.InstallHeadless();
+            var inst = Array.IndexOf(args, "--install-savers");     // optional: a local .saverpack (CI checks the one it just built)
+            if (inst >= 0) return SaverPack.InstallHeadless(inst + 1 < args.Length && !args[inst + 1].StartsWith("-") ? args[inst + 1] : null);
 
             var selftest = Array.IndexOf(args, "--weather-selftest");
             if (selftest >= 0 && selftest + 1 < args.Length) return WeatherSelfTest.Run(args[selftest + 1]);

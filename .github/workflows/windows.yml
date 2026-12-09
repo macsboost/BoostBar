@@ -142,6 +142,35 @@ jobs:
           $log = "$env:LOCALAPPDATA\BoostBar\BoostBar.log"
           if (Test-Path $log) { Copy-Item $log snapshots/BoostBar.log; Get-Content $log }
 
+      - name: Check the installer and the screensaver pack (install silently, then install the pack just built)
+        # Uses the local pack: a draft release's files can't be downloaded. Fails the job if anything is missing.
+        timeout-minutes: 12
+        shell: pwsh
+        run: |
+          # (not -Wait: that would also wait for the BoostBar the installer starts)
+          $p = Start-Process build/win/out/BoostBar-Setup.exe -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART" -PassThru
+          if (-not $p.WaitForExit(300000)) { throw "installer timed out" }
+          if ($p.ExitCode -ne 0) { throw "installer exit code $($p.ExitCode)" }
+          Start-Sleep 5
+          Get-Process BoostBar -ErrorAction SilentlyContinue | Stop-Process -Force
+          $dir = "$env:LOCALAPPDATA\Programs\BoostBar"
+          if (-not (Test-Path "$dir\BoostBar.exe")) { throw "BoostBar.exe was not installed" }
+          if (-not (Test-Path "$dir\THIRD-PARTY-NOTICES.txt")) { throw "THIRD-PARTY-NOTICES.txt was not installed" }
+          if (Test-Path "$dir\BoostBarSaver.exe") { throw "a silent install should not include the pack" }
+          $pack = (Resolve-Path build/win/out/BoostBar-Screensavers-Windows.saverpack).Path
+          $i = Start-Process "$dir\BoostBar.exe" -ArgumentList "--install-savers", "`"$pack`"" -PassThru
+          if (-not $i.WaitForExit(300000)) { $i.Kill(); throw "pack install timed out" }
+          $log = "$env:LOCALAPPDATA\BoostBar\BoostBar.log"
+          if (Test-Path $log) { Get-Content $log | Select-Object -Last 20 }
+          if ($i.ExitCode -ne 0) { throw "pack install exit code $($i.ExitCode)" }
+          $want = @("BoostBarSaver.exe", "BoostBarFlyingCars.scr", "BoostBarStarships.scr", "BoostBarStarlink.scr", "BoostBarWatercraftRacing.scr",
+                    "savers\cars.html", "savers\starships.html", "savers\starlink.html", "savers\jetrace.html", "savers\pack.version",
+                    "savers\THIRD-PARTY-NOTICES.txt", "savers\WebView2-LICENSE.txt", "savers\Watercraft-LICENSE.md", "savers\Watercraft-NOTICE.md")
+          $missing = $want | Where-Object { -not (Test-Path (Join-Path $dir $_)) }
+          $want | ForEach-Object { "$(if (Test-Path (Join-Path $dir $_)) { 'ok     ' } else { 'MISSING' }) $_" }
+          if ($missing) { throw "pack is missing: $($missing -join ', ')" }
+          if (-not (Select-String -Path "$dir\savers\Watercraft-NOTICE.md" -Pattern '^Required Notice:' -Quiet)) { throw "Watercraft NOTICE has no Required Notice line" }
+
       - uses: actions/upload-artifact@v4
         with:
           name: BoostBar-Windows
@@ -170,46 +199,17 @@ jobs:
           git -c user.name="github-actions" -c user.email="actions@github.com" commit -qm "Windows snapshots for ${GITHUB_SHA::7}"
           git push -qf "https://x-access-token:${{ github.token }}@github.com/${GITHUB_REPOSITORY}.git" win-snapshots
 
-      - name: Attach to GitHub release
+      - name: Put the build on the draft GitHub release
+        # The same draft release as the Mac zip (scripts/release-draft.sh): created as a draft if the Mac workflow hasn't
+        # made it yet, published by a person. Runs on other refs only as a dry run of the lookup.
         if: github.event_name != 'pull_request'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then TAG="$GITHUB_REF_NAME"
-          elif [[ "$GITHUB_REF_NAME" == "main" ]]; then TAG="v$(tr -d '[:space:]' < VERSION)"
-          else echo "Not a release ref"; exit 0; fi
           A=build/win/out/BoostBar-Setup.exe
           Z=build/win/out/BoostBar-Screensavers-Windows.saverpack
-          # The Mac workflow normally creates the release; give it time, then create it ourselves if it never shows.
-          for i in $(seq 1 60); do gh release view "$TAG" >/dev/null 2>&1 && break; sleep 60; done
-          if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" "$A" "$A.sha256" "$Z" "$Z.sha256" --target "$GITHUB_SHA" --title "BoostBar $TAG" --generate-notes \
-              || gh release upload "$TAG" "$A" "$A.sha256" "$Z" "$Z.sha256" --clobber
-            exit 0
-          fi
-          if [[ "$GITHUB_REF_TYPE" == "tag" ]] || ! gh release view "$TAG" --json assets --jq '.assets[].name' | grep -qx "BoostBar-Setup.exe"; then
-            gh release upload "$TAG" "$A" "$A.sha256" "$Z" "$Z.sha256" --clobber
-          else
-            echo "Release $TAG already has the Windows installer; bump VERSION to publish a new one."
-          fi
-
-      - name: Check the screensaver pack (install BoostBar silently, then let it download the pack from the release)
-        if: github.event_name != 'pull_request'
-        continue-on-error: true
-        timeout-minutes: 12
-        shell: pwsh
-        run: |
-          # (not -Wait: that would also wait for the BoostBar the installer starts)
-          $p = Start-Process build/win/out/BoostBar-Setup.exe -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART" -PassThru
-          $p.WaitForExit(300000) | Out-Null
-          Start-Sleep 5
-          Get-Process BoostBar -ErrorAction SilentlyContinue | Stop-Process -Force
-          $dir = "$env:LOCALAPPDATA\Programs\BoostBar"
-          "Installed without the pack: $(-not (Test-Path "$dir\BoostBarSaver.exe"))"
-          $i = Start-Process "$dir\BoostBar.exe" -ArgumentList "--install-savers" -PassThru
-          if (-not $i.WaitForExit(300000)) { "Pack install timed out"; $i.Kill() }
-          "Pack install exit code: $($i.ExitCode)"
-          Get-ChildItem $dir -Recurse -Include *.scr, BoostBarSaver.exe, *.html, pack.version | ForEach-Object { $_.FullName.Substring($dir.Length) }
-          $log = "$env:LOCALAPPDATA\BoostBar\BoostBar.log"
-          if (Test-Path $log) { Get-Content $log | Select-Object -Last 20 }
+          FILES=("$A" "$A.sha256" "$Z" "$Z.sha256")
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then ./scripts/release-draft.sh --tag-push "$GITHUB_REF_NAME" "${FILES[@]}"
+          elif [[ "$GITHUB_REF_NAME" == "main" ]]; then ./scripts/release-draft.sh --wait 60 "v$(tr -d '[:space:]' < VERSION)" "${FILES[@]}"
+          else echo "Not a release ref: dry run of the release lookup"; ./scripts/release-draft.sh --dry-run --wait 60 "v$(tr -d '[:space:]' < VERSION)" "${FILES[@]}"; fi
