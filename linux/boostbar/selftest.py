@@ -88,8 +88,8 @@ class _Fake:
         self.battery.percent, self.battery.charging, self.battery.on_power, self.battery.watts = 76, True, True, 18.2
         self.battery.history = deque([70 + i / 20 for i in range(n)])
         self.thermal = O()
-        self.thermal.cpu = 58.0
-        self.thermal.history = deque([55 + 3 * math.sin(i / 10) for i in range(n)])
+        self.thermal.cpu = 46.0
+        self.thermal.history = deque([43 + 3 * math.sin(i / 10) for i in range(n)])
         self.gpu = O()
         self.gpu.available, self.gpu.utilization, self.gpu.name = True, 0.22, 'AMD GPU'
         self.gpu.history = deque([0.2 + 0.1 * math.sin(i / 6) for i in range(n)])
