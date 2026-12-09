@@ -60,14 +60,24 @@ namespace BoostBar
             return 0;
         }
 
-        /// Problems go to %LOCALAPPDATA%\BoostBar\BoostBar.log instead of a crash dialog.
+        public static string LogDir => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "BoostBar");
+
+        /// Problems go to %LOCALAPPDATA%\BoostBar\BoostBar.log instead of a crash dialog. At 1 MB the log is renamed to
+        /// BoostBar.old.log (replacing the one before), so the two together never pass 2 MB.
         public static void Log(Exception e)
         {
             try
             {
-                var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "BoostBar");
-                Directory.CreateDirectory(dir);
-                File.AppendAllText(Path.Combine(dir, "BoostBar.log"), DateTime.Now.ToString("s") + "  " + Updater.CurrentVersion + "\r\n" + e + "\r\n\r\n");
+                Directory.CreateDirectory(LogDir);
+                var log = Path.Combine(LogDir, "BoostBar.log");
+                var info = new FileInfo(log);
+                if (info.Exists && info.Length > 1024 * 1024)
+                {
+                    var old = Path.Combine(LogDir, "BoostBar.old.log");
+                    if (File.Exists(old)) File.Delete(old);
+                    File.Move(log, old);
+                }
+                File.AppendAllText(log, DateTime.Now.ToString("s") + "  " + Updater.CurrentVersion + "\r\n" + e + "\r\n\r\n");
             }
             catch { }
         }

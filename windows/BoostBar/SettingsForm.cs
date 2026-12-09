@@ -323,6 +323,8 @@ namespace BoostBar
             p.Header("About");
             p.Dynamic(() => "BoostBar " + Updater.CurrentVersion + " for Windows · by Mac McAlpine · MacsBoost");
             p.Buttons(("About BoostBar…", AboutForm.ShowShared), ("Check for Updates…", () => App.Shared?.Updater.Check(true)), ("GitHub", () => Shell.Open(Updater.RepoPage)));
+            p.Buttons(("Open Log Folder", () => { System.IO.Directory.CreateDirectory(Program.LogDir); Shell.Open(Program.LogDir); }));
+            p.Note("BoostBar writes problems to BoostBar.log in that folder (kept under 1 MB). Attach it when you report a bug.");
         }
 
         void BuildTaskbar(Pane p)
