@@ -107,19 +107,19 @@ class Radar:
         cr.save()
         rounded(cr, x, y, size, size, 6)
         cr.clip()
-        cr.set_source_rgb(0.10, 0.13, 0.17)
+        cr.set_source_rgb(0.30, 0.35, 0.40)     # light enough for the state lines (drawn in black) to show
         cr.paint()
         k = size / float(SIZE)
         cr.translate(x, y)
         cr.scale(k, k)
-        if self.borders is not None:
-            cr.set_source_surface(self.borders, 0, 0)
-            cr.paint_with_alpha(0.75)
         age = None
         if self.frames:
             surf, age = self.frames[index % len(self.frames)]
             cr.set_source_surface(surf, 0, 0)
-            cr.paint_with_alpha(0.9)
+            cr.paint_with_alpha(0.85)
+        if self.borders is not None:            # over the rain, so the coast and state lines stay readable
+            cr.set_source_surface(self.borders, 0, 0)
+            cr.paint()
         cr.arc(SIZE / 2, SIZE / 2, 3.5, 0, 2 * math.pi)
         cr.set_source_rgb(1, 1, 1)
         cr.fill_preserve()

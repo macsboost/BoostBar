@@ -458,6 +458,7 @@ class Strip:
         cr.set_line_width(2.4)
         for f0, f1, col in ((0.0, 0.6, (0.33, 0.86, 0.40)), (0.6, 0.85, (0.99, 0.80, 0.16)), (0.85, 1.0, (0.98, 0.26, 0.24))):
             cr.set_source_rgb(*col)
+            cr.new_sub_path()       # (or the arc starts with a line from wherever the last piece ended)
             cr.arc(cx, cy, r, a0 + (a1 - a0) * f0, a0 + (a1 - a0) * f1)
             cr.stroke()
         if self.s.prefs['stacked_labels']:
