@@ -55,7 +55,7 @@
 4. Click **Use in System Settings…**, then in Wallpaper click **Screen Saver…** and pick **BoostBar Watercraft Racing** under Other.
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/macsboost/BoostBar/counter/odometer.svg" height="96" alt="Visitor counter"><img src="https://komarev.com/ghpvc/?username=macsboost-boostbar&label=visits" width="1" height="1" alt="">
+  <img src="https://raw.githubusercontent.com/macsboost/BoostBar/counter/odometer.svg" height="96" alt="Visitor counter">
 </p>
 
 <p align="center">
