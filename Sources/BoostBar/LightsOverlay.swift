@@ -49,6 +49,9 @@ final class LightsController {
     /// The snow the weather calls for right now, 0...3 (set by the app; nil or 0 while the weather gauge is off).
     var weatherSnow: (() -> Int)?
     private var weatherAt = 0.0
+    /// The weather's wind: speed and gust in metres a second, and the compass direction it blows from (set by the app).
+    var weatherWind: (() -> (speed: Double, from: Double, gust: Double)?)?
+    private var windAt = -100.0
     private var weatherLevel = -1
     /// The snow to show: the chosen amount, or what the weather is doing.
     var snowLevel: Int { LightPrefs.snow >= 4 ? max(0, min(3, weatherSnow?() ?? 0)) : LightPrefs.snow }
@@ -564,6 +567,7 @@ final class LightsController {
     }
 
     private func applySnow() {
+        windAt = -100
         let level = LightPrefs.enabled && !reduceMotion ? snowLevel : 0     // no falling snow with Reduce Motion
         let list = level > 0 ? screens() : []
         let key = list.map { "\($0.frame)\($0.visibleFrame)" }.joined()
@@ -594,6 +598,14 @@ final class LightsController {
         let dt = min(0.1, max(0, now - snowLast))
         snowLast = now
         snowClock += dt
+        if snowClock - windAt > 20 || snowClock < windAt {       // the weather's wind, looked at every twenty seconds
+            windAt = snowClock
+            let wind = LightPrefs.snowWind ? weatherWind?() : nil
+            for s in snow {
+                s.drift = wind.map { LightPrefs.snowDrift(speedMS: $0.speed, fromDeg: $0.from) } ?? 0
+                s.gustScale = wind.map { 1 + min(3, max(0, $0.gust - $0.speed) / 3) } ?? 1
+            }
+        }
         if snowLevel > 0 { snowing += dt }
         let mouse = NSEvent.mouseLocation
         var alive = false
@@ -631,6 +643,9 @@ final class SnowField {
     private var pileAt = 0.0
     private var pileDirty = false
     private var lastMouse: NSPoint?
+    /// The weather's wind: a steady sideways drift (points a second) and how much stronger the gusts are than usual.
+    var drift = 0.0
+    var gustScale = 1.0
     /// Little whirls shed behind the moving pointer, alternately to its left and right: where, how they drift, which
     /// way and how hard they turn, and how old they are.
     private var eddies: [(x: Double, y: Double, vx: Double, vy: Double, spin: Double, age: Double)] = []
@@ -766,7 +781,7 @@ final class SnowField {
                 }
             }
             let fallV = 20 + 55 * f.z
-            let tx = wx + (sin(t * 0.8 + f.phase) * (5 + 9 * f.z) + gust * (0.3 + 0.7 * f.z))
+            let tx = wx + (sin(t * 0.8 + f.phase) * (5 + 9 * f.z) + gust * gustScale * (0.3 + 0.7 * f.z)) + drift * (0.35 + 0.65 * f.z)
             f.vx += (tx - f.vx) * pull
             f.vy += (fallV + wy - f.vy) * pull
             f.x += f.vx * dt; f.y += f.vy * dt

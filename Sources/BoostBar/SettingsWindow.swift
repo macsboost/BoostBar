@@ -1249,6 +1249,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             p.header("Snow")
             p.popup("Snow", items: ["Off", "Light", "Medium", "Heavy", "Use the weather"], get: { min(4, LightPrefs.snow) }, set: { LightPrefs.snow = $0; changed() })
             p.note("Use the weather: it snows on the desktop when the weather gauge reports snow (light, medium or heavy by how fast it is falling; light for sleet), and stops when it stops. The weather gauge has to be on.")
+            p.check("The weather's wind blows the snow (needs the weather gauge on)", get: { LightPrefs.snowWind }, set: { LightPrefs.snowWind = $0; changed() })
             p.check("The pointer stirs the snow (near flakes more than far ones)", get: { LightPrefs.snowWisps }, set: { LightPrefs.snowWisps = $0; changed() })
             p.check("Snow piles up along the bottom of the screen", get: { LightPrefs.snowPiles }, set: { LightPrefs.snowPiles = $0; changed() })
             p.header("Windows")

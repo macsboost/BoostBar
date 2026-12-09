@@ -165,6 +165,8 @@ namespace BoostBar
         readonly double[] heights; readonly int[] drawn;
         const double Col = 4;
         Point? lastMouse;
+        /// The weather's wind: a steady sideways drift (points a second) and how much stronger the gusts are than usual.
+        public double Drift, GustScale = 1;
         /// Little whirls shed behind the moving pointer, alternately to its left and right.
         struct Eddy { public double X, Y, Vx, Vy, Spin, Age; }
         readonly List<Eddy> eddies = new List<Eddy>();
@@ -298,7 +300,7 @@ namespace BoostBar
                             wx -= edy * swirl; wy += edx * swirl;
                         }
                     }
-                    var tx = wx + Math.Sin(t * 0.8 + f.Phase) * (5 + 9 * f.Z) + gust * (0.3 + 0.7 * f.Z);
+                    var tx = wx + Math.Sin(t * 0.8 + f.Phase) * (5 + 9 * f.Z) + gust * GustScale * (0.3 + 0.7 * f.Z) + Drift * (0.35 + 0.65 * f.Z);
                     f.Vx += (tx - f.Vx) * pull; f.Vy += (20 + 55 * f.Z + wy - f.Vy) * pull;
                     f.X += f.Vx * dt; f.Y += f.Vy * dt;
                     if (f.X < -8) f.X += w + 16; else if (f.X > w + 8) f.X -= w + 16;
@@ -673,6 +675,9 @@ namespace BoostBar
         public double ScanMs;
         /// The snow the weather calls for right now, 0...3 (set by the app; 0 while the weather gauge is off).
         public Func<int> WeatherSnow;
+        /// The weather's wind: speed, the compass direction it blows from, and gust (metres a second); null when unknown.
+        public Func<double[]> WeatherWind;
+        double windAt = -100;
         DateTime weatherAt; int weatherLevel = -1;
         /// The snow to show: the chosen amount, or what the weather is doing.
         public int SnowLevel => LightPrefs.Snow >= 4 ? Math.Max(0, Math.Min(3, WeatherSnow?.Invoke() ?? 0)) : LightPrefs.Snow;
@@ -1027,6 +1032,7 @@ namespace BoostBar
 
         void ApplySnow()
         {
+            windAt = -100;
             var level = LightPrefs.Enabled && !reduceMotion ? SnowLevel : 0;   // no falling snow with Reduce Motion
             var list = level > 0 ? Screens() : new Screen[0];
             var key = string.Join(";", list.Select(s => s.Bounds + "" + s.WorkingArea));
@@ -1059,6 +1065,16 @@ namespace BoostBar
             snowLast = now;
             if (locked || hidden) return;
             snowClock += dt;
+            if (snowClock - windAt > 20 || snowClock < windAt)       // the weather's wind, looked at every twenty seconds
+            {
+                windAt = snowClock;
+                var wind = LightPrefs.SnowWind ? WeatherWind?.Invoke() : null;
+                foreach (var s in snow)
+                {
+                    s.Drift = wind == null ? 0 : LightPrefs.SnowDrift(wind[0], wind[1]);
+                    s.GustScale = wind == null ? 1 : 1 + Math.Min(3, Math.Max(0, wind[2] - wind[0]) / 3);
+                }
+            }
             if (SnowLevel > 0) snowing += dt;
             var alive = false;
             foreach (var s in snow) if (s.Step(dt, snowClock, Cursor.Position, LightPrefs.SnowWisps)) alive = true;
@@ -1316,6 +1332,7 @@ namespace BoostBar
                 var tapeLook = LightLook.Default; tapeLook.Type = BulbType.Strip; tapeLook.Placement = 2;
                 var tapeScene = new LightScene(800, 500, 24, 480, 2, tapeLook, new[] { new LightScene.Span { X0 = 100, Y0 = 200, X1 = 600, Y1 = 200, Sag = 40 } });
                 Check("an LED strip stays straight however much the string would droop", tapeScene.Bulbs.Select(b => b.Y).Distinct().Count() == 1);
+                Check("the weather's wind: a west wind carries the snow right, an east wind left, a north wind neither, and a gale is capped", LightPrefs.SnowDrift(5, 270) > 50 && LightPrefs.SnowDrift(5, 90) < -50 && Math.Abs(LightPrefs.SnowDrift(5, 0)) < 0.001 && LightPrefs.SnowDrift(40, 270) == 120);
                 var orgb = OpenRGBProto.Packet(2, OpenRGBProto.UpdateLEDs, OpenRGBProto.LedData(new byte[] { 255, 128, 0, 1, 2, 3 }));
                 Check("OpenRGB: a packet is ORGB, device, ID and size, low byte first", orgb.Take(16).SequenceEqual(new byte[] { 79, 82, 71, 66, 2, 0, 0, 0, 0x1A, 0x04, 0, 0, 14, 0, 0, 0 }));
                 Check("OpenRGB: LED data is its size, a count, then four bytes a colour", orgb.Skip(16).SequenceEqual(new byte[] { 14, 0, 0, 0, 2, 0, 255, 128, 0, 0, 1, 2, 3, 0 }));

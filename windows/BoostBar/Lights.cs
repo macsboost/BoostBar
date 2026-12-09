@@ -139,6 +139,12 @@ namespace BoostBar
         public static string OpenRGBAddress { get => Prefs.GetString("lights.openRGBAddress", "127.0.0.1:6742"); set => Prefs.SetString("lights.openRGBAddress", value); }
         /// 0 = off, 1 = light, 2 = medium, 3 = heavy, 4 = whatever the weather is doing.
         public static int Snow { get => Prefs.GetInt("lights.snow", 4); set => Prefs.SetInt("lights.snow", value); }
+        /// The weather's wind blows the falling snow (when the weather gauge is on).
+        public static bool SnowWind { get => Prefs.GetBool("lights.snowWind", true); set => Prefs.SetBool("lights.snowWind", value); }
+        /// How fast the snow drifts sideways, in points a second, for a wind of `speedMS` metres a second blowing from
+        /// `fromDeg` (compass degrees), with north at the top of the screen: a west wind carries it right. Only the
+        /// east-west part of the wind shows, and it is capped so the snow still falls.
+        public static double SnowDrift(double speedMS, double fromDeg) => Math.Max(-120, Math.Min(120, -Math.Sin(fromDeg * Math.PI / 180) * speedMS * 12));
         public static bool SnowWisps { get => Prefs.GetBool("lights.snowWisps", true); set => Prefs.SetBool("lights.snowWisps", value); }
         public static bool SnowPiles { get => Prefs.GetBool("lights.snowPiles", false); set => Prefs.SetBool("lights.snowPiles", value); }
     }

@@ -183,6 +183,9 @@ enum LightsSelfTest {
             let two = OpenRGBProto.colors(for: six, count: 2, on: true, scale: 1), off = OpenRGBProto.colors(for: six, count: 2, on: false, scale: 1)
             check("OpenRGB: the string is spread over a device's LEDs, and goes dark with the switch", two == [255, 0, 0, 0, 0, 255] && off == [0, 0, 0, 0, 0, 0])
         }
+        check("the weather's wind: a west wind carries the snow right, an east wind left, a north wind neither, and a gale is capped",
+              LightPrefs.snowDrift(speedMS: 5, fromDeg: 270) > 50 && LightPrefs.snowDrift(speedMS: 5, fromDeg: 90) < -50
+              && abs(LightPrefs.snowDrift(speedMS: 5, fromDeg: 0)) < 0.001 && LightPrefs.snowDrift(speedMS: 40, fromDeg: 270) == 120)
         print(fails == 0 ? "lights self-test: all passed" : "lights self-test: \(fails) FAILED")
         exit(fails == 0 ? 0 : 1)
     }
