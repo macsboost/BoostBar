@@ -58,8 +58,22 @@ jobs:
           if ! kill -0 "$PID" 2>/dev/null; then echo "::error::BoostBar quit while idle"; cat "$RUNNER_TEMP/boostbar.log"; exit 1; fi
           HZ=$(getconf CLK_TCK)
           echo "Idle CPU over 60 s on the CI runner (a virtual machine): $(( (T1 - T0) * 1000 / HZ )) ms of CPU time"
-          kill "$PID"; kill "$XV" || true
+          kill "$PID"; sleep 1
           echo "--- log"; cat "$RUNNER_TEMP/boostbar.log"
+          # again with the holiday lights on (the Show, which always moves) and keep-awake hot corners set
+          python3 - <<'PY'
+          import json, os
+          p = os.path.join(os.environ["XDG_CONFIG_HOME"], "boostbar", "settings.json")
+          s = json.load(open(p)); s.update(lights_on=True, welcome_shown=True); json.dump(s, open(p, "w"))
+          PY
+          DISPLAY=:91 boostbar > "$RUNNER_TEMP/boostbar2.log" 2>&1 & PID=$!
+          sleep 10
+          if ! kill -0 "$PID" 2>/dev/null; then echo "::error::BoostBar with lights quit"; cat "$RUNNER_TEMP/boostbar2.log"; exit 1; fi
+          DISPLAY=:91 import -window root snapshots/smoke_lights.png || true
+          T0=$(t); sleep 30; T1=$(t)
+          echo "With the holiday lights animating, over 30 s: $(( (T1 - T0) * 1000 / HZ )) ms of CPU time"
+          kill "$PID"; kill "$XV" || true
+          echo "--- log"; cat "$RUNNER_TEMP/boostbar2.log"
 
       - name: Install on clean Debian 12 and Ubuntu 22.04 (dependencies come from apt)
         run: |
