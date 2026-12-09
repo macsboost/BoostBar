@@ -57,6 +57,10 @@
   <br><sub>Live: the CPU spectrum analyzer, one bar per core, here with the dark backdrop. Looks very cool on Apple silicon! · <a href="docs/media/cpu-spectrum.mp4">Watch in full quality (MP4)</a></sub>
 </p>
 <p align="center">
+  <a href="#holiday-lights-and-snow"><img src="docs/media/holiday-lights.jpg" width="520" alt="BoostBar holiday lights strung across the desktop"></a>
+  <br><sub>🎄 New: <a href="#holiday-lights-and-snow">holiday lights and snow</a> for your desktop, on Mac and Windows</sub>
+</p>
+<p align="center">
   <img src="docs/media/menubar-hover.png" width="520" alt="Hovering the disk light opens a 60-second read/write chart for the drive">
   <br><sub>Hover any piece for its chart — here the disk light: the drive, free space, and the last minute of reads and writes</sub>
 </p>
@@ -224,16 +228,42 @@ A reading takes the tile the moment it trips and lets go only after things have 
 
 macOS asks once to let BoostBar find devices on your local network. `BoostBar --weather-selftest` checks the ladder and the parsers from a terminal.
 
-## Holiday lights
+## Holiday lights and snow
 
-**Settings ▸ Lights** hangs a string of holiday lights across the desktop and adds a light switch to the bar. Clicks pass straight through the bulbs. Pick the bulbs, the colors and a pattern, hang the string along the top of the screen, around it, or over each app window, or drag your own strings anywhere. Snow can fall behind the lights and pile up in drifts.
+<p align="center">
+  <img src="docs/media/holiday-lights.jpg" width="720" alt="BoostBar holiday lights: strings of C9, C7, mini, globe and icicle bulbs and a straight LED strip, as BoostBar draws them">
+  <br><sub>New in 1.3.148, on Mac and Windows: C9, C7, mini, globe, icicle and LED strip, as BoostBar draws them</sub>
+</p>
 
-The lights can also be driven from outside:
+**Settings ▸ Lights** hangs holiday lights across the desktop and adds a wall switch to the bar. Clicks pass straight through the bulbs. In December the lights come on by themselves (there is a tick box to stop that).
 
-- **Light stream:** BoostBar listens the way a NightDriverStrip does (TCP port 49152 unless you change it), so NightDriverServer or any other sender written for Dave Plummer's open-source NightDriverStrip LED project can drive the string. After five seconds without frames, the pattern takes over again.
+- **Bulbs:** C9, C7, mini, LED, globe, icicle or a straight LED strip, each drawn realistic or 8-bit. Warm-white (RGBW) bulbs, see-through glass, glow, size, spacing, droop and an overall transparency slider.
+- **Patterns and colors:** Show, twinkle, chase, meteor, scroll, stars, flicker, alternate or steady, in a dozen palettes.
+- **Where they hang:** along the top of the screen or all the way around it, over the top of each app window (windows in front cover the bulbs behind, and the string follows a window as you drag it), or on strings you drag anywhere yourself. Hidden-wire mode leaves just the bulbs poking in from the edges.
+- **The switch:** a toggle or a decorator-style rocker on the bar. It turns the lights on and off, or reels the string in and hangs it back up.
+- **Snow:** light to heavy, or let the weather gauge decide: it snows on your desktop when it snows outside, and the real wind blows the flakes sideways. The pointer stirs the falling snow and sheds little eddies, near flakes more than far ones, and snow can pile up in drifts.
+- **Gauge mode:** any BoostBar reading can drive the string as a bargraph.
+
+<p align="center">
+  <img src="docs/media/holiday-lights-windows.jpg" width="640" alt="Hidden-wire bulbs around the edge of the screen, and strings of lights along the top of two overlapping app windows">
+  <br><sub>Hidden wires around the screen, and strings along the tops of app windows</sub>
+</p>
+<p align="center">
+  <img src="docs/media/holiday-lights-8bit.jpg" width="640" alt="The same bulbs in the 8-bit style">
+  <br><sub>Every bulb also comes in 8-bit</sub>
+</p>
+<p align="center">
+  <img src="docs/media/holiday-lights-switches.jpg" width="320" alt="The bar's light switch: toggle on and off, decorator rocker on and off">
+  <br><sub>The switch on the bar: toggle or decorator</sub>
+</p>
+
+Under **Advanced**, the lights can also be driven from outside, or drive other lights:
+
+- **Light stream:** BoostBar listens the way a NightDriverStrip does (TCP port 49152 unless you change it), so NightDriverServer or any other sender written for Dave Plummer's open-source NightDriverStrip LED project can drive the string. There is a switch for byte order. After five seconds without frames, the pattern takes over again.
 - **DMX over IP:** Art-Net (UDP 6454) and sACN / E1.31 (UDP 5568), three channels a bulb (or four, with white).
+- **OpenRGB:** BoostBar can send the same colors to your keyboard, fans, strips and memory through the free OpenRGB app (its SDK server, port 6742).
 
-Both listen on this computer only unless you turn on **Accept senders on the local network**. The lights rest while the screen is asleep or locked, step more slowly on battery, stop while a full-screen app covers the screen, and hold still with Reduce Motion on.
+Settings shows this computer's address and port for senders. The stream and DMX listen on this computer only unless you turn on **Accept senders on the local network**. The lights rest while the screen is asleep or locked, step more slowly on battery, stop while a full-screen app covers the screen, and hold still with Reduce Motion on.
 
 ## Alerts
 
