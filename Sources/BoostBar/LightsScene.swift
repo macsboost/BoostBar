@@ -72,6 +72,16 @@ final class LightScene {
     private var runStart: [Int] = []
     private var runLen: [Int] = []
     private var liftCount = 0
+    /// Icicles that drip: 0 for the plain order along the string, otherwise the way the pattern travels (-1 or +1), so
+    /// that it runs down every drop. Set by whoever renders.
+    var dripDir = 0
+    private var dripBase: [Int] = [], dripRow: [Int] = []
+    static let icicleDrops = [3, 5, 2, 4, 6, 3, 4]
+    /// Which of `count` LEDs a dripping icicle bulb shows: its drop's own place on the string, then `row` bulbs along
+    /// in the direction that makes the pattern fall.
+    static func dripIndex(base: Int, row: Int, dir: Int, count: Int) -> Int {
+        count > 0 ? ((base + dir * row) % count + count) % count : 0
+    }
     private var liftWires = 0
     /// Each extra string's pieces: its bulbs, its wire and its strip.
     private var parts: [(tag: Int, start: Int, count: Int, wire: Int, strip: Int?)] = []
@@ -119,7 +129,7 @@ final class LightScene {
             return ((h - floor(h) - 0.5) * 4).rounded() * 0.11
         }
         if look.type == .icicle {
-            let drops = [3, 5, 2, 4, 6, 3, 4]
+            let drops = icicleDrops
             var main: [(x: Double, y: Double)] = []
             for k in 0...topN {
                 let x = m + (w - 2 * m) * Double(k) / Double(topN), y = y0 + look.swag * 0.25 * sin(.pi * Double(k % per) / Double(per))
@@ -162,7 +172,14 @@ final class LightScene {
         let l = look.placement == 2 ? (bulbs: [Bulb](), wires: [[(x: Double, y: Double)]]()) : Self.layout(w: width, top: top, bottom: bottom, look: look)
         bulbs = l.bulbs; wires = l.wires
         let sh = Self.shape(look.type)
-        if look.type == .icicle { liftCount = bulbs.count; liftWires = wires.count }
+        if look.type == .icicle {
+            liftCount = bulbs.count; liftWires = wires.count
+            var k = 0
+            while dripBase.count < liftCount {        // drop k's bulbs, top to bottom; the drops scattered along the string
+                for j in 0..<Self.icicleDrops[k % Self.icicleDrops.count] where dripBase.count < liftCount { dripBase.append(k * 37); dripRow.append(j) }
+                k += 1
+            }
+        }
         runStart = [Int](repeating: 0, count: bulbs.count); runLen = [Int](repeating: bulbs.count, count: bulbs.count)
         let glowR = (5 + 14 * look.glow) * look.size * sh.glow
         let reach = max(glowR + (sh.sh + sh.len) * look.size * 0.6, (sh.sh + sh.len) * look.size) + 6
@@ -471,11 +488,12 @@ final class LightScene {
                     pos[i] = (bulbs[j].x + (nb.x - bulbs[j].x) * f, bulbs[j].y + (nb.y - bulbs[j].y) * f + droop, true)
                 }
             }
+            let li = leds.isEmpty ? 0 : (dripDir != 0 && i < dripBase.count ? Self.dripIndex(base: dripBase[i], row: dripRow[i], dir: dripDir, count: leds.count) : i % leds.count)
             if !leds.isEmpty, Double(i) < lit * Double(n) {
-                let l = leds[i % leds.count]
+                let l = leds[li]
                 col[i] = look.rgbw ? l.c.rgbw : l.c
                 br[i] = max(0, min(1, l.b)) * (scaleBrightness ? 0.35 + 0.65 * inten : 1)
-            } else if !leds.isEmpty { col[i] = look.rgbw ? leds[i % leds.count].c.rgbw : leds[i % leds.count].c }
+            } else if !leds.isEmpty { col[i] = look.rgbw ? leds[li].c.rgbw : leds[li].c }
         }
         var sig = moving ? Int(hang * 100_000) : 7
         for i in 0..<n {

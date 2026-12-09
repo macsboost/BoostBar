@@ -299,7 +299,11 @@ namespace BoostBar
             p.Popup("Switch look", new[] { "Toggle", "Decorator" }, () => LightPrefs.SwitchStyle, i => LightPrefs.SwitchStyle = i);
             p.Popup("Switch does", new[] { "Turns the lights on and off", "Hangs the lights and takes them down" }, () => LightPrefs.SwitchMode, i => LightPrefs.SwitchMode = i);
             p.Header("Bulbs");
-            p.Popup("Bulbs", LightNames.Bulbs, () => (int)LightPrefs.Type, i => LightPrefs.Type = (BulbType)i);
+            var bulbBox = p.Popup("Bulbs", LightNames.Bulbs, () => (int)LightPrefs.Type, i => LightPrefs.Type = (BulbType)i);
+            var drip = new CheckBox { Text = "Drip", AutoSize = true, Left = bulbBox.Right + 12, Top = bulbBox.Top + 2 };
+            drip.CheckedChanged += (s, e) => { if (!loading) { LightPrefs.Drip = drip.Checked; RefreshAll(); } };
+            bulbBox.Parent.Controls.Add(drip);
+            p.Refreshers.Add(() => { drip.Checked = LightPrefs.Drip; drip.Visible = LightPrefs.Type == BulbType.Icicle; });
             p.Popup("Style", new[] { "Realistic", "8-bit retro" }, () => LightPrefs.Retro ? 1 : 0, i => LightPrefs.Retro = i == 1);
             p.Popup("Colors", LightNames.Palettes, () => (int)LightPrefs.Palette, i => LightPrefs.Palette = (LightPalette)i);
             p.Check("Warm-white bulbs (a fourth, warm white light inside each bulb makes the white)", () => LightPrefs.Rgbw, v => LightPrefs.Rgbw = v);

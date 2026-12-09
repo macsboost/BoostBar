@@ -967,6 +967,7 @@ namespace BoostBar
             foreach (var d in displays)
             {
                 d.Scene.Cap = LightPrefs.SnowPiles && SnowLevel > 0 ? Math.Min(3, (int)(snowing / 40)) : 0;
+                d.Scene.DripDir = LightPrefs.Drip && LightPrefs.Source == LightSource.Pattern ? Engine.Travel : 0;
                 if (!d.Scene.Render(frameLeds, hang, lit, Engine.Intensity, scaleBrightness)) continue;
                 changed = true;
                 var k = d.Scene.Look.Retro ? Math.Max(1, (int)Math.Round(LightScene.RetroPx * d.Scale)) : 1;
@@ -1333,6 +1334,8 @@ namespace BoostBar
                 var tapeScene = new LightScene(800, 500, 24, 480, 2, tapeLook, new[] { new LightScene.Span { X0 = 100, Y0 = 200, X1 = 600, Y1 = 200, Sag = 40 } });
                 Check("an LED strip stays straight however much the string would droop", tapeScene.Bulbs.Select(b => b.Y).Distinct().Count() == 1);
                 Check("the weather's wind: a west wind carries the snow right, an east wind left, a north wind neither, and a gale is capped", LightPrefs.SnowDrift(5, 270) > 50 && LightPrefs.SnowDrift(5, 90) < -50 && Math.Abs(LightPrefs.SnowDrift(5, 0)) < 0.001 && LightPrefs.SnowDrift(40, 270) == 120);
+                Func<int, int> litRow = off => Enumerable.Range(0, 3).First(r => (LightScene.DripIndex(74, r, -1, 300) + off) % 3 == 0);
+                Check("icicles drip: a chase moves down a drop, a meteor's place does too, and the string wraps", litRow(0) == 2 && litRow(1) == 0 && litRow(2) == 1 && LightScene.DripIndex(74, 2, 1, 300) == 76 && LightScene.DripIndex(1, 3, -1, 10) == 8);
                 var orgb = OpenRGBProto.Packet(2, OpenRGBProto.UpdateLEDs, OpenRGBProto.LedData(new byte[] { 255, 128, 0, 1, 2, 3 }));
                 Check("OpenRGB: a packet is ORGB, device, ID and size, low byte first", orgb.Take(16).SequenceEqual(new byte[] { 79, 82, 71, 66, 2, 0, 0, 0, 0x1A, 0x04, 0, 0, 14, 0, 0, 0 }));
                 Check("OpenRGB: LED data is its size, a count, then four bytes a colour", orgb.Skip(16).SequenceEqual(new byte[] { 14, 0, 0, 0, 2, 0, 255, 128, 0, 0, 1, 2, 3, 0 }));

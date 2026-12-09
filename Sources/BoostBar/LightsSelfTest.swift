@@ -186,6 +186,13 @@ enum LightsSelfTest {
         check("the weather's wind: a west wind carries the snow right, an east wind left, a north wind neither, and a gale is capped",
               LightPrefs.snowDrift(speedMS: 5, fromDeg: 270) > 50 && LightPrefs.snowDrift(speedMS: 5, fromDeg: 90) < -50
               && abs(LightPrefs.snowDrift(speedMS: 5, fromDeg: 0)) < 0.001 && LightPrefs.snowDrift(speedMS: 40, fromDeg: 270) == 120)
+        do {
+            // a marquee chase on dripping icicles: the lit bulb of a drop is one lower a step later
+            func litRow(_ off: Int) -> Int? { (0..<3).first { (LightScene.dripIndex(base: 74, row: $0, dir: -1, count: 300) + off) % 3 == 0 } }
+            check("icicles drip: a chase moves down a drop, a meteor's place does too, and the string wraps",
+                  litRow(0) == 2 && litRow(1) == 0 && litRow(2) == 1
+                  && LightScene.dripIndex(base: 74, row: 2, dir: 1, count: 300) == 76 && LightScene.dripIndex(base: 1, row: 3, dir: -1, count: 10) == 8)
+        }
         print(fails == 0 ? "lights self-test: all passed" : "lights self-test: \(fails) FAILED")
         exit(fails == 0 ? 0 : 1)
     }

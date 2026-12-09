@@ -380,6 +380,18 @@ private final class Pane: NSViewController {
         add(row((label.map { [fieldLabel($0)] } ?? []) + views), indent: false)
     }
 
+    /// A tick box to sit beside another control (a popup's `trailing`), shown only while `visible` holds.
+    func makeCheck(_ title: String, get: @escaping () -> Bool, set: @escaping (Bool) -> Void, visible: (() -> Bool)? = nil) -> NSButton {
+        let b = NSButton(checkboxWithTitle: title, target: nil, action: nil)
+        let bx = box { [weak b] _ in if let b { set(b.state == .on) } }
+        b.target = bx; b.action = #selector(ActionBox.run(_:))
+        refreshers.append { [weak b] in
+            b?.state = get() ? .on : .off
+            if let visible { b?.isHidden = !visible() }
+        }
+        return b
+    }
+
     func makeButton(_ title: String, action: @escaping () -> Void) -> NSButton {
         let bx = box { _ in action() }
         let b = NSButton(title: title, target: bx, action: #selector(ActionBox.run(_:)))
@@ -1186,7 +1198,8 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             p.popup("Switch does", items: ["Turns the lights on and off", "Hangs the lights and takes them down"],
                     get: { LightPrefs.switchMode }, set: { LightPrefs.switchMode = $0; changed() })
             p.header("Bulbs")
-            p.popup("Bulbs", items: BulbType.allCases.map(\.title), get: { LightPrefs.type.rawValue }, set: { LightPrefs.type = BulbType(rawValue: $0) ?? .c9; changed() })
+            p.popup("Bulbs", items: BulbType.allCases.map(\.title), get: { LightPrefs.type.rawValue }, set: { LightPrefs.type = BulbType(rawValue: $0) ?? .c9; changed(); p.refresh() },
+                    trailing: p.makeCheck("Drip", get: { LightPrefs.drip }, set: { LightPrefs.drip = $0; changed() }, visible: { LightPrefs.type == .icicle }))
             p.popup("Style", items: ["Realistic", "8-bit retro"], get: { LightPrefs.retro ? 1 : 0 }, set: { LightPrefs.retro = $0 == 1; changed() })
             p.popup("Colors", items: LightPalette.allCases.map(\.title), get: { LightPalette.allCases.firstIndex(of: LightPrefs.palette) ?? 0 },
                     set: { LightPrefs.palette = LightPalette.allCases[$0]; changed() })

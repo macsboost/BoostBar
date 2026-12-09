@@ -60,6 +60,14 @@ namespace BoostBar
         List<Px[]> body = new List<Px[]>(), socket = new List<Px[]>();
         struct Part { public long Tag; public int Start, Count, Wire, Strip; }
         readonly List<Part> parts = new List<Part>();      // each extra string's pieces: its bulbs, its wire and its strip
+        /// Icicles that drip: 0 for the plain order along the string, otherwise the way the pattern travels (-1 or +1),
+        /// so that it runs down every drop. Set by whoever renders.
+        public int DripDir;
+        int[] dripBase = new int[0], dripRow = new int[0];
+        static readonly int[] IcicleDrops = { 3, 5, 2, 4, 6, 3, 4 };
+        /// Which of `count` LEDs a dripping icicle bulb shows: its drop's own place on the string, then `row` bulbs
+        /// along in the direction that makes the pattern fall.
+        public static int DripIndex(int b, int row, int dir, int count) => count > 0 ? ((b + dir * row) % count + count) % count : 0;
         int[] sprite, runStart, runLen; int liftCount, liftWires;      // bulbs with the same tilt share a sprite; a string is reeled in on its own
         byte[] kernel = new byte[0]; int kr;
         List<double> glowX = new List<double>(), glowY = new List<double>();
@@ -104,7 +112,7 @@ namespace BoostBar
             }
             if (look.Type == BulbType.Icicle)
             {
-                int[] drops = { 3, 5, 2, 4, 6, 3, 4 };
+                var drops = IcicleDrops;
                 var main = new List<double>();
                 for (var k = 0; k <= topN; k++)
                 {
@@ -151,7 +159,14 @@ namespace BoostBar
             var all = new List<Bulb>(look.Placement == 2 ? new Bulb[0] : Layout(width, top, bottom, look, Wires));
             Bulbs = all.ToArray();
             var sh = ShapeOf(look.Type);
-            if (look.Type == BulbType.Icicle) { liftCount = all.Count; liftWires = Wires.Count; }
+            if (look.Type == BulbType.Icicle)
+            {
+                liftCount = all.Count; liftWires = Wires.Count;
+                var db = new List<int>(); var dr = new List<int>();
+                for (var k = 0; db.Count < liftCount; k++)        // drop k's bulbs, top to bottom; the drops scattered along the string
+                    for (var j = 0; j < IcicleDrops[k % IcicleDrops.Length] && db.Count < liftCount; j++) { db.Add(k * 37); dr.Add(j); }
+                dripBase = db.ToArray(); dripRow = dr.ToArray();
+            }
             var starts = Enumerable.Repeat(0, all.Count).ToList(); var lens = Enumerable.Repeat(all.Count, all.Count).ToList();
             var glowR = (5 + 14 * look.Glow) * look.Size * sh.Glow;
             var reach = Math.Max(glowR + (sh.Sh + sh.Len) * look.Size * 0.6, (sh.Sh + sh.Len) * look.Size) + 6;
@@ -482,7 +497,7 @@ namespace BoostBar
                 }
                 if (leds.Length > 0)
                 {
-                    var l = leds[i % leds.Length];
+                    var l = leds[DripDir != 0 && i < dripBase.Length ? DripIndex(dripBase[i], dripRow[i], DripDir, leds.Length) : i % leds.Length];
                     col[i] = Look.Rgbw ? l.C.Rgbw : l.C;
                     if (i < lit * n) br[i] = Math.Max(0, Math.Min(1, l.B)) * (scaleBrightness ? 0.35 + 0.65 * inten : 1);
                 }

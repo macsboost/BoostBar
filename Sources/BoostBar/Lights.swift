@@ -204,6 +204,8 @@ enum LightPrefs {
     static func snowDrift(speedMS: Double, fromDeg: Double) -> Double {
         max(-120, min(120, -sin(fromDeg * .pi / 180) * speedMS * 12))
     }
+    /// Icicle lights drip: every moving pattern runs down all the drops, instead of along the string drop by drop.
+    static var drip: Bool { get { b("lights.drip", true) } set { d.set(newValue, forKey: "lights.drip") } }
     static var snowWisps: Bool { get { b("lights.snowWisps", true) } set { d.set(newValue, forKey: "lights.snowWisps") } }
     static var snowPiles: Bool { get { b("lights.snowPiles", false) } set { d.set(newValue, forKey: "lights.snowPiles") } }
 }
@@ -250,6 +252,9 @@ final class LightEngine {
     init(seed: UInt64 = 0x9E3779B97F4A7C15) { rng = LRand(s: seed) }
 
     var count: Int { leds.count }
+    /// Which way the pattern on the bulbs now travels along the string: -1 towards the first bulb (the marquee chase
+    /// and the colour scroll), +1 away from it (the meteors, and the rest, which don't travel).
+    var travel: Int { showing == .chase || showing == .scroll ? -1 : 1 }
     /// The pattern on the bulbs right now (the Show's current one).
     var showing: LightPattern { pattern == .cycle ? (cur ?? .twinkle) : pattern }
 

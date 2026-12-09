@@ -145,6 +145,8 @@ namespace BoostBar
         /// `fromDeg` (compass degrees), with north at the top of the screen: a west wind carries it right. Only the
         /// east-west part of the wind shows, and it is capped so the snow still falls.
         public static double SnowDrift(double speedMS, double fromDeg) => Math.Max(-120, Math.Min(120, -Math.Sin(fromDeg * Math.PI / 180) * speedMS * 12));
+        /// Icicle lights drip: every moving pattern runs down all the drops, instead of along the string drop by drop.
+        public static bool Drip { get => Prefs.GetBool("lights.drip", true); set => Prefs.SetBool("lights.drip", value); }
         public static bool SnowWisps { get => Prefs.GetBool("lights.snowWisps", true); set => Prefs.SetBool("lights.snowWisps", value); }
         public static bool SnowPiles { get => Prefs.GetBool("lights.snowPiles", false); set => Prefs.SetBool("lights.snowPiles", value); }
     }
@@ -195,6 +197,9 @@ namespace BoostBar
 
         public LightEngine(ulong seed = 0x9E3779B97F4A7C15UL) { rng = new LRand(seed); }
         public int Count => Leds.Length;
+        /// Which way the pattern on the bulbs now travels along the string: -1 towards the first bulb (the marquee
+        /// chase and the colour scroll), +1 away from it (the meteors, and the rest, which don't travel).
+        public int Travel => Showing == LightPattern.Chase || Showing == LightPattern.Scroll ? -1 : 1;
         public LightPattern Showing => pattern == LightPattern.Cycle ? (cur ?? LightPattern.Twinkle) : pattern;
 
         public void Resize(int n)
