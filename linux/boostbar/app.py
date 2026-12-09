@@ -118,7 +118,9 @@ class BarWindow(Gtk.Window):
         mon = disp.get_primary_monitor() or disp.get_monitor(0)
         wa = mon.get_workarea()
         w = int(round(self.app.strip.width * self.scale))   # (get_size isn't right until the window is shown)
-        self.move(wa.x + wa.width - w - 12, wa.y + 8)
+        lights = getattr(self.app, 'lights', None)
+        below = lights.height() if lights and self.app.prefs['lights_on'] and lights.can_show() else 0   # under the bulbs
+        self.move(wa.x + wa.width - w - 12, wa.y + 8 + below)
 
     def relayout(self):
         w = self.app.strip.layout()

@@ -181,7 +181,9 @@ class SettingsWindow(Gtk.Window):
         self.slider(b, 'Brightness', 'lights_brightness', 20, 100)
         self.note(b, 'Clicks go straight through the bulbs. The lights rest while nothing moves, step 15 times a second '
                      'on battery, and hold still when the desktop\'s animations are turned off.' +
-                  (' On Wayland the desktop decides where windows go, so the string may not sit at the very top.' if power.wayland() else ''))
+                  (' On Wayland the desktop decides where windows go, so the string may not sit at the very top.' if power.wayland() else '') +
+                  ('' if lights_mod.LightsOverlay.can_show() else ' This desktop has its compositor off, which see-through windows '
+                   'need, so the lights stay down until it is turned on.'))
         return b
 
     def page_alerts(self):

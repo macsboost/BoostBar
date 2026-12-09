@@ -230,7 +230,7 @@ def snapshot_ui(out):
         while Gtk.events_pending():
             Gtk.main_iteration()
         pb = off.get_pixbuf()
-        pb.savev(os.path.join(out, 'settings_%d_%s.png' % (i, nb.get_tab_label_text(page).lower())), 'png', [], [])
+        pb.savev(os.path.join(out, 'settings_%d_%s.png' % (i, nb.get_tab_label_text(page).lower().replace(' ', '_'))), 'png', [], [])
         off.remove(nb)
         win.add(nb)
         off.destroy()

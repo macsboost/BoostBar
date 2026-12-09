@@ -233,13 +233,27 @@ class LightsOverlay:
         self.timer = None
         self.last = None
 
+    @staticmethod
+    def can_show():
+        """See-through windows need a compositor (every common desktop has one on; Xfce can turn it off).
+        Without one the space between the bulbs would be black."""
+        from gi.repository import Gdk
+        s = Gdk.Screen.get_default()
+        return bool(s and s.is_composited())
+
+    def height(self):
+        return int(BULB_GEOMETRY.get(self.app.prefs['lights_bulb'], BULB_GEOMETRY['c9'])[1] + 14)
+
+    def showing(self):
+        return bool(self.windows)
+
     def apply(self):
         """Match the windows and timer to the settings (on, pattern, colours, bulbs)."""
         p = self.app.prefs
         e = self.engine
         e.pattern, e.palette = p['lights_pattern'], p['lights_palette']
         e.speed, e.intensity = p['lights_speed'] / 100.0, p['lights_intensity'] / 100.0
-        if p['lights_on']:
+        if p['lights_on'] and self.can_show():
             self._build()
             self.retime()
         else:
@@ -253,8 +267,7 @@ class LightsOverlay:
                 w.queue_draw()
             return
         disp = Gdk.Display.get_default()
-        bulb = self.app.prefs['lights_bulb']
-        height = int(BULB_GEOMETRY.get(bulb, BULB_GEOMETRY['c9'])[1] + 14)
+        height = self.height()
         for i in range(disp.get_n_monitors()):
             wa = disp.get_monitor(i).get_workarea()
             w = Gtk.Window(title='BoostBar lights')

@@ -139,9 +139,9 @@ class Strip:
             cr.save()
             getattr(self, 'draw_' + k)(cr, x, 3, w, H - 6)
             cr.restore()
-        # an alert is tripped: a red dot in the top right corner
+        # an alert is tripped: a red dot in the top left corner
         if self.s.alerts.active and self.s.prefs['alert_badge']:
-            cr.arc(self.width - 5.5, 5.5, 3.6, 0, 2 * math.pi)
+            cr.arc(5.5, 5.5, 3.6, 0, 2 * math.pi)
             cr.set_source_rgb(1.0, 0.23, 0.19)
             cr.fill_preserve()
             cr.set_source_rgba(0, 0, 0, 0.5)
