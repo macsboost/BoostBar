@@ -134,6 +134,20 @@ namespace BoostBar
             }
         }
 
+        /// Are apps set to dark mode (Settings > Personalization > Colors > app mode)?
+        public static bool AppsUseDark
+        {
+            get
+            {
+                try
+                {
+                    using (var k = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"))
+                        return k?.GetValue("AppsUseLightTheme") is int v && v == 0;
+                }
+                catch { return false; }
+            }
+        }
+
         public static bool IsWindows11 => Environment.OSVersion.Version.Build >= 22000;
     }
 }

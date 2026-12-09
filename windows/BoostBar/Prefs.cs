@@ -85,10 +85,14 @@ namespace BoostBar
         /// Fresh install (BoostBar has never run on this PC): start set up the same way as a fresh Mac install,
         /// wherever the feature exists on Windows. Existing installs keep whatever they had.
         /// Not copied from the Mac: the split bar (Mac notch only) and reverse scrolling (off on both).
+        public static bool FreshInstall { get; private set; }
+
         public static void RegisterDefaults()
         {
             if (!Has("supportShownOnce") && !Has("showEyes"))
             {
+                FreshInstall = true;
+                Write("firstLaunchDate", DateTime.UtcNow.ToString("o", C), RegistryValueKind.String);
                 const RegistryValueKind D = RegistryValueKind.DWord, S = RegistryValueKind.String;
                 Write("showEyes", 1, D);
                 Write("eyeSize", 2, D);                                  // large googly eyes

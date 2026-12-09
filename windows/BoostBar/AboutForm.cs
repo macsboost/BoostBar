@@ -16,13 +16,19 @@ namespace BoostBar
         };
         static readonly (string Title, string Url)[] Socials = { ("@realx1racing", "https://x.com/realx1racing"), ("@macsboost", "https://x.com/macsboost"), ("@solarsi_d", "https://x.com/solarsi_d") };
 
-        public static void ShowIfFirstLaunch()
+        /// Not part of first run any more: the tip jar shows once, a few days after a fresh install, in turn with any other
+        /// prompt. It is always in the menu. Called at launch and once a day.
+        public static void ShowAfterAFewDays()
         {
             if (Prefs.GetBool("supportShownOnce", false)) return;
+            if (!DateTime.TryParse(Prefs.GetString("firstLaunchDate", ""), System.Globalization.CultureInfo.InvariantCulture,
+                    System.Globalization.DateTimeStyles.RoundtripKind, out var first) || (DateTime.UtcNow - first).TotalDays < 4) return;
             Prefs.SetBool("supportShownOnce", true);
-            var t = new Timer { Interval = 1500 };
-            t.Tick += (s, e) => { t.Stop(); t.Dispose(); ShowShared(); };
-            t.Start();
+            PromptQueue.Add(done =>
+            {
+                ShowShared();
+                shared.FormClosed += (s, e) => done();
+            });
         }
 
         public static void ShowShared()

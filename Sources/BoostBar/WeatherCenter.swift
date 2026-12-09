@@ -7,6 +7,7 @@ final class WeatherLocation: NSObject, CLLocationManagerDelegate {
     private let manager = CLLocationManager()
     private let geocoder = CLGeocoder()
     private var asked = false
+    private var answered: (() -> Void)?
     private var lastRequest = Date.distantPast
     private(set) var problem: String?
     var onChange: (() -> Void)?
@@ -61,7 +62,16 @@ final class WeatherLocation: NSObject, CLLocationManagerDelegate {
     private func locate() {
         switch manager.authorizationStatus {
         case .notDetermined:
-            if !asked { asked = true; manager.requestWhenInUseAuthorization() }
+            if !asked {
+                asked = true
+                // in turn with the other first-run prompts; done when answered (or after a minute)
+                PromptQueue.add { [weak self] done in
+                    guard let self, self.manager.authorizationStatus == .notDetermined else { done(); return }
+                    self.answered = done
+                    self.manager.requestWhenInUseAuthorization()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 60) { done() }
+                }
+            }
             problem = Prefs.weatherCoordinate == nil ? "Allow BoostBar in the Location Services prompt, or type a place below." : nil
         case .denied, .restricted:
             problem = "Location Services is off for BoostBar (System Settings ▸ Privacy & Security ▸ Location Services). Type a place below instead."
@@ -115,6 +125,7 @@ final class WeatherLocation: NSObject, CLLocationManagerDelegate {
     }
 
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        if manager.authorizationStatus != .notDetermined, let f = answered { answered = nil; f() }
         guard Prefs.showWeather, !Prefs.weatherManual else { return }
         locate()
         onChange?()

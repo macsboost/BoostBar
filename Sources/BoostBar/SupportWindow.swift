@@ -1,7 +1,7 @@
 import AppKit
 
 /// "About BoostBar" + energydrinkware support page.
-/// Shown once after the first install, and any time from the menu.
+/// In the menu any time, and shown once a few days after a fresh install.
 final class SupportWindow: NSObject, NSWindowDelegate {
     static let shared = SupportWindow()
 
@@ -32,12 +32,25 @@ final class SupportWindow: NSObject, NSWindowDelegate {
 
     private var window: NSWindow?
 
-    /// Call at launch: pops the window up the first time BoostBar runs.
-    func showIfFirstLaunch() {
+    private var onClose: (() -> Void)?
+
+    /// Not part of first run any more: the tip jar shows once, a few days after a fresh install, in turn with any
+    /// other prompt. It is always in the menu ("Buy Mac an Energy Drink"). Called at launch and once a day.
+    func showAfterAFewDays() {
         let d = UserDefaults.standard
-        guard !d.bool(forKey: Self.shownKey) else { return }
+        guard !d.bool(forKey: Self.shownKey), let first = d.object(forKey: "firstLaunchDate") as? Date,
+              Date().timeIntervalSince(first) > 4 * 86400 else { return }
         d.set(true, forKey: Self.shownKey)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { self.show() }
+        PromptQueue.add { done in
+            self.onClose = done
+            self.show()
+        }
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        let f = onClose
+        onClose = nil
+        f?()
     }
 
     func show() {

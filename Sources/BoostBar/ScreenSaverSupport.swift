@@ -329,7 +329,7 @@ enum SaverPack {
         }
         guard !d.bool(forKey: askedKey) else { return }
         d.set(true, forKey: askedKey)
-        offer(reason: "Screensavers not detected.") { _ in }
+        PromptQueue.add { done in offer(reason: "Screensavers not detected.") { _ in done() } }
     }
 
     /// "Do you want to download them?" — Download installs the pack (then calls back true).
@@ -348,7 +348,7 @@ enum SaverPack {
     /// Downloads the pack for this version of BoostBar, checks every saver is signed by the same team as BoostBar,
     /// and copies them into ~/Library/Screen Savers.
     static func install(quiet: Bool, then done: @escaping (Bool) -> Void) {
-        guard !busy else { return }
+        guard !busy else { done(false); return }
         busy = true
         NotificationCenter.default.post(name: .boostBarStateChanged, object: nil)
         if !quiet, let screen = NSScreen.main {

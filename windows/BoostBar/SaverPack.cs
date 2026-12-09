@@ -66,7 +66,7 @@ namespace BoostBar
             }
             if (Prefs.GetBool(AskedKey, false)) return;     // asked before (here, or by the installer)
             Prefs.SetBool(AskedKey, true);
-            Offer("Screensavers not detected.", null);
+            PromptQueue.Add(done => Offer("Screensavers not detected.", ok => done()));
         }
 
         /// "Do you want to download them?"; Yes installs the pack, then calls back with whether it worked.
@@ -129,7 +129,7 @@ namespace BoostBar
 
         public static void Install(bool quiet, Action<bool> done)
         {
-            if (Busy) return;
+            if (Busy) { done?.Invoke(false); return; }
             Busy = true;
             SettingsForm.RefreshOpen();
             var ui = System.Threading.SynchronizationContext.Current;

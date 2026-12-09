@@ -138,8 +138,10 @@ namespace BoostBar
             diskTimer.Start();
             MarkDirty();
 
-            AboutForm.ShowIfFirstLaunch();
-            // the screensaver pack is its own download: offer it once, and keep an installed one at this version
+            // First run: one short welcome. Every later prompt waits in PromptQueue, so only one is up at a time.
+            WelcomeForm.ShowIfFreshInstall();
+            AboutForm.ShowAfterAFewDays();
+            // the screensaver pack is its own download: offer it once (in turn), and keep an installed one at this version
             var packTimer = new Timer { Interval = 4000 };
             packTimer.Tick += (s, e) => { packTimer.Stop(); packTimer.Dispose(); SaverPack.CheckAtLaunch(); };
             packTimer.Start();

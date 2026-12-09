@@ -94,8 +94,13 @@ enum Prefs {
     /// The bar's order before December 2026, kept for installs that never rearranged it.
     private static let formerOrder = ["eyes", "network", "battery", "cpu", "gpu", "memory", "thermal", "weather", "boost", "disks"]
 
+    /// True for the first launch of a fresh install (set by registerDefaults).
+    private(set) static var freshInstall = false
+
     static func registerDefaults() {
         let fresh = d.object(forKey: "supportShownOnce") == nil && d.object(forKey: K.showEyes) == nil
+        freshInstall = fresh
+        if fresh { d.set(Date(), forKey: "firstLaunchDate") }
         // Existing installs that never rearranged the bar keep the order they have always had (the default changed).
         if !fresh, d.object(forKey: K.segmentOrder) == nil { d.set(formerOrder, forKey: K.segmentOrder) }
         // Fresh install (BoostBar has never run here): start set up the way Mac McAlpine runs it (December 2026).

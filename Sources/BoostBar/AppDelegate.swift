@@ -224,8 +224,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         #if !APPSTORE
         if MoveToApplications.offerIfNeeded() { return }
+        #endif
+        // First run: one short welcome. Every later prompt waits in PromptQueue, so only one is up at a time.
+        WelcomeWindow.shared.openSettings = { [weak self] in self?.openSettings() }
+        WelcomeWindow.showIfFreshInstall()
+        #if !APPSTORE
         DispatchQueue.global(qos: .utility).async { BundledSaver.migrateRenamed() }
-        // the screensaver pack is its own download: offer it once, and keep an installed one at this version
+        // the screensaver pack is its own download: offer it once (in turn), and keep an installed one at this version
         DispatchQueue.main.asyncAfter(deadline: .now() + 4) { SaverPack.checkAtLaunch() }
         #endif
 
@@ -352,7 +357,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         #if APPSTORE
         TipJar.startObserving()
         #endif
-        SupportWindow.shared.showIfFirstLaunch()
+        SupportWindow.shared.showAfterAFewDays()
         InstallPing.sendIfNeeded()
 
 #if !APPSTORE
