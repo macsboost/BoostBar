@@ -190,6 +190,10 @@ enum LightPrefs {
         guard let r = rateMMH, r > 0 else { return 2 }
         return r >= 2.5 ? 3 : (r >= 0.5 ? 2 : 1)
     }
+    /// Also send the bulbs' colours to the computer's RGB hardware through OpenRGB's SDK server.
+    static var openRGB: Bool { get { b("lights.openRGB", false) } set { d.set(newValue, forKey: "lights.openRGB") } }
+    /// Where OpenRGB's SDK server is: "host:port".
+    static var openRGBAddress: String { get { d.string(forKey: "lights.openRGBAddress") ?? "127.0.0.1:6742" } set { d.set(newValue, forKey: "lights.openRGBAddress") } }
     /// 0 = off, 1 = light, 2 = medium, 3 = heavy, 4 = whatever the weather is doing.
     static var snow: Int { get { i("lights.snow", 4) } set { d.set(newValue, forKey: "lights.snow") } }
     static var snowWisps: Bool { get { b("lights.snowWisps", true) } set { d.set(newValue, forKey: "lights.snowWisps") } }
@@ -388,6 +392,75 @@ final class GaugeDriver {
         case .intensity, .speed:
             break       // these drive the pattern engine instead
         }
+    }
+}
+
+// MARK: - OpenRGB
+
+/// The part of the OpenRGB SDK's network protocol the lights use, as a client (see OpenRGB's OpenRGBSDK.md): every
+/// packet is "ORGB", the device index, the packet ID and the data size (each four bytes, low byte first), then the data.
+/// BoostBar asks for protocol version 0, the plainest form of a device's description, and reads only its name and how
+/// many LEDs it has.
+enum OpenRGBProto {
+    static let requestCount: UInt32 = 0, requestData: UInt32 = 1, setName: UInt32 = 50, listUpdated: UInt32 = 100
+    static let updateLEDs: UInt32 = 1050, setCustomMode: UInt32 = 1100
+    struct Device: Equatable { var name: String; var leds: Int }
+
+    static func le(_ v: UInt32, _ n: Int = 4) -> [UInt8] { (0..<n).map { UInt8(truncatingIfNeeded: v >> UInt32(8 * $0)) } }
+
+    static func packet(device: Int, id: UInt32, data: [UInt8] = []) -> [UInt8] {
+        Array("ORGB".utf8) + le(UInt32(device)) + le(id) + le(UInt32(data.count)) + data
+    }
+
+    /// UpdateLEDs data: its own size, the number of colours, then red, green, blue and a spare byte for each.
+    static func ledData(_ rgb: [UInt8]) -> [UInt8] {
+        let n = rgb.count / 3
+        var o = le(UInt32(4 + 2 + 4 * n)) + le(UInt32(n), 2)
+        for i in 0..<n { o += [rgb[3 * i], rgb[3 * i + 1], rgb[3 * i + 2], 0] }
+        return o
+    }
+
+    /// A device's description (protocol 0) down to what the lights need. nil if it doesn't read as one.
+    static func parseController(_ d: [UInt8]) -> Device? {
+        var at = 0
+        func u16() -> Int? { guard at + 2 <= d.count else { return nil }; at += 2; return Int(d[at - 2]) | Int(d[at - 1]) << 8 }
+        func skip(_ n: Int) -> Bool { guard n >= 0, at + n <= d.count else { return false }; at += n; return true }
+        func str() -> String? {
+            guard let n = u16(), at + n <= d.count else { return nil }
+            let s = String(decoding: d[at..<(at + max(0, n - 1))], as: UTF8.self)
+            at += n
+            return s
+        }
+        guard skip(8), let name = str(), str() != nil, str() != nil, str() != nil, str() != nil, let modes = u16(), skip(4) else { return nil }
+        for _ in 0..<modes { guard str() != nil, skip(36), let n = u16(), skip(4 * n) else { return nil } }
+        guard let zones = u16() else { return nil }
+        for _ in 0..<zones { guard str() != nil, skip(16), let m = u16(), skip(m) else { return nil } }
+        guard let leds = u16() else { return nil }
+        for _ in 0..<leds { guard str() != nil, skip(4) else { return nil } }
+        guard let colors = u16(), at + 4 * colors <= d.count else { return nil }
+        return Device(name: name, leds: colors)
+    }
+
+    /// A made-up device's description, for the self-test.
+    static func sampleController(name: String, leds: Int) -> [UInt8] {
+        func s(_ t: String) -> [UInt8] { le(UInt32(t.utf8.count + 1), 2) + Array(t.utf8) + [0] }
+        var o = le(0) + le(0) + s(name) + s("A test device") + s("1.0") + s("123") + s("HID: test")
+        o += le(1, 2) + le(0) + s("Direct") + [UInt8](repeating: 0, count: 36) + le(0, 2)
+        o += le(1, 2) + s("Strip") + [UInt8](repeating: 0, count: 16) + le(0, 2)
+        o += le(UInt32(leds), 2)
+        for i in 0..<leds { o += s("LED \(i)") + le(0) }
+        return o + le(UInt32(leds), 2) + [UInt8](repeating: 0, count: 4 * leds)
+    }
+
+    /// The string of bulbs spread over a device with `count` LEDs: red, green, blue for each, all dark when off.
+    static func colors(for leds: [LightEngine.Led], count: Int, on: Bool, scale: Double) -> [UInt8] {
+        var o = [UInt8](repeating: 0, count: 3 * max(0, count))
+        guard on, !leds.isEmpty, count > 0 else { return o }
+        for j in 0..<count {
+            let l = leds[min(leds.count - 1, j * leds.count / count)], k = max(0, min(1, l.b)) * scale
+            o[3 * j] = UInt8(max(0, min(255, l.c.r * k))); o[3 * j + 1] = UInt8(max(0, min(255, l.c.g * k))); o[3 * j + 2] = UInt8(max(0, min(255, l.c.b * k)))
+        }
+        return o
     }
 }
 

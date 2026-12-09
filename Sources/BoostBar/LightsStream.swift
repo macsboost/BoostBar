@@ -212,3 +212,114 @@ final class LightDMXServer {
         return error.map { out + " " + $0 } ?? out
     }
 }
+
+/// Sends the bulbs' colours to the computer's RGB hardware through OpenRGB (its SDK server, port 6742 unless changed):
+/// connects as a client, learns each device's LED count, puts each in its direct mode and then updates its LEDs about
+/// twenty times a second while the colours change. OpenRGB has to be running with its SDK server started.
+final class OpenRGBClient {
+    private let q = DispatchQueue(label: "com.macsboost.boostbar.lights.openrgb")
+    private let lock = NSLock()
+    private var conn: NWConnection?
+    private var buf: [UInt8] = []
+    private var devices: [OpenRGBProto.Device?] = []
+    private var ready = false
+    private var target = ""
+    private var lastTry = -10.0
+    private var lastSent = 0.0
+    private var lastHash = 0
+    private var text = "Off."
+
+    var status: String { lock.lock(); defer { lock.unlock() }; return text }
+    private func say(_ t: String) { lock.lock(); text = t; lock.unlock() }
+
+    func stop() {
+        q.async { [self] in conn?.cancel(); conn = nil; ready = false; buf = []; devices = []; target = "" }
+        say("Off.")
+    }
+
+    /// Called every frame while the option is on: (re)connects when needed, and sends the colours when they change.
+    func push(_ leds: [LightEngine.Led], on: Bool, scale: Double, address: String) {
+        let now = CACurrentMediaTimeShim.now
+        q.async { [self] in
+            if address != target { conn?.cancel(); conn = nil; ready = false; target = address; lastTry = -10 }
+            if conn == nil {
+                if now - lastTry > 5 { lastTry = now; connect(address) }
+                return
+            }
+            guard ready, now - lastSent >= 0.05 else { return }
+            var hash = on ? 1 : 0
+            for l in leds { hash = (hash &* 31 &+ Int(l.b * 255) &* 65_537 &+ Int(l.c.r) &* 257 &+ Int(l.c.g) &* 17 &+ Int(l.c.b)) & 0x7FFF_FFFF_FFFF }
+            if hash == lastHash, now - lastSent < 2 { return }
+            lastHash = hash; lastSent = now
+            for (i, d) in devices.enumerated() {
+                guard let d, d.leds > 0 else { continue }
+                send(OpenRGBProto.packet(device: i, id: OpenRGBProto.updateLEDs, data: OpenRGBProto.ledData(OpenRGBProto.colors(for: leds, count: d.leds, on: on, scale: scale))))
+            }
+        }
+    }
+
+    private func send(_ bytes: [UInt8]) { conn?.send(content: Data(bytes), completion: .contentProcessed { _ in }) }
+
+    private func connect(_ address: String) {
+        let parts = address.split(separator: ":"), host = parts.first.map(String.init) ?? "127.0.0.1"
+        guard let port = NWEndpoint.Port(rawValue: UInt16(parts.count > 1 ? Int(parts[1]) ?? 6742 : 6742)) else { say("That OpenRGB address can't be used."); return }
+        let c = NWConnection(host: NWEndpoint.Host(host), port: port, using: .tcp)
+        conn = c; ready = false; buf = []; devices = []
+        say("Looking for OpenRGB at \(host):\(port.rawValue)…")
+        c.stateUpdateHandler = { [weak self] state in
+            guard let self, self.conn === c else { return }
+            switch state {
+            case .ready:
+                self.send(OpenRGBProto.packet(device: 0, id: OpenRGBProto.setName, data: Array("BoostBar".utf8) + [0]))
+                self.send(OpenRGBProto.packet(device: 0, id: OpenRGBProto.requestCount))
+                self.read(c)
+            case .failed, .waiting, .cancelled:
+                c.cancel(); self.conn = nil; self.ready = false
+                self.say("OpenRGB isn't answering at \(host):\(port.rawValue). Start OpenRGB and its SDK server; BoostBar tries again every few seconds.")
+            default: break
+            }
+        }
+        c.start(queue: q)
+    }
+
+    private func read(_ c: NWConnection) {
+        c.receive(minimumIncompleteLength: 1, maximumLength: 1 << 16) { [weak self] data, _, done, error in
+            guard let self, self.conn === c else { return }
+            if let data { self.buf.append(contentsOf: data); self.handle() }
+            if done || error != nil { c.cancel(); self.conn = nil; self.ready = false; self.say("OpenRGB closed the connection; trying again shortly."); return }
+            self.read(c)
+        }
+    }
+
+    private func handle() {
+        while buf.count >= 16 {
+            guard Array(buf[0..<4]) == Array("ORGB".utf8) else { conn?.cancel(); conn = nil; ready = false; say("That isn't an OpenRGB SDK server."); return }
+            func u32(_ at: Int) -> Int { Int(buf[at]) | Int(buf[at + 1]) << 8 | Int(buf[at + 2]) << 16 | Int(buf[at + 3]) << 24 }
+            let dev = u32(4), id = UInt32(truncatingIfNeeded: u32(8)), size = u32(12)
+            guard size >= 0, size < 4_000_000 else { conn?.cancel(); conn = nil; ready = false; return }
+            if buf.count < 16 + size { return }
+            let data = Array(buf[16..<(16 + size)])
+            buf.removeFirst(16 + size)
+            if id == OpenRGBProto.requestCount, data.count >= 4 {
+                let n = min(64, Int(data[0]) | Int(data[1]) << 8)
+                devices = [OpenRGBProto.Device?](repeating: nil, count: n)
+                if n == 0 { ready = true; say("Connected to OpenRGB, which reports no devices.") }
+                for i in 0..<n { send(OpenRGBProto.packet(device: i, id: OpenRGBProto.requestData)) }
+            } else if id == OpenRGBProto.requestData, dev < devices.count {
+                devices[dev] = OpenRGBProto.parseController(data) ?? OpenRGBProto.Device(name: "a device BoostBar couldn't read", leds: 0)
+                if !devices.contains(where: { $0 == nil }) {
+                    for i in devices.indices { send(OpenRGBProto.packet(device: i, id: OpenRGBProto.setCustomMode)) }
+                    ready = true; lastHash = 0
+                    let all = devices.compactMap { $0 }
+                    say("Connected to OpenRGB: " + all.map { "\($0.name) (\($0.leds) LEDs)" }.joined(separator: ", ") + ".")
+                }
+            } else if id == OpenRGBProto.listUpdated {
+                ready = false
+                send(OpenRGBProto.packet(device: 0, id: OpenRGBProto.requestCount))
+            }
+        }
+    }
+}
+
+/// A clock for code that isn't on the main thread's animation timing.
+enum CACurrentMediaTimeShim { static var now: Double { ProcessInfo.processInfo.systemUptime } }

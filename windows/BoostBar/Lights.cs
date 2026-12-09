@@ -133,6 +133,10 @@ namespace BoostBar
             if (rateMMH == null || rateMMH.Value <= 0) return 2;
             return rateMMH.Value >= 2.5 ? 3 : (rateMMH.Value >= 0.5 ? 2 : 1);
         }
+        /// Also send the bulbs' colours to the computer's RGB hardware through OpenRGB's SDK server.
+        public static bool OpenRGB { get => Prefs.GetBool("lights.openRGB", false); set => Prefs.SetBool("lights.openRGB", value); }
+        /// Where OpenRGB's SDK server is: "host:port".
+        public static string OpenRGBAddress { get => Prefs.GetString("lights.openRGBAddress", "127.0.0.1:6742"); set => Prefs.SetString("lights.openRGBAddress", value); }
         /// 0 = off, 1 = light, 2 = medium, 3 = heavy, 4 = whatever the weather is doing.
         public static int Snow { get => Prefs.GetInt("lights.snow", 4); set => Prefs.SetInt("lights.snow", value); }
         public static bool SnowWisps { get => Prefs.GetBool("lights.snowWisps", true); set => Prefs.SetBool("lights.snowWisps", value); }
@@ -382,6 +386,84 @@ namespace BoostBar
                         break;
                     }
             }
+        }
+    }
+
+    // ---- OpenRGB
+
+    /// The part of the OpenRGB SDK's network protocol the lights use, as a client (see OpenRGB's OpenRGBSDK.md): every
+    /// packet is "ORGB", the device index, the packet ID and the data size (each four bytes, low byte first), then the
+    /// data. BoostBar asks for protocol version 0, the plainest form of a device's description, and reads only its name
+    /// and how many LEDs it has.
+    static class OpenRGBProto
+    {
+        public const uint RequestCount = 0, RequestData = 1, SetName = 50, ListUpdated = 100, UpdateLEDs = 1050, SetCustomMode = 1100;
+        public sealed class Device { public string Name; public int Leds; }
+
+        public static byte[] Le(uint v, int n = 4) => Enumerable.Range(0, n).Select(i => (byte)(v >> (8 * i))).ToArray();
+        public static byte[] Packet(int device, uint id, byte[] data = null)
+        {
+            data = data ?? new byte[0];
+            return new byte[] { 79, 82, 71, 66 }.Concat(Le((uint)device)).Concat(Le(id)).Concat(Le((uint)data.Length)).Concat(data).ToArray();
+        }
+
+        /// UpdateLEDs data: its own size, the number of colours, then red, green, blue and a spare byte for each.
+        public static byte[] LedData(byte[] rgb)
+        {
+            var n = rgb.Length / 3;
+            var o = new List<byte>(Le((uint)(4 + 2 + 4 * n))); o.AddRange(Le((uint)n, 2));
+            for (var i = 0; i < n; i++) { o.Add(rgb[3 * i]); o.Add(rgb[3 * i + 1]); o.Add(rgb[3 * i + 2]); o.Add(0); }
+            return o.ToArray();
+        }
+
+        /// A device's description (protocol 0) down to what the lights need. null if it doesn't read as one.
+        public static Device ParseController(byte[] d)
+        {
+            var at = 0;
+            int U16() { if (at + 2 > d.Length) return -1; at += 2; return d[at - 2] | d[at - 1] << 8; }
+            bool Skip(int n) { if (n < 0 || at + n > d.Length) return false; at += n; return true; }
+            string Str() { var n = U16(); if (n < 0 || at + n > d.Length) return null; var s = System.Text.Encoding.UTF8.GetString(d, at, Math.Max(0, n - 1)); at += n; return s; }
+            if (!Skip(8)) return null;
+            var name = Str();
+            if (name == null || Str() == null || Str() == null || Str() == null || Str() == null) return null;
+            var modes = U16();
+            if (modes < 0 || !Skip(4)) return null;
+            for (var i = 0; i < modes; i++) { if (Str() == null || !Skip(36)) return null; var n = U16(); if (n < 0 || !Skip(4 * n)) return null; }
+            var zones = U16();
+            if (zones < 0) return null;
+            for (var i = 0; i < zones; i++) { if (Str() == null || !Skip(16)) return null; var m = U16(); if (m < 0 || !Skip(m)) return null; }
+            var leds = U16();
+            if (leds < 0) return null;
+            for (var i = 0; i < leds; i++) if (Str() == null || !Skip(4)) return null;
+            var colors = U16();
+            return colors < 0 || at + 4 * colors > d.Length ? null : new Device { Name = name, Leds = colors };
+        }
+
+        /// A made-up device's description, for the self-test.
+        public static byte[] SampleController(string name, int leds)
+        {
+            IEnumerable<byte> S(string t) => Le((uint)(t.Length + 1), 2).Concat(System.Text.Encoding.UTF8.GetBytes(t)).Concat(new byte[] { 0 });
+            var o = new List<byte>();
+            o.AddRange(Le(0)); o.AddRange(Le(0)); o.AddRange(S(name)); o.AddRange(S("A test device")); o.AddRange(S("1.0")); o.AddRange(S("123")); o.AddRange(S("HID: test"));
+            o.AddRange(Le(1, 2)); o.AddRange(Le(0)); o.AddRange(S("Direct")); o.AddRange(new byte[36]); o.AddRange(Le(0, 2));
+            o.AddRange(Le(1, 2)); o.AddRange(S("Strip")); o.AddRange(new byte[16]); o.AddRange(Le(0, 2));
+            o.AddRange(Le((uint)leds, 2));
+            for (var i = 0; i < leds; i++) { o.AddRange(S("LED " + i)); o.AddRange(Le(0)); }
+            o.AddRange(Le((uint)leds, 2)); o.AddRange(new byte[4 * leds]);
+            return o.ToArray();
+        }
+
+        /// The string of bulbs spread over a device with `count` LEDs: red, green, blue for each, all dark when off.
+        public static byte[] Colors(Led[] leds, int count, bool on, double scale)
+        {
+            var o = new byte[3 * Math.Max(0, count)];
+            if (!on || leds.Length == 0 || count <= 0) return o;
+            for (var j = 0; j < count; j++)
+            {
+                var l = leds[Math.Min(leds.Length - 1, (int)((long)j * leds.Length / count))]; var k = Math.Max(0, Math.Min(1, l.B)) * scale;
+                o[3 * j] = (byte)Math.Max(0, Math.Min(255, l.C.R * k)); o[3 * j + 1] = (byte)Math.Max(0, Math.Min(255, l.C.G * k)); o[3 * j + 2] = (byte)Math.Max(0, Math.Min(255, l.C.B * k));
+            }
+            return o;
         }
     }
 

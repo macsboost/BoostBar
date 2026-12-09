@@ -476,6 +476,107 @@ namespace BoostBar
         }
     }
 
+    /// Sends the bulbs' colours to the computer's RGB hardware through OpenRGB (its SDK server, port 6742 unless
+    /// changed): connects as a client, learns each device's LED count, puts each in its direct mode and then updates
+    /// its LEDs about twenty times a second while the colours change. OpenRGB has to be running with its SDK server on.
+    sealed class OpenRGBClient
+    {
+        readonly object gate = new object();
+        TcpClient tcp; NetworkStream ns;
+        OpenRGBProto.Device[] devices = new OpenRGBProto.Device[0];
+        bool ready, connecting; string target = "";
+        DateTime lastTry = DateTime.MinValue, lastSent = DateTime.MinValue; long lastHash;
+        public string Status = "Off.";
+
+        public void Stop()
+        {
+            lock (gate) { try { tcp?.Close(); } catch { } tcp = null; ns = null; ready = false; target = ""; }
+            Status = "Off.";
+        }
+
+        void Send(byte[] b) { lock (gate) { try { ns?.Write(b, 0, b.Length); } catch { Drop("OpenRGB closed the connection; trying again shortly."); } } }
+        void Drop(string why) { lock (gate) { try { tcp?.Close(); } catch { } tcp = null; ns = null; ready = false; } Status = why; }
+
+        /// Called every frame while the option is on: (re)connects when needed, and sends the colours when they change.
+        public void Push(Led[] leds, bool on, double scale, string address)
+        {
+            var now = DateTime.UtcNow;
+            OpenRGBProto.Device[] list;
+            lock (gate)
+            {
+                if (address != target) { try { tcp?.Close(); } catch { } tcp = null; ns = null; ready = false; target = address; lastTry = DateTime.MinValue; }
+                if (tcp == null)
+                {
+                    if (!connecting && (now - lastTry).TotalSeconds > 5) { lastTry = now; connecting = true; new Thread(() => Connect(address)) { IsBackground = true, Name = "lights-openrgb" }.Start(); }
+                    return;
+                }
+                if (!ready || (now - lastSent).TotalSeconds < 0.05) return;
+                long hash = on ? 1 : 0;
+                foreach (var l in leds) hash = (hash * 31 + (long)(l.B * 255) * 65537 + (long)l.C.R * 257 + (long)l.C.G * 17 + (long)l.C.B) & 0x7FFFFFFFFFFFL;
+                if (hash == lastHash && (now - lastSent).TotalSeconds < 2) return;
+                lastHash = hash; lastSent = now; list = devices;
+            }
+            for (var i = 0; i < list.Length; i++)
+                if (list[i] != null && list[i].Leds > 0) Send(OpenRGBProto.Packet(i, OpenRGBProto.UpdateLEDs, OpenRGBProto.LedData(OpenRGBProto.Colors(leds, list[i].Leds, on, scale))));
+        }
+
+        static byte[] ReadExact(NetworkStream s, int n)
+        {
+            var b = new byte[n]; var got = 0;
+            while (got < n) { var r = s.Read(b, got, n - got); if (r <= 0) throw new IOException("closed"); got += r; }
+            return b;
+        }
+
+        void Connect(string address)
+        {
+            var parts = address.Split(':'); var host = parts[0].Length > 0 ? parts[0] : "127.0.0.1";
+            var port = parts.Length > 1 && int.TryParse(parts[1], out var p) ? p : 6742;
+            var where = host + ":" + port;
+            try
+            {
+                Status = "Looking for OpenRGB at " + where + "…";
+                var c = new TcpClient();
+                if (!c.ConnectAsync(host, port).Wait(2000)) { c.Close(); throw new IOException("no answer"); }
+                NetworkStream s;
+                lock (gate) { tcp = c; ns = s = c.GetStream(); ready = false; devices = new OpenRGBProto.Device[0]; connecting = false; }
+                Send(OpenRGBProto.Packet(0, OpenRGBProto.SetName, System.Text.Encoding.ASCII.GetBytes("BoostBar\0")));
+                Send(OpenRGBProto.Packet(0, OpenRGBProto.RequestCount));
+                while (true)
+                {
+                    var h = ReadExact(s, 16);
+                    if (h[0] != 79 || h[1] != 82 || h[2] != 71 || h[3] != 66) { Drop("That isn't an OpenRGB SDK server."); return; }
+                    int dev = BitConverter.ToInt32(h, 4), size = BitConverter.ToInt32(h, 12); var id = BitConverter.ToUInt32(h, 8);
+                    if (size < 0 || size > 4000000) { Drop("OpenRGB sent something BoostBar couldn't read."); return; }
+                    var data = ReadExact(s, size);
+                    if (id == OpenRGBProto.RequestCount && data.Length >= 4)
+                    {
+                        var n = Math.Min(64, data[0] | data[1] << 8);
+                        lock (gate) { devices = new OpenRGBProto.Device[n]; if (n == 0) ready = true; }
+                        if (n == 0) Status = "Connected to OpenRGB, which reports no devices.";
+                        for (var i = 0; i < n; i++) Send(OpenRGBProto.Packet(i, OpenRGBProto.RequestData));
+                    }
+                    else if (id == OpenRGBProto.RequestData && dev >= 0 && dev < devices.Length)
+                    {
+                        var all = false;
+                        lock (gate) { devices[dev] = OpenRGBProto.ParseController(data) ?? new OpenRGBProto.Device { Name = "a device BoostBar couldn't read", Leds = 0 }; all = devices.All(x => x != null); }
+                        if (all)
+                        {
+                            for (var i = 0; i < devices.Length; i++) Send(OpenRGBProto.Packet(i, OpenRGBProto.SetCustomMode));
+                            lock (gate) { ready = true; lastHash = 0; }
+                            Status = "Connected to OpenRGB: " + string.Join(", ", devices.Select(x => x.Name + " (" + x.Leds + " LEDs)")) + ".";
+                        }
+                    }
+                    else if (id == OpenRGBProto.ListUpdated) { lock (gate) ready = false; Send(OpenRGBProto.Packet(0, OpenRGBProto.RequestCount)); }
+                }
+            }
+            catch
+            {
+                lock (gate) connecting = false;
+                Drop("OpenRGB isn't answering at " + where + ". Start OpenRGB and its SDK server; BoostBar tries again every few seconds.");
+            }
+        }
+    }
+
     /// DMX over IP: listens for Art-Net (UDP 6454) and sACN / E1.31 (UDP 5568, with the multicast groups of universes
     /// 1 to 8 joined when the local network is allowed). On this computer only unless the local network is chosen.
     sealed class LightDMXServer
@@ -559,6 +660,7 @@ namespace BoostBar
         /// A meter's reading, 0...1 (a BoostMetric value, or -1 for whatever the boost gauge reads). Set by the app.
         public Func<int, double> Reading;
         public readonly LightDMXServer Dmx = new LightDMXServer();
+        public readonly OpenRGBClient OpenRGB = new OpenRGBClient();
 
         sealed class Display { public Screen Screen; public LightScene Scene; public List<LightStripWindow> Windows = new List<LightStripWindow>(); public double Scale; public LightScene.Span[] Spans; public string SpanKey; public bool Shown; }
         readonly List<Display> displays = new List<Display>();
@@ -600,7 +702,7 @@ namespace BoostBar
             }
             if (!LightPrefs.Enabled)
             {
-                Teardown(); Stream.Stop(); Dmx.Stop(); StopSnow();
+                Teardown(); Stream.Stop(); Dmx.Stop(); OpenRGB.Stop(); StopSnow();
                 timer?.Stop(); hang = 0; lit = 0;
                 return;
             }
@@ -610,6 +712,7 @@ namespace BoostBar
             if (LightPrefs.Source == LightSource.Stream) Stream.Start(LightPrefs.StreamPort, LightPrefs.StreamLAN, LightPrefs.StreamBigEndian);
             else { Stream.Stop(); streamFrame = null; }
             if (LightPrefs.Source == LightSource.Dmx) Dmx.Start(LightPrefs.StreamLAN); else Dmx.Stop();
+            if (!LightPrefs.OpenRGB) OpenRGB.Stop();
             Rebuild();
             foreach (var d in displays) d.Scene.Invalidate();
             ApplySnow();
@@ -854,6 +957,7 @@ namespace BoostBar
             // Reduce Motion: the pattern holds still (the stream, DMX and the gauge still show what they're sent)
             if (source == LightSource.Pattern) { if (!reduceMotion) Engine.Step(step); frameLeds = (Led[])Engine.Leds.Clone(); }
 
+            if (LightPrefs.OpenRGB) OpenRGB.Push(frameLeds, WantLit && hang > 0, scaleBrightness ? 0.35 + 0.65 * Engine.Intensity : 1, LightPrefs.OpenRGBAddress);
             var changed = false;
             foreach (var d in displays)
             {
@@ -1212,6 +1316,14 @@ namespace BoostBar
                 var tapeLook = LightLook.Default; tapeLook.Type = BulbType.Strip; tapeLook.Placement = 2;
                 var tapeScene = new LightScene(800, 500, 24, 480, 2, tapeLook, new[] { new LightScene.Span { X0 = 100, Y0 = 200, X1 = 600, Y1 = 200, Sag = 40 } });
                 Check("an LED strip stays straight however much the string would droop", tapeScene.Bulbs.Select(b => b.Y).Distinct().Count() == 1);
+                var orgb = OpenRGBProto.Packet(2, OpenRGBProto.UpdateLEDs, OpenRGBProto.LedData(new byte[] { 255, 128, 0, 1, 2, 3 }));
+                Check("OpenRGB: a packet is ORGB, device, ID and size, low byte first", orgb.Take(16).SequenceEqual(new byte[] { 79, 82, 71, 66, 2, 0, 0, 0, 0x1A, 0x04, 0, 0, 14, 0, 0, 0 }));
+                Check("OpenRGB: LED data is its size, a count, then four bytes a colour", orgb.Skip(16).SequenceEqual(new byte[] { 14, 0, 0, 0, 2, 0, 255, 128, 0, 0, 1, 2, 3, 0 }));
+                var kb = OpenRGBProto.ParseController(OpenRGBProto.SampleController("Test Keyboard", 104));
+                Check("OpenRGB: a device's description gives its name and LED count", kb != null && kb.Name == "Test Keyboard" && kb.Leds == 104 && OpenRGBProto.ParseController(new byte[] { 1, 2, 3 }) == null);
+                var six = new Led[6];
+                for (var i = 0; i < 6; i++) { six[i].C = new LRGB(i < 3 ? 255 : 0, 0, i < 3 ? 0 : 255); six[i].B = 1; }
+                Check("OpenRGB: the string is spread over a device's LEDs, and goes dark with the switch", OpenRGBProto.Colors(six, 2, true, 1).SequenceEqual(new byte[] { 255, 0, 0, 0, 0, 255 }) && OpenRGBProto.Colors(six, 2, false, 1).All(b => b == 0));
                 var dmx = new byte[512]; dmx[0] = 255; dmx[4] = 128; dmx[509] = 9; dmx[510] = 77;
                 var art = DMXPacket.Parse(DMXPacket.ArtNet(3, dmx)); var sacn = DMXPacket.Parse(DMXPacket.Sacn(7, dmx));
                 Check("Art-Net: an ArtDmx packet parses", art != null && art.Universe == 3 && art.Data.SequenceEqual(dmx));

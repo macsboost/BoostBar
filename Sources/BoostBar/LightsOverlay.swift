@@ -10,6 +10,7 @@ final class LightsController {
     let gauge = GaugeDriver()
     let stream = LightStreamServer()
     let dmx = LightDMXServer()
+    let openRGB = OpenRGBClient()
     /// A meter's reading, 0...1 (`BoostMetric` raw value, or -1 for whatever the boost gauge reads). Set by the app.
     var reading: ((Int) -> Double)?
     /// The stream's state changed (Settings shows it).
@@ -83,7 +84,7 @@ final class LightsController {
     func apply() {
         watch()
         guard LightPrefs.enabled else {
-            teardown(); stream.stop(); dmx.stop(); stopSnow(); timer?.invalidate(); timer = nil; interval = 0
+            teardown(); stream.stop(); dmx.stop(); openRGB.stop(); stopSnow(); timer?.invalidate(); timer = nil; interval = 0
             hang = 0; lit = 0
             return
         }
@@ -95,6 +96,7 @@ final class LightsController {
             stream.start(port: LightPrefs.streamPort, lan: LightPrefs.streamLAN, bigEndian: LightPrefs.streamBigEndian)
         } else { stream.stop(); streamFrame = nil }
         if LightPrefs.source == .dmx { dmx.start(lan: LightPrefs.streamLAN) } else { dmx.stop() }
+        if !LightPrefs.openRGB { openRGB.stop() }
         rebuildIfNeeded()
         for d in displays { d.scene.invalidate(); d.host?.alphaValue = CGFloat(1 - max(0, min(90, LightPrefs.transparency)) / 100) }
         applySnow()
@@ -473,6 +475,9 @@ final class LightsController {
         // Reduce Motion: the pattern holds still (the stream, DMX and the gauge still show what they're sent)
         if source == .pattern { if !reduceMotion { engine.step(d) }; frameLeds = engine.leds }
 
+        if LightPrefs.openRGB {
+            openRGB.push(frameLeds, on: wantLit && hang > 0, scale: scaleBrightness ? 0.35 + 0.65 * engine.intensity : 1, address: LightPrefs.openRGBAddress)
+        }
         var changed = false
         for disp in displays {
             disp.scene.cap = LightPrefs.snowPiles && snowLevel > 0 ? min(3, Int(snowing / 40)) : 0

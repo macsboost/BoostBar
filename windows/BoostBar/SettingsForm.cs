@@ -332,7 +332,7 @@ namespace BoostBar
                     () => LightPrefs.GaugeMetric < 0 ? 0 : Math.Max(0, Array.IndexOf(metrics, (BoostMetric)LightPrefs.GaugeMetric)) + 1,
                     i => LightPrefs.GaugeMetric = i == 0 ? -1 : (int)metrics[i - 1]);
             p.Popup("Shown as", LightNames.GaugeModes, () => (int)LightPrefs.GaugeMode, i => LightPrefs.GaugeMode = (GaugeMode)i);
-            p.Fold("Advanced: Light Stream and DMX");
+            p.Fold("Advanced: Light Stream, DMX and OpenRGB");
             p.Note(LightsController.Shared.AddressLine, true);
             p.Note("Light stream (Plummer-compatible): BoostBar listens the way a NightDriverStrip does, so NightDriverServer or any sender written for Dave Plummer's strips can drive the string. After five seconds without frames the pattern above takes over again.");
             p.Text("Port", "49152", () => LightPrefs.StreamPort.ToString(), v => LightPrefs.StreamPort = int.TryParse(v.Trim(), out var n) ? Math.Max(1, Math.Min(65535, n)) : 49152, 90);
@@ -343,6 +343,10 @@ namespace BoostBar
             p.Text("First universe", "lowest heard", () => LightPrefs.DmxUniverse < 0 ? "" : LightPrefs.DmxUniverse.ToString(), v => LightPrefs.DmxUniverse = int.TryParse(v.Trim(), out var n) ? Math.Max(0, Math.Min(63999, n)) : -1, 110);
             p.Check("Four channels a bulb (red, green, blue, white)", () => LightPrefs.DmxRgbw, v => LightPrefs.DmxRgbw = v);
             p.Note(LightsController.Shared.StreamStatus, true);
+            p.Note("OpenRGB: BoostBar can light the computer's own RGB hardware (keyboard, fans, strips, memory) with the same colours, through the free OpenRGB app. OpenRGB has to be running with its SDK server started.");
+            p.Check("Also light my RGB hardware through OpenRGB", () => LightPrefs.OpenRGB, v => LightPrefs.OpenRGB = v);
+            p.Text("OpenRGB address", "127.0.0.1:6742", () => LightPrefs.OpenRGBAddress, v => LightPrefs.OpenRGBAddress = v.Trim().Length == 0 ? "127.0.0.1:6742" : v.Trim(), 160);
+            p.Note(LightPrefs.OpenRGB ? LightsController.Shared.OpenRGB.Status : "", true);
             p.Header("Snow");
             p.Popup("Snow", new[] { "Off", "Light", "Medium", "Heavy", "Use the weather" }, () => Math.Min(4, LightPrefs.Snow), i => LightPrefs.Snow = i);
             p.Note("Use the weather: it snows on the desktop when the weather gauge reports snow (light, medium or heavy by how fast it is falling; light for sleet), and stops when it stops. The weather gauge has to be on.", true);

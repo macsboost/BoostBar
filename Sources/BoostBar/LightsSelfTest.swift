@@ -171,6 +171,18 @@ enum LightsSelfTest {
             let s = LightScene(width: 800, height: 500, top: 24, bottom: 480, pixelScale: 2, look: look, spans: [LightScene.Span(x0: 100, y0: 200, x1: 600, y1: 200, sag: 40)])
             check("an LED strip stays straight however much the string would droop", Set(s.bulbs.map(\.y)).count == 1)
         }
+        do {
+            let pkt = OpenRGBProto.packet(device: 2, id: OpenRGBProto.updateLEDs, data: OpenRGBProto.ledData([255, 128, 0, 1, 2, 3]))
+            check("OpenRGB: a packet is ORGB, device, ID and size, low byte first", Array(pkt[0..<16]) == [79, 82, 71, 66, 2, 0, 0, 0, 0x1A, 0x04, 0, 0, 14, 0, 0, 0])
+            check("OpenRGB: LED data is its size, a count, then four bytes a colour", Array(pkt[16...]) == [14, 0, 0, 0, 2, 0, 255, 128, 0, 0, 1, 2, 3, 0])
+            check("OpenRGB: a device's description gives its name and LED count",
+                  OpenRGBProto.parseController(OpenRGBProto.sampleController(name: "Test Keyboard", leds: 104)) == OpenRGBProto.Device(name: "Test Keyboard", leds: 104)
+                  && OpenRGBProto.parseController([1, 2, 3]) == nil)
+            var six = [LightEngine.Led](repeating: .init(), count: 6)
+            for i in 0..<6 { six[i].c = LRGB(i < 3 ? 255 : 0, 0, i < 3 ? 0 : 255); six[i].b = 1 }
+            let two = OpenRGBProto.colors(for: six, count: 2, on: true, scale: 1), off = OpenRGBProto.colors(for: six, count: 2, on: false, scale: 1)
+            check("OpenRGB: the string is spread over a device's LEDs, and goes dark with the switch", two == [255, 0, 0, 0, 0, 255] && off == [0, 0, 0, 0, 0, 0])
+        }
         print(fails == 0 ? "lights self-test: all passed" : "lights self-test: \(fails) FAILED")
         exit(fails == 0 ? 0 : 1)
     }

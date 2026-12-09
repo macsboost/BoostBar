@@ -1227,7 +1227,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
                     get: { LightPrefs.gaugeMetric + 1 }, set: { LightPrefs.gaugeMetric = $0 - 1; changed() }, enabled: { LightPrefs.source == .gauge })
             p.popup("Shown as", items: GaugeMode.allCases.map(\.title), get: { LightPrefs.gaugeMode.rawValue },
                     set: { LightPrefs.gaugeMode = GaugeMode(rawValue: $0) ?? .bargraph; changed() }, enabled: { LightPrefs.source == .gauge })
-            p.fold("Advanced: Light Stream and DMX")
+            p.fold("Advanced: Light Stream, DMX and OpenRGB")
             p.label { lights.addressLine }
             p.note("Light stream (Plummer-compatible): BoostBar listens the way a NightDriverStrip does, so NightDriverServer or any sender written for Dave Plummer's strips can drive the string. After five seconds without frames the pattern above takes over again.")
             p.text("Port", placeholder: "49152", width: 90, get: { String(LightPrefs.streamPort) },
@@ -1241,6 +1241,11 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
                    set: { LightPrefs.dmxUniverse = Int($0.trimmingCharacters(in: .whitespaces)).map { max(0, min(63999, $0)) } ?? -1; changed() })
             p.check("Four channels a bulb (red, green, blue, white)", get: { LightPrefs.dmxRGBW }, set: { LightPrefs.dmxRGBW = $0; changed() })
             p.label { lights.streamStatus }
+            p.note("OpenRGB: BoostBar can light the computer's own RGB hardware (keyboard, fans, strips, memory) with the same colours, through the free OpenRGB app. OpenRGB has to be running with its SDK server started.")
+            p.check("Also light my RGB hardware through OpenRGB", get: { LightPrefs.openRGB }, set: { LightPrefs.openRGB = $0; changed() })
+            p.text("OpenRGB address", placeholder: "127.0.0.1:6742", width: 160, get: { LightPrefs.openRGBAddress },
+                   set: { let t = $0.trimmingCharacters(in: .whitespaces); LightPrefs.openRGBAddress = t.isEmpty ? "127.0.0.1:6742" : t; changed() })
+            p.label { LightPrefs.openRGB ? lights.openRGB.status : "" }
             p.header("Snow")
             p.popup("Snow", items: ["Off", "Light", "Medium", "Heavy", "Use the weather"], get: { min(4, LightPrefs.snow) }, set: { LightPrefs.snow = $0; changed() })
             p.note("Use the weather: it snows on the desktop when the weather gauge reports snow (light, medium or heavy by how fast it is falling; light for sleet), and stops when it stops. The weather gauge has to be on.")
