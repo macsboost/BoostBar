@@ -158,7 +158,9 @@ jobs:
           }
           if (-not $s3.HasExited) { $s3.Kill() }
           if (-not $app.HasExited) { $app.Kill() }
-          Remove-Item build/win/saver/BoostBarFlyingCars.scr, build/win/saver/BoostBarStarlink.scr, build/win/saver/BoostBarWatercraftRacing.scr, build/win/saver/savers -Recurse -Force
+          # (tidy up; a saver that's still shutting down may hold its file for a moment, which is not a failure)
+          Start-Sleep 3
+          Remove-Item build/win/saver/BoostBarFlyingCars.scr, build/win/saver/BoostBarStarlink.scr, build/win/saver/BoostBarWatercraftRacing.scr, build/win/saver/savers -Recurse -Force -ErrorAction SilentlyContinue
           $log = "$env:LOCALAPPDATA\BoostBar\BoostBar.log"
           if (Test-Path $log) { Copy-Item $log snapshots/BoostBar.log; Get-Content $log }
           if ($problems) { throw ($problems -join "; ") }
