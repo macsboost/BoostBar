@@ -3,6 +3,7 @@ Type=Application
 Name=BoostBar
 GenericName=System Monitor Bar
 Comment=Network, CPU, memory, battery, temperature and weather at a glance, with googly eyes
+X-GNOME-UsesNotifications=true
 Exec=boostbar
 Icon=boostbar
 Terminal=false

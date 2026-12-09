@@ -30,7 +30,31 @@ DEFAULTS = {
     'weather_lon': None,
     'check_updates': True,
     'welcome_shown': False,
+    # holiday lights (off until turned on, as on the Mac and Windows)
+    'lights_on': False,
+    'show_lights_switch': True,
+    'lights_pattern': 'cycle',
+    'lights_palette': 'classic',
+    'lights_bulb': 'c9',
+    'lights_speed': 50,
+    'lights_intensity': 70,
+    'lights_brightness': 100,
+    # alerts (each one's on/off and threshold live in 'alerts' as "<kind>.on" / "<kind>.threshold")
+    'alerts': {},
+    'alert_badge': True,
+    'alert_eyes': True,
+    'alert_notify': False,
+    # keep awake and hot corners (corner -> action); the corners are set per desktop below
+    'keep_display_awake': True,
+    'corners': None,
 }
+
+
+def default_corners():
+    """The Mac's: keep awake top left, screen saver top right. GNOME uses its top-left corner for Activities, so
+    there keep awake goes to the bottom left."""
+    d = (os.environ.get('XDG_CURRENT_DESKTOP') or '').lower()
+    return {'bottom_left' if 'gnome' in d else 'top_left': 'keep_awake', 'top_right': 'screensaver'}
 
 TRAY_LABELS = [('none', 'Nothing (just the icon)'), ('cpu', 'CPU'), ('cpu_memory', 'CPU and memory'),
                ('network', 'Network'), ('temperature', 'Temperature'), ('weather', 'Weather')]
@@ -49,6 +73,8 @@ class Prefs:
                     self.values.update({k: v for k, v in stored.items() if k in DEFAULTS})
             except (OSError, ValueError):
                 pass
+        if self.values.get('corners') is None:
+            self.values['corners'] = default_corners()
         self.listeners = []
 
     def __getitem__(self, k):

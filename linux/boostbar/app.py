@@ -16,7 +16,8 @@ gi.require_version('Gtk', '3.0')
 gi.require_version('Gdk', '3.0')
 from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
 
-from . import monitors, prefs as prefs_mod, render, updater  # noqa: E402
+from . import alerts as alerts_mod, corners as corners_mod, lights as lights_mod, monitors, power, \
+    prefs as prefs_mod, render, updater  # noqa: E402
 from .weather import Weather  # noqa: E402
 
 AppIndicator = None
@@ -53,6 +54,8 @@ class State:
         self.gpu = monitors.GPU()
         self.eyes = render.Eyes()
         self.weather = Weather(prefs)
+        self.alerts = alerts_mod.AlertCenter(prefs)
+        self.keep_awake = None      # set by the App (it needs the GTK application to ask the desktop)
 
     def sample(self):
         for m in (self.cpu, self.memory, self.network, self.disk, self.battery, self.thermal, self.gpu):
@@ -162,7 +165,10 @@ class BarWindow(Gtk.Window):
     def on_release(self, w, ev):
         if ev.button == 1 and self.press and not self.dragging:
             self.app.popup.hide_now()
-            self.app.popup_menu(ev)
+            if self.app.strip.piece_at(ev.x / self.scale) == 'lights':
+                self.app.prefs['lights_on'] = not self.app.prefs['lights_on']   # the switch flips the lights
+            else:
+                self.app.popup_menu(ev)
         self.press = None
         return True
 
@@ -271,7 +277,17 @@ class Popup(Gtk.Window):
             if w.problem:
                 lines.append(w.problem[:60])
             return ('Weather  ' + w.text, lines, (), (), None)
-        return ('Googly eyes', ['They watch the pointer.', 'Turn them off in Settings.'], (), (), None)
+        if p == 'awake':
+            return ('Keep Awake  ' + s.keep_awake.describe(), ['This computer won\'t sleep' + (' or blank the screen' if s.keep_awake.display else ''),
+                    'Turn it off in the menu.'], (), (), None)
+        if p == 'lights':
+            return ('Holiday lights  ' + ('on' if s.prefs['lights_on'] else 'off'), ['Click the switch to turn them ' + ('off.' if s.prefs['lights_on'] else 'on.'),
+                    'Bulbs and patterns are in Settings > Lights.'], (), (), None)
+        lines = ['They watch the pointer.', 'Turn them off in Settings.']
+        if s.alerts.active:
+            lines = [m for k, m in s.alerts.active][:4]
+            return ('Alerts', lines, (), (), None)
+        return ('Googly eyes', lines, (), (), None)
 
     def on_draw(self, w, cr):
         cr.set_operator(cairo.OPERATOR_CLEAR)
@@ -319,8 +335,18 @@ class App(Gtk.Application):
         self.state = State(self.prefs)
         self.state.weather.on_change = lambda: GLib.idle_add(self.redraw)
         self.strip = render.Strip(self.state)
+        self.state.keep_awake = power.KeepAwake(self)
+        self.state.keep_awake.display = bool(self.prefs['keep_display_awake'])
+        self.state.alerts.on_raise = self.alert_raised
+        self.state.alerts.on_change = lambda: (self.bar.relayout(), self.redraw())
+        self._battery_at, self._battery = 0.0, False
+        self._disk_at, self._disk = 0.0, None
         self.state.sample()
         self.popup = Popup(self)
+        self.toast = corners_mod.Toast()
+        self.lights = lights_mod.LightsOverlay(self)
+        self.corners = corners_mod.HotCorners(self)
+        self.corners.on_corner = self.hot_corner
         self.build_menu()
         self.build_tray()
         self.bar = BarWindow(self)
@@ -329,6 +355,10 @@ class App(Gtk.Application):
             self.prefs['show_desktop_bar'] = True
         self.apply_bar()
         self.prefs.listeners.append(self.on_pref)
+        self.lights.apply()
+        self.corners.update()
+        Gdk.Screen.get_default().connect('monitors-changed', lambda *a: self.lights.rebuild())
+        Gtk.Settings.get_default().connect('notify::gtk-enable-animations', lambda *a: self.lights.apply())
         GLib.timeout_add_seconds(1, self.tick)
         self.eyes_interval = 0
         self.eyes_still = 0
@@ -341,9 +371,28 @@ class App(Gtk.Application):
             GLib.timeout_add_seconds(15, lambda: self.check_updates(False) or False)
             GLib.timeout_add_seconds(24 * 3600, lambda: (self.prefs['check_updates'] and self.check_updates(False)) or True)
 
+    def do_shutdown(self):
+        if getattr(self, 'state', None) and self.state.keep_awake:
+            self.state.keep_awake.stop()
+        Gtk.Application.do_shutdown(self)
+
     def on_pref(self, key):
-        if key.startswith('show_') or key == 'bar_scale':
+        if key.startswith('show_') or key in ('bar_scale', 'lights_on'):
             self.bar.relayout()
+        if key == 'lights_bulb':
+            self.lights.rebuild()
+        elif key.startswith('lights_'):
+            self.lights.apply()
+        if key == 'corners':
+            self.corners.update()
+        if key == 'keep_display_awake':
+            ka = self.state.keep_awake
+            ka.display = bool(self.prefs['keep_display_awake'])
+            if ka.on:
+                left = (ka.until - time.time()) / 60 if ka.until else None
+                ka.start(max(1, int(left)) if left else None)
+        if key in ('lights_on', 'keep_display_awake'):
+            self.sync_menu()
         if key == 'show_desktop_bar':
             self.apply_bar()
         if key in ('weather_lat', 'fahrenheit'):
@@ -366,12 +415,45 @@ class App(Gtk.Application):
 
     def build_menu(self):
         m = Gtk.Menu()
+        self.alert_items = []
+        for _ in alerts_mod.KINDS:
+            it = Gtk.MenuItem(label='')
+            it.set_sensitive(False)
+            m.append(it)
+            self.alert_items.append(it)
+        self.alert_sep = Gtk.SeparatorMenuItem()
+        m.append(self.alert_sep)
         self.readouts = {}
         for key in ('cpu', 'memory', 'network', 'battery', 'temperature', 'weather'):
             it = Gtk.MenuItem(label='')
             it.set_sensitive(False)
             m.append(it)
             self.readouts[key] = it
+        m.append(Gtk.SeparatorMenuItem())
+        # keep awake, one click away
+        self.awake_item = Gtk.CheckMenuItem(label='Keep Awake')
+        self.awake_handler = self.awake_item.connect('toggled', lambda i: self.set_keep_awake(i.get_active(), None))
+        m.append(self.awake_item)
+        fr = Gtk.MenuItem(label='Keep Awake For')
+        sub = Gtk.Menu()
+        for text, minutes in power.DURATIONS[1:]:
+            it = Gtk.MenuItem(label=text)
+            it.connect('activate', lambda i, mm=minutes: self.set_keep_awake(True, mm))
+            sub.append(it)
+        fr.set_submenu(sub)
+        m.append(fr)
+        self.display_item = Gtk.CheckMenuItem(label='Keep the Display On Too')
+        self.display_handler = self.display_item.connect('toggled', lambda i: self.prefs.__setitem__('keep_display_awake', i.get_active()))
+        m.append(self.display_item)
+        m.append(Gtk.SeparatorMenuItem())
+        for text, fn in (('Start Screen Saver', lambda: GLib.timeout_add(500, lambda: power.start_screensaver() and False)),
+                         ('Lock Screen', power.lock_screen)):
+            it = Gtk.MenuItem(label=text)
+            it.connect('activate', lambda i, f=fn: f())
+            m.append(it)
+        self.lights_item = Gtk.CheckMenuItem(label='Holiday Lights')
+        self.lights_handler = self.lights_item.connect('toggled', lambda i: self.prefs.__setitem__('lights_on', i.get_active()))
+        m.append(self.lights_item)
         m.append(Gtk.SeparatorMenuItem())
         self.bar_item = Gtk.CheckMenuItem(label='Show the Bar on the Desktop')
         self.bar_item_handler = self.bar_item.connect('toggled', lambda i: self.prefs.__setitem__('show_desktop_bar', i.get_active()))
@@ -387,7 +469,31 @@ class App(Gtk.Application):
         m.append(q)
         m.show_all()
         self.menu = m
+        self.sync_menu()
         self.update_readouts()
+
+    def sync_menu(self):
+        """The menu's tick marks follow the state (without setting anything off)."""
+        ka = self.state.keep_awake
+        for item, handler, value, text in (
+                (self.awake_item, self.awake_handler, ka.on, 'Keep Awake' + (' (%s)' % ka.describe().replace('On ', '') if ka.on and ka.until else '')),
+                (self.display_item, self.display_handler, bool(self.prefs['keep_display_awake']), None),
+                (self.lights_item, self.lights_handler, bool(self.prefs['lights_on']), None)):
+            item.handler_block(handler)
+            item.set_active(value)
+            if text:
+                item.set_label(text)
+            item.handler_unblock(handler)
+
+    def set_keep_awake(self, on, minutes):
+        ka = self.state.keep_awake
+        if on:
+            ka.start(minutes)
+        else:
+            ka.stop()
+        self.sync_menu()
+        self.bar.relayout()
+        self.redraw()
 
     def update_readouts(self):
         s = self.state
@@ -399,6 +505,13 @@ class App(Gtk.Application):
             'temperature': None if s.thermal.cpu is None else 'Temperature  ' + s.deg(s.thermal.cpu),
             'weather': None if not s.weather.configured or s.weather.temp is None else 'Weather  %s %s' % (s.weather.text, s.weather.words),
         }
+        active = self.state.alerts.active
+        for i, it in enumerate(self.alert_items):
+            it.set_visible(i < len(active))
+            if i < len(active):
+                k, msg = active[i]
+                it.set_label('⚠  %s: %s' % (alerts_mod.TITLES[k], msg))
+        self.alert_sep.set_visible(bool(active))
         for k, it in self.readouts.items():
             v = vals.get(k)
             it.set_visible(v is not None)
@@ -475,6 +588,7 @@ class App(Gtk.Application):
 
     def popup_menu(self, ev):
         self.update_readouts()
+        self.sync_menu()
         if ev is not None:
             self.menu.popup_at_pointer(ev)
         else:
@@ -486,6 +600,10 @@ class App(Gtk.Application):
         before = self.strip.visible()
         self.state.sample()
         self.state.weather.refresh_if_due()
+        if self.state.keep_awake.tick():
+            self.sync_menu()
+        self.check_alerts()
+        self.lights.retime()
         if self.strip.visible() != before:
             self.bar.relayout()
         self.update_tray()
@@ -493,6 +611,61 @@ class App(Gtk.Application):
             self.update_readouts()
         self.redraw()
         return True
+
+    def check_alerts(self):
+        s, now = self.state, time.monotonic()
+        if now - self._disk_at > 30:               # free space changes slowly
+            self._disk_at, self._disk = now, alerts_mod.root_disk()
+        avail = 1 - s.memory.fraction
+        s.alerts.evaluate(s.cpu.total, alerts_mod.memory_pressure(avail), s.thermal.cpu, s.battery.percent,
+                          s.battery.on_power, self._disk, max(s.network.up, s.network.down), self.prefs['fahrenheit'])
+
+    def alert_raised(self, kind, message, notify):
+        if self.prefs['alert_eyes']:
+            self.state.eyes.alarm()
+            self.eyes_wake()
+        if notify:
+            n = Gio.Notification.new('BoostBar: ' + alerts_mod.TITLES[kind])
+            n.set_body(message)
+            n.set_icon(Gio.ThemedIcon.new('boostbar'))
+            try:
+                self.send_notification('alert-' + kind, n)
+            except Exception:
+                pass
+
+    def on_battery(self):
+        if time.monotonic() - self._battery_at > 10:
+            self._battery_at, self._battery = time.monotonic(), power.on_battery()
+        return self._battery
+
+    def reduce_motion(self):
+        """The desktop's 'animations off' (GNOME: Settings > Accessibility > Reduce Animation)."""
+        try:
+            return not Gtk.Settings.get_default().props.gtk_enable_animations
+        except Exception:
+            return False
+
+    def hot_corner(self, corner, rect):
+        action = (self.prefs['corners'] or {}).get(corner)
+        if action == 'keep_awake':
+            on = self.state.keep_awake.toggle()
+            self.sync_menu()
+            self.bar.relayout()
+            self.redraw()
+            self.toast.show('Keep Awake ON' if on else 'Keep Awake OFF', corner, rect)
+        elif action == 'screensaver':
+            self.toast.show('Screen saver…', corner, rect)
+            GLib.timeout_add(500, lambda: power.start_screensaver() and False)
+        elif action == 'lock':
+            self.toast.show('Locking…', corner, rect)
+            GLib.timeout_add(400, lambda: power.lock_screen() and False)
+        elif action == 'display_off':
+            self.toast.show('Display off…', corner, rect)
+            GLib.timeout_add(600, lambda: power.display_off() and False)
+        elif action == 'sleep':
+            self.toast.show('Sleeping…', corner, rect)
+            self.state.keep_awake.stop()
+            GLib.timeout_add(800, lambda: power.suspend() and False)
 
     def redraw(self):
         if self.bar.get_visible():

@@ -32,12 +32,32 @@ floats above the others. Drag it anywhere, click it for the menu, and point at a
 
 The tray icon shows three little bars (CPU, memory, network) and, next to it, the readout you pick in Settings.
 
+## Also in the beta
+
+- **Keep awake:** from the menu, until you turn it off or for 15 minutes to 8 hours. "Keep the display on too"
+  stops the screen blanking and locking as well. A coffee cup shows in the bar while it's on. BoostBar asks the
+  desktop (GNOME's session manager, the freedesktop screen saver interface, systemd-logind), so nothing needs root,
+  and it all ends when BoostBar quits.
+- **Hot corners:** rest the pointer in a screen corner to toggle keep awake, start the screen saver, lock the
+  screen, turn the display off or sleep. Out of the box: keep awake top left (bottom left on GNOME, whose top-left
+  corner opens Activities) and the screen saver top right. X11 sessions only.
+- **Screen saver controls:** Start Screen Saver and Lock Screen in the menu, plus a button for your desktop's own
+  screen saver settings. They use the desktop's screen saver and lock; BoostBar's screen saver pack isn't on Linux yet.
+- **Alerts:** CPU stays busy, memory pressure, running hot, battery low, system disk almost full, network spike.
+  A tripped alert puts a red dot on the bar, startles the eyes and lists itself in the menu; desktop notifications
+  are optional (Settings > Alerts).
+- **Holiday lights:** a string of bulbs along the top of each screen that clicks pass straight through, with the Mac
+  and Windows patterns and colors (C9, mini or globe bulbs). Turn them on from the menu, Settings > Lights, or the
+  switch at the end of the bar. They rest when nothing moves, slow down on battery and hold still when the
+  desktop's animations are off.
+
 ## Known limits of the beta
 
 - **Wayland** (GNOME and KDE's default): the desktop decides where windows go, so the bar opens at the top right
   each time, may not stay above other windows, and the googly eyes only follow the pointer while it's over the bar.
   On X11 sessions all of that works and the bar remembers where you put it.
-- No screen savers, holiday lights, alerts, hot corners or keep-awake yet.
+- Not yet: the screen saver pack, snow, the holiday lights' light stream and DMX, and hanging lights over windows.
+- Hot corners need X11. On Wayland the holiday lights may not sit at the very top of the screen.
 - Intel graphics don't publish how busy they are without root, so the GPU piece hides on Intel-only PCs.
 - Updates: BoostBar tells you when a new .deb is out and opens its download. It doesn't install it for you.
 

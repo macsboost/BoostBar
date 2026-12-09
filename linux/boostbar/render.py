@@ -77,9 +77,9 @@ def label(cr, s, x, y, h):
 class Strip:
     """Lays the pieces out left to right and draws them. `pieces` is a list of (key, x, width) after layout()."""
 
-    WIDTHS = {'eyes': 34, 'network': 50, 'disk': 12, 'battery': 46, 'cpu': 40, 'gpu': 34, 'memory': 34,
-              'temperature': 38, 'weather': 52}
-    ORDER = ['eyes', 'network', 'disk', 'battery', 'cpu', 'gpu', 'memory', 'temperature', 'weather']
+    WIDTHS = {'eyes': 34, 'awake': 14, 'network': 50, 'disk': 12, 'battery': 46, 'cpu': 40, 'gpu': 34, 'memory': 34,
+              'temperature': 38, 'weather': 52, 'lights': 16}
+    ORDER = ['eyes', 'awake', 'network', 'disk', 'battery', 'cpu', 'gpu', 'memory', 'temperature', 'weather', 'lights']
     PAD = 5
     GAP = 6
 
@@ -92,6 +92,14 @@ class Strip:
         s, p = self.s, self.s.prefs
         out = []
         for k in self.ORDER:
+            if k == 'awake':                       # a coffee cup while Keep Awake is on
+                if s.keep_awake.on:
+                    out.append(k)
+                continue
+            if k == 'lights':                      # the holiday lights' switch
+                if p['show_lights_switch']:
+                    out.append(k)
+                continue
             if not p['show_' + k]:
                 continue
             if k == 'battery' and s.battery.percent is None:
@@ -131,6 +139,46 @@ class Strip:
             cr.save()
             getattr(self, 'draw_' + k)(cr, x, 3, w, H - 6)
             cr.restore()
+        # an alert is tripped: a red dot in the top right corner
+        if self.s.alerts.active and self.s.prefs['alert_badge']:
+            cr.arc(self.width - 5.5, 5.5, 3.6, 0, 2 * math.pi)
+            cr.set_source_rgb(1.0, 0.23, 0.19)
+            cr.fill_preserve()
+            cr.set_source_rgba(0, 0, 0, 0.5)
+            cr.set_line_width(0.8)
+            cr.stroke()
+
+    def draw_awake(self, cr, x, y, w, h):
+        cy = y + h / 2 + 1
+        cr.set_source_rgb(0.99, 0.80, 0.16)
+        cr.move_to(x + 1, cy - 4)
+        cr.line_to(x + 10, cy - 4)
+        cr.line_to(x + 9, cy + 4)
+        cr.line_to(x + 2, cy + 4)
+        cr.close_path()
+        cr.fill()
+        cr.set_line_width(1.2)
+        cr.arc(x + 10.5, cy - 0.8, 2.2, -math.pi / 2, math.pi / 2)
+        cr.stroke()
+        cr.set_source_rgba(1, 1, 1, 0.6)
+        cr.set_line_width(0.9)
+        for sx in (x + 4, x + 7):
+            cr.move_to(sx, cy - 6)
+            cr.curve_to(sx - 1.5, cy - 7.5, sx + 1.5, cy - 8.5, sx, cy - 10)
+        cr.stroke()
+
+    def draw_lights(self, cr, x, y, w, h):
+        on = bool(self.s.prefs['lights_on'])
+        tw, th = 9, h - 2
+        tx, ty = x + (w - tw) / 2, y + 1
+        rounded(cr, tx, ty, tw, th, 4.5)
+        cr.set_source_rgb(0.20, 0.72, 0.30) if on else cr.set_source_rgba(1, 1, 1, 0.22)
+        cr.fill()
+        kh = th / 2 - 1
+        ky = ty + 1 if on else ty + th - kh - 1
+        rounded(cr, tx + 1, ky, tw - 2, kh, 3.5)
+        cr.set_source_rgb(1, 1, 1)
+        cr.fill()
 
     # -- the pieces ------------------------------------------------------------------------------------------
 
@@ -156,9 +204,19 @@ class Strip:
                 cr.line_to(cx + r * 0.7, cy)
                 cr.stroke()
                 continue
-            dx, dy = e.look(cx, cy)
+            alarmed = e.alarmed
+            if alarmed:   # startled: a red rim and small pupils staring straight out
+                cr.save()
+                cr.translate(cx, cy)
+                cr.scale(0.8, 1)
+                cr.arc(0, 0, r - 0.6, 0, 2 * math.pi)
+                cr.restore()
+                cr.set_source_rgb(0.85, 0.1, 0.12)
+                cr.set_line_width(1.2)
+                cr.stroke()
+            dx, dy = (0.0, 0.0) if alarmed else e.look(cx, cy)
             px, py = cx + dx * r * 0.42, cy + dy * r * 0.5
-            cr.arc(px, py, r * 0.42, 0, 2 * math.pi)
+            cr.arc(px, py, r * (0.24 if alarmed else 0.42), 0, 2 * math.pi)
             cr.set_source_rgb(0.05, 0.05, 0.05)
             cr.fill()
             cr.arc(px - r * 0.13, py - r * 0.16, r * 0.12, 0, 2 * math.pi)
@@ -434,6 +492,14 @@ class Eyes:
         self.closed = False
         self.next_blink = time.monotonic() + 4
         self.blink_until = 0
+        self.alarm_until = 0.0
+
+    @property
+    def alarmed(self):
+        return time.monotonic() < self.alarm_until
+
+    def alarm(self, seconds=6):
+        self.alarm_until = time.monotonic() + seconds
 
     def tick(self):
         now = time.monotonic()
@@ -442,7 +508,10 @@ class Eyes:
             self.blink_until = now + 0.14
             self.next_blink = now + 3 + (hash(int(now)) % 500) / 100.0
         self.closed = now < self.blink_until
-        return was != self.closed
+        al = self.alarmed
+        changed = was != self.closed or al != getattr(self, '_was_alarmed', False)
+        self._was_alarmed = al
+        return changed
 
     def look(self, cx, cy):
         if not self.pointer:

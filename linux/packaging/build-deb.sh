@@ -14,7 +14,8 @@ cat > "$PKG/usr/bin/boostbar" <<'SH'
 PYTHONPATH=/usr/lib/boostbar${PYTHONPATH:+:$PYTHONPATH} exec python3 -m boostbar "$@"
 SH
 chmod 755 "$PKG/usr/bin/boostbar"
-cp linux/packaging/boostbar.desktop "$PKG/usr/share/applications/"
+# named after the app id, so desktop notifications (alerts) are shown as BoostBar's
+cp linux/packaging/boostbar.desktop "$PKG/usr/share/applications/com.macsboost.boostbar.desktop"
 for s in 16 24 32 48 64 128 256 512; do
   d="$PKG/usr/share/icons/hicolor/${s}x${s}/apps"
   mkdir -p "$d"

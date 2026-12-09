@@ -5,7 +5,7 @@ import os
 import sys
 import time
 
-from . import monitors, updater, weather
+from . import alerts, corners, lights, monitors, prefs, updater, weather
 
 
 def selftest():
@@ -35,6 +35,41 @@ def selftest():
     expect(updater.plain_notes("## What's Changed\n* Fix in https://x/y\n\n**Full Changelog**: https://x") == 'Fix in', 'plain_notes')
     expect(updater.plain_notes('A **hat** on the [eyes](https://x).') == 'A hat on the eyes.', 'plain_notes links')
     expect(weather.describe(95) == ('Thunderstorm', 'storm') and weather.describe(None)[1] == 'cloud', 'weather codes')
+
+    # alerts: CPU must stay busy for the minute; battery trips at once off power; a tripped one clears with room to spare
+    clock = [0.0]
+    store = {'alerts': {}, 'alert_notify': True}
+    ac = alerts.AlertCenter(store, clock=lambda: clock[0])
+    raised = []
+    ac.on_raise = lambda k, m, n: raised.append((k, n))
+    for t in range(0, 62):
+        clock[0] = t
+        ac.evaluate(0.95, 'normal', 50, 80, True, ('/', 0.5, 5e10), 0)
+    expect([k for k, _ in ac.active] == ['cpu'] and raised == [('cpu', True)], 'CPU alert after a minute')
+    clock[0] = 70
+    ac.evaluate(0.85, 'normal', 50, 80, True, ('/', 0.5, 5e10), 0)
+    expect([k for k, _ in ac.active] == ['cpu'], 'CPU alert holds until 10 points under')
+    clock[0] = 71
+    ac.evaluate(0.10, 'normal', 50, 12, False, ('/', 0.05, 1e9), 0)
+    expect(sorted(k for k, _ in ac.active) == ['battery', 'disk'], 'battery and disk trip at once')
+    expect(alerts.memory_pressure(0.03, '/nonexistent') == 'critical' and alerts.memory_pressure(0.5, '/nonexistent') == 'normal',
+           'memory pressure from available memory')
+    # hot corners
+    r = (0, 0, 1920, 1080)
+    expect(corners.corner_of(0, 0, r) == 'top_left' and corners.corner_of(1919, 1079, r) == 'bottom_right'
+           and corners.corner_of(900, 0, r) is None and corners.corner_of(1919, 2, r) == 'top_right', 'corner_of')
+    expect(set(prefs.default_corners().values()) == {'keep_awake', 'screensaver'}, 'default corners')
+    # lights: every pattern runs and keeps brightness in range
+    for pat, _ in lights.PATTERNS:
+        e = lights.LightsEngine()
+        e.pattern = pat
+        e.resize(40)
+        for _ in range(120):
+            e.step(1 / 30.0)
+        expect(all(0 <= l.b <= 1.0001 for l in e.leds) and len(e.leds) == 40, 'lights pattern ' + pat)
+    e = lights.LightsEngine()
+    e.pattern, e.palette = 'steady', 'warm'
+    expect(not e.moving, 'steady warm lights need no frames')
 
     # one real reading of this computer: nothing may throw
     ms = [monitors.CPU(), monitors.Memory(), monitors.Network(), monitors.Disk(), monitors.Battery(), monitors.Thermal(), monitors.GPU()]
@@ -97,6 +132,11 @@ class _Fake:
         self.weather.configured, self.weather.kind, self.weather.is_day, self.weather.text = True, 'partly', True, '74°'
         self.eyes = Eyes()
         self.eyes.pointer = (200, 40)
+        self.prefs['lights_on'] = True
+        self.keep_awake = O()
+        self.keep_awake.on = True
+        self.alerts = O()
+        self.alerts.active = [('cpu', 'CPU above 90% for over 1 min')]
 
 
 def snapshot(out):
@@ -116,6 +156,23 @@ def snapshot(out):
         strip.draw(cr)
         surf.write_to_png(os.path.join(out, name))
     render.tray_icon(os.path.join(out, 'tray.png'), 0.31, 0.58, 0.4)
+    # the holiday lights, each bulb kind, over a desktop-ish background
+    for bulb, palette, pattern in (('c9', 'classic', 'steady'), ('mini', 'candy', 'chase'), ('globe', 'warm', 'flicker')):
+        e = lights.LightsEngine()
+        e.pattern, e.palette = pattern, palette
+        e.resize(1)
+        surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, 1200, 100)
+        cr = cairo.Context(surf)
+        cr.set_source_rgb(0.32, 0.45, 0.62)
+        cr.paint()
+        cr.scale(2, 2)
+        lights.draw_string(cr, 600, e, bulb)          # sizes the string
+        for _ in range(20):
+            e.step(1 / 30.0)
+        cr.set_source_rgb(0.32, 0.45, 0.62)
+        cr.paint()
+        lights.draw_string(cr, 600, e, bulb)
+        surf.write_to_png(os.path.join(out, 'lights_%s.png' % bulb))
     for kind in ('clear', 'partly', 'cloud', 'fog', 'rain', 'snow', 'storm'):
         surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, 64, 64)
         cr = cairo.Context(surf)
@@ -152,6 +209,8 @@ def snapshot_ui(out):
     from . import render
     app.state = State(app.prefs)
     app.state.sample()
+    from . import power
+    app.state.keep_awake = power.KeepAwake(app)
     app.strip = render.Strip(app.state)
     app.indicator = app.status_icon = None
     app.check_updates = lambda u: None
