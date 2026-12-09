@@ -1181,27 +1181,36 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             p.header("Holiday Lights")
             p.check("Hang holiday lights across the desktop (adds a light switch to the bar)", get: { LightPrefs.enabled }, set: { LightPrefs.enabled = $0; changed() })
             p.note("Clicks pass straight through the lights. Click the switch in the bar to work them.")
-            p.popup("Switch", items: ["Toggle", "Decorator"], get: { LightPrefs.switchStyle }, set: { LightPrefs.switchStyle = $0; changed() })
-            p.popup("The switch", items: ["Turns the lights on and off", "Hangs the lights and takes them down"],
+            p.popup("Switch look", items: ["Toggle", "Decorator"], get: { LightPrefs.switchStyle }, set: { LightPrefs.switchStyle = $0; changed() })
+            p.popup("Switch does", items: ["Turns the lights on and off", "Hangs the lights and takes them down"],
                     get: { LightPrefs.switchMode }, set: { LightPrefs.switchMode = $0; changed() })
             p.header("Bulbs")
             p.popup("Bulbs", items: BulbType.allCases.map(\.title), get: { LightPrefs.type.rawValue }, set: { LightPrefs.type = BulbType(rawValue: $0) ?? .c9; changed() })
             p.popup("Style", items: ["Realistic", "8-bit retro"], get: { LightPrefs.retro ? 1 : 0 }, set: { LightPrefs.retro = $0 == 1; changed() })
             p.popup("Colors", items: LightPalette.allCases.map(\.title), get: { LightPalette.allCases.firstIndex(of: LightPrefs.palette) ?? 0 },
                     set: { LightPrefs.palette = LightPalette.allCases[$0]; changed() })
-            p.check("RGBW bulbs (white comes from a warm-white emitter)", get: { LightPrefs.rgbw }, set: { LightPrefs.rgbw = $0; changed() })
-            p.slider("Glass", min: 0, max: 100, get: { LightPrefs.glass }, set: { LightPrefs.glass = $0; changed() },
+            p.check("Warm-white bulbs (a fourth, warm white light inside each bulb makes the white)", get: { LightPrefs.rgbw }, set: { LightPrefs.rgbw = $0; changed() })
+            p.slider("Bulb glass", min: 0, max: 100, get: { LightPrefs.glass }, set: { LightPrefs.glass = $0; changed() },
                      value: { String(format: "%.0f%%", $0) }, caption: "Lower lets the desktop show through the bulbs.")
             p.slider("Glow", min: 0, max: 100, get: { LightPrefs.glow }, set: { LightPrefs.glow = $0; changed() }, value: { String(format: "%.0f%%", $0) })
             p.slider("Bulb size", min: 60, max: 160, get: { LightPrefs.size }, set: { LightPrefs.size = $0; changed() }, value: { String(format: "%.0f%%", $0) })
             p.slider("Spacing", min: 60, max: 200, get: { LightPrefs.spacing }, set: { LightPrefs.spacing = $0; changed() }, value: { String(format: "%.0f%%", $0) })
-            p.slider("Swag", min: 0, max: 30, get: { LightPrefs.swag }, set: { LightPrefs.swag = $0; changed() }, value: { String(format: "%.0f pt", $0) })
+            p.slider("Droop between hooks", min: 0, max: 30, get: { LightPrefs.swag }, set: { LightPrefs.swag = $0; changed() }, value: { String(format: "%.0f pt", $0) })
             p.popup("Where", items: ["Along the top of the screen", "Around the whole screen", "Over the top of each app window"],
                     get: { LightPrefs.placement }, set: { LightPrefs.placement = $0; changed() })
             p.label { lights.trackingStatus }
             p.check("Hide the wires (only the bulbs poke in, flush with the edge)", get: { LightPrefs.flush }, set: { LightPrefs.flush = $0; changed() })
             p.button("Hang Your Own Strings…") { LightPrefs.enabled = true; changed(); LightStringEditor.shared.open() }
-            p.button("Take Down My Strings") { LightPrefs.strings = []; changed() }
+            p.button("Take Down My Strings") {
+                guard !LightPrefs.strings.isEmpty else { return }
+                let a = NSAlert()
+                a.messageText = "Take down all the strings you hung?"
+                a.informativeText = "This removes \(LightPrefs.strings.count == 1 ? "the string" : "all \(LightPrefs.strings.count) strings") you hung by hand. It can't be undone."
+                a.addButton(withTitle: "Take Them Down")
+                a.addButton(withTitle: "Cancel")
+                guard a.runModal() == .alertFirstButtonReturn else { return }
+                LightPrefs.strings = []; changed()
+            }
             p.note("Drag across the screen to hang a string anywhere, then drag its ends to move them. Your strings show alongside the choice above.")
             p.header("What the Lights Show")
             p.popup("Driven by", items: LightSource.allCases.map(\.title), get: { LightPrefs.source.rawValue },

@@ -117,7 +117,7 @@ final class SupportWindow: NSObject, NSWindowDelegate {
         let width: CGFloat = 640
         let banner = Bundle.main.image(forResource: "SupportBanner")
         let bannerH: CGFloat = banner.map { width * $0.size.height / max($0.size.width, 1) } ?? 0
-        let bodyH: CGFloat = 326
+        let bodyH: CGFloat = 344
         let size = NSSize(width: width, height: bannerH + bodyH)
 
         let w = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled, .closable],
@@ -282,6 +282,14 @@ final class SupportWindow: NSObject, NSWindowDelegate {
         creditButton.sizeToFit()
         creditButton.frame.origin = NSPoint(x: (width - creditButton.frame.width) / 2, y: 60)
         content.addSubview(creditButton)
+
+        // the holiday lights' light stream speaks the same protocol as Dave Plummer's NightDriverStrip
+        let nd = NSTextField(labelWithString: "The holiday lights can play a light stream made for NightDriverStrip, Dave Plummer's open-source LED project.")
+        nd.font = .systemFont(ofSize: 11)
+        nd.textColor = .secondaryLabelColor
+        nd.alignment = .center
+        nd.frame = NSRect(x: 20, y: 80, width: width - 40, height: 15)
+        content.addSubview(nd)
 
         let footer = NSTextField(labelWithString: "Free to use either way — may the boost be with you!")
         footer.font = .systemFont(ofSize: 11)

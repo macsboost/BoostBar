@@ -115,7 +115,10 @@ namespace BoostBar
                 TextAlign = ContentAlignment.MiddleCenter, LinkColor = Color.FromArgb(116, 251, 76), ForeColor = Color.FromArgb(200, 200, 200) };
             credit.Links.Add(credit.Text.IndexOf("TMOG"), "TMOG (Task Manager OG)".Length, "https://tmog.org");
             credit.LinkClicked += (s, e) => Shell.Open((string)e.Link.LinkData);
-            Add(credit, 0, 8);
+            Add(credit, 0, 4);
+            // the holiday lights' light stream speaks the same protocol as Dave Plummer's NightDriverStrip
+            Add(Lbl("The holiday lights can play a light stream made for NightDriverStrip, Dave Plummer's open-source LED project.",
+                    Color.FromArgb(170, 170, 170), new Font("Segoe UI", 8.5f)), 0, 8);
             Add(Lbl("Free to use either way — may the boost be with you!"), 0, 10);
             var small = new Font("Segoe UI", 8.5f);
             Add(Lbl("BoostBar sends biz-cord.com one anonymous install count per version (no personal info). Turn it off in Settings ▸ General.", Color.FromArgb(150, 150, 150), small));

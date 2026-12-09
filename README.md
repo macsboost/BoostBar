@@ -224,6 +224,17 @@ A reading takes the tile the moment it trips and lets go only after things have 
 
 macOS asks once to let BoostBar find devices on your local network. `BoostBar --weather-selftest` checks the ladder and the parsers from a terminal.
 
+## Holiday lights
+
+**Settings ▸ Lights** hangs a string of holiday lights across the desktop and adds a light switch to the bar. Clicks pass straight through the bulbs. Pick the bulbs, the colors and a pattern, hang the string along the top of the screen, around it, or over each app window, or drag your own strings anywhere. Snow can fall behind the lights and pile up in drifts.
+
+The lights can also be driven from outside:
+
+- **Light stream:** BoostBar listens the way a NightDriverStrip does (TCP port 49152 unless you change it), so NightDriverServer or any other sender written for Dave Plummer's open-source NightDriverStrip LED project can drive the string. After five seconds without frames, the pattern takes over again.
+- **DMX over IP:** Art-Net (UDP 6454) and sACN / E1.31 (UDP 5568), three channels a bulb (or four, with white).
+
+Both listen on this computer only unless you turn on **Accept senders on the local network**. The lights rest while the screen is asleep or locked, step more slowly on battery, stop while a full-screen app covers the screen, and hold still with Reduce Motion on.
+
 ## Alerts
 
 **Settings ▸ Alerts** watches for the things worth a heads-up: the CPU staying above 90% for a minute, memory pressure turning critical, the Mac running hot, the battery dropping to 15% on battery power, the startup disk down to 10% free, and (off by default) a network spike. Every threshold is adjustable. When one trips, the eyes react — angry, alarmed, sweating, sad or startled — a small red badge sits at the left end of BoostBar until it clears (hover over it, or open the menu, to see what tripped), and you can have macOS or Windows show a notification too, at most once every 15 minutes per alert.
@@ -328,7 +339,7 @@ More from MacsBoost: [macsboost.com](https://macsboost.com) · [ssi-d.com](https
 
 ### Thanks
 
-Thanks to Dave Plummer for the HDD LED inspiration. Check out [TMOG (Task Manager OG)](https://tmog.org).
+Thanks to Dave Plummer for the HDD LED inspiration. Check out [TMOG (Task Manager OG)](https://tmog.org). The holiday lights' light stream speaks the same protocol as his open-source NightDriverStrip LED project.
 
 ### Install count
 
