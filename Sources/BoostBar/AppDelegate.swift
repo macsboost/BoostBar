@@ -1118,7 +1118,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 ]
                 if l.kind == .wifi, let w = WiFiInfo.shared.line(for: l.id) { lines.insert(w, at: 0) }
                 return HoverContent(
-                    title: "\(l.short) — \(l.name) (\(l.id))",
+                    title: "\(l.short): \(l.name) (\(l.id))",
                     lines: lines,
                     top: .init(label: "Upload", values: span(l.longUp.values), color: Prefs.upColor, format: rate),
                     bottom: .init(label: "Download", values: span(l.longDown.values), color: Prefs.downColor, format: rate),
@@ -1156,7 +1156,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if let h = b.healthPercent { health.append("Health: \(h)% of original capacity") }
             if !health.isEmpty { lines.append(health.joined(separator: "  ·  ")) }
             return HoverContent(
-                title: "Battery" + (b.percent.map { " — \($0)%" } ?? ""),
+                title: "Battery" + (b.percent.map { ": \($0)%" } ?? ""),
                 lines: lines,
                 top: .init(label: "Charging", values: vals.map { max($0, 0) }, color: StatusGraphView.chargeColor, format: watts),
                 bottom: .init(label: "Discharging", values: vals.map { max(-$0, 0) }, color: StatusGraphView.dischargeColor, format: watts),
@@ -1175,7 +1175,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             if let c = thermal.cpu, thermal.available { lines.append("Temperature: \(Self.deg(c))") }
             return HoverContent(
-                title: "CPU — \(pct(cpu.total))",
+                title: "CPU: \(pct(cpu.total))",
                 lines: lines,
                 top: .init(label: "User", values: span(cpu.userHistory.values), color: .systemGreen, format: pct),
                 bottom: .init(label: "System", values: span(cpu.systemHistory.values), color: .systemOrange, format: pct),
@@ -1191,7 +1191,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             lines.append("Peak in the \(spanLabel): \(pct(gpu.history.values.suffix(spanSeconds).max() ?? 0))")
             if let g = thermal.gpu, thermal.available { lines.append("Temperature: \(Self.deg(g))") }
             return HoverContent(
-                title: "GPU — \(pct(gpu.utilization))",
+                title: "GPU: \(pct(gpu.utilization))",
                 lines: lines,
                 top: .init(label: "Load", values: span(gpu.history.values), color: StatusGraphView.gpuColor, format: pct),
                 bottom: .init(label: "Memory", values: span(gpu.memoryHistory.values), color: StatusGraphView.gpuMemoryColor, format: bytes),
@@ -1207,7 +1207,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             ]
             if Prefs.topApps { lines += appLines("Top apps", peek.topMemory(), bytes) }
             return HoverContent(
-                title: "Memory — \(bytes(Double(m.used))) of \(bytes(Double(m.total))) used",
+                title: "Memory: \(bytes(Double(m.used))) of \(bytes(Double(m.total))) used",
                 lines: lines,
                 top: .init(label: "Used", values: span(m.history.values), color: graphView.pressureColor(m.pressure.rawValue, onLight: false), format: bytes),
                 bottom: .init(label: "Swap", values: span(m.swapHistory.values), color: StatusGraphView.swapColor, format: bytes),
@@ -1221,13 +1221,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if thermal.fans.isEmpty { lines.append("No fans (or they aren't shared)") }
             for f in thermal.fans {
                 lines.append("Fan \(f.index + 1): " + (f.rpm < 50 ? "off" : String(format: "%.0f rpm", f.rpm))
-                             + (f.max > 0 ? String(format: " (%.0f–%.0f)", f.min, f.max) : ""))
+                             + (f.max > 0 ? String(format: " (%.0f to %.0f)", f.min, f.max) : ""))
             }
             lines.append("macOS thermal state: \(ThermalMonitor.thermalStateName)")
             let hasGPU = thermal.gpu != nil
             let fanFormat: (Double) -> String = { String(format: "%.0f rpm", $0) }
             return HoverContent(
-                title: "Temperature" + (thermal.cpu.map { " — \(Self.deg($0))" } ?? ""),
+                title: "Temperature" + (thermal.cpu.map { ": \(Self.deg($0))" } ?? ""),
                 lines: lines,
                 top: .init(label: "CPU", values: span(thermal.cpuHistory.values), color: .systemOrange, format: Self.deg),
                 bottom: hasGPU || thermal.fans.isEmpty
@@ -1268,7 +1268,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 lines.append("No mounted volumes")
             } else {
                 for v in vols.prefix(4) {
-                    lines.append("\(v.name) (\(v.mountPoint)) — \(DiskMonitor.formatBytes(v.available)) free of \(DiskMonitor.formatBytes(v.total))")
+                    lines.append("\(v.name) (\(v.mountPoint)), \(DiskMonitor.formatBytes(v.available)) free of \(DiskMonitor.formatBytes(v.total))")
                 }
             }
             lines.append("Last second: read \(diskRate(r.last)) · write \(diskRate(w.last))")
@@ -1302,25 +1302,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if !isSegmentShown(.cpu) {
             // the meter isn't running, so take a fresh half-second reading now (the menu keeps it updated while open)
             cpu.sample()
-            let line = info("CPU — measuring…")
+            let line = info("CPU: measuring…")
             let pct: (Double) -> String = { String(format: "%.0f%%", $0 * 100) }
             let t = Timer(timeInterval: 0.5, repeats: true) { [weak self, weak line] t in
                 guard let self, let line, self.menuIsOpen else { t.invalidate(); return }
                 self.cpu.sample()
-                line.title = "CPU — \(pct(self.cpu.total))  ·  User \(pct(self.cpu.user))  ·  System \(pct(self.cpu.system))"
+                line.title = "CPU: \(pct(self.cpu.total))  ·  User \(pct(self.cpu.user))  ·  System \(pct(self.cpu.system))"
             }
             RunLoop.main.add(t, forMode: .common)
         }
         if !isSegmentShown(.gpu) {
             gpu.sample()
             if gpu.available {
-                var t = "GPU — \(String(format: "%.0f%%", gpu.utilization * 100))"
+                var t = "GPU: \(String(format: "%.0f%%", gpu.utilization * 100))"
                 if gpu.memoryUsed > 0 { t += "  ·  \(DiskMonitor.formatBytes(gpu.memoryUsed)) memory" }
                 _ = info(t)
             }
         }
         if !isSegmentShown(.memory) {
-            _ = info("Memory — \(Self.bytes(Double(memory.used))) of \(Self.bytes(Double(memory.total))) used  ·  pressure \(memory.pressure.name.lowercased())")
+            _ = info("Memory: \(Self.bytes(Double(memory.used))) of \(Self.bytes(Double(memory.total))) used  ·  pressure \(memory.pressure.name.lowercased())")
         }
         if !isSegmentShown(.thermal), thermal.available, Prefs.showThermal || needsThermal {
             var t = thermal.cpu.map { "CPU \(Self.deg($0))" } ?? "Temperature"
@@ -1330,7 +1330,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if !isSegmentShown(.disks),
            let v = try? URL(fileURLWithPath: "/").resourceValues(forKeys: [.volumeNameKey, .volumeAvailableCapacityForImportantUsageKey, .volumeTotalCapacityKey]),
            let free = v.volumeAvailableCapacityForImportantUsage, let total = v.volumeTotalCapacity {
-            _ = info("\(v.volumeName ?? "Startup disk") — \(DiskMonitor.formatBytes(free)) free of \(DiskMonitor.formatBytes(Int64(total)))")
+            _ = info("\(v.volumeName ?? "Startup disk"), \(DiskMonitor.formatBytes(free)) free of \(DiskMonitor.formatBytes(Int64(total)))")
         }
     }
 

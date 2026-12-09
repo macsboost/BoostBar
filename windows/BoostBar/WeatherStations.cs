@@ -168,8 +168,8 @@ namespace BoostBar
             {
                 if (!listening) return "Couldn't open UDP port " + Port + " on this PC.";
                 if (!state.LastHeard.HasValue)
-                    return "Listening on UDP port " + Port + " — nothing heard yet. The hub must be on this network, and Windows Firewall must let BoostBar receive (answer Allow when it asks, on Private networks).";
-                return "Tempest " + (state.Serial ?? "station") + " — " + Ago(state.LastHeard) + ".";
+                    return "Listening on UDP port " + Port + ", nothing heard yet. The hub must be on this network, and Windows Firewall must let BoostBar receive (answer Allow when it asks, on Private networks).";
+                return "Tempest " + (state.Serial ?? "station") + ", " + Ago(state.LastHeard) + ".";
             }
         }
 
@@ -276,7 +276,7 @@ namespace BoostBar
         {
             if (Host == "") return "Enter the station's address on your network (for example 192.168.1.50).";
             if (lastError != null && (!lastHeard.HasValue || (DateTime.UtcNow - lastHeard.Value).TotalSeconds > intervalSeconds * 3)) return what + " at " + Host + ": " + lastError;
-            return what + " at " + Host + " — " + Ago(lastHeard) + ".";
+            return what + " at " + Host + ", " + Ago(lastHeard) + ".";
         }
     }
 

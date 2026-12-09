@@ -101,7 +101,7 @@ namespace BoostBar
 
         public static string Status(string scene)
         {
-            if (!Installed(scene)) return "Not installed yet — it comes with the screensaver pack above.";
+            if (!Installed(scene)) return "Not installed yet. It comes with the screensaver pack above.";
             var a = Active;
             if (a != null && (SamePath(a, PathFor(scene)) || SamePath(a, Native.ShortPath(PathFor(scene))))) return "✓ This is your screen saver now.";
             if (a == null) return "No screen saver is turned on in Windows.";

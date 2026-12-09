@@ -148,7 +148,7 @@ namespace BoostBar
             try { o = await WeatherHttp.Get("https://api.weather.gov/points/" + Coord(lat, lon), Geo).ConfigureAwait(false); }
             catch (WeatherException e) when (e.Message.Contains("404"))
             {
-                throw new WeatherException("The Weather Service only covers the United States — choose Open-Meteo in Settings ▸ Weather");
+                throw new WeatherException("The Weather Service only covers the United States. Choose Open-Meteo in Settings ▸ Weather");
             }
             var props = o["properties"];
             string h = props["forecastHourly"].Str, s = props["observationStations"].Str;

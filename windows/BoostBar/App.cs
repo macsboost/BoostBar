@@ -365,7 +365,7 @@ namespace BoostBar
             var now = clock.Elapsed.TotalSeconds;
             if (notifiedAt.TryGetValue(k, out var t) && now - t < 15 * 60) return;
             notifiedAt[k] = now;
-            try { tray.ShowBalloonTip(8000, "BoostBar — " + AlertInfo.Title(k), msg, ToolTipIcon.Warning); } catch { }
+            try { tray.ShowBalloonTip(8000, "BoostBar: " + AlertInfo.Title(k), msg, ToolTipIcon.Warning); } catch { }
         }
 
         void Tick()
@@ -679,7 +679,7 @@ namespace BoostBar
                         if (l.Kind == NetLink.LinkKind.WiFi) { var w = NetworkMonitor.WiFiLine(); if (w != null) lines.Insert(0, w); }
                         return new HoverContent
                         {
-                            Title = l.Short + " — " + l.Name, Lines = lines.ToArray(), Timespan = SpanLabel,
+                            Title = l.Short + ": " + l.Name, Lines = lines.ToArray(), Timespan = SpanLabel,
                             Top = new HoverContent.Series { Label = "Upload", Values = Span(l.LongUp), Color = Prefs.UpColor, Format = rate },
                             Bottom = new HoverContent.Series { Label = "Download", Values = Span(l.LongDown), Color = Prefs.DownColor, Format = rate },
                         };
@@ -715,7 +715,7 @@ namespace BoostBar
                     Func<double, string> watts = Fmt.Watts;
                     return new HoverContent
                     {
-                        Title = "Battery" + (b.Percent.HasValue ? " — " + b.Percent + "%" : ""), Lines = lines.ToArray(), Timespan = secs == 600 ? "last 10 min" : SpanLabel,
+                        Title = "Battery" + (b.Percent.HasValue ? ": " + b.Percent + "%" : ""), Lines = lines.ToArray(), Timespan = secs == 600 ? "last 10 min" : SpanLabel,
                         Top = new HoverContent.Series { Label = "Charging", Values = vals.Select(v => Math.Max(v, 0)).ToArray(), Color = Palette.SystemGreen, Format = watts },
                         Bottom = new HoverContent.Series { Label = "Discharging", Values = vals.Select(v => Math.Max(-v, 0)).ToArray(), Color = Palette.SystemOrange, Format = watts },
                     };
@@ -737,7 +737,7 @@ namespace BoostBar
                     }
                     return new HoverContent
                     {
-                        Title = "CPU — " + pct(Cpu.Total), Lines = lines.ToArray(), Timespan = SpanLabel,
+                        Title = "CPU: " + pct(Cpu.Total), Lines = lines.ToArray(), Timespan = SpanLabel,
                         Top = new HoverContent.Series { Label = "User", Values = Span(Cpu.UserHistory), Color = Palette.SystemGreen, Format = pct },
                         Bottom = new HoverContent.Series { Label = "System", Values = Span(Cpu.SystemHistory), Color = Palette.SystemOrange, Format = pct },
                     };
@@ -752,7 +752,7 @@ namespace BoostBar
                     lines.Add("Load is the busiest engine (3D, video, copy or compute), as in Task Manager.");
                     return new HoverContent
                     {
-                        Title = "GPU — " + pct(Gpu.Utilization), Lines = lines.ToArray(), Timespan = SpanLabel,
+                        Title = "GPU: " + pct(Gpu.Utilization), Lines = lines.ToArray(), Timespan = SpanLabel,
                         Top = new HoverContent.Series { Label = "Load", Values = Span(Gpu.History), Color = StripRenderer.GpuColor, Format = pct },
                         Bottom = new HoverContent.Series { Label = "Memory", Values = Span(Gpu.MemoryHistory), Color = StripRenderer.GpuMemoryColor, Format = bytes },
                     };
@@ -768,7 +768,7 @@ namespace BoostBar
                     if (Prefs.TopApps) lines.AddRange(AppLines("Top apps", peek.TopMemory(), bytes));
                     return new HoverContent
                     {
-                        Title = "Memory — " + bytes(Mem.Used) + " of " + bytes(Mem.Total) + " in use", Lines = lines.ToArray(), Timespan = SpanLabel,
+                        Title = "Memory: " + bytes(Mem.Used) + " of " + bytes(Mem.Total) + " in use", Lines = lines.ToArray(), Timespan = SpanLabel,
                         Top = new HoverContent.Series { Label = "In use", Values = Span(Mem.History), Color = strip.PressureColor(Mem.Pressure, false), Format = bytes },
                         Bottom = new HoverContent.Series { Label = "Committed", Values = Span(Mem.CommitHistory), Color = StripRenderer.CommitColor, Format = bytes },
                     };
@@ -786,7 +786,7 @@ namespace BoostBar
                     var fanChart = Thermal.FanRpm.HasValue && !(Thermal.Sys.HasValue && Thermal.Gpu.HasValue);
                     return new HoverContent
                     {
-                        Title = "Temperature" + (Thermal.Hottest.HasValue ? " — " + Deg(Thermal.Hottest.Value) : ""), Lines = lines.ToArray(), Timespan = SpanLabel,
+                        Title = "Temperature" + (Thermal.Hottest.HasValue ? ": " + Deg(Thermal.Hottest.Value) : ""), Lines = lines.ToArray(), Timespan = SpanLabel,
                         Top = Thermal.Sys.HasValue ? new HoverContent.Series { Label = "System", Values = Span(Thermal.SystemHistory), Color = Palette.SystemOrange, Format = deg }
                                                    : new HoverContent.Series { Label = "GPU", Values = Span(Thermal.GpuHistory), Color = StripRenderer.GpuColor, Format = deg },
                         Bottom = fanChart ? new HoverContent.Series { Label = "GPU fan", Values = Span(Thermal.FanHistory), Color = Color.FromArgb(48, 176, 199), Format = rpm }
@@ -827,7 +827,7 @@ namespace BoostBar
                     var lines = new List<string> { "Disk " + d.Number + "  ·  " + d.Kind + "  ·  " + Fmt.Bytes(d.Size) };
                     var vols = Disk.Volumes(d);
                     if (vols.Count == 0) lines.Add("No mounted volumes");
-                    foreach (var v in vols.Take(4)) lines.Add(v.Name + " (" + v.Mount + ") — " + Fmt.Bytes(v.Free) + " free of " + Fmt.Bytes(v.Total));
+                    foreach (var v in vols.Take(4)) lines.Add(v.Name + " (" + v.Mount + "), " + Fmt.Bytes(v.Free) + " free of " + Fmt.Bytes(v.Total));
                     lines.Add("Last second: read " + dr(r.Last) + " · write " + dr(w.Last));
                     return new HoverContent
                     {
@@ -915,7 +915,7 @@ namespace BoostBar
             {
                 // the meter isn't running, so take a fresh half-second reading now (kept updated while the menu is open)
                 Cpu.Sample();
-                var line = Info("CPU — measuring…");
+                var line = Info("CPU: measuring…");
                 menu.Items.Add(line);
                 menuCpuTimer?.Dispose();
                 menuCpuTimer = new Timer { Interval = 500 };
@@ -923,21 +923,21 @@ namespace BoostBar
                 {
                     if (!menuOpen || line.IsDisposed) { menuCpuTimer.Stop(); return; }
                     Cpu.Sample();
-                    line.Text = "CPU — " + Fmt.Pct(Cpu.Total) + "  ·  User " + Fmt.Pct(Cpu.User) + "  ·  System " + Fmt.Pct(Cpu.Sys);
+                    line.Text = "CPU: " + Fmt.Pct(Cpu.Total) + "  ·  User " + Fmt.Pct(Cpu.User) + "  ·  System " + Fmt.Pct(Cpu.Sys);
                 };
                 menuCpuTimer.Start();
             }
             if (!IsSegmentShown(Segment.Gpu) && Gpu.Available)
-                menu.Items.Add(Info("GPU — " + Fmt.Pct(Gpu.Utilization) + "  ·  " + Gpu.Name));
+                menu.Items.Add(Info("GPU: " + Fmt.Pct(Gpu.Utilization) + "  ·  " + Gpu.Name));
             if (!IsSegmentShown(Segment.Memory))
-                menu.Items.Add(Info("Memory — " + Fmt.Bytes(Mem.Used) + " of " + Fmt.Bytes(Mem.Total) + " in use  ·  load " + Mem.Load + "%"));
+                menu.Items.Add(Info("Memory: " + Fmt.Bytes(Mem.Used) + " of " + Fmt.Bytes(Mem.Total) + " in use  ·  load " + Mem.Load + "%"));
             if (!IsSegmentShown(Segment.Disks))
             {
                 try
                 {
                     var root = System.IO.Path.GetPathRoot(Environment.GetFolderPath(Environment.SpecialFolder.System));
                     var d = new System.IO.DriveInfo(root);
-                    if (d.IsReady) menu.Items.Add(Info((string.IsNullOrEmpty(d.VolumeLabel) ? "System drive" : d.VolumeLabel) + " (" + root.TrimEnd('\\') + ") — " +
+                    if (d.IsReady) menu.Items.Add(Info((string.IsNullOrEmpty(d.VolumeLabel) ? "System drive" : d.VolumeLabel) + " (" + root.TrimEnd('\\') + "), " +
                                                        Fmt.Bytes(d.AvailableFreeSpace) + " free of " + Fmt.Bytes(d.TotalSize)));
                 }
                 catch { }
@@ -986,7 +986,7 @@ namespace BoostBar
                 var r = MessageBox.Show(
                     "This sets your power plan's “When I close the lid” action to “Do nothing”, plugged in and on battery, " +
                     "so the PC keeps running with the lid closed. It stays that way after quitting or restarting until you turn it off here " +
-                    "(BoostBar then puts back your previous setting).\n\nThe PC can still sleep when idle — turn on Keep Awake as well to stop that.\n\n" +
+                    "(BoostBar then puts back your previous setting).\n\nThe PC can still sleep when idle. Turn on Keep Awake as well to stop that.\n\n" +
                     "Don't put a running laptop in a bag with this on; it can overheat and drain the battery.",
                     "Stay awake with the lid closed?", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning);
                 if (r != DialogResult.OK) { SettingsForm.RefreshOpen(); return; }

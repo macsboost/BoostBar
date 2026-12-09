@@ -151,7 +151,7 @@ final class SupportWindow: NSObject, NSWindowDelegate {
             let iv = NSImageView(frame: NSRect(x: 0, y: bodyH, width: width, height: bannerH))
             iv.image = banner
             iv.imageScaling = .scaleProportionallyUpOrDown
-            iv.toolTip = "MacsBoost — Ultimate Energy"
+            iv.toolTip = "MacsBoost: Ultimate Energy"
             content.addSubview(iv)
         }
 
@@ -164,9 +164,9 @@ final class SupportWindow: NSObject, NSWindowDelegate {
 
         y -= 44
         #if APPSTORE
-        let blurbText = "It's free. If you like it, buy Mac an energy drink — it keeps the boost coming.\nBy Mac McAlpine · MacsBoost"
+        let blurbText = "It's free. If you like it, buy Mac an energy drink: it keeps the boost coming.\nBy Mac McAlpine · MacsBoost"
         #else
-        let blurbText = "It's free. If you like it, buy Mac an energy drink — $\(Self.amount) keeps the boost coming.\nBy Mac McAlpine · MacsBoost"
+        let blurbText = "It's free. If you like it, buy Mac an energy drink: $\(Self.amount) keeps the boost coming.\nBy Mac McAlpine · MacsBoost"
         #endif
         let blurb = NSTextField(wrappingLabelWithString: blurbText)
         blurb.alignment = .center
@@ -192,7 +192,7 @@ final class SupportWindow: NSObject, NSWindowDelegate {
         var x: CGFloat = 0
 
         y -= 26
-        let hint = NSTextField(labelWithString: "Tips are handled securely by the App Store and don’t unlock anything — just thanks.")
+        let hint = NSTextField(labelWithString: "Tips are handled securely by the App Store and don’t unlock anything. Just thanks.")
         hint.font = .systemFont(ofSize: 11)
         hint.textColor = .tertiaryLabelColor
         hint.alignment = .center
@@ -287,7 +287,7 @@ final class SupportWindow: NSObject, NSWindowDelegate {
         }
 
         // Credit: HDD LED inspiration
-        let credit = NSMutableAttributedString(string: "Thanks to Dave Plummer for the HDD LED inspiration — check out ", attributes: [
+        let credit = NSMutableAttributedString(string: "Thanks to Dave Plummer for the HDD LED inspiration. Check out ", attributes: [
             .font: NSFont.systemFont(ofSize: 12), .foregroundColor: NSColor.secondaryLabelColor,
         ])
         credit.append(NSAttributedString(string: "TMOG (Task Manager OG)", attributes: [
@@ -302,7 +302,7 @@ final class SupportWindow: NSObject, NSWindowDelegate {
         creditButton.frame.origin = NSPoint(x: (width - creditButton.frame.width) / 2, y: 60)
         content.addSubview(creditButton)
 
-        let footer = NSTextField(labelWithString: "Free to use either way — may the boost be with you!")
+        let footer = NSTextField(labelWithString: "Free to use either way, may the boost be with you!")
         footer.font = .systemFont(ofSize: 11)
         footer.textColor = .secondaryLabelColor
         footer.frame = NSRect(x: 20, y: 30, width: 380, height: 16)

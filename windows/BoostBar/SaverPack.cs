@@ -50,7 +50,7 @@ namespace BoostBar
                 if (!IsPartlyInstalled) return "Not installed. The pack has all four: Flying Cars, Starships, Starlink and Watercraft Racing.";
                 var v = InstalledVersion;
                 var vs = v != null && v != "0" ? " (version " + v + ")" : "";
-                return IsInstalled ? "✓ Installed" + vs + "." : "Partly installed" + vs + " — Install again to get all four.";
+                return IsInstalled ? "✓ Installed" + vs + "." : "Partly installed" + vs + ". Install again to get all four.";
             }
         }
 

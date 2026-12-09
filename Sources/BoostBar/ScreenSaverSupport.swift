@@ -265,7 +265,7 @@ final class SaverPreviewWindow: NSObject, NSWindowDelegate {
             injectionTime: .atDocumentStart, forMainFrameOnly: true))
         let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 960, height: 600),
                          styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
-        w.title = "\(which.name) — Preview"
+        w.title = "\(which.name): Preview"
         w.isReleasedWhenClosed = false
         w.delegate = self
         w.backgroundColor = .black
@@ -314,7 +314,7 @@ enum SaverPack {
         if busy { return "Downloading the pack…" }
         guard isPartlyInstalled else { return "Not installed. The pack has all four: Flying Cars, Starships, Starlink and Watercraft Racing." }
         let v = installedVersion.map { " (version \($0))" } ?? ""
-        return isInstalled ? "✓ Installed\(v) in your Library ▸ Screen Savers folder." : "Partly installed\(v) — Install again to get all four."
+        return isInstalled ? "✓ Installed\(v) in your Library ▸ Screen Savers folder." : "Partly installed\(v). Install again to get all four."
     }
 
     /// At launch: the first time, ask; afterwards keep an installed pack at BoostBar's own version, quietly.

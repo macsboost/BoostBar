@@ -178,9 +178,9 @@ final class TempestStation: StationProvider {
     var status: String {
         guard listening else { return "Couldn't open UDP port \(Self.port) on this Mac." }
         if state.lastHeard == nil {
-            return "Listening on UDP port \(Self.port) — nothing heard yet. The hub must be on this network, and macOS must allow BoostBar under Privacy & Security ▸ Local Network."
+            return "Listening on UDP port \(Self.port), nothing heard yet. The hub must be on this network, and macOS must allow BoostBar under Privacy & Security ▸ Local Network."
         }
-        return "Tempest \(state.serial ?? "station") — \(ago(state.lastHeard))."
+        return "Tempest \(state.serial ?? "station"), \(ago(state.lastHeard))."
     }
 
     func start() {
@@ -244,7 +244,7 @@ class PolledStation {
     fileprivate func statusLine(_ what: String) -> String {
         if host.isEmpty { return "Enter the station's address on your network (for example 192.168.1.50)." }
         if let e = lastError, lastHeard.map({ Date().timeIntervalSince($0) > interval * 3 }) ?? true { return "\(what) at \(host): \(e)" }
-        return "\(what) at \(host) — \(ago(lastHeard))."
+        return "\(what) at \(host), \(ago(lastHeard))."
     }
 }
 

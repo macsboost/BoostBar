@@ -206,7 +206,7 @@ namespace BoostBar
                         : "Battery idle" + pct);
                     break;
             }
-            if (r.Estimated) lines.Add("Just " + (r.ExternalConnected ? "plugged in" : "unplugged") + " — waiting for the battery to report its new rate");
+            if (r.Estimated) lines.Add("Just " + (r.ExternalConnected ? "plugged in" : "unplugged") + ", waiting for the battery to report its new rate");
             return lines.ToArray();
         }
     }

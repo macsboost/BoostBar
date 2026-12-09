@@ -87,7 +87,7 @@ namespace BoostBar
             };
 
             Add(Lbl("BoostBar " + Updater.CurrentVersion + " is energydrinkware ⚡", Color.FromArgb(116, 251, 76), new Font("Segoe UI Semibold", 14f)));
-            Add(Lbl("It's free. If you like it, buy Mac an energy drink — $" + Amount + " keeps the boost coming.\nBy Mac McAlpine · MacsBoost"), 0, 12);
+            Add(Lbl("It's free. If you like it, buy Mac an energy drink: $" + Amount + " keeps the boost coming.\nBy Mac McAlpine · MacsBoost"), 0, 12);
 
             var pays = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false };
             void Pay(string text, Color c, string tip, Action act)
@@ -120,12 +120,12 @@ namespace BoostBar
             social.Controls.Add(Link("GitHub", Updater.RepoPage));
             Add(social, 0, 10);
 
-            var credit = new LinkLabel { Text = "Thanks to Dave Plummer for the HDD LED inspiration — check out TMOG (Task Manager OG).", AutoSize = true, MaximumSize = new Size(TextW, 0),
+            var credit = new LinkLabel { Text = "Thanks to Dave Plummer for the HDD LED inspiration. Check out TMOG (Task Manager OG).", AutoSize = true, MaximumSize = new Size(TextW, 0),
                 TextAlign = ContentAlignment.MiddleCenter, LinkColor = Color.FromArgb(116, 251, 76), ForeColor = Color.FromArgb(200, 200, 200) };
             credit.Links.Add(credit.Text.IndexOf("TMOG"), "TMOG (Task Manager OG)".Length, "https://tmog.org");
             credit.LinkClicked += (s, e) => Shell.Open((string)e.Link.LinkData);
             Add(credit, 0, 8);
-            Add(Lbl("Free to use either way — may the boost be with you!"), 0, 10);
+            Add(Lbl("Free to use either way, may the boost be with you!"), 0, 10);
             var small = new Font("Segoe UI", 8.5f);
             Add(Lbl("BoostBar sends biz-cord.com one anonymous install count per version (no personal info). Turn it off in Settings ▸ General.", Color.FromArgb(150, 150, 150), small));
             Add(Lbl("© 2026 MacsBoost / X1 Racing · Mac McAlpine · MIT License", Color.FromArgb(150, 150, 150), small), 0, 2);

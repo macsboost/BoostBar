@@ -53,7 +53,7 @@ namespace BoostBar
         public static string Attribution => Prefs.WeatherRadarStyle == RadarStyle.RainViewer
             ? "Radar: weather data by RainViewer (rainviewer.com); borders: Iowa Environmental Mesonet"
             : "Radar and borders: NEXRAD via Iowa Environmental Mesonet";
-        public static readonly string[] StyleTitles = { "RainViewer (smooth)", "NEXRAD (fine detail)" };
+        public static readonly string[] StyleTitles = { "RainViewer (worldwide, smooth)", "NEXRAD (US only, fine detail)" };
 
         /// RainViewer's free tiles stop at zoom 7; asked for at 512 pixels, a tile carries what a 256-pixel one would a zoom closer.
         public static int RainViewerZoom(double widthMeters, double lat) => Math.Min(7, Math.Max(3, Zoom(widthMeters, lat) - 1));

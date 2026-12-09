@@ -133,7 +133,7 @@ final class AlertCenter {
             case .battery:
                 guard let p = i.batteryPercent else { over[k] = nil; continue }
                 let limit = wasOn.contains(.battery) ? t + 2 : t
-                if held(k, !i.onCharger && Double(p) <= limit, for: 0) { next.append((k, "Battery at \(p)% — time to plug in")) }
+                if held(k, !i.onCharger && Double(p) <= limit, for: 0) { next.append((k, "Battery at \(p)%: time to plug in")) }
             case .disk:
                 guard let d = i.disk else { continue }
                 let limit = wasOn.contains(.disk) ? t + 1 : t
@@ -173,7 +173,7 @@ final class AlertCenter {
         if let t = lastNotified[k], now - t < 15 * 60 { return }
         lastNotified[k] = now
         let c = UNMutableNotificationContent()
-        c.title = "BoostBar — \(k.title)"
+        c.title = "BoostBar: \(k.title)"
         c.body = msg
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "boostbar.alert.\(k.rawValue)", content: c, trigger: nil))
     }

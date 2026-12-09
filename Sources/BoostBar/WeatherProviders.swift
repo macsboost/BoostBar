@@ -158,7 +158,7 @@ final class NWSProvider: WeatherProvider {
             switch r {
             case .failure(let e):
                 let m = e.localizedDescription
-                completion(.failure(m.contains("404") ? WeatherError("The Weather Service only covers the United States — choose Open-Meteo in Settings ▸ Weather") : e))
+                completion(.failure(m.contains("404") ? WeatherError("The Weather Service only covers the United States. Choose Open-Meteo in Settings ▸ Weather") : e))
             case .success(let o):
                 let props = JSONPath(o)["properties"]
                 guard let h = props["forecastHourly"].string.flatMap(URL.init(string:)),
