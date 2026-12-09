@@ -63,10 +63,19 @@ jobs:
 
       - name: Install on clean Debian 12 and Ubuntu 22.04 (dependencies come from apt)
         run: |
+          # (a mirror mid-sync can 404 a dependency: try each one twice)
           for img in debian:12 ubuntu:22.04; do
             echo "=== $img"
             docker run --rm -v "$PWD/build/linux:/deb:ro" "$img" bash -c \
-              "apt-get update -q >/dev/null && DEBIAN_FRONTEND=noninteractive apt-get install -y -q /deb/boostbar_*_amd64.deb >/dev/null && boostbar --version && boostbar --selftest"
+              "for t in 1 2; do apt-get update -q >/dev/null && DEBIAN_FRONTEND=noninteractive apt-get install -y -q /deb/boostbar_*_amd64.deb >/dev/null && break; sleep 20; done; boostbar --version && boostbar --selftest"
+          done
+
+      - name: Print the snapshots into the log (base64, between IMG_BEGIN and IMG_END)
+        if: always()
+        run: |
+          for f in snapshots/*.png; do
+            [ -f "$f" ] || continue
+            echo "IMG_BEGIN $(basename "$f")"; base64 -w 0 "$f"; echo; echo "IMG_END"
           done
 
       - uses: actions/upload-artifact@v4
