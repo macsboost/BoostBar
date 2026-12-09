@@ -98,6 +98,33 @@ final class LightScene {
     /// How strongly bulb i tugs bulb i + 1 through the wire (0: they aren't on the same wire; less across a hook).
     private var swingLink: [Double] = []
     private var bulbTag: [Int] = []
+    /// The angle each bulb's pendulum hangs at when still (an icicle's is its stretch of cord, straight down).
+    private var swingBase: [Double] = []
+    /// Which drop each icicle bulb is on.
+    private var dropOf: [Int] = []
+
+    /// Icicle drops hang as chains: each bulb's stretch of cord turns by that bulb's swing, so the cord bends and
+    /// everything below moves with it. Where each bulb's knot on the cord is, and where the bulb is.
+    private func hungDrops() -> (node: [(x: Double, y: Double)], bulb: [(x: Double, y: Double)]) {
+        var node = [(x: Double, y: Double)](repeating: (0, 0), count: liftCount), at = node
+        for i in 0..<liftCount {
+            let line = wires[dropOf[i]], j = dripRow[i]
+            let above = line[j], rest = line[j + 1], from = j == 0 ? above : node[i - 1]
+            let len = rest.y - above.y, ca = cos(swing[i]), sa = sin(swing[i])
+            node[i] = (from.x - sa * len, from.y + ca * len)
+            let ox = bulbs[i].x - rest.x, oy = bulbs[i].y - rest.y
+            at[i] = (node[i].x + ox * ca - oy * sa, node[i].y + ox * sa + oy * ca)
+        }
+        return (node, at)
+    }
+
+    /// Each drop's cord as it hangs now.
+    private func dropLines(_ node: [(x: Double, y: Double)]) -> [[(x: Double, y: Double)]] {
+        var lines = (0..<max(0, liftWires - 1)).map { [wires[$0][0]] }
+        for i in 0..<liftCount where dropOf[i] < lines.count { lines[dropOf[i]].append(node[i]) }
+        return lines
+    }
+    private var chained: Bool { look.type == .icicle && canSwing && liftCount > 0 && swing.count == bulbs.count && dropOf.count == liftCount }
     private var shp = LightScene.shape(.c9)
     private var known: [Int: Int] = [:]
     /// The sprite each bulb is drawn with this frame (its resting one unless it has swung).
@@ -133,11 +160,14 @@ final class LightScene {
         case .c7: pace = 9.5
         case .globe: pace = 7.5
         case .led: pace = 13
+        case .icicle: pace = 8.5      // a whole drop swings, not one small bulb
         default: pace = 12
         }
+        swingBase = bulbs.map(\.angle)
+        if look.type == .icicle { for i in 0..<min(edge, n) { swingBase[i] = 0 } }
         swingPace = (0..<n).map { i in let h = sin(Double(i) * 78.233) * 43758.5453; return pace * (0.88 + 0.24 * (h - floor(h))) }
         if look.type == .icicle {
-            for i in 0..<max(0, edge - 1) where i + 1 < dripRow.count && dripRow[i + 1] == dripRow[i] + 1 { swingLink[i] = 1 }
+            for i in 0..<max(0, edge - 1) where i + 1 < dripRow.count && dripRow[i + 1] == dripRow[i] + 1 { swingLink[i] = 2 }
         } else {
             // the top string hangs from a hook every seventh bulb: a swing passes a hook only weakly
             let top = bulbs.prefix(edge).prefix { $0.angle < 1 }.count
@@ -161,9 +191,10 @@ final class LightScene {
         let lc = (shp.sh + shp.len * 0.55) * look.size, reach = max(9, shp.len * look.size * 0.75)
         let pointer = e.px > -1e8 && e.pvx * e.pvx + e.pvy * e.pvy > 900
         var drive = [Double](repeating: 0, count: n)
+        let hung = chained ? hungDrops().bulb : nil
         for _ in 0..<steps {
             for i in 0..<n {
-                let phi = bulbs[i].angle + swing[i], c = cos(phi), s = sin(phi), w = swingPace[i]
+                let phi = swingBase[i] + swing[i], c = cos(phi), s = sin(phi), w = swingPace[i]
                 var d = w * w * e.shake * c * 0.9
                 if e.tag != 0, bulbTag[i] == e.tag { d += (e.ax * c + e.ay * s) * w * w / 1600 * 0.6 }
                 if i > 0, swingLink[i - 1] > 0 { d += 30 * swingLink[i - 1] * (swing[i - 1] - swing[i]) }
@@ -171,7 +202,9 @@ final class LightScene {
                 drive[i] = d
                 if pointer {
                     // the pointer brushing the glass carries it along
-                    let dx = e.px - (bulbs[i].x - s * lc), dy = e.py - (bulbs[i].y + c * lc), d2 = dx * dx + dy * dy
+                    var bx = bulbs[i].x, by = bulbs[i].y, gs = s, gc = c
+                    if let hung, i < hung.count { bx = hung[i].x; by = hung[i].y; gs = sin(bulbs[i].angle + swing[i]); gc = cos(bulbs[i].angle + swing[i]) }
+                    let dx = e.px - (bx - gs * lc), dy = e.py - (by + gc * lc), d2 = dx * dx + dy * dy
                     if d2 < reach * reach {
                         let along = max(-22, min(22, (-e.pvx * c - e.pvy * s) / lc))
                         swingV[i] += (along - swingV[i]) * min(1, 10 * h) * (1 - d2.squareRoot() / reach)
@@ -179,13 +212,13 @@ final class LightScene {
                 }
             }
             for i in 0..<n {
-                Self.swingAdvance(theta: &swing[i], omega: &swingV[i], pace: swingPace[i], damping: 0.085, rest: e.lean * cos(bulbs[i].angle), drive: drive[i], dt: h)
+                Self.swingAdvance(theta: &swing[i], omega: &swingV[i], pace: swingPace[i], damping: 0.085, rest: e.lean * cos(swingBase[i]), drive: drive[i], dt: h)
                 if swing[i] > 1 { swing[i] = 1; swingV[i] *= -0.3 } else if swing[i] < -1 { swing[i] = -1; swingV[i] *= -0.3 }
             }
         }
         var active = false
-        for i in 0..<n where abs(swing[i] - e.lean * cos(bulbs[i].angle)) > 0.004 || abs(swingV[i]) > 0.04 { active = true; break }
-        if !active { for i in 0..<n { swing[i] = e.lean * cos(bulbs[i].angle); swingV[i] = 0 } }
+        for i in 0..<n where abs(swing[i] - e.lean * cos(swingBase[i])) > 0.004 || abs(swingV[i]) > 0.04 { active = true; break }
+        if !active { for i in 0..<n { swing[i] = e.lean * cos(swingBase[i]); swingV[i] = 0 } }
         return active
     }
 
@@ -301,7 +334,7 @@ final class LightScene {
             liftCount = bulbs.count; liftWires = wires.count
             var k = 0
             while dripBase.count < liftCount {        // drop k's bulbs, top to bottom; the drops scattered along the string
-                for j in 0..<Self.icicleDrops[k % Self.icicleDrops.count] where dripBase.count < liftCount { dripBase.append(k * 37); dripRow.append(j) }
+                for j in 0..<Self.icicleDrops[k % Self.icicleDrops.count] where dripBase.count < liftCount { dripBase.append(k * 37); dripRow.append(j); dropOf.append(k) }
                 k += 1
             }
         }
@@ -637,8 +670,23 @@ final class LightScene {
                 if q != 0 { swung = true; cur[i] = spriteFor(bulbs[i].angle + Double(q) * Self.swingQuantum) } else { cur[i] = sprite[i] }
             }
         }
+        // icicle drops hang as chains: the bulbs move with the cord, and the cord is drawn bent
+        var drops: [[(x: Double, y: Double)]]?
+        var shift = [Int](repeating: 0, count: 0)
+        if chained, swing.prefix(liftCount).contains(where: { abs($0) > 0.002 }) {
+            swung = true
+            let hung = hungDrops()
+            drops = dropLines(hung.node)
+            shift = [Int](repeating: 0, count: liftCount)
+            for i in 0..<liftCount {
+                let dx = hung.bulb[i].x - bulbs[i].x, dy = hung.bulb[i].y - bulbs[i].y
+                pos[i].x += dx; pos[i].y += dy
+                shift[i] = Int((dx * 4).rounded()) &* 4099 &+ Int((dy * 4).rounded())
+            }
+        }
         var sig = moving ? Int(hang * 100_000) : 7
         for i in 0..<n {
+            if i < shift.count { sig = (sig &* 131 &+ shift[i]) & 0x7FFF_FFFF_FFFF }
             sig = (sig &* 31 &+ Int(br[i] * 255) &* 65_537 &+ Int(col[i].r) &* 257 &+ Int(col[i].g) &* 17 &+ Int(col[i].b)) & 0x7FFF_FFFF_FFFF
             if swung { sig = (sig &* 131 &+ cur[i]) & 0x7FFF_FFFF_FFFF }
         }
@@ -650,7 +698,9 @@ final class LightScene {
             if !moving, swung {
                 if st.wireCache == nil {
                     var c = [UInt8](repeating: 0, count: count)
-                    c.withUnsafeMutableBufferPointer { cp in for w in wires { drawWire(st, cp.baseAddress!, w) } }
+                    // (an icicle's drops are left out: their cords bend, so they are drawn each frame)
+                    let skip = look.type == .icicle ? max(0, liftWires - 1) : 0
+                    c.withUnsafeMutableBufferPointer { cp in for (wi, w) in wires.enumerated() where wi >= skip { drawWire(st, cp.baseAddress!, w) } }
                     st.wireCache = c
                 }
                 st.buf = st.wireCache!
@@ -674,7 +724,10 @@ final class LightScene {
             st.buf.withUnsafeMutableBufferPointer { bp in
                 let p = bp.baseAddress!
                 if moving {
-                    for w in wires.prefix(liftWires) { drawWire(st, p, w.map { (x: $0.x, y: $0.y - gone * lift) }) }
+                    for (wi, w) in wires.prefix(liftWires).enumerated() {
+                        let line = drops != nil && wi < drops!.count ? drops![wi] : w
+                        drawWire(st, p, line.map { (x: $0.x, y: $0.y - gone * lift) })
+                    }
                     var i = liftCount
                     while i < n {
                         let end = runStart[i] + runLen[i]
@@ -683,7 +736,10 @@ final class LightScene {
                     }
                 }
                 if !look.retro {
-                    if swung, !moving { for i in 0..<n { drawSocket(st, p, i, x: pos[i].x, y: pos[i].y) } }
+                    if swung, !moving {
+                        if look.type == .icicle { for line in drops ?? Array(wires.prefix(max(0, liftWires - 1))) { drawWire(st, p, line) } }
+                        for i in 0..<n { drawSocket(st, p, i, x: pos[i].x, y: pos[i].y) }
+                    }
                     for i in 0..<n where pos[i].show { drawGlass(st, p, i, x: pos[i].x, y: pos[i].y, col: col[i], br: br[i], inten: inten, glowPass: true) }
                 }
                 for i in 0..<n where pos[i].show {

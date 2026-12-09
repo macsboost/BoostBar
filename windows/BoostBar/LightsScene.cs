@@ -83,6 +83,37 @@ namespace BoostBar
         public double[] Swing = new double[0];
         double[] swingV = new double[0], swingPace = new double[0], swingLink = new double[0];
         long[] swingKey = new long[0], bulbTag = new long[0];
+        /// The angle each bulb's pendulum hangs at when still (an icicle's is its stretch of cord, straight down).
+        double[] swingBase = new double[0];
+        /// Which drop each icicle bulb is on.
+        int[] dropOf = new int[0];
+        bool Chained => Look.Type == BulbType.Icicle && CanSwing && liftCount > 0 && Swing.Length == Bulbs.Length && dropOf.Length == liftCount;
+
+        /// Icicle drops hang as chains: each bulb's stretch of cord turns by that bulb's swing, so the cord bends and
+        /// everything below moves with it. Where each bulb's knot on the cord is (x, y pairs), and where the bulb is.
+        void HungDrops(out double[] node, out double[] at)
+        {
+            node = new double[liftCount * 2]; at = new double[liftCount * 2];
+            for (var i = 0; i < liftCount; i++)
+            {
+                var line = Wires[dropOf[i]]; var j = dripRow[i];
+                double ax = line[j * 2], ay = line[j * 2 + 1], rx = line[j * 2 + 2], ry = line[j * 2 + 3];
+                double fx = j == 0 ? ax : node[(i - 1) * 2], fy = j == 0 ? ay : node[(i - 1) * 2 + 1];
+                double len = ry - ay, ca = Math.Cos(Swing[i]), sa = Math.Sin(Swing[i]);
+                node[i * 2] = fx - sa * len; node[i * 2 + 1] = fy + ca * len;
+                double ox = Bulbs[i].X - rx, oy = Bulbs[i].Y - ry;
+                at[i * 2] = node[i * 2] + ox * ca - oy * sa; at[i * 2 + 1] = node[i * 2 + 1] + ox * sa + oy * ca;
+            }
+        }
+
+        /// Each drop's cord as it hangs now.
+        double[][] DropLines(double[] node)
+        {
+            var lines = new List<double>[Math.Max(0, liftWires - 1)];
+            for (var k = 0; k < lines.Length; k++) lines[k] = new List<double> { Wires[k][0], Wires[k][1] };
+            for (var i = 0; i < liftCount; i++) if (dropOf[i] < lines.Length) { lines[dropOf[i]].Add(node[i * 2]); lines[dropOf[i]].Add(node[i * 2 + 1]); }
+            return lines.Select(l => l.ToArray()).ToArray();
+        }
         Shape shp;
         Dictionary<int, int> known = new Dictionary<int, int>();
         int[] cur = new int[0];
@@ -105,11 +136,13 @@ namespace BoostBar
         {
             var n = Bulbs.Length;
             Swing = new double[n]; swingV = new double[n]; swingLink = new double[n]; swingKey = new long[n]; bulbTag = new long[n]; swingPace = new double[n];
-            double pace = Look.Type == BulbType.C9 ? 8.5 : Look.Type == BulbType.C7 ? 9.5 : Look.Type == BulbType.Globe ? 7.5 : Look.Type == BulbType.Led ? 13 : 12;
+            double pace = Look.Type == BulbType.C9 ? 8.5 : Look.Type == BulbType.C7 ? 9.5 : Look.Type == BulbType.Globe ? 7.5 : Look.Type == BulbType.Led ? 13 : Look.Type == BulbType.Icicle ? 8.5 : 12;      // a whole icicle drop swings, not one small bulb
+            swingBase = Bulbs.Select(b => b.Angle).ToArray();
+            if (Look.Type == BulbType.Icicle) for (var i = 0; i < Math.Min(edge, n); i++) swingBase[i] = 0;
             for (var i = 0; i < n; i++) { swingKey[i] = i; var h = Math.Sin(i * 78.233) * 43758.5453; swingPace[i] = pace * (0.88 + 0.24 * (h - Math.Floor(h))); }
             if (Look.Type == BulbType.Icicle)
             {
-                for (var i = 0; i < edge - 1; i++) if (i + 1 < dripRow.Length && dripRow[i + 1] == dripRow[i] + 1) swingLink[i] = 1;
+                for (var i = 0; i < edge - 1; i++) if (i + 1 < dripRow.Length && dripRow[i + 1] == dripRow[i] + 1) swingLink[i] = 2;
             }
             else
             {
@@ -140,11 +173,13 @@ namespace BoostBar
             double lc = (shp.Sh + shp.Len * 0.55) * Look.Size, reach = Math.Max(9, shp.Len * Look.Size * 0.75);
             var pointer = e.Pointer && e.Pvx * e.Pvx + e.Pvy * e.Pvy > 900;
             var drive = new double[n];
+            double[] hungAt = null;
+            if (Chained) HungDrops(out var unusedNode, out hungAt);
             for (var step = 0; step < steps; step++)
             {
                 for (var i = 0; i < n; i++)
                 {
-                    double phi = Bulbs[i].Angle + Swing[i], c = Math.Cos(phi), sn = Math.Sin(phi), w = swingPace[i];
+                    double phi = swingBase[i] + Swing[i], c = Math.Cos(phi), sn = Math.Sin(phi), w = swingPace[i];
                     var d = w * w * e.Shake * c * 0.9;
                     if (e.Tag != 0 && bulbTag[i] == e.Tag) d += (e.Ax * c + e.Ay * sn) * w * w / 1600 * 0.6;
                     if (i > 0 && swingLink[i - 1] > 0) d += 30 * swingLink[i - 1] * (Swing[i - 1] - Swing[i]);
@@ -153,7 +188,9 @@ namespace BoostBar
                     if (pointer)
                     {
                         // the pointer brushing the glass carries it along
-                        double dx = e.Px - (Bulbs[i].X - sn * lc), dy = e.Py - (Bulbs[i].Y + c * lc), d2 = dx * dx + dy * dy;
+                        double bx = Bulbs[i].X, by = Bulbs[i].Y, gs = sn, gc = c;
+                        if (hungAt != null && i * 2 + 1 < hungAt.Length) { bx = hungAt[i * 2]; by = hungAt[i * 2 + 1]; gs = Math.Sin(Bulbs[i].Angle + Swing[i]); gc = Math.Cos(Bulbs[i].Angle + Swing[i]); }
+                        double dx = e.Px - (bx - gs * lc), dy = e.Py - (by + gc * lc), d2 = dx * dx + dy * dy;
                         if (d2 < reach * reach)
                         {
                             var along = Math.Max(-22, Math.Min(22, (-e.Pvx * c - e.Pvy * sn) / lc));
@@ -163,13 +200,13 @@ namespace BoostBar
                 }
                 for (var i = 0; i < n; i++)
                 {
-                    SwingAdvance(ref Swing[i], ref swingV[i], swingPace[i], 0.085, e.Lean * Math.Cos(Bulbs[i].Angle), drive[i], h);
+                    SwingAdvance(ref Swing[i], ref swingV[i], swingPace[i], 0.085, e.Lean * Math.Cos(swingBase[i]), drive[i], h);
                     if (Swing[i] > 1) { Swing[i] = 1; swingV[i] *= -0.3; } else if (Swing[i] < -1) { Swing[i] = -1; swingV[i] *= -0.3; }
                 }
             }
             var active = false;
-            for (var i = 0; i < n && !active; i++) active = Math.Abs(Swing[i] - e.Lean * Math.Cos(Bulbs[i].Angle)) > 0.004 || Math.Abs(swingV[i]) > 0.04;
-            if (!active) for (var i = 0; i < n; i++) { Swing[i] = e.Lean * Math.Cos(Bulbs[i].Angle); swingV[i] = 0; }
+            for (var i = 0; i < n && !active; i++) active = Math.Abs(Swing[i] - e.Lean * Math.Cos(swingBase[i])) > 0.004 || Math.Abs(swingV[i]) > 0.04;
+            if (!active) for (var i = 0; i < n; i++) { Swing[i] = e.Lean * Math.Cos(swingBase[i]); swingV[i] = 0; }
             return active;
         }
 
@@ -285,10 +322,10 @@ namespace BoostBar
             if (look.Type == BulbType.Icicle)
             {
                 liftCount = all.Count; liftWires = Wires.Count;
-                var db = new List<int>(); var dr = new List<int>();
+                var db = new List<int>(); var dr = new List<int>(); var dof = new List<int>();
                 for (var k = 0; db.Count < liftCount; k++)        // drop k's bulbs, top to bottom; the drops scattered along the string
-                    for (var j = 0; j < IcicleDrops[k % IcicleDrops.Length] && db.Count < liftCount; j++) { db.Add(k * 37); dr.Add(j); }
-                dripBase = db.ToArray(); dripRow = dr.ToArray();
+                    for (var j = 0; j < IcicleDrops[k % IcicleDrops.Length] && db.Count < liftCount; j++) { db.Add(k * 37); dr.Add(j); dof.Add(k); }
+                dripBase = db.ToArray(); dripRow = dr.ToArray(); dropOf = dof.ToArray();
             }
             var edgeCount = all.Count;
             var starts = Enumerable.Repeat(0, all.Count).ToList(); var lens = Enumerable.Repeat(all.Count, all.Count).ToList();
@@ -644,9 +681,25 @@ namespace BoostBar
                     var q = (int)Math.Round(Swing[i] / SwingQuantum, MidpointRounding.AwayFromZero);
                     if (q != 0) { swung = true; cur[i] = SpriteFor(Bulbs[i].Angle + q * SwingQuantum); } else cur[i] = sprite[i];
                 }
+            // icicle drops hang as chains: the bulbs move with the cord, and the cord is drawn bent
+            double[][] drops = null; long[] shift = null;
+            if (Chained && Swing.Take(liftCount).Any(sv => Math.Abs(sv) > 0.002))
+            {
+                swung = true;
+                HungDrops(out var node, out var at);
+                drops = DropLines(node);
+                shift = new long[liftCount];
+                for (var i = 0; i < liftCount; i++)
+                {
+                    double ddx = at[i * 2] - Bulbs[i].X, ddy = at[i * 2 + 1] - Bulbs[i].Y;
+                    px[i] += ddx; py[i] += ddy;
+                    shift[i] = (long)Math.Round(ddx * 4) * 4099 + (long)Math.Round(ddy * 4);
+                }
+            }
             long sig = moving ? (long)(hang * 100000) : 7;
             for (var i = 0; i < n; i++)
             {
+                if (shift != null && i < shift.Length) sig = (sig * 131 + shift[i]) & 0x7FFFFFFFFFFFL;
                 sig = (sig * 31 + (long)(br[i] * 255) * 65537 + (long)col[i].R * 257 + (long)col[i].G * 17 + (long)col[i].B) & 0x7FFFFFFFFFFFL;
                 if (swung) sig = (sig * 131 + cur[i]) & 0x7FFFFFFFFFFFL;
             }
@@ -660,7 +713,9 @@ namespace BoostBar
                     if (st.WireCache == null)
                     {
                         var c = new byte[st.Buf.Length];
-                        fixed (byte* p = c) foreach (var w in Wires) DrawWire(st, p, w);
+                        // (an icicle's drops are left out: their cords bend, so they are drawn each frame)
+                        var skip = Look.Type == BulbType.Icicle ? Math.Max(0, liftWires - 1) : 0;
+                        fixed (byte* p = c) for (var wi = skip; wi < Wires.Count; wi++) DrawWire(st, p, Wires[wi]);
                         st.WireCache = c;
                     }
                     Buffer.BlockCopy(st.WireCache, 0, st.Buf, 0, st.Buf.Length);
@@ -688,7 +743,7 @@ namespace BoostBar
                 {
                     if (moving)
                     {
-                        for (var wi = 0; wi < liftWires; wi++) DrawWire(st, p, Wires[wi], -gone * lift);
+                        for (var wi = 0; wi < liftWires; wi++) DrawWire(st, p, drops != null && wi < drops.Length ? drops[wi] : Wires[wi], -gone * lift);
                         for (var i = liftCount; i < n;)
                         {
                             var end = runStart[i] + runLen[i];
@@ -697,7 +752,11 @@ namespace BoostBar
                             DrawWire(st, p, line.ToArray());
                         }
                     }
-                    if (!Look.Retro && swung && !moving) for (var i = 0; i < n; i++) DrawSocket(st, p, i, px[i], py[i]);
+                    if (!Look.Retro && swung && !moving)
+                    {
+                        if (Look.Type == BulbType.Icicle) for (var wi = 0; wi < Math.Max(0, liftWires - 1); wi++) DrawWire(st, p, drops != null && wi < drops.Length ? drops[wi] : Wires[wi]);
+                        for (var i = 0; i < n; i++) DrawSocket(st, p, i, px[i], py[i]);
+                    }
                     if (!Look.Retro) for (var i = 0; i < n; i++) if (show[i]) DrawGlass(st, p, i, px[i], py[i], col[i], br[i], inten, true);
                     for (var i = 0; i < n; i++)
                     {

@@ -226,6 +226,20 @@ enum LightsSelfTest {
             check("a shake sets the string swinging, it settles again, and the 8-bit bulbs stay rigid",
                   moved && far > 0.02 && still && (sc.swing.map(abs).max() ?? 1) == 0 && !rigid.swingStep(1.0 / 60, LightScene.Push(shake: 0.5)))
         }
+        do {
+            // icicles: with the Mac leaning, every drop hangs along the new "down", cord and bulbs together
+            var ik = LightLook.current; ik.type = .icicle; ik.retro = false; ik.flush = false; ik.placement = 0
+            let ice = LightScene(width: 800, height: 500, top: 0, bottom: 500, pixelScale: 1, look: ik)
+            let e = LightEngine(seed: 3); e.resize(ice.bulbs.count); e.pattern = .steady; e.step(0.1)
+            ice.render(leds: e.leds, hang: 1, lit: 1, inten: 0.7, scaleBrightness: true)
+            let straight = ice.strips[0].buf
+            var push = LightScene.Push(); push.lean = 0.4
+            for _ in 0..<(60 * 20) { if !ice.swingStep(1.0 / 60, push) { break } }
+            let leaning = ice.swing.prefix(8).allSatisfy { abs($0 - 0.4) < 0.001 }
+            let redrawn = ice.render(leds: e.leds, hang: 1, lit: 1, inten: 0.7, scaleBrightness: true)
+            check("icicle drops hang with gravity: a lean turns every stretch of cord, and the picture follows",
+                  leaning && redrawn && ice.strips[0].buf != straight)
+        }
         print(fails == 0 ? "lights self-test: all passed" : "lights self-test: \(fails) FAILED")
         exit(fails == 0 ? 0 : 1)
     }

@@ -1420,6 +1420,19 @@ namespace BoostBar
                     var rigid = new LightScene(800, 500, 0, 500, 1, rk);
                     Check("a shake sets the string swinging, it settles again, and the 8-bit bulbs stay rigid", movedAny && far > 0.02 && still && sc.Swing.All(sv => sv == 0) && !rigid.SwingStep(1.0 / 60, new LightScene.Push { Shake = 0.5 }));
                 }
+                {
+                    // icicles: with the computer leaning, every drop hangs along the new "down", cord and bulbs together
+                    var ik = LightLook.Default; ik.Type = BulbType.Icicle;
+                    var ice = new LightScene(800, 500, 0, 500, 1, ik);
+                    var ie = new LightEngine(3); ie.Resize(ice.Bulbs.Length); ie.Pattern = LightPattern.Steady; ie.Step(0.1);
+                    ice.Render(ie.Leds, 1, 1, 0.7, true);
+                    var straight = (byte[])ice.Strips[0].Buf.Clone();
+                    var ipush = new LightScene.Push { Lean = 0.4 };
+                    for (var i = 0; i < 60 * 20; i++) if (!ice.SwingStep(1.0 / 60, ipush)) break;
+                    var leaning = ice.Swing.Take(8).All(sv => Math.Abs(sv - 0.4) < 0.001);
+                    var iredrawn = ice.Render(ie.Leds, 1, 1, 0.7, true);
+                    Check("icicle drops hang with gravity: a lean turns every stretch of cord, and the picture follows", leaning && iredrawn && !ice.Strips[0].Buf.SequenceEqual(straight));
+                }
                 var orgb = OpenRGBProto.Packet(2, OpenRGBProto.UpdateLEDs, OpenRGBProto.LedData(new byte[] { 255, 128, 0, 1, 2, 3 }));
                 Check("OpenRGB: a packet is ORGB, device, ID and size, low byte first", orgb.Take(16).SequenceEqual(new byte[] { 79, 82, 71, 66, 2, 0, 0, 0, 0x1A, 0x04, 0, 0, 14, 0, 0, 0 }));
                 Check("OpenRGB: LED data is its size, a count, then four bytes a colour", orgb.Skip(16).SequenceEqual(new byte[] { 14, 0, 0, 0, 2, 0, 255, 128, 0, 0, 1, 2, 3, 0 }));
