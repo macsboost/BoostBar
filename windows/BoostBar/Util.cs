@@ -186,6 +186,27 @@ namespace BoostBar
             }
         }
 
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        static extern bool SystemParametersInfo(int action, int param, out bool value, int winIni);
+
+        /// Windows' "Animation effects" switch (Settings > Accessibility > Visual effects) turned off: the googly pupils
+        /// move straight to where they look, the pom doesn't swing and eye circles don't make them dizzy. Read every
+        /// few seconds at most.
+        public static bool ReduceMotion
+        {
+            get
+            {
+                var now = Environment.TickCount;
+                if (unchecked(now - reduceReadAt) > 3000 || reduceReadAt == 0)
+                {
+                    reduceReadAt = now;
+                    try { reduceMotion = SystemParametersInfo(0x1042 /* SPI_GETCLIENTAREAANIMATION */, 0, out var on, 0) && !on; } catch { reduceMotion = false; }
+                }
+                return reduceMotion;
+            }
+        }
+        static bool reduceMotion; static int reduceReadAt;
+
         public static bool IsWindows11 => Environment.OSVersion.Version.Build >= 22000;
     }
 }

@@ -217,6 +217,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         watchScreenSleep()
+        Motion.watch()
         Prefs.registerDefaults()
         if let i = CommandLine.arguments.firstIndex(of: "--snapshot-settings"), i + 1 < CommandLine.arguments.count {
             settingsWindow.snapshot(to: CommandLine.arguments[i + 1])   // layout check: render every Settings tab, then quit
@@ -464,9 +465,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         checkAlerts()
         refreshStatus()
         wakeNeedles()
+        updateAccessibility()
         if HoverPanel.shared.isVisible, let t = hoverTarget, let c = hoverContent(for: t) {
             HoverPanel.shared.update(c)
         }
+    }
+
+    /// VoiceOver: the bar is one picture, so its button carries a label and a value that reads out every piece shown
+    /// ("CPU 23 percent, memory 61 percent, ..."). Updated once a second, only when it changes.
+    private var lastAccessibilityValue = ""
+    private func updateAccessibility() {
+        var parts: [String] = []
+        func percent(_ x: Double) -> String { "\(Int((x * 100).rounded())) percent" }
+        func rate(_ x: Double) -> String { DiskMonitor.formatBytes(Int64(x)) + " per second" }
+        if Prefs.showNetwork { parts.append("network up \(rate(net.currentUp)), down \(rate(net.currentDown))") }
+        if Prefs.showBattery, let b = battery, let p = b.percent {
+            parts.append("battery \(p) percent" + (b.externalConnected ? ", on power" : ""))
+        }
+        if Prefs.showCPU { parts.append("CPU \(percent(cpu.total))") }
+        if Prefs.showGPU, gpu.available { parts.append("GPU \(percent(gpu.utilization))") }
+        if Prefs.showMemory, memory.total > 0 { parts.append("memory \(percent(Double(memory.used) / Double(memory.total)))") }
+        if graphView.showThermal, let t = thermal.cpu { parts.append("temperature \(Self.deg(t))") }
+        if Prefs.showWeather { let t = weather.tile; parts.append("weather \(t.text)" + (t.reason.isEmpty ? "" : ", \(t.reason)")) }
+        let value = parts.joined(separator: ", ")
+        guard value != lastAccessibilityValue else { return }
+        lastAccessibilityValue = value
+        statusItem?.button?.setAccessibilityValue(value)
+        statusItem?.button?.setAccessibilityHelp("Click for the BoostBar menu. Point at a piece for its chart.")
+        for s in slices.values { s.item.button?.setAccessibilityValue(value) }
     }
 
     // What the eyes' emotions react to, gathered once a second.

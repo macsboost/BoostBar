@@ -383,7 +383,29 @@ namespace BoostBar
             if (LidSleep.Available && clock.Elapsed.TotalSeconds % 10 < 1.05) LidDisabled = LidSleep.IsDisabled;
             strip.Awake = LidDisabled ? AwakeState.LidAwake : Sleep.IsPreventing ? AwakeState.KeepAwake : AwakeState.Normal;
             RefreshContent();
+            UpdateAccessibleText();
             if (hover.Visible && hoverTarget != null) { var c = HoverContentFor(hoverTarget); if (c != null) hover.UpdateContent(c); }
+        }
+
+        /// Narrator and other screen readers read a window's name: the strip's name says what every piece shows
+        /// ("BoostBar: CPU 23 percent, memory 61 percent, ..."). Updated once a second, only when it changes.
+        string lastAccessibleText = "";
+        void UpdateAccessibleText()
+        {
+            var parts = new List<string>();
+            string Percent(double x) => Math.Round(x * 100).ToString("0", System.Globalization.CultureInfo.InvariantCulture) + " percent";
+            string Rate(double x) => Fmt.Bytes(x) + " per second";
+            if (Prefs.ShowNetwork) parts.Add("network up " + Rate(Net.CurrentUp) + ", down " + Rate(Net.CurrentDown));
+            if (Prefs.ShowBattery && Battery?.Percent != null) parts.Add("battery " + Battery.Percent + " percent" + (Battery.ExternalConnected ? ", on power" : ""));
+            if (Prefs.ShowCPU) parts.Add("CPU " + Percent(Cpu.Total));
+            if (Prefs.ShowGPU && Gpu.Available) parts.Add("GPU " + Percent(Gpu.Utilization));
+            if (Prefs.ShowMemory) parts.Add("memory " + Percent(Mem.UsedFraction));
+            if (strip.ShowThermal && Thermal.Hottest.HasValue) parts.Add("temperature " + Deg(Thermal.Hottest.Value));
+            if (Prefs.ShowWeather) { var t = Weather.Tile; parts.Add("weather " + t.Text + (t.Reason == "" ? "" : ", " + t.Reason)); }
+            var text = "BoostBar: " + string.Join(", ", parts);
+            if (text == lastAccessibleText) return;
+            lastAccessibleText = text;
+            window.SetAccessibleText(text);
         }
 
         void Render()
@@ -517,7 +539,7 @@ namespace BoostBar
             // the Santa hat's pom, beside the eyes: swung by the pointer
             var hat = strip.SantaParts();
             var pomMoved = hat.HasValue
-                ? eyes.SwingPom(strip, new PointF(b.X + hat.Value.Pivot.X * z, b.Y + (hat.Value.Pivot.Y + yOff) * z), hat.Value.Length * z, hat.Value.Pom * z, new PointF(p.X, p.Y))
+                ? !Theme.ReduceMotion && eyes.SwingPom(strip, new PointF(b.X + hat.Value.Pivot.X * z, b.Y + (hat.Value.Pivot.Y + yOff) * z), hat.Value.Length * z, hat.Value.Pom * z, new PointF(p.X, p.Y))
                 : eyes.SwingPom(strip, null, 0, 0, new PointF(p.X, p.Y));
             if (eyes.Step(strip, centers, new PointF(p.X, p.Y)) | pomMoved)
             {

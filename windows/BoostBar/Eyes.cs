@@ -263,7 +263,7 @@ namespace BoostBar
             var travel = v.PupilTravel;
             var halfSpan = (centers[centers.Length - 1].X - centers[0].X) / 2 + (travel.Width + 6) * Zoom;
             lastMouse = mouse;
-            if (TrackCircles(mouse, mid, halfSpan, now))
+            if (!Theme.ReduceMotion && TrackCircles(mouse, mid, halfSpan, now))
             {
                 v.WheelAngle = (float)wheelAngle;
                 v.PupilOffsets = (PointF[])pos.Clone();
@@ -364,7 +364,7 @@ namespace BoostBar
                     target = lazyTarget[i];
                 }
                 else lazyTarget[i] = target;
-                if (Googly)
+                if (Googly && !Theme.ReduceMotion)
                 {
                     target.Y += travel.Height * 0.18f;    // googly pupils sag a little
                     vel[i].X = (vel[i].X + (target.X - pos[i].X) * 0.22f) * 0.80f;

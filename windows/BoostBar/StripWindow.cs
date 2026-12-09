@@ -37,6 +37,11 @@ namespace BoostBar
         [DllImport("user32.dll")] static extern bool TrackMouseEvent(ref TRACKMOUSEEVENT t);
         [DllImport("user32.dll")] static extern IntPtr SetCapture(IntPtr h);
         [DllImport("user32.dll")] static extern bool ReleaseCapture();
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool SetWindowText(IntPtr hWnd, string text);
+
+        /// The window's name, which screen readers read out (see App.UpdateAccessibleText).
+        public void SetAccessibleText(string text) { if (Handle != IntPtr.Zero) SetWindowText(Handle, text); }
+
         public void Capture(bool on) { if (on) SetCapture(Handle); else ReleaseCapture(); }
 
         public StripWindow(bool floating)
