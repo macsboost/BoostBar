@@ -25,6 +25,11 @@ namespace BoostBar
         [DllImport("user32.dll")] public static extern bool SetWindowDisplayAffinity(IntPtr h, uint affinity);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr h, StringBuilder s, int max);
         public const int LWA_COLORKEY = 1;
+        [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int key);
+        [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int ht, uint flags);
+        public static bool MouseDown => (GetAsyncKeyState(1) & 0x8000) != 0 || (GetAsyncKeyState(2) & 0x8000) != 0;
+        /// A window's true frame (without the invisible resize border).
+        public static bool FrameOf(IntPtr h, out Native.RECT r) => DwmGetWindowAttribute(h, 9, out r, 16) == 0 || Native.GetWindowRect(h, out r);
         public delegate bool EnumProc(IntPtr h, IntPtr l);
         [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc f, IntPtr l);
         [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
@@ -35,9 +40,9 @@ namespace BoostBar
         [DllImport("dwmapi.dll", EntryPoint = "DwmGetWindowAttribute")] public static extern int DwmGetWindowInt(IntPtr h, int attr, out int v, int size);
 
         /// The frames of the app windows on screen, front window first (what the lights hang over).
-        public static List<Native.RECT> AppWindows()
+        public static List<KeyValuePair<IntPtr, Native.RECT>> AppWindows()
         {
-            var o = new List<Native.RECT>();
+            var o = new List<KeyValuePair<IntPtr, Native.RECT>>();
             var me = (uint)System.Diagnostics.Process.GetCurrentProcess().Id;
             EnumWindows((h, l) =>
             {
@@ -50,7 +55,7 @@ namespace BoostBar
                 var c = name.ToString();
                 if (c == "Progman" || c == "WorkerW" || c == "Shell_TrayWnd") return true;
                 if (DwmGetWindowAttribute(h, 9, out var r, 16) != 0 && !Native.GetWindowRect(h, out r)) return true;
-                if (r.Width > 150 && r.Height > 80) o.Add(r);
+                if (r.Width > 150 && r.Height > 80) o.Add(new KeyValuePair<IntPtr, Native.RECT>(h, r));
                 return true;
             }, IntPtr.Zero);
             return o;
@@ -94,6 +99,9 @@ namespace BoostBar
             oldBmp = Native.SelectObject(memDC, dib);
             dibW = w; dibH = h;
         }
+
+        /// Moves the window without drawing anything (its picture stays as it is).
+        public void MoveTo(int x, int y) { if (IsHandleCreated) LightsNative.SetWindowPos(Handle, IntPtr.Zero, x, y, 0, 0, 0x0001 | 0x0004 | 0x0010); }
 
         void Free()
         {
@@ -512,7 +520,10 @@ namespace BoostBar
         readonly List<SnowWindow> snow = new List<SnowWindow>();
         string layoutKey = "", snowKey = "";
         System.Windows.Forms.Timer timer, snowTimer;
-        DateTime last = DateTime.UtcNow, snowLast = DateTime.UtcNow, checkedAt, windowsAt;
+        DateTime last = DateTime.UtcNow, snowLast = DateTime.UtcNow, checkedAt, windowsAt, lastDownAt;
+        IntPtr dragWindow; Native.RECT dragRect; bool wasDown;
+        /// How long the last full look at the window list took, in milliseconds.
+        public double ScanMs;
         double acc, hang, lit, snowClock, snowing; int quiet; bool hidden, locked, watching;
         Led[] frameLeds = new Led[0];
         StreamFrame streamFrame;
@@ -574,8 +585,9 @@ namespace BoostBar
             {
                 // the uncovered parts of the top edge of each app window, front window first
                 var front = new List<Native.RECT>();
-                foreach (var r in LightsNative.AppWindows())
+                foreach (var win in LightsNative.AppWindows())
                 {
+                    var r = win.Value;
                     var y = Math.Max(0, Math.Round((r.Top - s.Bounds.Top) / scale));
                     if (r.Top >= s.Bounds.Top - 12 && y < h - 30)
                     {
@@ -594,8 +606,8 @@ namespace BoostBar
                         }
                         foreach (var part in parts)
                         {
-                            double x0 = Math.Round(Math.Max(0, (part[0] - s.Bounds.Left) / scale)) + 8, x1 = Math.Round(Math.Min(w, (part[1] - s.Bounds.Left) / scale)) - 8;
-                            if (x1 - x0 > 70) o.Add(new LightScene.Span { X0 = x0, Y0 = y, X1 = x1, Y1 = y, Sag = LightPrefs.Swag * 0.3 });
+                            double x0 = Math.Round((part[0] - s.Bounds.Left) / scale) + 8, x1 = Math.Round((part[1] - s.Bounds.Left) / scale) - 8;
+                            if (x1 - x0 > 70 && x1 > 0 && x0 < w) o.Add(new LightScene.Span { X0 = x0, Y0 = y, X1 = x1, Y1 = y, Sag = LightPrefs.Swag * 0.3, Tag = win.Key.ToInt64() });
                         }
                     }
                     front.Add(r);
@@ -662,6 +674,55 @@ namespace BoostBar
             d.Scene.Invalidate();
         }
 
+        /// Keeps the strings on app windows where the windows are. While a mouse button is down the window in front is
+        /// asked for by itself every frame and its string is slid along with it, not redrawn; the whole list (which
+        /// strings other windows cover, new and closed windows) is read ten times a second during a drag and four
+        /// times otherwise.
+        void TrackWindows(DateTime now)
+        {
+            if (LightPrefs.Placement != 2) { dragWindow = IntPtr.Zero; return; }
+            var down = LightsNative.MouseDown;
+            if (down) lastDownAt = now;
+            void FullLook()
+            {
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                windowsAt = now; Rebuild();
+                ScanMs = sw.Elapsed.TotalMilliseconds;
+                if (dragWindow != IntPtr.Zero) LightsNative.FrameOf(dragWindow, out dragRect);
+            }
+            if (down && !wasDown)
+            {
+                FullLook();
+                var h = Native.GetForegroundWindow();
+                dragWindow = displays.Any(d => d.Spans.Any(sp => sp.Tag == h.ToInt64())) && LightsNative.FrameOf(h, out dragRect) ? h : IntPtr.Zero;
+            }
+            wasDown = down;
+            if (down && dragWindow != IntPtr.Zero && LightsNative.FrameOf(dragWindow, out var r) && (r.Left != dragRect.Left || r.Top != dragRect.Top || r.Right != dragRect.Right || r.Bottom != dragRect.Bottom))
+            {
+                if (r.Width == dragRect.Width && r.Height == dragRect.Height)
+                {
+                    var tag = dragWindow.ToInt64();
+                    foreach (var d in displays)
+                    {
+                        double dx = (r.Left - dragRect.Left) / d.Scale, dy = (r.Top - dragRect.Top) / d.Scale;
+                        if (!d.Scene.Translate(tag, dx, dy)) continue;
+                        for (var i = 0; i < d.Spans.Length; i++) if (d.Spans[i].Tag == tag) { d.Spans[i].X0 += dx; d.Spans[i].X1 += dx; d.Spans[i].Y0 += dy; d.Spans[i].Y1 += dy; }
+                        d.SpanKey = string.Join(";", d.Spans.Select(x => x.Key));
+                        var unit = d.Scene.Look.Retro ? Math.Max(1, (int)Math.Round(LightScene.RetroPx * d.Scale)) / LightScene.RetroPx : d.Scale;
+                        for (var i = 0; i < d.Scene.Strips.Count && i < d.Windows.Count; i++)
+                        {
+                            var st = d.Scene.Strips[i];
+                            d.Windows[i].MoveTo(d.Screen.Bounds.Left + (int)Math.Round(st.X * unit), d.Screen.Bounds.Top + (int)Math.Round(st.Y * unit));
+                        }
+                    }
+                    dragRect = r;
+                }
+                else FullLook();        // resized: its string is a different length now
+            }
+            if ((now - windowsAt).TotalSeconds > ((now - lastDownAt).TotalSeconds < 0.5 ? 0.1 : 0.25)) FullLook();
+            if (!down && (now - lastDownAt).TotalSeconds > 0.5) dragWindow = IntPtr.Zero;
+        }
+
         void HideWindows()
         {
             foreach (var d in displays) { foreach (var w in d.Windows) { w.Hide(); w.Dispose(); } d.Windows.Clear(); d.Shown = false; }
@@ -691,8 +752,7 @@ namespace BoostBar
             else if (WantLit && lit < 1) { lit = Math.Min(1, lit + dt / (takes ? 0.6 : 0.2)); moved = true; }
 
             if (hang <= 0 && !WantHung) { HideWindows(); timer.Interval = 500; return; }
-            // app windows move: look again a few times a second
-            if (LightPrefs.Placement == 2 && (nowT - windowsAt).TotalSeconds > 0.25) { windowsAt = nowT; Rebuild(); }
+            TrackWindows(nowT);
             foreach (var d in displays) ShowWindows(d);
 
             // the 8-bit style steps at about 12 frames a second, like an old animated GIF (the reel-in runs smoothly)
@@ -744,7 +804,9 @@ namespace BoostBar
             }
             // a steady string draws once and then only checks in twice a second
             quiet = changed || moved ? 0 : quiet + 1;
-            var want = quiet < 45 ? 33 : (LightPrefs.Placement == 2 ? 250 : 500);
+            var dragging = LightPrefs.Placement == 2 && (nowT - lastDownAt).TotalSeconds < 0.5;
+            // following windows, an idle string still checks the mouse button twenty times a second so a drag is caught at once
+            var want = dragging ? 16 : (quiet < 45 ? 33 : (LightPrefs.Placement == 2 ? 50 : 500));
             if (timer.Interval != want) timer.Interval = want;
         }
 
@@ -1041,6 +1103,13 @@ namespace BoostBar
                 var two = new LightScene(800, 500, 24, 480, 2, wl, new[] { new LightScene.Span { X0 = 100, Y0 = 200, X1 = 500, Y1 = 200, Sag = 4 }, new LightScene.Span { X0 = 300, Y0 = 60, X1 = 700, Y1 = 320, Sag = 30 } });
                 var e2 = new LightEngine(3); e2.Resize(two.Bulbs.Length); e2.Pattern = LightPattern.Steady; e2.Step(0.1);
                 Check("two strings of their own: a strip each, bulbs on both", two.Strips.Count == 2 && two.Bulbs.Length > 20 && two.Render(e2.Leds, 1, 1, 0.7, true) && two.Strips.All(st => st.Buf.Any(b => b != 0)));
+                var tagged = new LightScene(800, 500, 24, 480, 2, wl, new[] { new LightScene.Span { X0 = 100, Y0 = 200, X1 = 500, Y1 = 200, Sag = 4, Tag = 7 }, new LightScene.Span { X0 = 300, Y0 = 60, X1 = 700, Y1 = 60, Sag = 4, Tag = 9 } });
+                tagged.Render(e2.Leds, 1, 1, 0.7, true);
+                var before = (byte[])tagged.Strips[0].Buf.Clone(); double sx = tagged.Strips[0].X, ox = tagged.Strips[1].X, bx = tagged.Bulbs[0].X;
+                var slid = tagged.Translate(7, 40, -15); var redrawn = tagged.Render(e2.Leds, 1, 1, 0.7, true);
+                Check("a dragged window's string slides without being redrawn, and the others stay put", slid && !redrawn && tagged.Strips[0].Buf.SequenceEqual(before) && tagged.Strips[0].X == sx + 40 && tagged.Strips[1].X == ox && tagged.Bulbs[0].X == bx + 40 && !tagged.Translate(3, 1, 1));
+                var off = new LightScene(800, 500, 24, 480, 2, wl, new[] { new LightScene.Span { X0 = -200, Y0 = 100, X1 = 300, Y1 = 100, Sag = 4, Tag = 5 } });
+                Check("a window hanging off the screen keeps its whole strip", off.Strips.Count == 1 && off.Strips[0].X < -200);
                 Check("with no strings and no screen edge there is nothing to draw", new LightScene(800, 500, 24, 480, 2, wl).Bulbs.Length == 0);
                 wl.Placement = 0; wl.Flush = true;
                 var flush = new LightScene(800, 500, 24, 480, 2, wl);

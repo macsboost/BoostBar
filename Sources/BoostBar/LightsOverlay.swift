@@ -45,6 +45,16 @@ final class LightsController {
     private var statusKey = ""
     private var statusAt = 0.0
     private var windowsAt = 0.0
+    // following a dragged window: which one, where it was last, and when a mouse button was last down
+    private var dragID = 0
+    private var dragRect = CGRect.zero
+    private var wasDown = false
+    private var lastDownAt = -10.0
+    /// The app windows from the last full look, front first (window number and frame, y down from the first display's top).
+    private static var lastWindows: [(id: Int, rect: CGRect)] = []
+    /// How long the last full look at the window list took, and the last single-window look, in milliseconds.
+    private(set) var scanMs = 0.0
+    private(set) var quickScanMs = 0.0
 
     /// How many bulbs the main display's string has (a stream sender is set to this).
     var bulbCount: Int { displays.first?.scene.bulbs.count ?? 0 }
@@ -116,12 +126,16 @@ final class LightsController {
         let me = Int(ProcessInfo.processInfo.processIdentifier)
         var front: [CGRect] = []
         var out: [LightScene.Span] = []
+        var seen: [(id: Int, rect: CGRect)] = []
+        defer { lastWindows = seen }
         for w in list {
             guard (w[kCGWindowLayer as String] as? Int) == 0, (w[kCGWindowOwnerPID as String] as? Int) != me,
                   (w[kCGWindowAlpha as String] as? Double ?? 1) > 0.05, let b = w[kCGWindowBounds as String] as? [String: Any],
                   let r = CGRect(dictionaryRepresentation: b as CFDictionary), r.width > 120, r.height > 60 else { continue }
+            let id = w[kCGWindowNumber as String] as? Int ?? 0
             defer { front.append(r) }
             guard front.count < 24 else { break }
+            seen.append((id, r))
             let y = (Double(r.minY) - sy).rounded()
             guard y >= top - 1, y < Double(f.height) - 30 else { continue }
             // take away what the windows in front of this one cover
@@ -136,8 +150,8 @@ final class LightsController {
                 parts = next
             }
             for (a, z) in parts {
-                let x0 = max(0, a - sx).rounded() + 8, x1 = min(Double(f.width), z - sx).rounded() - 8
-                if x1 - x0 > 70 { out.append(.init(x0: x0, y0: y, x1: x1, y1: y, sag: LightPrefs.swag * 0.3)) }
+                let x0 = (a - sx).rounded() + 8, x1 = (z - sx).rounded() - 8
+                if x1 - x0 > 70, x1 > 0, x0 < Double(f.width) { out.append(.init(x0: x0, y0: y, x1: x1, y1: y, sag: LightPrefs.swag * 0.3, tag: id)) }
             }
         }
         return out
@@ -221,6 +235,72 @@ final class LightsController {
         d.scene.invalidate()
     }
 
+    /// Puts each strip's layer where its strip is now (after a string was moved; nothing is redrawn).
+    private func positionLayers(_ d: Display) {
+        let h = Double(d.screen.frame.height)
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        for (i, st) in d.scene.strips.enumerated() where i < d.layers.count {
+            d.layers[i].frame = CGRect(x: st.x, y: h - (st.y + st.h), width: st.w, height: st.h)
+        }
+        CATransaction.commit()
+    }
+
+    /// One window's frame, asked for on its own (cheap enough for every frame of a drag).
+    private static func frame(ofWindow id: Int) -> CGRect? {
+        guard id != 0, let list = CGWindowListCopyWindowInfo([.optionIncludingWindow], CGWindowID(id)) as? [[String: Any]],
+              let b = list.first?[kCGWindowBounds as String] as? [String: Any] else { return nil }
+        return CGRect(dictionaryRepresentation: b as CFDictionary)
+    }
+
+    private var dragActive: Bool { LightPrefs.placement == 2 && CACurrentMediaTime() - lastDownAt < 0.5 }
+
+    /// A mouse button went down somewhere: wake up at once if the lights follow windows.
+    private func pressed() {
+        guard LightPrefs.enabled, LightPrefs.placement == 2, !paused else { return }
+        lastDownAt = CACurrentMediaTime()
+        retime(fast: true)
+    }
+
+    /// Keeps the strings on app windows where the windows are. While a button is down the window under the pointer is
+    /// asked for by itself every frame and its string is slid along with it, not redrawn; the whole list (which strings
+    /// other windows cover, new and closed windows) is read ten times a second during a drag and four times otherwise.
+    private func trackWindows(_ now: Double) {
+        guard LightPrefs.placement == 2 else { dragID = 0; return }
+        let down = NSEvent.pressedMouseButtons & 1 != 0
+        if down { lastDownAt = now }
+        func fullLook() {
+            let t0 = CACurrentMediaTime()
+            windowsAt = now; rebuildIfNeeded()
+            scanMs = (CACurrentMediaTime() - t0) * 1000
+            if dragID != 0 { dragRect = Self.lastWindows.first { $0.id == dragID }?.rect ?? dragRect }
+        }
+        if down, !wasDown {
+            fullLook()
+            let m = NSEvent.mouseLocation, top = NSScreen.screens.first?.frame.height ?? 0
+            let p = CGPoint(x: m.x, y: top - m.y)
+            dragID = Self.lastWindows.first { $0.rect.contains(p) }?.id ?? 0
+            dragRect = Self.lastWindows.first { $0.id == dragID }?.rect ?? .zero
+        }
+        wasDown = down
+        if down, dragID != 0 {
+            let t0 = CACurrentMediaTime()
+            let r = Self.frame(ofWindow: dragID)
+            quickScanMs = (CACurrentMediaTime() - t0) * 1000
+            if let r, r != dragRect {
+                if r.size == dragRect.size {
+                    let dx = Double(r.minX - dragRect.minX), dy = Double(r.minY - dragRect.minY), id = dragID
+                    dragRect = r
+                    for d in displays where d.scene.translate(tag: id, dx: dx, dy: dy) {
+                        d.spans = d.spans.map { var s = $0; if s.tag == id { s.x0 += dx; s.x1 += dx; s.y0 += dy; s.y1 += dy }; return s }
+                        positionLayers(d)
+                    }
+                } else { fullLook() }        // resized: its string is a different length now
+            }
+        }
+        if now - windowsAt > (now - lastDownAt < 0.5 ? 0.1 : 0.25) { fullLook() }
+        if !down, now - lastDownAt > 0.5 { dragID = 0 }
+    }
+
     private func hideWindows(_ d: Display) {
         d.host?.orderOut(nil); d.host = nil; d.layers = []
     }
@@ -238,6 +318,8 @@ final class LightsController {
         for n in [NSWorkspace.screensDidWakeNotification, NSWorkspace.sessionDidBecomeActiveNotification] {
             ws.addObserver(forName: n, object: nil, queue: .main) { [weak self] _ in self?.setPaused(false) }
         }
+        // mouse-down anywhere (no permission needed for mouse events): a dragged window is followed from its first frame
+        NSEvent.addGlobalMonitorForEvents(matching: .leftMouseDown) { [weak self] _ in self?.pressed() }
         let dn = DistributedNotificationCenter.default()
         dn.addObserver(forName: Notification.Name("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in self?.setPaused(true) }
         dn.addObserver(forName: Notification.Name("com.apple.screenIsUnlocked"), object: nil, queue: .main) { [weak self] _ in self?.setPaused(false) }
@@ -252,7 +334,7 @@ final class LightsController {
         }
     }
 
-    private var frameTime: Double { ProcessInfo.processInfo.isLowPowerModeEnabled ? 1.0 / 15 : 1.0 / 30 }
+    private var frameTime: Double { dragActive ? 1.0 / 60 : (ProcessInfo.processInfo.isLowPowerModeEnabled ? 1.0 / 15 : 1.0 / 30) }
 
     private func retime(fast: Bool) {
         guard !paused else { return }
@@ -286,8 +368,7 @@ final class LightsController {
             reportStatus(now)
             return
         }
-        // app windows move: look again a few times a second
-        if LightPrefs.placement == 2, now - windowsAt > 0.25 { windowsAt = now; rebuildIfNeeded() }
+        trackWindows(now)
         for d in displays { showWindows(d) }
 
         // the 8-bit style steps at about 12 frames a second, like an old animated GIF (the reel-in runs smoothly)
@@ -335,7 +416,7 @@ final class LightsController {
         }
         // a steady string draws once and then only checks in twice a second
         quiet = changed || moved ? 0 : quiet + 1
-        retime(fast: quiet < 45 || LightPrefs.placement == 2 && quiet < 46)
+        retime(fast: quiet < 45 || dragActive)
         reportStatus(now)
     }
 
@@ -360,6 +441,12 @@ final class LightsController {
         }
         if s.looksSwapped { out += " That looked like the other byte order: try the byte-order switch below." }
         return out + " This string has \(bulbCount) bulbs."
+    }
+
+    /// One line for Settings: what following the app windows costs.
+    var trackingStatus: String {
+        guard LightPrefs.enabled, LightPrefs.placement == 2 else { return "" }
+        return String(format: "Window tracking: the last full look took %.1f ms, the last look at one dragged window %.2f ms.", scanMs, quickScanMs)
     }
 
     // MARK: Snow

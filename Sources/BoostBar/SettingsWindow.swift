@@ -1198,6 +1198,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             p.slider("Swag", min: 0, max: 30, get: { LightPrefs.swag }, set: { LightPrefs.swag = $0; changed() }, value: { String(format: "%.0f pt", $0) })
             p.popup("Where", items: ["Along the top of the screen", "Around the whole screen", "Over the top of each app window"],
                     get: { LightPrefs.placement }, set: { LightPrefs.placement = $0; changed() })
+            p.label { lights.trackingStatus }
             p.check("Hide the wires (only the bulbs poke in, flush with the edge)", get: { LightPrefs.flush }, set: { LightPrefs.flush = $0; changed() })
             p.button("Hang Your Own Strings…") { LightPrefs.enabled = true; changed(); LightStringEditor.shared.open() }
             p.button("Take Down My Strings") { LightPrefs.strings = []; changed() }

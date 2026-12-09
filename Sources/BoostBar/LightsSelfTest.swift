@@ -117,6 +117,18 @@ enum LightsSelfTest {
             let e = LightEngine(seed: 3); e.resize(scene.bulbs.count); e.pattern = .steady; e.step(0.1)
             check("two strings of their own: a strip each, bulbs on both", scene.strips.count == 2 && scene.bulbs.count > 20
                   && scene.render(leds: e.leds, hang: 1, lit: 1, inten: 0.7, scaleBrightness: true) && scene.strips.allSatisfy { $0.buf.contains { $0 != 0 } })
+            do {
+                let tagged = [LightScene.Span(x0: 100, y0: 200, x1: 500, y1: 200, sag: 4, tag: 7), LightScene.Span(x0: 300, y0: 60, x1: 700, y1: 60, sag: 4, tag: 9)]
+                let s = LightScene(width: 800, height: 500, top: 24, bottom: 480, pixelScale: 2, look: look, spans: tagged)
+                s.render(leds: e.leds, hang: 1, lit: 1, inten: 0.7, scaleBrightness: true)
+                let before = s.strips[0].buf, x = s.strips[0].x, other = s.strips[1].x, bulb = s.bulbs[0].x
+                let moved = s.translate(tag: 7, dx: 40, dy: -15)
+                let redrawn = s.render(leds: e.leds, hang: 1, lit: 1, inten: 0.7, scaleBrightness: true)
+                check("a dragged window's string slides without being redrawn, and the others stay put",
+                      moved && !redrawn && s.strips[0].buf == before && s.strips[0].x == x + 40 && s.strips[1].x == other && s.bulbs[0].x == bulb + 40 && !s.translate(tag: 3, dx: 1, dy: 1))
+                let off = LightScene(width: 800, height: 500, top: 24, bottom: 480, pixelScale: 2, look: look, spans: [LightScene.Span(x0: -200, y0: 100, x1: 300, y1: 100, sag: 4, tag: 5)])
+                check("a window hanging off the screen keeps its whole strip", off.strips.count == 1 && off.strips[0].x < -200)
+            }
             check("with no strings and no screen edge there is nothing to draw", LightScene(width: 800, height: 500, top: 24, bottom: 480, pixelScale: 2, look: look).bulbs.isEmpty)
             look.placement = 0; look.flush = true
             let flush = LightScene(width: 800, height: 500, top: 24, bottom: 480, pixelScale: 2, look: look)

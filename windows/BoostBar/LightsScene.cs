@@ -30,7 +30,8 @@ namespace BoostBar
     {
         public struct Bulb { public double X, Y, Angle; }
         /// A string between two points (the top of an app window, or one the user hung), sagging `Sag` points in the middle.
-        public struct Span { public double X0, Y0, X1, Y1, Sag; public string Key => X0 + "," + Y0 + "," + X1 + "," + Y1 + "," + Sag; }
+        /// `Tag` names the app window it hangs on (0 for a string the user hung): strings with a tag can be moved without redrawing.
+        public struct Span { public double X0, Y0, X1, Y1, Sag; public long Tag; public string Key => X0 + "," + Y0 + "," + X1 + "," + Y1 + "," + Sag + "," + Tag; }
         struct Px { public int Dx, Dy; public byte Cov, Shade, Core, Spec; }
         public sealed class Strip
         {
@@ -51,6 +52,8 @@ namespace BoostBar
         public List<double[]> Wires = new List<double[]>();     // x, y, x, y, ...
         public List<Strip> Strips = new List<Strip>();
         List<Px[]> body = new List<Px[]>(), socket = new List<Px[]>();
+        struct Part { public long Tag; public int Start, Count, Wire, Strip; }
+        readonly List<Part> parts = new List<Part>();      // each extra string's pieces: its bulbs, its wire and its strip
         int[] sprite, runStart, runLen; int liftCount, liftWires;      // bulbs with the same tilt share a sprite; a string is reeled in on its own
         byte[] kernel = new byte[0]; int kr;
         List<double> glowX = new List<double>(), glowY = new List<double>();
@@ -175,9 +178,14 @@ namespace BoostBar
                     starts.Add(start); lens.Add(n + 1);
                 }
                 Wires.Add(line.ToArray());
-                double sx0 = Math.Max(0, Math.Min(sp.X0, sp.X1) - reach), sx1 = Math.Min(width, Math.Max(sp.X0, sp.X1) + reach);
-                double sy0 = Math.Max(0, Math.Min(sp.Y0, sp.Y1) - 4), sy1 = Math.Min(height, Math.Max(sp.Y0, sp.Y1) + (look.Flush ? 0 : sp.Sag) + reach + 6);
-                if (sx1 - sx0 > 2 && sy1 - sy0 > 2) Strips.Add(new Strip(sx0, sy0, sx1 - sx0, sy1 - sy0, Scale));
+                // a window's string keeps its whole strip even where it hangs off the screen, so it can slide back on as it is
+                var free = sp.Tag != 0;
+                double sx0 = free ? Math.Min(sp.X0, sp.X1) - reach : Math.Max(0, Math.Min(sp.X0, sp.X1) - reach), sx1 = free ? Math.Max(sp.X0, sp.X1) + reach : Math.Min(width, Math.Max(sp.X0, sp.X1) + reach);
+                double sy0 = free ? Math.Min(sp.Y0, sp.Y1) - 4 : Math.Max(0, Math.Min(sp.Y0, sp.Y1) - 4);
+                var sy1 = (free ? Math.Max(sp.Y0, sp.Y1) : Math.Min(height, Math.Max(sp.Y0, sp.Y1))) + (look.Flush ? 0 : sp.Sag) + reach + 6;
+                var stripAt = -1;
+                if (sx1 - sx0 > 2 && sy1 - sy0 > 2) { Strips.Add(new Strip(sx0, sy0, sx1 - sx0, sy1 - sy0, Scale)); stripAt = Strips.Count - 1; }
+                parts.Add(new Part { Tag = sp.Tag, Start = start, Count = n + 1, Wire = Wires.Count - 1, Strip = stripAt });
             }
             Bulbs = all.ToArray(); runStart = starts.ToArray(); runLen = lens.ToArray();
             if (look.Perimeter)
@@ -520,6 +528,23 @@ namespace BoostBar
                 }
             }
             return true;
+        }
+
+        /// Moves the strings on one app window without redrawing them: a strip's picture is relative to the strip, so
+        /// only where it sits changes. Returns false if this scene has no string with that tag.
+        public bool Translate(long tag, double dx, double dy)
+        {
+            var moved = false;
+            foreach (var p in parts)
+            {
+                if (p.Tag != tag || tag == 0) continue;
+                for (var i = p.Start; i < p.Start + p.Count; i++) { Bulbs[i].X += dx; Bulbs[i].Y += dy; }
+                var w = Wires[p.Wire];
+                for (var i = 0; i + 1 < w.Length; i += 2) { w[i] += dx; w[i + 1] += dy; }
+                if (p.Strip >= 0) { Strips[p.Strip].X += dx; Strips[p.Strip].Y += dy; }
+                moved = true;
+            }
+            return moved;
         }
 
         /// Forget the last frame (the next Render draws even if nothing changed).

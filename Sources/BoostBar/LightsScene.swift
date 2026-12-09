@@ -35,11 +35,13 @@ struct LightLook: Equatable {
 final class LightScene {
     struct Bulb { var x: Double; var y: Double; var angle: Double }
     /// A string between two points (the top of an app window, or one the user hung), sagging `sag` points in the middle.
-    struct Span: Equatable { var x0: Double; var y0: Double; var x1: Double; var y1: Double; var sag: Double }
+    /// `tag` names the app window it hangs on (0 for a string the user hung): strings with a tag can be moved without redrawing.
+    struct Span: Equatable { var x0: Double; var y0: Double; var x1: Double; var y1: Double; var sag: Double; var tag = 0 }
     struct Px { var dx: Int32; var dy: Int32; var cov: UInt8; var shade: UInt8; var core: UInt8; var spec: UInt8 }
 
     final class Strip {
-        let x: Double, y: Double, w: Double, h: Double      // points, screen-local
+        var x: Double, y: Double                            // points, screen-local
+        let w: Double, h: Double
         let pw: Int, ph: Int
         var buf: [UInt8]
         var cache: [UInt8]?
@@ -67,6 +69,8 @@ final class LightScene {
     private var runLen: [Int] = []
     private var liftCount = 0
     private var liftWires = 0
+    /// Each extra string's pieces: its bulbs, its wire and its strip.
+    private var parts: [(tag: Int, start: Int, count: Int, wire: Int, strip: Int?)] = []
     private var kernel: [UInt8] = []
     private var kr = 0
     private var glowOff: [(x: Double, y: Double)] = []
@@ -182,9 +186,14 @@ final class LightScene {
             }
             wires.append(line)
             runStart.append(contentsOf: [Int](repeating: start, count: n + 1)); runLen.append(contentsOf: [Int](repeating: n + 1, count: n + 1))
-            let x0 = max(0, min(sp.x0, sp.x1) - reach), x1 = min(width, max(sp.x0, sp.x1) + reach)
-            let y0 = max(0, min(sp.y0, sp.y1) - 4), y1 = min(height, max(sp.y0, sp.y1) + (look.flush ? 0 : sp.sag) + reach + 6)
-            if x1 - x0 > 2, y1 - y0 > 2 { strips.append(Strip(x: x0, y: y0, w: x1 - x0, h: y1 - y0, scale: scale)) }
+            // a window's string keeps its whole strip even where it hangs off the screen, so it can slide back on as it is
+            let free = sp.tag != 0
+            let x0 = free ? min(sp.x0, sp.x1) - reach : max(0, min(sp.x0, sp.x1) - reach), x1 = free ? max(sp.x0, sp.x1) + reach : min(width, max(sp.x0, sp.x1) + reach)
+            let y0 = free ? min(sp.y0, sp.y1) - 4 : max(0, min(sp.y0, sp.y1) - 4)
+            let y1 = (free ? max(sp.y0, sp.y1) : min(height, max(sp.y0, sp.y1))) + (look.flush ? 0 : sp.sag) + reach + 6
+            var stripAt: Int?
+            if x1 - x0 > 2, y1 - y0 > 2 { strips.append(Strip(x: x0, y: y0, w: x1 - x0, h: y1 - y0, scale: scale)); stripAt = strips.count - 1 }
+            parts.append((sp.tag, start, n + 1, wires.count - 1, stripAt))
         }
         if look.perimeter {
             let side = 6 + reach + 6
@@ -509,6 +518,19 @@ final class LightScene {
             }
         }
         return true
+    }
+
+    /// Moves the strings on one app window without redrawing them: a strip's picture is relative to the strip, so only
+    /// where it sits changes. Returns false if this scene has no string with that tag.
+    func translate(tag: Int, dx: Double, dy: Double) -> Bool {
+        var moved = false
+        for p in parts where p.tag == tag && tag != 0 {
+            for i in p.start..<(p.start + p.count) { bulbs[i].x += dx; bulbs[i].y += dy }
+            wires[p.wire] = wires[p.wire].map { (x: $0.x + dx, y: $0.y + dy) }
+            if let s = p.strip { strips[s].x += dx; strips[s].y += dy }
+            moved = true
+        }
+        return moved
     }
 
     /// Forget the last frame (the next `render` draws even if nothing changed).
