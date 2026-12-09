@@ -1,0 +1,83 @@
+name: Linux Build (beta)
+
+# Builds the Linux edition (Python + GTK 3, linux/) into boostbar_<VERSION>_amd64.deb, installs it, runs its
+# self-test, draws snapshots, starts it under a virtual display, and installs it on clean Debian 12 and Ubuntu 22.04.
+# The .deb is a build artifact only: this workflow doesn't touch releases.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: ["linux/**", ".github/workflows/linux.yml", "VERSION"]
+  push:
+    branches: [main]
+    paths: ["linux/**", ".github/workflows/linux.yml", "VERSION"]
+
+concurrency:
+  group: linux-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install GTK, the tray library and test tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q python3-gi python3-gi-cairo python3-cairo gir1.2-gtk-3.0 \
+            gir1.2-ayatanaappindicator3-0.1 xvfb imagemagick lintian
+
+      - name: Build the .deb
+        run: linux/packaging/build-deb.sh
+
+      - name: Lintian (packaging advice; doesn't fail the build)
+        run: lintian --no-tag-display-limit build/linux/*.deb || true
+
+      - name: Install it
+        run: sudo apt-get install -y ./build/linux/boostbar_*_amd64.deb
+
+      - name: Self-test
+        run: boostbar --selftest
+
+      - name: Snapshots (the bar, tray icon, weather icons, a chart, and the Settings pages)
+        run: |
+          boostbar --snapshot snapshots
+          xvfb-run -a -s "-screen 0 1600x900x24" boostbar --snapshot-ui snapshots
+
+      - name: Smoke test (starts on a virtual display, keeps running; idle cost on this runner)
+        run: |
+          export XDG_CONFIG_HOME="$RUNNER_TEMP/cfg"
+          Xvfb :91 -screen 0 1600x900x24 & XV=$!
+          sleep 2
+          DISPLAY=:91 boostbar > "$RUNNER_TEMP/boostbar.log" 2>&1 & PID=$!
+          sleep 15
+          if ! kill -0 "$PID" 2>/dev/null; then echo "::error::BoostBar quit within 15 s"; cat "$RUNNER_TEMP/boostbar.log"; exit 1; fi
+          DISPLAY=:91 import -window root snapshots/smoke_desktop.png || true
+          t() { awk '{print $14 + $15}' /proc/$PID/stat; }
+          T0=$(t); sleep 60; T1=$(t)
+          if ! kill -0 "$PID" 2>/dev/null; then echo "::error::BoostBar quit while idle"; cat "$RUNNER_TEMP/boostbar.log"; exit 1; fi
+          HZ=$(getconf CLK_TCK)
+          echo "Idle CPU over 60 s on the CI runner (a virtual machine): $(( (T1 - T0) * 1000 / HZ )) ms of CPU time"
+          kill "$PID"; kill "$XV" || true
+          echo "--- log"; cat "$RUNNER_TEMP/boostbar.log"
+
+      - name: Install on clean Debian 12 and Ubuntu 22.04 (dependencies come from apt)
+        run: |
+          for img in debian:12 ubuntu:22.04; do
+            echo "=== $img"
+            docker run --rm -v "$PWD/build/linux:/deb:ro" "$img" bash -c \
+              "apt-get update -q >/dev/null && DEBIAN_FRONTEND=noninteractive apt-get install -y -q /deb/boostbar_*_amd64.deb >/dev/null && boostbar --version && boostbar --selftest"
+          done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BoostBar-Linux-deb
+          path: |
+            build/linux/boostbar_*_amd64.deb
+            build/linux/boostbar_*_amd64.deb.sha256
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: BoostBar-Linux-snapshots
+          path: snapshots/

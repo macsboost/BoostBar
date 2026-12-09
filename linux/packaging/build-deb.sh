@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# Builds build/linux/boostbar_<VERSION>_amd64.deb from linux/ (run from the repo root).
+set -euo pipefail
+VERSION="$(tr -d '[:space:]' < VERSION)"
+OUT=build/linux
+PKG="$OUT/pkg"
+rm -rf "$PKG"
+mkdir -p "$PKG/DEBIAN" "$PKG/usr/bin" "$PKG/usr/lib/boostbar/boostbar" "$PKG/usr/share/applications" "$PKG/usr/share/doc/boostbar"
+
+cp linux/boostbar/*.py "$PKG/usr/lib/boostbar/boostbar/"
+echo "$VERSION" > "$PKG/usr/lib/boostbar/boostbar/VERSION"
+cat > "$PKG/usr/bin/boostbar" <<'SH'
+#!/bin/sh
+PYTHONPATH=/usr/lib/boostbar${PYTHONPATH:+:$PYTHONPATH} exec python3 -m boostbar "$@"
+SH
+chmod 755 "$PKG/usr/bin/boostbar"
+cp linux/packaging/boostbar.desktop "$PKG/usr/share/applications/"
+for s in 16 24 32 48 64 128 256 512; do
+  d="$PKG/usr/share/icons/hicolor/${s}x${s}/apps"
+  mkdir -p "$d"
+  cp "linux/packaging/icons/boostbar-$s.png" "$d/boostbar.png"
+done
+{ echo "Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/"
+  echo "Upstream-Name: BoostBar"
+  echo "Source: https://github.com/macsboost/BoostBar"
+  echo
+  echo "Files: *"
+  echo "Copyright: 2026 MacsBoost / X1 Racing, Mac McAlpine"
+  echo "License: MIT"
+  sed -e 's/^$/./' -e 's/^/ /' LICENSE; } > "$PKG/usr/share/doc/boostbar/copyright"
+gzip -9n -c > "$PKG/usr/share/doc/boostbar/changelog.gz" <<CH
+boostbar ($VERSION) unstable; urgency=low
+
+  * Beta of the Linux edition. See https://github.com/macsboost/BoostBar/releases
+
+ -- Mac McAlpine <macsboost@users.noreply.github.com>  $(date -R)
+CH
+
+find "$PKG" -type d -exec chmod 755 {} +
+find "$PKG/usr" -type f ! -path "*/usr/bin/*" -exec chmod 644 {} +
+SIZE="$(du -sk "$PKG/usr" | cut -f1)"
+sed -e "s/@VERSION@/$VERSION/" -e "s/@SIZE@/$SIZE/" linux/packaging/control.in > "$PKG/DEBIAN/control"
+DEB="$OUT/boostbar_${VERSION}_amd64.deb"
+dpkg-deb --root-owner-group -Zxz --build "$PKG" "$DEB" >/dev/null
+sha256sum "$DEB" | sed "s#  .*/#  #" > "$DEB.sha256"
+echo "$DEB"

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=BoostBar
+GenericName=System Monitor Bar
+Comment=Network, CPU, memory, battery, temperature and weather at a glance, with googly eyes
+Exec=boostbar
+Icon=boostbar
+Terminal=false
+Categories=Utility;System;Monitor;
+Keywords=monitor;cpu;network;memory;battery;weather;
+StartupNotify=false

@@ -1,0 +1,632 @@
+"""BoostBar for Linux (beta): a small always-on-top bar on the desktop plus a tray icon, GTK 3.
+
+The Linux desktops don't let an app draw inside the top bar or the taskbar the way macOS and Windows do, so the full
+bar is its own little window you can drag anywhere, and the tray icon (an AppIndicator, where the desktop shows them)
+carries the menu and a short readout.
+"""
+import importlib
+import os
+import subprocess
+import time
+
+import cairo
+import gi
+
+gi.require_version('Gtk', '3.0')
+gi.require_version('Gdk', '3.0')
+from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
+
+from . import monitors, prefs as prefs_mod, render, updater  # noqa: E402
+from .weather import Weather  # noqa: E402
+
+AppIndicator = None
+for _ns in ('AyatanaAppIndicator3', 'AppIndicator3'):
+    try:
+        gi.require_version(_ns, '0.1')
+        AppIndicator = importlib.import_module('gi.repository.' + _ns)
+        break
+    except (ValueError, ImportError):
+        pass
+
+APP_ID = 'com.macsboost.boostbar'
+TIP_JAR = 'https://biz-cord.com/boostbar/donate'
+
+
+def open_url(url):
+    try:
+        Gtk.show_uri_on_window(None, url, Gdk.CURRENT_TIME)
+    except Exception:
+        subprocess.Popen(['xdg-open', url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+class State:
+    """Everything the drawing reads: the monitors, the eyes, the weather, the settings."""
+
+    def __init__(self, prefs):
+        self.prefs = prefs
+        self.cpu = monitors.CPU()
+        self.memory = monitors.Memory()
+        self.network = monitors.Network()
+        self.disk = monitors.Disk()
+        self.battery = monitors.Battery()
+        self.thermal = monitors.Thermal()
+        self.gpu = monitors.GPU()
+        self.eyes = render.Eyes()
+        self.weather = Weather(prefs)
+
+    def sample(self):
+        for m in (self.cpu, self.memory, self.network, self.disk, self.battery, self.thermal, self.gpu):
+            try:
+                m.sample()
+            except Exception:
+                pass
+
+    def deg(self, c):
+        if c is None:
+            return '--'
+        return '%d°F' % round(c * 9 / 5 + 32) if self.prefs['fahrenheit'] else '%d°C' % round(c)
+
+
+class BarWindow(Gtk.Window):
+    """The bar on the desktop: undecorated, above other windows, on every workspace. Drag it to move it; click it for
+    the menu; point at a piece for its chart."""
+
+    def __init__(self, app):
+        super().__init__(title='BoostBar')
+        self.app = app
+        self.set_decorated(False)
+        self.set_resizable(False)
+        self.set_skip_taskbar_hint(True)
+        self.set_skip_pager_hint(True)
+        self.set_keep_above(True)
+        self.set_type_hint(Gdk.WindowTypeHint.UTILITY)
+        self.set_accept_focus(False)
+        self.stick()
+        self.set_app_paintable(True)
+        vis = self.get_screen().get_rgba_visual()
+        if vis is not None:
+            self.set_visual(vis)
+        self.area = Gtk.DrawingArea()
+        self.area.add_events(Gdk.EventMask.BUTTON_PRESS_MASK | Gdk.EventMask.BUTTON_RELEASE_MASK |
+                             Gdk.EventMask.POINTER_MOTION_MASK | Gdk.EventMask.LEAVE_NOTIFY_MASK)
+        self.area.connect('draw', self.on_draw)
+        self.area.connect('button-press-event', self.on_press)
+        self.area.connect('button-release-event', self.on_release)
+        self.area.connect('motion-notify-event', self.on_motion)
+        self.area.connect('leave-notify-event', lambda *a: app.popup.hide_soon())
+        self.add(self.area)
+        self.connect('configure-event', self.on_configure)
+        self.press = None
+        self.dragging = False
+        self.relayout()
+        x, y = app.prefs['bar_x'], app.prefs['bar_y']
+        if x is not None and y is not None:
+            self.move(int(x), int(y))
+        else:
+            self.place_default()
+
+    @property
+    def scale(self):
+        return float(self.app.prefs['bar_scale'] or 1.0)
+
+    def place_default(self):
+        # top right of the main screen, under the panel
+        disp = Gdk.Display.get_default()
+        mon = disp.get_primary_monitor() or disp.get_monitor(0)
+        wa = mon.get_workarea()
+        w, _ = self.get_size()
+        self.move(wa.x + wa.width - w - 12, wa.y + 8)
+
+    def relayout(self):
+        w = self.app.strip.layout()
+        sw, sh = int(round(w * self.scale)), int(round(render.H * self.scale))
+        self.area.set_size_request(sw, sh)
+        self.resize(sw, sh)
+
+    def on_draw(self, widget, cr):
+        cr.set_operator(cairo.OPERATOR_CLEAR)
+        cr.paint()
+        cr.set_operator(cairo.OPERATOR_OVER)
+        cr.scale(self.scale, self.scale)
+        self.app.strip.draw(cr)
+        return True
+
+    def on_press(self, w, ev):
+        if ev.button == 1:
+            self.press = (ev.x_root, ev.y_root, ev.time)
+            self.dragging = False
+        elif ev.button == 3:
+            self.app.popup_menu(ev)
+        return True
+
+    def on_motion(self, w, ev):
+        if self.press and not self.dragging and abs(ev.x_root - self.press[0]) + abs(ev.y_root - self.press[1]) > 4:
+            self.dragging = True
+            self.app.popup.hide_now()
+            self.begin_move_drag(1, int(self.press[0]), int(self.press[1]), self.press[2])
+            self.press = None
+            return True
+        piece = self.app.strip.piece_at(ev.x / self.scale)
+        self.app.eyes_wake()
+        if piece:
+            self.app.popup.show_for(piece, self)
+        else:
+            self.app.popup.hide_soon()
+        return True
+
+    def on_release(self, w, ev):
+        if ev.button == 1 and self.press and not self.dragging:
+            self.app.popup.hide_now()
+            self.app.popup_menu(ev)
+        self.press = None
+        return True
+
+    def on_configure(self, w, ev):
+        # remember where it was put (X11 only: Wayland doesn't tell apps where their windows are)
+        if os.environ.get('XDG_SESSION_TYPE') != 'wayland':
+            GLib.timeout_add(600, self._save_pos)
+        return False
+
+    def _save_pos(self):
+        x, y = self.get_position()
+        self.app.prefs['bar_x'], self.app.prefs['bar_y'] = x, y
+        return False
+
+
+class Popup(Gtk.Window):
+    """The hover chart for one piece."""
+
+    W, H = 270, 158
+
+    def __init__(self, app):
+        super().__init__(type=Gtk.WindowType.POPUP)
+        self.app = app
+        self.piece = None
+        self.set_app_paintable(True)
+        vis = self.get_screen().get_rgba_visual()
+        if vis is not None:
+            self.set_visual(vis)
+        self.set_size_request(self.W, self.H)
+        self.connect('draw', self.on_draw)
+        self._hide_id = None
+
+    def show_for(self, piece, bar):
+        if self._hide_id:
+            GLib.source_remove(self._hide_id)
+            self._hide_id = None
+        self.piece = piece
+        bx, by = bar.get_position()
+        bw, bh = bar.get_size()
+        px = next((x for k, x, w in self.app.strip.pieces if k == piece), 0) * bar.scale
+        mon = Gdk.Display.get_default().get_monitor_at_window(bar.get_window()) if bar.get_window() else None
+        geo = mon.get_workarea() if mon else None
+        x = int(bx + px - 20)
+        y = int(by + bh + 6)
+        if geo:
+            x = max(geo.x + 4, min(x, geo.x + geo.width - self.W - 4))
+            if y + self.H > geo.y + geo.height:
+                y = int(by - self.H - 6)
+        self.set_transient_for(bar)
+        self.move(x, y)
+        self.show_all()
+        self.queue_draw()
+
+    def hide_soon(self):
+        if self.get_visible() and not self._hide_id:
+            self._hide_id = GLib.timeout_add(250, self._hide)
+
+    def hide_now(self):
+        self._hide()
+
+    def _hide(self):
+        self._hide_id = None
+        self.hide()
+        return False
+
+    def content(self):
+        s, p = self.app.state, self.piece
+        hist = lambda h: list(h)
+        if p == 'network':
+            n = s.network
+            return ('Network', ['Upload  ' + monitors.fmt_bytes(n.up, True), 'Download  ' + monitors.fmt_bytes(n.down, True)],
+                    ([u for u, d in hist(n.history)], [d for u, d in hist(n.history)]), (render.UP, render.DOWN), None)
+        if p == 'disk':
+            d = s.disk
+            return ('Disk', ['Reading  ' + monitors.fmt_bytes(d.read, True), 'Writing  ' + monitors.fmt_bytes(d.write, True)],
+                    ([r for r, w in hist(d.history)], [w for r, w in hist(d.history)]), (render.DOWN, render.UP), None)
+        if p == 'cpu':
+            c = s.cpu
+            return ('CPU  %d%%' % round(c.total * 100),
+                    ['User %d%%, system %d%%' % (round(c.user * 100), round(c.system * 100)), '%d cores' % c.cores],
+                    ([u + y for u, y in hist(c.history)], [y for u, y in hist(c.history)]), (render.USER, render.SYSTEM), 1.0)
+        if p == 'gpu':
+            g = s.gpu
+            return ('%s  %d%%' % (g.name or 'GPU', round((g.utilization or 0) * 100)), ['Busy share of the graphics chip'],
+                    ([v or 0 for v in hist(g.history)],), (render.GPU,), 1.0)
+        if p == 'memory':
+            m = s.memory
+            lines = ['%.1f of %.1f GB in use' % (m.used / 1e9, m.total / 1e9)]
+            if m.swap_used:
+                lines.append('Swap %.1f GB' % (m.swap_used / 1e9))
+            return ('Memory  %d%%' % round(m.fraction * 100), lines, (hist(m.history),), (render.MEMORY,), 1.0)
+        if p == 'battery':
+            b = s.battery
+            state = 'Charging' if b.charging else ('On power' if b.on_power else 'On battery')
+            lines = [state] + (['%.1f W' % b.watts] if b.watts else [])
+            return ('Battery  %s%%' % b.percent, lines, ([v or 0 for v in hist(b.history)],), (render.DOWN,), 100)
+        if p == 'temperature':
+            t = s.thermal
+            return ('CPU temperature  ' + s.deg(t.cpu), [], ([v or 0 for v in hist(t.history)],), (render.SYSTEM,), None)
+        if p == 'weather':
+            w = s.weather
+            if not w.configured:
+                return ('Weather', ['Type a city or US ZIP code in', 'Settings > Weather.'], (), (), None)
+            lines = [w.words] + (['Wind %d %s' % (round(w.wind), 'mph' if s.prefs['fahrenheit'] else 'km/h')] if w.wind is not None else [])
+            lines.append(s.prefs['weather_place'])
+            if w.problem:
+                lines.append(w.problem[:60])
+            return ('Weather  ' + w.text, lines, (), (), None)
+        return ('Googly eyes', ['They watch the pointer.', 'Turn them off in Settings.'], (), (), None)
+
+    def on_draw(self, w, cr):
+        cr.set_operator(cairo.OPERATOR_CLEAR)
+        cr.paint()
+        cr.set_operator(cairo.OPERATOR_OVER)
+        render.rounded(cr, 0.5, 0.5, self.W - 1, self.H - 1, 9)
+        cr.set_source_rgba(0.09, 0.10, 0.09, 0.96)
+        cr.fill_preserve()
+        cr.set_source_rgba(1, 1, 1, 0.15)
+        cr.set_line_width(1)
+        cr.stroke()
+        if not self.piece:
+            return True
+        title, lines, series, colors, peak = self.content()
+        render.text(cr, title, 12, 22, 13, bold=True)
+        y = 40
+        for l in lines:
+            render.text(cr, l, 12, y, 10.5, color=(1, 1, 1, 0.8))
+            y += 15
+        if series and any(series):
+            cr.save()
+            cr.translate(12, max(y, 72))
+            render.history_chart(cr, self.W - 24, self.H - max(y, 72) - 12, series, colors, peak)
+            cr.restore()
+        return True
+
+
+class App(Gtk.Application):
+    def __init__(self):
+        super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.FLAGS_NONE)
+        self.started = False
+
+    # -- start --------------------------------------------------------------------------------------------------
+
+    def do_activate(self):
+        if self.started:
+            # BoostBar opened again from the app menu: show the bar and Settings (the way back if both were hidden)
+            self.prefs['show_desktop_bar'] = True
+            self.apply_bar()
+            self.open_settings()
+            return
+        self.started = True
+        self.hold()
+        self.prefs = prefs_mod.Prefs()
+        self.state = State(self.prefs)
+        self.state.weather.on_change = lambda: GLib.idle_add(self.redraw)
+        self.strip = render.Strip(self.state)
+        self.state.sample()
+        self.popup = Popup(self)
+        self.build_menu()
+        self.build_tray()
+        self.bar = BarWindow(self)
+        # with no tray to reach the menu from, the bar always shows
+        if not self.prefs['show_desktop_bar'] and self.indicator is None and self.status_icon is None:
+            self.prefs['show_desktop_bar'] = True
+        self.apply_bar()
+        self.prefs.listeners.append(self.on_pref)
+        GLib.timeout_add_seconds(1, self.tick)
+        self.eyes_interval = 0
+        self.eyes_still = 0
+        self.last_pointer = None
+        self.schedule_eyes(33)
+        self.state.weather.refresh_if_due()
+        if self.prefs.fresh or not self.prefs['welcome_shown']:
+            GLib.timeout_add(1200, self.welcome)
+        if self.prefs['check_updates']:
+            GLib.timeout_add_seconds(15, lambda: self.check_updates(False) or False)
+            GLib.timeout_add_seconds(24 * 3600, lambda: (self.prefs['check_updates'] and self.check_updates(False)) or True)
+
+    def on_pref(self, key):
+        if key.startswith('show_') or key == 'bar_scale':
+            self.bar.relayout()
+        if key == 'show_desktop_bar':
+            self.apply_bar()
+        if key in ('weather_lat', 'fahrenheit'):
+            self.state.weather.updated = 0
+            self.state.weather.refresh_if_due()
+        self.redraw()
+
+    def apply_bar(self):
+        if self.prefs['show_desktop_bar']:
+            self.bar.show_all()
+        else:
+            self.bar.hide()
+            self.popup.hide_now()
+        if hasattr(self, 'bar_item'):
+            self.bar_item.handler_block(self.bar_item_handler)
+            self.bar_item.set_active(self.prefs['show_desktop_bar'])
+            self.bar_item.handler_unblock(self.bar_item_handler)
+
+    # -- the menu and the tray -------------------------------------------------------------------------------
+
+    def build_menu(self):
+        m = Gtk.Menu()
+        self.readouts = {}
+        for key in ('cpu', 'memory', 'network', 'battery', 'temperature', 'weather'):
+            it = Gtk.MenuItem(label='')
+            it.set_sensitive(False)
+            m.append(it)
+            self.readouts[key] = it
+        m.append(Gtk.SeparatorMenuItem())
+        self.bar_item = Gtk.CheckMenuItem(label='Show the Bar on the Desktop')
+        self.bar_item_handler = self.bar_item.connect('toggled', lambda i: self.prefs.__setitem__('show_desktop_bar', i.get_active()))
+        m.append(self.bar_item)
+        for text, fn in (('Settings…', self.open_settings), ('Check for Updates…', lambda: self.check_updates(True)),
+                         ('About BoostBar', self.about), ('Buy Mac an Energy Drink…', lambda: open_url(TIP_JAR))):
+            it = Gtk.MenuItem(label=text)
+            it.connect('activate', lambda i, f=fn: f())
+            m.append(it)
+        m.append(Gtk.SeparatorMenuItem())
+        q = Gtk.MenuItem(label='Quit BoostBar')
+        q.connect('activate', lambda i: self.quit())
+        m.append(q)
+        m.show_all()
+        self.menu = m
+        self.update_readouts()
+
+    def update_readouts(self):
+        s = self.state
+        vals = {
+            'cpu': 'CPU  %d%%' % round(s.cpu.total * 100),
+            'memory': 'Memory  %.1f of %.1f GB' % (s.memory.used / 1e9, s.memory.total / 1e9),
+            'network': 'Network  up %s, down %s' % (monitors.fmt_bytes(s.network.up, True), monitors.fmt_bytes(s.network.down, True)),
+            'battery': None if s.battery.percent is None else 'Battery  %d%%%s' % (s.battery.percent, ', on power' if s.battery.on_power else ''),
+            'temperature': None if s.thermal.cpu is None else 'Temperature  ' + s.deg(s.thermal.cpu),
+            'weather': None if not s.weather.configured or s.weather.temp is None else 'Weather  %s %s' % (s.weather.text, s.weather.words),
+        }
+        for k, it in self.readouts.items():
+            v = vals.get(k)
+            it.set_visible(v is not None)
+            if v is not None:
+                it.set_label(v)
+
+    def build_tray(self):
+        self.indicator = None
+        self.status_icon = None
+        rt = os.environ.get('XDG_RUNTIME_DIR') or '/tmp'
+        self.icon_dir = os.path.join(rt, 'boostbar-%d' % os.getuid())
+        os.makedirs(self.icon_dir, exist_ok=True)
+        self.icon_flip = False
+        self.icon_key = None
+        path = self.render_tray(force=True)
+        if AppIndicator is not None:
+            ind = AppIndicator.Indicator.new('boostbar', os.path.splitext(os.path.basename(path))[0],
+                                             AppIndicator.IndicatorCategory.SYSTEM_SERVICES)
+            ind.set_icon_theme_path(self.icon_dir)
+            ind.set_status(AppIndicator.IndicatorStatus.ACTIVE)
+            ind.set_title('BoostBar')
+            ind.set_menu(self.menu)
+            self.indicator = ind
+        else:
+            try:  # older trays (XFCE, MATE, X11): the GTK status icon
+                si = Gtk.StatusIcon.new_from_file(path)
+                si.set_tooltip_text('BoostBar')
+                si.connect('activate', lambda i: self.popup_menu(None))
+                si.connect('popup-menu', lambda i, b, t: self.popup_menu(None))
+                self.status_icon = si
+            except Exception:
+                self.status_icon = None
+        self.update_tray_label()
+
+    def render_tray(self, force=False):
+        s = self.state
+        net = min(1.0, max(s.network.up, s.network.down) / (s.network.peak or 1))
+        key = (round(s.cpu.total * 8), round(s.memory.fraction * 8), round(net * 8))
+        if not force and key == self.icon_key:
+            return None
+        self.icon_key = key
+        self.icon_flip = not self.icon_flip  # a new file name each time, or the tray keeps its cached picture
+        path = os.path.join(self.icon_dir, 'boostbar-tray-%s.png' % ('a' if self.icon_flip else 'b'))
+        render.tray_icon(path, s.cpu.total, s.memory.fraction, net)
+        return path
+
+    def update_tray(self):
+        path = self.render_tray()
+        if path:
+            name = os.path.splitext(os.path.basename(path))[0]
+            if self.indicator is not None:
+                self.indicator.set_icon_full(name, 'BoostBar')
+            elif self.status_icon is not None:
+                self.status_icon.set_from_file(path)
+        self.update_tray_label()
+
+    def update_tray_label(self):
+        s, mode = self.state, self.prefs['tray_label']
+        txt = ''
+        if mode == 'cpu':
+            txt = '%d%%' % round(s.cpu.total * 100)
+        elif mode == 'cpu_memory':
+            txt = '%d%%  %.1fG' % (round(s.cpu.total * 100), s.memory.used / 1e9)
+        elif mode == 'network':
+            txt = '↑%s ↓%s' % (monitors.fmt_rate_short(s.network.up), monitors.fmt_rate_short(s.network.down))
+        elif mode == 'temperature' and s.thermal.cpu is not None:
+            txt = s.deg(s.thermal.cpu)
+        elif mode == 'weather' and s.weather.temp is not None:
+            txt = s.weather.text
+        if self.indicator is not None:
+            self.indicator.set_label(txt, '100%  99.9G')
+        elif self.status_icon is not None:
+            self.status_icon.set_tooltip_text('BoostBar  ' + txt)
+
+    def popup_menu(self, ev):
+        self.update_readouts()
+        if ev is not None:
+            self.menu.popup_at_pointer(ev)
+        else:
+            self.menu.popup(None, None, None, None, 0, Gtk.get_current_event_time())
+
+    # -- timers -------------------------------------------------------------------------------------------------
+
+    def tick(self):
+        before = self.strip.visible()
+        self.state.sample()
+        self.state.weather.refresh_if_due()
+        if self.strip.visible() != before:
+            self.bar.relayout()
+        self.update_tray()
+        if self.menu.get_visible():
+            self.update_readouts()
+        self.redraw()
+        return True
+
+    def redraw(self):
+        if self.bar.get_visible():
+            self.bar.area.queue_draw()
+        if self.popup.get_visible():
+            self.popup.queue_draw()
+        return False
+
+    def schedule_eyes(self, ms, from_tick=False):
+        if ms == self.eyes_interval and not from_tick:
+            return
+        if getattr(self, 'eyes_source', None) and not from_tick:
+            GLib.source_remove(self.eyes_source)
+        self.eyes_interval = ms
+        self.eyes_source = GLib.timeout_add(ms, self.eyes_tick)
+
+    def eyes_wake(self):
+        self.eyes_still = 0
+        self.schedule_eyes(33)
+
+    def eyes_tick(self):
+        """Follow the pointer: 30 times a second while it moves, then 4 a second, then once a second when still."""
+        if not (self.prefs['show_eyes'] and self.bar.get_visible() and self.bar.get_window()):
+            if self.eyes_interval != 1000:
+                self.schedule_eyes(1000, from_tick=True)
+                return False
+            return True
+        e = self.state.eyes
+        changed = e.tick()
+        try:
+            seat = Gdk.Display.get_default().get_default_seat()
+            _, x, y = seat.get_pointer().get_position()
+            _, ox, oy = self.bar.get_window().get_origin()
+            sc = self.bar.scale
+            p = ((x - ox) / sc, (y - oy) / sc)
+        except Exception:
+            p = None
+        if p != self.last_pointer:
+            self.last_pointer = p
+            e.pointer = p
+            changed = True
+            self.eyes_still = 0
+        else:
+            self.eyes_still += 1
+        if changed:
+            k = next(((x, w) for kk, x, w in self.strip.pieces if kk == 'eyes'), None)
+            if k:
+                sc = self.bar.scale
+                self.bar.area.queue_draw_area(int(k[0] * sc) - 2, 0, int(k[1] * sc) + 4, int(render.H * sc))
+        want = 33 if self.eyes_still < 30 else (250 if self.eyes_still < 50 else 1000)
+        if want != self.eyes_interval:
+            self.schedule_eyes(want, from_tick=True)   # this source ends by returning False
+            return False
+        return True
+
+    # -- windows ------------------------------------------------------------------------------------------------
+
+    def open_settings(self):
+        from .settings_window import SettingsWindow
+        if getattr(self, 'settings', None) is None:
+            self.settings = SettingsWindow(self)
+            self.settings.connect('destroy', lambda *a: setattr(self, 'settings', None))
+        self.settings.present()
+
+    def welcome(self):
+        self.prefs['welcome_shown'] = True
+        tray = ('The tray icon carries the same menu and a short readout.' if self.indicator or self.status_icon else
+                'Your desktop has no tray for the icon (on GNOME, the AppIndicator extension adds one), so the bar is how you reach the menu.')
+        d = Gtk.MessageDialog(message_type=Gtk.MessageType.INFO, text='Welcome to BoostBar for Linux (beta)')
+        d.format_secondary_text(
+            'The bar is at the top right of your screen. Drag it anywhere, click it for the menu, and point at a piece '
+            'for its chart. ' + tray + ' Settings is in the menu.\n\nThis is a beta: if something looks wrong, open an '
+            'issue on GitHub.')
+        d.add_button('Open Settings', 1)
+        d.add_button('Got It', Gtk.ResponseType.OK)
+        d.set_default_response(Gtk.ResponseType.OK)
+        r = d.run()
+        d.destroy()
+        if r == 1:
+            self.open_settings()
+        return False
+
+    def about(self):
+        d = Gtk.AboutDialog()
+        d.set_program_name('BoostBar')
+        d.set_version(updater.current_version() + ' (beta for Linux)')
+        d.set_comments('A free flying bread tribute for your desktop: network, CPU, memory, battery, temperature and '
+                       'weather at a glance, with googly eyes.')
+        d.set_website('https://github.com/macsboost/BoostBar')
+        d.set_website_label('github.com/macsboost/BoostBar')
+        d.set_copyright('© 2026 MacsBoost / X1 Racing · Mac McAlpine')
+        d.set_license_type(Gtk.License.MIT_X11)
+        d.set_logo_icon_name('boostbar')
+        d.set_authors(['Mac McAlpine'])
+        d.add_credit_section('Thanks', ['Dave Plummer, for the HDD LED inspiration (tmog.org)'])
+        d.run()
+        d.destroy()
+
+    def check_updates(self, user_initiated):
+        def done(rel, err):
+            GLib.idle_add(self._updates_result, rel, err, user_initiated)
+        updater.check(done)
+        return False
+
+    def _updates_result(self, rel, err, user_initiated):
+        mine = updater.current_version()
+        if err:
+            if user_initiated:
+                self._message("Couldn't check for updates", err)
+            return False
+        if not updater.is_newer(rel['version'], mine):
+            if user_initiated:
+                self._message("You're up to date", 'BoostBar %s is the newest version.' % mine)
+            return False
+        if not user_initiated and getattr(self, 'declined', None) == rel['version']:
+            return False
+        d = Gtk.MessageDialog(message_type=Gtk.MessageType.INFO, text='BoostBar %s is available' % rel['version'])
+        notes = 'You have %s.' % mine + ('\n\n' + rel['notes'] if rel['notes'] else '')
+        if rel['has_deb']:
+            notes += '\n\nDownload the .deb, then open it (or run: sudo apt install ./boostbar_*.deb).'
+        d.format_secondary_text(notes)
+        d.add_button('Later', Gtk.ResponseType.CANCEL)
+        d.add_button('Download', Gtk.ResponseType.OK)
+        d.set_default_response(Gtk.ResponseType.OK)
+        r = d.run()
+        d.destroy()
+        if r == Gtk.ResponseType.OK:
+            open_url(rel['url'])
+        else:
+            self.declined = rel['version']
+        return False
+
+    def _message(self, title, body):
+        d = Gtk.MessageDialog(message_type=Gtk.MessageType.INFO, buttons=Gtk.ButtonsType.OK, text=title)
+        d.format_secondary_text(body)
+        d.run()
+        d.destroy()
+
+
+def main():
+    app = App()
+    return app.run(None)
