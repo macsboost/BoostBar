@@ -1,0 +1,106 @@
+name: Linux apt repository (beta)
+
+# The beta channel for apt: builds the .deb as <VERSION>~beta<run number>, builds a signed apt repository from it
+# (linux/packaging/build-apt-repo.sh) and proves it works: a clean Debian 12 and Ubuntu 22.04 add the repository,
+# `apt install boostbar` from it, and refuse it when a file has been tampered with. That test signs with a
+# throwaway key made for the run.
+#
+# Publishing is separate and off until Mac turns it on. On a push to the `linux` branch, if the repository has
+# the secret APT_SIGNING_KEY (an ASCII-armored private GPG key made only for this; APT_SIGNING_PASSPHRASE if it
+# has a passphrase), the repository is signed with that key and pushed to the gh-pages branch under apt/, which
+# GitHub Pages serves at https://macsboost.github.io/BoostBar/apt. With no secret, nothing is published.
+# It never touches GitHub releases, tags or VERSION.
+on:
+  pull_request:
+    paths: ["linux/**", ".github/workflows/linux-apt.yml", "VERSION"]
+  push:
+    branches: [linux]
+    paths: ["linux/**", ".github/workflows/linux-apt.yml", "VERSION"]
+
+permissions:
+  contents: write         # to push the repository to gh-pages (the publish step only)
+
+concurrency:
+  group: linux-apt-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  apt:
+    runs-on: ubuntu-24.04
+    env:
+      HAS_KEY: ${{ secrets.APT_SIGNING_KEY != '' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the beta .deb
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q apt-utils gnupg >/dev/null
+          export BOOSTBAR_DEB_VERSION="$(tr -d '[:space:]' < VERSION)~beta${GITHUB_RUN_NUMBER}"
+          linux/packaging/build-deb.sh
+          echo "DEB=build/linux/boostbar_${BOOSTBAR_DEB_VERSION}_amd64.deb" >> "$GITHUB_ENV"
+          echo "DEBVER=$BOOSTBAR_DEB_VERSION" >> "$GITHUB_ENV"
+
+      - name: Test repository, signed with a throwaway key
+        run: |
+          export GNUPGHOME="$(mktemp -d)"; chmod 700 "$GNUPGHOME"
+          gpg --batch --passphrase '' --quick-gen-key "BoostBar apt TEST (throwaway)" ed25519 sign 1d
+          linux/packaging/build-apt-repo.sh "$RUNNER_TEMP/repo" "$DEB"
+          gpgv --keyring "$RUNNER_TEMP/repo/boostbar-archive-keyring.gpg" "$RUNNER_TEMP/repo/dists/beta/InRelease" >/dev/null
+          echo "InRelease signature verifies"
+          # a second copy with one byte added to the package list: apt must refuse it
+          cp -r "$RUNNER_TEMP/repo" "$RUNNER_TEMP/tampered"
+          echo >> "$RUNNER_TEMP/tampered/dists/beta/main/binary-amd64/Packages"
+          gzip -9nk -f "$RUNNER_TEMP/tampered/dists/beta/main/binary-amd64/Packages"
+
+      - name: apt install from it on clean Debian 12 and Ubuntu 22.04; a tampered copy is refused
+        run: |
+          (cd "$RUNNER_TEMP/repo" && python3 -m http.server 8099 >/dev/null 2>&1 &)
+          (cd "$RUNNER_TEMP/tampered" && python3 -m http.server 8098 >/dev/null 2>&1 &)
+          sleep 2
+          add='install -d -m 0755 /etc/apt/keyrings && cp /repo/boostbar-archive-keyring.gpg /etc/apt/keyrings/boostbar.gpg && echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/boostbar.gpg] http://localhost:PORT beta main" > /etc/apt/sources.list.d/boostbar.list'
+          for img in debian:12 ubuntu:22.04; do
+            echo "=== $img"
+            docker run --rm --network host -v "$RUNNER_TEMP/repo:/repo:ro" "$img" bash -ec "
+              ${add/PORT/8099}
+              for t in 1 2; do apt-get update -q >/dev/null && DEBIAN_FRONTEND=noninteractive apt-get install -y -q boostbar >/dev/null && break; sleep 20; done
+              dpkg-query -W boostbar; apt-cache policy boostbar | sed -n 1,6p; boostbar --selftest | tail -1"
+          done
+          echo "=== tampered copy (must be refused)"
+          if docker run --rm --network host -v "$RUNNER_TEMP/repo:/repo:ro" debian:12 bash -ec "
+              ${add/PORT/8098}
+              apt-get update -q -o Dir::Etc::sourcelist=sources.list.d/boostbar.list -o Dir::Etc::sourceparts=- 2>&1 | tee /tmp/u.txt
+              ! grep -q -i -E 'hash sum mismatch|^E:|^W:.*boostbar|^W:.*localhost' /tmp/u.txt"; then
+            echo "::error::apt accepted a tampered package list"; exit 1
+          fi
+          echo "apt refused the tampered copy"
+
+      - name: Publish to GitHub Pages (pushes to `linux` only, and only with Mac's signing key)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/linux' && env.HAS_KEY == 'true'
+        env:
+          APT_SIGNING_KEY: ${{ secrets.APT_SIGNING_KEY }}
+          APT_SIGNING_PASSPHRASE: ${{ secrets.APT_SIGNING_PASSPHRASE }}
+        run: |
+          export GNUPGHOME="$(mktemp -d)"; chmod 700 "$GNUPGHOME"
+          printf '%s\n' "$APT_SIGNING_KEY" | gpg --batch --import
+          # the gh-pages branch (made the first time), with the packages published so far
+          git fetch -q origin gh-pages:gh-pages 2>/dev/null || true
+          if git show-ref -q refs/heads/gh-pages; then git worktree add -q site gh-pages
+          else git worktree add -q --detach site && (cd site && git checkout -q --orphan gh-pages && git rm -rfq . && touch .nojekyll); fi
+          POOL=site/apt/pool/main/b/boostbar
+          mkdir -p "$POOL"
+          # keep the four newest earlier betas, so a bad one can be stepped back from
+          ls "$POOL"/*.deb 2>/dev/null | sort -V | head -n -4 | xargs -r rm -f
+          rm -rf site/apt/dists
+          linux/packaging/build-apt-repo.sh site/apt "$DEB"
+          cp linux/packaging/apt-index.html site/apt/index.html
+          touch site/.nojekyll
+          cd site
+          git add -A
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -q -m "apt beta: boostbar $DEBVER"
+          git push -q origin gh-pages
+          echo "Published boostbar $DEBVER to https://macsboost.github.io/BoostBar/apt"
+
+      - name: Not publishing (say why)
+        if: "!(github.event_name == 'push' && github.ref == 'refs/heads/linux' && env.HAS_KEY == 'true')"
+        run: echo "Not publishing (event ${{ github.event_name }} on ${{ github.ref }}, signing key set - $HAS_KEY). The test above is all this run does."

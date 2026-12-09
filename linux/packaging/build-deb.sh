@@ -2,6 +2,9 @@
 # Builds build/linux/boostbar_<VERSION>_amd64.deb from linux/ (run from the repo root).
 set -euo pipefail
 VERSION="$(tr -d '[:space:]' < VERSION)"
+# The package's own version: VERSION, unless the apt beta channel gives it one that apt can order
+# (BOOSTBAR_DEB_VERSION=1.3.149~beta12 sorts before 1.3.149). The app still reports VERSION.
+DEBVER="${BOOSTBAR_DEB_VERSION:-$VERSION}"
 OUT=build/linux
 PKG="$OUT/pkg"
 rm -rf "$PKG"
@@ -34,7 +37,7 @@ done
   echo "License: MIT"
   sed -e 's/^$/./' -e 's/^/ /' LICENSE; } > "$PKG/usr/share/doc/boostbar/copyright"
 gzip -9n -c > "$PKG/usr/share/doc/boostbar/changelog.gz" <<CH
-boostbar ($VERSION) unstable; urgency=low
+boostbar ($DEBVER) unstable; urgency=low
 
   * Beta of the Linux edition. See https://github.com/macsboost/BoostBar/releases
 
@@ -44,8 +47,8 @@ CH
 find "$PKG" -type d -exec chmod 755 {} +
 find "$PKG/usr" -type f ! -path "*/usr/bin/*" -exec chmod 644 {} +
 SIZE="$(du -sk "$PKG/usr" | cut -f1)"
-sed -e "s/@VERSION@/$VERSION/" -e "s/@SIZE@/$SIZE/" linux/packaging/control.in > "$PKG/DEBIAN/control"
-DEB="$OUT/boostbar_${VERSION}_amd64.deb"
+sed -e "s/@VERSION@/$DEBVER/" -e "s/@SIZE@/$SIZE/" linux/packaging/control.in > "$PKG/DEBIAN/control"
+DEB="$OUT/boostbar_${DEBVER}_amd64.deb"
 dpkg-deb --root-owner-group -Zxz --build "$PKG" "$DEB" >/dev/null
 sha256sum "$DEB" | sed "s#  .*/#  #" > "$DEB.sha256"
 echo "$DEB"

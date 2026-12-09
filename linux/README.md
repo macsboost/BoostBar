@@ -14,6 +14,27 @@ sudo apt install ./boostbar_*_amd64.deb
 
 Each release's `boostbar_<version>_amd64.deb.sha256` holds the checksum (`sha256sum -c` checks it).
 
+### With apt (beta channel)
+
+Once the apt repository is published at <https://macsboost.github.io/BoostBar/apt> (that page has these lines
+too), add it once and apt installs BoostBar and keeps it up to date with the rest of the system:
+
+```sh
+sudo install -d -m 0755 /etc/apt/keyrings
+sudo curl -fsSL -o /etc/apt/keyrings/boostbar.gpg https://macsboost.github.io/BoostBar/apt/boostbar-archive-keyring.gpg
+echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/boostbar.gpg] https://macsboost.github.io/BoostBar/apt beta main" | sudo tee /etc/apt/sources.list.d/boostbar.list
+sudo apt update
+sudo apt install boostbar
+```
+
+Beta packages are numbered like `1.3.149~beta12`, which apt treats as older than the final `1.3.149`.
+
+How the signing works, for whoever maintains it: apt doesn't check a signature on each .deb. It checks the
+signature on the repository's `Release` file, which lists the checksum of the package list, which lists the
+checksum of every .deb. `linux/packaging/build-apt-repo.sh` builds the repository and signs that one file with a
+GPG key; the "Linux apt repository (beta)" workflow tests it on every change with a throwaway key, and publishes
+to the `gh-pages` branch only on a push to `linux` when the repository has the `APT_SIGNING_KEY` secret.
+
 Then open **BoostBar** from the app menu. Tested in CI on Debian 12, Ubuntu 22.04 and Ubuntu 24.04.
 
 On GNOME (Debian's default desktop), the tray icon needs the AppIndicator extension:
