@@ -40,6 +40,9 @@ if [[ -f Resources/AppIcon-1024.png ]] && command -v iconutil >/dev/null; then
     sips -z $s $s Resources/AppIcon-1024.png --out "$ICONSET/icon_${s}x${s}.png" >/dev/null
     d=$((s*2)); sips -z $d $d Resources/AppIcon-1024.png --out "$ICONSET/icon_${s}x${s}@2x.png" >/dev/null
   done
+  # 16 and 32 px: simplified art (just the bolt and the eyes), from scripts/icon/make_small_icons.py
+  [[ -f Resources/AppIcon-16.png ]] && cp Resources/AppIcon-16.png "$ICONSET/icon_16x16.png"
+  [[ -f Resources/AppIcon-32.png ]] && cp Resources/AppIcon-32.png "$ICONSET/icon_16x16@2x.png" && cp Resources/AppIcon-32.png "$ICONSET/icon_32x32.png"
   iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
 fi
 

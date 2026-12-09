@@ -1225,17 +1225,37 @@ final class StatusGraphView: NSView {
         NSGraphicsContext.restoreGraphicsState()
     }
 
+    /// Shown when every piece is switched off: BoostBar's bolt with its two googly eyes (the app icon, simplified to the
+    /// menu bar's one colour so it reads at 16 points).
     private func drawIdleIcon(x: CGFloat, h: CGFloat, label: NSColor) {
-        guard let img = NSImage(systemSymbolName: "gauge.with.dots.needle.33percent", accessibilityDescription: "BoostBar") else { return }
-        let sized = img.withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 14, weight: .regular)) ?? img
-        let s = sized.size
-        let tinted = NSImage(size: s, flipped: false) { r in
-            sized.draw(in: r)
-            label.set()
-            r.fill(using: .sourceAtop)
+        let side: CGFloat = 16
+        let img = NSImage(size: NSSize(width: side, height: side), flipped: false) { _ in
+            guard let cg = NSGraphicsContext.current?.cgContext else { return false }
+            label.setFill()
+            label.setStroke()
+            // the bolt, top right to the tip at the bottom
+            let bolt = NSBezierPath()
+            let pts: [NSPoint] = [NSPoint(x: 8.6, y: 16), NSPoint(x: 3.4, y: 7), NSPoint(x: 7.9, y: 7), NSPoint(x: 5.6, y: 0),
+                                  NSPoint(x: 13.6, y: 9.8), NSPoint(x: 9.9, y: 9.8), NSPoint(x: 13.2, y: 16)]
+            bolt.move(to: pts[0])
+            for p in pts.dropFirst() { bolt.line(to: p) }
+            bolt.close()
+            bolt.fill()
+            // the eyes: cut a hole for each, then a ring and a pupil looking up and right
+            let eyes = [NSPoint(x: 4.6, y: 12.4), NSPoint(x: 11.0, y: 12.8)], r: CGFloat = 2.9
+            cg.saveGState()
+            cg.setBlendMode(.clear)
+            for c in eyes { NSBezierPath(ovalIn: NSRect(x: c.x - r - 0.7, y: c.y - r - 0.7, width: 2 * r + 1.4, height: 2 * r + 1.4)).fill() }
+            cg.restoreGState()
+            for c in eyes {
+                let ring = NSBezierPath(ovalIn: NSRect(x: c.x - r + 0.5, y: c.y - r + 0.5, width: 2 * r - 1, height: 2 * r - 1))
+                ring.lineWidth = 1
+                ring.stroke()
+                NSBezierPath(ovalIn: NSRect(x: c.x - 0.6, y: c.y - 0.6, width: 2, height: 2)).fill()
+            }
             return true
         }
-        tinted.draw(in: NSRect(x: x + (Self.iconWidth - s.width) / 2, y: (h - s.height) / 2, width: s.width, height: s.height))
+        img.draw(in: NSRect(x: x + (Self.iconWidth - side) / 2, y: (h - side) / 2, width: side, height: side))
     }
 
     /// The battery readout is exactly as wide as what it shows right now ("8.4W" over "OUT", "42W" over "IN", …).

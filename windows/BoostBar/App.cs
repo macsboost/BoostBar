@@ -83,7 +83,8 @@ namespace BoostBar
             Prefs.RegisterDefaults();
             Prefs.Changed += () => ui.Post(_ => ApplySettings(), null);
 
-            tray = new NotifyIcon { Text = "BoostBar", Icon = AppIcon(16), Visible = true, ContextMenuStrip = menu };
+            // the tray icon at the size Windows uses for small icons at this screen scale (16, 20, 24 or 32 px)
+            tray = new NotifyIcon { Text = "BoostBar", Icon = AppIcon(SystemInformation.SmallIconSize.Width), Visible = true, ContextMenuStrip = menu };
             tray.MouseUp += (s, e) => { if (e.Button == MouseButtons.Left) ShowMenu(Cursor.Position); };
             menu.Opening += (s, e) => { BuildMenu(); menuOpen = true; HideHover(); };
             menu.Closed += (s, e) => menuOpen = false;
