@@ -1,12 +1,11 @@
 name: Visitor Counter
 
-# An old-school hit counter for the README, drawn as an odometer (tools/odometer.py). The README loads a 1px
-# counting image on every view; this job reads the tally a few times a day, redraws the odometer and pushes it
-# to the "counter" branch (so main's history stays clean).
+# An old-school hit counter for the README, drawn as an odometer (tools/odometer.py), pushed to the "counter" branch
+# (so main's history stays clean). The README used to load a 1px counting image that this job read on a schedule;
+# that image never worked and was removed, so there is nothing to read on a timer any more. Run it by hand
+# (Actions > Visitor Counter > Run workflow) to redraw the odometer.
 on:
   workflow_dispatch:
-  schedule:
-    - cron: "17 */3 * * *"
   push:
     branches: [main]
     paths: ["tools/odometer.py", ".github/workflows/counter.yml"]
