@@ -34,6 +34,13 @@ def selftest():
         expect(updater.is_newer(a_, b_) == want, 'is_newer(%s, %s)' % (a_, b_))
     expect(updater.plain_notes("## What's Changed\n* Fix in https://x/y\n\n**Full Changelog**: https://x") == 'Fix in', 'plain_notes')
     expect(updater.plain_notes('A **hat** on the [eyes](https://x).') == 'A hat on the eyes.', 'plain_notes links')
+    assets = [{'name': 'BoostBar.zip', 'browser_download_url': 'z'}, {'name': 'other_1.3.150_amd64.deb', 'browser_download_url': 'x'},
+              {'name': 'boostbar_1.3.149_amd64.deb', 'browser_download_url': 'old'},
+              {'name': 'boostbar_1.3.150_amd64.deb.sha256', 'browser_download_url': 's'},
+              {'name': 'boostbar_1.3.150_amd64.deb', 'browser_download_url': 'right'}]
+    expect(updater.pick_deb(assets, '1.3.150') == 'right', 'pick_deb takes boostbar_<version>_amd64.deb')
+    expect(updater.pick_deb(assets[:4], '1.3.150') is None and updater.pick_deb(None, '1') is None,
+           'pick_deb offers no stray .deb (the release page instead)')
     expect(weather.describe(95) == ('Thunderstorm', 'storm') and weather.describe(None)[1] == 'cloud', 'weather codes')
 
     # alerts: CPU must stay busy for the minute; battery trips at once off power; a tripped one clears with room to spare

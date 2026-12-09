@@ -5,11 +5,14 @@ it's had far less use than the Mac and Windows apps.
 
 ## Install
 
-Download `boostbar_<version>_amd64.deb` and install it with apt, which also installs what it needs:
+Download `boostbar_<version>_amd64.deb` from [Releases](https://github.com/macsboost/BoostBar/releases), once a
+release lists one (until then, build it yourself below), and install it with apt, which also installs what it needs:
 
 ```sh
 sudo apt install ./boostbar_*_amd64.deb
 ```
+
+Each release's `boostbar_<version>_amd64.deb.sha256` holds the checksum (`sha256sum -c` checks it).
 
 Then open **BoostBar** from the app menu. Tested in CI on Debian 12, Ubuntu 22.04 and Ubuntu 24.04.
 

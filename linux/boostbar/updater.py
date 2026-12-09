@@ -53,6 +53,16 @@ def plain_notes(body, limit=280):
     return ''
 
 
+def pick_deb(assets, version):
+    """The download link of boostbar_<version>_amd64.deb among a release's assets, or None. Only that exact name: a
+    stray or oddly named .deb on the release is never offered."""
+    want = 'boostbar_%s_amd64.deb' % version
+    for a in assets or []:
+        if a.get('name') == want and a.get('browser_download_url'):
+            return a['browser_download_url']
+    return None
+
+
 def friendly(e):
     if isinstance(e, urllib.error.HTTPError):
         if e.code in (403, 429):
@@ -74,7 +84,7 @@ def check(done):
             with urllib.request.urlopen(req, timeout=15) as r:
                 rel = json.loads(r.read().decode('utf-8'))
             version = (rel.get('tag_name') or '').lstrip('v')
-            deb = next((a['browser_download_url'] for a in rel.get('assets', []) if a.get('name', '').endswith('.deb')), None)
+            deb = pick_deb(rel.get('assets'), version)
             done({'version': version, 'notes': plain_notes(rel.get('body')), 'url': deb or rel.get('html_url') or RELEASES,
                   'has_deb': deb is not None}, None)
         except Exception as e:

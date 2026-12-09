@@ -2,14 +2,19 @@ name: Linux Build (beta)
 
 # Builds the Linux edition (Python + GTK 3, linux/) into boostbar_<VERSION>_amd64.deb, installs it, runs its
 # self-test, draws snapshots, starts it under a virtual display, and installs it on clean Debian 12 and Ubuntu 22.04.
-# The .deb is a build artifact only: this workflow doesn't touch releases.
+# On a push of a v* tag or a push to main, it then adds the .deb to that version's GitHub release, if the Mac or
+# Windows workflow has made one (draft or published). It never creates, publishes or edits a release.
 on:
   workflow_dispatch:
   pull_request:
     paths: ["linux/**", ".github/workflows/linux.yml", "VERSION"]
   push:
     branches: [main]
+    tags: ["v*"]          # (path filters don't apply to tag pushes)
     paths: ["linux/**", ".github/workflows/linux.yml", "VERSION"]
+
+permissions:
+  contents: write         # to add the .deb to an existing release
 
 concurrency:
   group: linux-${{ github.ref }}
@@ -85,6 +90,12 @@ jobs:
             docker run --rm -v "$PWD/build/linux:/deb:ro" "$img" bash -c \
               "for t in 1 2; do apt-get update -q >/dev/null && DEBIAN_FRONTEND=noninteractive apt-get install -y -q /deb/boostbar_*_amd64.deb >/dev/null && break; sleep 20; done; boostbar --version && boostbar --selftest"
           done
+
+      - name: Attach the .deb to the GitHub release (a v* tag or main only; never creates a release)
+        # Pull requests, manual runs and other branches log that they skipped, then dry-run the lookup.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: linux/packaging/attach-release.sh --wait 60
 
       - name: Print the snapshots into the log (base64, between IMG_BEGIN and IMG_END)
         if: always()
