@@ -134,7 +134,7 @@ namespace BoostBar
             return rateMMH.Value >= 2.5 ? 3 : (rateMMH.Value >= 0.5 ? 2 : 1);
         }
         /// 0 = off, 1 = light, 2 = medium, 3 = heavy, 4 = whatever the weather is doing.
-        public static int Snow { get => Prefs.GetInt("lights.snow", 0); set => Prefs.SetInt("lights.snow", value); }
+        public static int Snow { get => Prefs.GetInt("lights.snow", 4); set => Prefs.SetInt("lights.snow", value); }
         public static bool SnowWisps { get => Prefs.GetBool("lights.snowWisps", true); set => Prefs.SetBool("lights.snowWisps", value); }
         public static bool SnowPiles { get => Prefs.GetBool("lights.snowPiles", false); set => Prefs.SetBool("lights.snowPiles", value); }
     }

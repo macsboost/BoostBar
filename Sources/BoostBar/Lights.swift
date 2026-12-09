@@ -191,7 +191,7 @@ enum LightPrefs {
         return r >= 2.5 ? 3 : (r >= 0.5 ? 2 : 1)
     }
     /// 0 = off, 1 = light, 2 = medium, 3 = heavy, 4 = whatever the weather is doing.
-    static var snow: Int { get { i("lights.snow", 0) } set { d.set(newValue, forKey: "lights.snow") } }
+    static var snow: Int { get { i("lights.snow", 4) } set { d.set(newValue, forKey: "lights.snow") } }
     static var snowWisps: Bool { get { b("lights.snowWisps", true) } set { d.set(newValue, forKey: "lights.snowWisps") } }
     static var snowPiles: Bool { get { b("lights.snowPiles", false) } set { d.set(newValue, forKey: "lights.snowPiles") } }
 }
