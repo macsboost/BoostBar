@@ -36,6 +36,8 @@ namespace BoostBar
 
         public static void ShowShared()
         {
+            // follows Windows' light or dark app mode, like Settings (and the Mac's About)
+            if (shared != null && !shared.IsDisposed && shared.dark != Theme.AppsUseDark && !shared.Visible) { shared.Dispose(); shared = null; }
             if (shared == null || shared.IsDisposed) shared = new AboutForm();
             shared.Show();
             shared.Activate();
@@ -138,6 +140,26 @@ namespace BoostBar
             };
             Add(licenses, 0, 8);
             FitToContent();
+            if (dark) HandleCreated += (s, e) => Theme.TitleBar(this, true);
+            else Lighten(this);
+        }
+
+        readonly bool dark = Theme.AppsUseDark;
+
+        /// Light mode: the dark page's colours swapped for light ones (the pay buttons keep their own colours).
+        void Lighten(Control root)
+        {
+            if (root == this) { BackColor = SystemColors.Window; ForeColor = SystemColors.WindowText; }
+            foreach (Control c in root.Controls)
+            {
+                if (c is Button) continue;
+                if (c.BackColor.ToArgb() == Color.FromArgb(18, 19, 18).ToArgb()) c.BackColor = SystemColors.Window;
+                var f = c.ForeColor;
+                if (f.ToArgb() == Color.White.ToArgb()) c.ForeColor = SystemColors.WindowText;
+                else if (f.R == f.G && f.G == f.B && f.R >= 140) c.ForeColor = Color.FromArgb(95, 95, 95);   // the greys
+                if (c is LinkLabel l) { l.LinkColor = Color.FromArgb(30, 125, 20); l.ActiveLinkColor = Color.FromArgb(10, 80, 10); }
+                Lighten(c);
+            }
         }
 
         PictureBox banner;

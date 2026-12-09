@@ -25,6 +25,8 @@ namespace BoostBar
 
         public static void ShowShared(string tab)
         {
+            // follows Windows' light or dark app mode, as the Mac's Settings follows macOS
+            if (shared != null && !shared.IsDisposed && shared.dark != Theme.AppsUseDark && !shared.Visible) { shared.Dispose(); shared = null; }
             if (shared == null || shared.IsDisposed) shared = new SettingsForm();
             if (tab != null) shared.Select(tab);
             shared.RefreshAll();
@@ -62,7 +64,25 @@ namespace BoostBar
             Add("Screen Saver", BuildSaver);
             Add("Sleep & Scrolling", p => { BuildSleep(p); BuildScrolling(p); });
             RefreshAll();
+            if (dark)
+            {
+                BackColor = Theme.DarkBack;
+                tabs.DrawMode = TabDrawMode.OwnerDrawFixed;
+                tabs.DrawItem += (s, e) =>
+                {
+                    var page = tabs.TabPages[e.Index];
+                    var sel = e.Index == tabs.SelectedIndex;
+                    using (var bg = new SolidBrush(sel ? Theme.DarkBack : Theme.DarkField)) e.Graphics.FillRectangle(bg, e.Bounds);
+                    TextRenderer.DrawText(e.Graphics, page.Text, Font, e.Bounds, sel ? Color.White : Theme.DarkGray,
+                        TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+                };
+                Theme.Darken(this);
+                HandleCreated += (s, e) => Theme.TitleBar(this, true);
+            }
         }
+
+        /// Built for dark mode (Windows Settings > Personalization > Colors > app mode).
+        readonly bool dark = Theme.AppsUseDark;
 
         void Add(string title, Action<Pane> build)
         {
@@ -79,13 +99,14 @@ namespace BoostBar
             var p = panes[title];
             p.Clear();
             builders[title](p);
+            if (dark) Theme.Darken(p.Flow);
             RefreshAll();
         }
 
         void RefreshAll()
         {
             var keys = string.Join(",", App.Shared?.Disk.Drives.Select(d => d.Key) ?? new string[0]);
-            if (keys != diskKeys && panes.ContainsKey(DisksTab)) { diskKeys = keys; var p = panes[DisksTab]; p.Clear(); builders[DisksTab](p); }
+            if (keys != diskKeys && panes.ContainsKey(DisksTab)) { diskKeys = keys; var p = panes[DisksTab]; p.Clear(); builders[DisksTab](p); if (dark) Theme.Darken(p.Flow); }
             loading = true;
             try { foreach (var p in panes.Values) foreach (var r in p.Refreshers) r(); }
             finally { loading = false; }
@@ -308,7 +329,7 @@ namespace BoostBar
         {
             p.Header("Placement");
             p.Popup("Show BoostBar", new[] { "On the taskbar", "As a floating bar" }, () => Prefs.Placement, i => Prefs.Placement = i);
-            p.Note("On the taskbar it sits just left of the clock and tray icons. A floating bar can be dragged anywhere and stays on top (it hides over full-screen apps). Right-click either one for the menu.");
+            p.Note("On the taskbar it sits just left of the clock and tray icons. A floating bar can be dragged anywhere and stays on top (it hides over full-screen apps). Right-click either one for the menu. With more than one display, BoostBar sits on the main taskbar only, not on the taskbars of the other displays.");
             p.Header("Layout");
             p.Check("Label the pieces with stacked text: NET, BAT, CPU, HDD", () => Prefs.VerticalLabels, v => Prefs.VerticalLabels = v);
             p.Check("Name the boost gauges inside the dial: CPU, GPU, MEM", () => Prefs.GaugeLabels, v => Prefs.GaugeLabels = v);

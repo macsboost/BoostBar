@@ -148,6 +148,44 @@ namespace BoostBar
             }
         }
 
+        [System.Runtime.InteropServices.DllImport("dwmapi.dll")]
+        static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
+
+        /// A dark title bar on Windows 10 (20H1) and later; ignored elsewhere.
+        public static void TitleBar(System.Windows.Forms.Form f, bool dark)
+        {
+            try { int v = dark ? 1 : 0; if (DwmSetWindowAttribute(f.Handle, 20, ref v, 4) != 0) DwmSetWindowAttribute(f.Handle, 19, ref v, 4); } catch { }
+        }
+
+        public static readonly Color DarkBack = Color.FromArgb(32, 32, 32), DarkField = Color.FromArgb(45, 45, 45),
+            DarkButton = Color.FromArgb(55, 55, 55), DarkGray = Color.FromArgb(165, 165, 165), DarkLink = Color.FromArgb(120, 185, 255);
+
+        /// Repaints a window built with system colours in dark colours (Settings, the welcome). Only system colours
+        /// are replaced, so colour swatches and other deliberate colours stay as they are.
+        public static void Darken(System.Windows.Forms.Control root)
+        {
+            foreach (System.Windows.Forms.Control c in root.Controls)
+            {
+                if (c is System.Windows.Forms.TextBox || c is System.Windows.Forms.ComboBox || c is System.Windows.Forms.NumericUpDown || c is System.Windows.Forms.ListBox)
+                {
+                    c.BackColor = DarkField; c.ForeColor = Color.White;
+                    if (c is System.Windows.Forms.ComboBox cb) cb.FlatStyle = System.Windows.Forms.FlatStyle.Flat;
+                }
+                else if (c is System.Windows.Forms.Button b)
+                {
+                    if (b.BackColor.IsSystemColor) { b.FlatStyle = System.Windows.Forms.FlatStyle.Flat; b.BackColor = DarkButton; b.ForeColor = Color.White; }
+                }
+                else
+                {
+                    if (c.BackColor.IsSystemColor) c.BackColor = DarkBack;
+                    if (c.ForeColor == SystemColors.GrayText) c.ForeColor = DarkGray;
+                    else if (c.ForeColor.IsSystemColor) c.ForeColor = Color.White;
+                    if (c is System.Windows.Forms.LinkLabel l && l.LinkColor.IsKnownColor) l.LinkColor = DarkLink;
+                }
+                Darken(c);
+            }
+        }
+
         public static bool IsWindows11 => Environment.OSVersion.Version.Build >= 22000;
     }
 }

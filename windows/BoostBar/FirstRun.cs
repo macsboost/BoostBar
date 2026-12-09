@@ -80,7 +80,7 @@ namespace BoostBar
             {
                 "BoostBar now lives on your taskbar, next to the clock.",
                 "It shows your network, CPU, memory, battery and more. Point at any piece for a detailed chart.",
-                "Click BoostBar (or its tray icon) to open the menu. Settings is in that menu, where you can turn each piece on or off.",
+                "Right-click BoostBar, or click its tray icon, to open the menu. Settings is in that menu, where you can turn each piece on or off.",
             })
                 flow.Controls.Add(new Label { Text = line, AutoSize = true, MaximumSize = new Size(W, 0), Margin = new Padding(0, 0, 0, 8) });
 
