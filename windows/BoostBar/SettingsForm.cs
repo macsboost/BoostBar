@@ -59,6 +59,7 @@ namespace BoostBar
             Add("Weather", BuildWeather);
             Add("Alerts", BuildAlerts);
             Add("Eyes", BuildEyes);
+            Add("Lights", BuildLights);
             Add("Screen Saver", BuildSaver);
             Add("Sleep & Scrolling", p => { BuildSleep(p); BuildScrolling(p); });
             RefreshAll();
@@ -287,6 +288,54 @@ namespace BoostBar
         static string[] CornerNames => HotCorners.Names.Select(n => n.Name).ToArray();
 
         // ------------------------------------------------------------------ tabs
+
+        void BuildLights(Pane p)
+        {
+            string Pct(double v) => v.ToString("0") + "%";
+            p.Header("Holiday Lights");
+            p.Check("Hang holiday lights across the desktop (adds a light switch to the bar)", () => LightPrefs.Enabled, v => LightPrefs.Enabled = v);
+            p.Note("Clicks pass straight through the lights. Click the switch in the bar to work them.");
+            p.Popup("Switch", new[] { "Toggle", "Decorator" }, () => LightPrefs.SwitchStyle, i => LightPrefs.SwitchStyle = i);
+            p.Popup("The switch", new[] { "Turns the lights on and off", "Hangs the lights and takes them down" }, () => LightPrefs.SwitchMode, i => LightPrefs.SwitchMode = i);
+            p.Header("Bulbs");
+            p.Popup("Bulbs", LightNames.Bulbs, () => (int)LightPrefs.Type, i => LightPrefs.Type = (BulbType)i);
+            p.Popup("Style", new[] { "Realistic", "8-bit retro" }, () => LightPrefs.Retro ? 1 : 0, i => LightPrefs.Retro = i == 1);
+            p.Popup("Colors", LightNames.Palettes, () => (int)LightPrefs.Palette, i => LightPrefs.Palette = (LightPalette)i);
+            p.Check("RGBW bulbs (white comes from a warm-white emitter)", () => LightPrefs.Rgbw, v => LightPrefs.Rgbw = v);
+            p.Slider("Glass", 0, 100, () => LightPrefs.Glass, v => LightPrefs.Glass = v, Pct);
+            p.Note("Lower lets the desktop show through the bulbs.", true);
+            p.Slider("Glow", 0, 100, () => LightPrefs.Glow, v => LightPrefs.Glow = v, Pct);
+            p.Slider("Bulb size", 60, 160, () => LightPrefs.Size, v => LightPrefs.Size = v, Pct);
+            p.Slider("Spacing", 60, 200, () => LightPrefs.Spacing, v => LightPrefs.Spacing = v, Pct);
+            p.Slider("Swag", 0, 30, () => LightPrefs.Swag, v => LightPrefs.Swag = v, v => v.ToString("0") + " pt");
+            p.Check("Run the lights around the whole screen", () => LightPrefs.Perimeter, v => LightPrefs.Perimeter = v);
+            p.Header("What the Lights Show");
+            p.Popup("Driven by", LightNames.Sources, () => (int)LightPrefs.Source, i => LightPrefs.Source = (LightSource)i);
+            p.Popup("Pattern", LightNames.Patterns, () => (int)LightPrefs.Pattern, i => LightPrefs.Pattern = (LightPattern)i);
+            p.Slider("Intensity", 10, 100, () => LightPrefs.Intensity, v => LightPrefs.Intensity = v, Pct);
+            p.Slider("Speed", 10, 100, () => LightPrefs.Speed, v => LightPrefs.Speed = v, Pct);
+            var metrics = BoostMetrics.Offered;
+            p.Popup("Gauge", new[] { "Whatever the boost gauge reads" }.Concat(metrics.Select(BoostMetrics.Title)).ToArray(),
+                    () => LightPrefs.GaugeMetric < 0 ? 0 : Math.Max(0, Array.IndexOf(metrics, (BoostMetric)LightPrefs.GaugeMetric)) + 1,
+                    i => LightPrefs.GaugeMetric = i == 0 ? -1 : (int)metrics[i - 1]);
+            p.Popup("Shown as", LightNames.GaugeModes, () => (int)LightPrefs.GaugeMode, i => LightPrefs.GaugeMode = (GaugeMode)i);
+            p.Header("Light Stream (Plummer-compatible)");
+            p.Note("BoostBar listens the way a NightDriverStrip does, so NightDriverServer or any sender written for Dave Plummer's strips can drive the string. After five seconds without frames the pattern above takes over again.");
+            p.Text("Port", "49152", () => LightPrefs.StreamPort.ToString(), v => LightPrefs.StreamPort = int.TryParse(v.Trim(), out var n) ? Math.Max(1, Math.Min(65535, n)) : 49152, 90);
+            p.Check("Accept senders on the local network (off: this computer only)", () => LightPrefs.StreamLAN, v => LightPrefs.StreamLAN = v);
+            p.Check("Big-endian byte order (off: little-endian, what NightDriver senders use)", () => LightPrefs.StreamBigEndian, v => LightPrefs.StreamBigEndian = v);
+            p.Check("Stretch a stream with a different bulb count to fit the string", () => LightPrefs.StreamStretch, v => LightPrefs.StreamStretch = v);
+            p.Note(LightsController.Shared.StreamStatus, true);
+            p.Header("Snow");
+            p.Popup("Snow", new[] { "Off", "Light", "Medium", "Heavy" }, () => LightPrefs.Snow, i => LightPrefs.Snow = i);
+            p.Check("The pointer stirs the snow (near flakes more than far ones)", () => LightPrefs.SnowWisps, v => LightPrefs.SnowWisps = v);
+            p.Check("Snow piles up above the taskbar", () => LightPrefs.SnowPiles, v => LightPrefs.SnowPiles = v);
+            p.Header("Windows");
+            p.Check("On every display", () => LightPrefs.AllDisplays, v => LightPrefs.AllDisplays = v);
+            p.Check("Leave the lights out of screenshots and screen sharing", () => LightPrefs.HideFromCapture, v => LightPrefs.HideFromCapture = v);
+            p.Check("Show over full-screen apps too", () => LightPrefs.OverFullScreen, v => LightPrefs.OverFullScreen = v);
+            p.Note("Patterns after Dave Plummer's NightDriverStrip LED effects (Dave's Garage).", true);
+        }
 
         void BuildGeneral(Pane p)
         {

@@ -1,0 +1,476 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+
+namespace BoostBar
+{
+    /// How the string looks (as opposed to what it is showing).
+    struct LightLook
+    {
+        public BulbType Type; public bool Retro; public double Glass, Glow; public bool Rgbw; public double Size, Spacing, Swag; public bool Perimeter;
+        public static LightLook Default => new LightLook { Type = BulbType.C9, Glass = 0.85, Glow = 0.7, Size = 1, Spacing = 1, Swag = 14 };
+        public static LightLook Current => new LightLook
+        {
+            Type = LightPrefs.Type, Retro = LightPrefs.Retro, Glass = LightPrefs.Glass / 100, Glow = LightPrefs.Glow / 100, Rgbw = LightPrefs.Rgbw,
+            Size = LightPrefs.Size / 100, Spacing = LightPrefs.Spacing / 100, Swag = LightPrefs.Swag, Perimeter = LightPrefs.Perimeter,
+        };
+        public string Key => $"{Type}|{Retro}|{Glass}|{Glow}|{Rgbw}|{Size}|{Spacing}|{Swag}|{Perimeter}";
+    }
+
+    /// One display's string of lights, drawn in software into thin strips along the screen's edges: a port of the Mac's
+    /// LightScene. Coordinates are the screen's own, in points (96 to the inch) from its top-left corner. Each strip is
+    /// a premultiplied BGRA buffer, the layout a layered window takes. The realistic style draws at the display's pixel
+    /// scale; the 8-bit style draws one buffer pixel per three points and is shown enlarged with hard edges.
+    sealed unsafe class LightScene
+    {
+        public struct Bulb { public double X, Y, Angle; }
+        struct Px { public int Dx, Dy; public byte Cov, Shade, Core, Spec; }
+        public sealed class Strip
+        {
+            public double X, Y, W, H; public int Pw, Ph; public byte[] Buf; public byte[] Cache;
+            public Strip(double x, double y, double w, double h, double scale)
+            {
+                X = x; Y = y; W = w; H = h;
+                Pw = Math.Max(1, (int)Math.Ceiling(w * scale)); Ph = Math.Max(1, (int)Math.Ceiling(h * scale));
+                Buf = new byte[Pw * Ph * 4];
+            }
+        }
+        struct Shape { public double Sw, Sh, Len, Gap, Glow; public Func<double, double> R; }
+
+        public const double RetroPx = 3;
+        public readonly LightLook Look;
+        public readonly double Width, Height, Scale;
+        public Bulb[] Bulbs;
+        public List<double[]> Wires = new List<double[]>();     // x, y, x, y, ...
+        public List<Strip> Strips = new List<Strip>();
+        Px[][] body, socket;
+        byte[] kernel = new byte[0]; int kr;
+        double[] glowX, glowY;
+        long lastSig = -1; double lift;
+        int cap;
+        /// Snow sitting on the sockets, 0...3 (drawn into the cached wire).
+        public int Cap { get => cap; set { if (value != cap) { cap = value; foreach (var s in Strips) s.Cache = null; lastSig = -1; } } }
+
+        static Shape ShapeOf(BulbType t)
+        {
+            Func<double, double> Flame(double R) => s => s < 0.32 ? R * Math.Sqrt(Math.Max(0, 1 - Math.Pow(1 - s / 0.32, 2))) : R * Math.Pow(Math.Max(0, Math.Cos((s - 0.32) / 0.68 * Math.PI / 2)), 0.8);
+            switch (t)
+            {
+                case BulbType.C9: return new Shape { Sw = 5.6, Sh = 5, Len = 17, R = Flame(5.4), Gap = 34, Glow = 1 };
+                case BulbType.C7: return new Shape { Sw = 4.6, Sh = 4, Len = 12.5, R = Flame(4.2), Gap = 28, Glow = 0.8 };
+                case BulbType.Mini:
+                case BulbType.Icicle:
+                    return new Shape { Sw = 3, Sh = 3.5, Len = 8.5, R = s => s < 0.6 ? 1.9 : 1.9 * Math.Pow(Math.Max(0, 1 - (s - 0.6) / 0.4), 0.6), Gap = t == BulbType.Icicle ? 17 : 20, Glow = 0.55 };
+                case BulbType.Led:
+                    return new Shape { Sw = 3.6, Sh = 2.5, Len = 6.5, R = s => s < 0.12 ? 3.0 : (s < 0.6 ? 2.4 : 2.4 * Math.Sqrt(Math.Max(0, 1 - Math.Pow((s - 0.6) / 0.4, 2)))), Gap = 18, Glow = 0.6 };
+                case BulbType.Globe: return new Shape { Sw = 5, Sh = 4, Len = 14, R = s => 7 * Math.Sqrt(Math.Max(0, 1 - Math.Pow(2 * s - 1, 2))), Gap = 44, Glow = 1.15 };
+                default: return new Shape { Sw = 0, Sh = 0, Len = 4.4, R = s => 2.2, Gap = 11, Glow = 0.5 };
+            }
+        }
+
+        /// Where the bulbs go on a screen `w` points wide whose usable area runs from `top` to `bottom`.
+        public static Bulb[] Layout(double w, double top, double bottom, LightLook look, List<double[]> wires)
+        {
+            var sh = ShapeOf(look.Type);
+            var gap = sh.Gap * look.Spacing * Math.Max(0.6, look.Size);
+            if (look.Retro) gap = Math.Max(gap, (look.Type == BulbType.Strip ? 4 : (look.Type == BulbType.Mini || look.Type == BulbType.Icicle || look.Type == BulbType.Led ? 6 : 10)) * RetroPx);
+            double m = 6, y0 = top + 5;
+            int topN = Math.Max(4, (int)((w - 2 * m) / gap)), per = 7;
+            var bulbs = new List<Bulb>();
+            double Tilt(int k)
+            {
+                if (look.Retro || look.Type == BulbType.Strip) return 0;
+                var h = Math.Sin(k * 12.9898) * 43758.5453;
+                return (h - Math.Floor(h) - 0.5) * 0.44;
+            }
+            if (look.Type == BulbType.Icicle)
+            {
+                int[] drops = { 3, 5, 2, 4, 6, 3, 4 };
+                var main = new List<double>();
+                for (var k = 0; k <= topN; k++)
+                {
+                    double x = m + (w - 2 * m) * k / topN, y = y0 + look.Swag * 0.25 * Math.Sin(Math.PI * (k % per) / per);
+                    main.Add(x); main.Add(y);
+                    var line = new List<double> { x, y };
+                    for (var j = 0; j < drops[k % drops.Length]; j++)
+                    {
+                        var side = j % 2 == 0 ? -1.0 : 1.0;
+                        var by = y + 7 + j * 11 * Math.Max(0.7, look.Size);
+                        bulbs.Add(new Bulb { X = x + (look.Retro ? 0 : side * 1.5), Y = by, Angle = look.Retro ? 0 : side * -0.55 });
+                        line.Add(x); line.Add(by);
+                    }
+                    wires?.Add(line.ToArray());
+                }
+                wires?.Add(main.ToArray());
+                return bulbs.ToArray();
+            }
+            var swag = look.Type == BulbType.Strip ? 0 : look.Swag;
+            for (var k = 0; k <= topN; k++)
+                bulbs.Add(new Bulb { X = m + (w - 2 * m) * k / topN, Y = y0 + swag * Math.Sin(Math.PI * (k % per) / per), Angle = Tilt(k) });
+            if (look.Perimeter)
+            {
+                int sideN = Math.Max(3, (int)((bottom - top - 2 * m) / gap)); var H = bottom - top - 2 * m;
+                for (var k = 1; k < sideN; k++) bulbs.Add(new Bulb { X = w - m - 3, Y = top + m + H * k / sideN, Angle = Math.PI / 2 + Tilt(k + 100) });
+                for (var k = topN; k >= 0; k--) bulbs.Add(new Bulb { X = m + (w - 2 * m) * k / topN, Y = bottom - m, Angle = Math.PI + Tilt(k + 200) });
+                for (var k = sideN - 1; k >= 1; k--) bulbs.Add(new Bulb { X = m + 3, Y = top + m + H * k / sideN, Angle = 1.5 * Math.PI + Tilt(k + 300) });
+            }
+            if (wires != null)
+            {
+                var line = bulbs.SelectMany(b => new[] { b.X, b.Y }).ToList();
+                if (look.Perimeter && bulbs.Count > 0) { line.Add(bulbs[0].X); line.Add(bulbs[0].Y); }
+                wires.Add(line.ToArray());
+            }
+            return bulbs.ToArray();
+        }
+
+        public LightScene(double width, double height, double top, double bottom, double pixelScale, LightLook look)
+        {
+            Look = look; Width = width; Height = height;
+            Scale = look.Retro ? 1 / RetroPx : pixelScale;
+            Bulbs = Layout(width, top, bottom, look, Wires);
+            var sh = ShapeOf(look.Type);
+            var glowR = (5 + 14 * look.Glow) * look.Size * sh.Glow;
+            var reach = Math.Max(glowR + (sh.Sh + sh.Len) * look.Size * 0.6, (sh.Sh + sh.Len) * look.Size) + 6;
+            var lowest = top;
+            foreach (var b in Bulbs) { if (b.Angle >= 1) break; lowest = Math.Max(lowest, b.Y); }
+            lowest -= top;
+            var topH = Math.Min(bottom - top, (look.Perimeter ? Math.Max(lowest, look.Swag + 5) : lowest) + reach + 4);
+            lift = topH + 20;
+            Strips.Add(new Strip(0, top, width, topH, Scale));
+            if (look.Perimeter)
+            {
+                double side = 6 + reach + 6, midY = top + topH, midH = Math.Max(1, bottom - top - topH - side);
+                Strips.Add(new Strip(width - side, midY, side, midH, Scale));
+                Strips.Add(new Strip(0, bottom - side, width, side, Scale));
+                Strips.Add(new Strip(0, midY, side, midH, Scale));
+            }
+            if (!look.Retro)
+            {
+                BuildSprites(sh);
+                kr = Math.Max(1, (int)Math.Ceiling(glowR * Scale));
+                var d = 2 * kr + 1;
+                kernel = new byte[d * d];
+                for (var y = 0; y < d; y++)
+                    for (var x = 0; x < d; x++)
+                    {
+                        var dist = Math.Sqrt((x - kr) * (x - kr) + (y - kr) * (y - kr)) / kr;
+                        kernel[y * d + x] = (byte)Math.Max(0, Math.Min(255, Math.Pow(Math.Max(0, 1 - dist), 2.2) * 255));
+                    }
+            }
+        }
+
+        static byte B8(double v) => (byte)Math.Max(0, Math.Min(255, v));
+
+        /// Each bulb's glass and socket as lists of pixels around its centre (it has its own tilt, so its own list).
+        void BuildSprites(Shape sh)
+        {
+            double S = Scale, k = Look.Size;
+            var maxR = Enumerable.Range(0, 21).Max(i => sh.R(i / 20.0));
+            body = new Px[Bulbs.Length][]; socket = new Px[Bulbs.Length][];
+            glowX = new double[Bulbs.Length]; glowY = new double[Bulbs.Length];
+            for (var bi = 0; bi < Bulbs.Length; bi++)
+            {
+                double ca = Math.Cos(Bulbs[bi].Angle), sa = Math.Sin(Bulbs[bi].Angle);
+                var ext = (int)Math.Ceiling(((sh.Sh + sh.Len) * k + 2) * S);
+                var glass = new List<Px>(); var sock = new List<Px>();
+                for (var py = -ext; py <= ext; py++)
+                    for (var px = -ext; px <= ext; px++)
+                    {
+                        int covB = 0, covS = 0; double shade = 0, core = 0, spec = 0;
+                        for (var sy = 0; sy < 2; sy++)
+                            for (var sx = 0; sx < 2; sx++)
+                            {
+                                double dx = (px + 0.25 + 0.5 * sx) / S / k, dy = (py + 0.25 + 0.5 * sy) / S / k;
+                                double u = dx * ca + dy * sa, v = -dx * sa + dy * ca;
+                                if (v >= 0 && v < sh.Sh && Math.Abs(u) <= sh.Sw / 2) { covS++; shade += 0.85 - 0.5 * Math.Pow(2 * u / Math.Max(0.1, sh.Sw), 2); continue; }
+                                var s = (v - sh.Sh) / sh.Len;
+                                if (s < 0 || s > 1) continue;
+                                var rr = Look.Type == BulbType.Strip ? 2.2 : sh.R(s);
+                                if (rr <= 0.05 || Math.Abs(u) > rr) continue;
+                                var x = u / Math.Max(rr, maxR * 0.45);
+                                covB++;
+                                shade += 1 - 0.4 * x * x - 0.12 * s;
+                                core += Math.Max(0, 1 - (x * x * 1.6 + Math.Pow((s - 0.45) * 1.7, 2)));
+                                spec += Math.Exp(-(Math.Pow((u / maxR + 0.4) / 0.2, 2) + Math.Pow((s - 0.27) / 0.13, 2)));
+                            }
+                        if (covB > 0) glass.Add(new Px { Dx = px, Dy = py, Cov = (byte)(covB * 255 / 4), Shade = B8(shade / covB * 255), Core = B8(core / covB * 255), Spec = B8(spec / covB * 255) });
+                        else if (covS > 0) sock.Add(new Px { Dx = px, Dy = py, Cov = (byte)(covS * 255 / 4), Shade = B8(shade / covS * 255) });
+                    }
+                body[bi] = glass.ToArray(); socket[bi] = sock.ToArray();
+                var gv = (sh.Sh + sh.Len * 0.45) * k * S;
+                glowX[bi] = -sa * gv; glowY[bi] = ca * gv;
+            }
+        }
+
+        // ---- drawing into a strip (pixels are B, G, R, A, premultiplied)
+
+        static void Over(byte* p, double r, double g, double b, double a)
+        {
+            var ia = 1 - a;
+            p[2] = B8(r * a + p[2] * ia); p[1] = B8(g * a + p[1] * ia); p[0] = B8(b * a + p[0] * ia); p[3] = B8(255 * a + p[3] * ia);
+        }
+
+        static int Rnd(double v) => (int)Math.Round(v, MidpointRounding.AwayFromZero);
+
+        void DrawWire(Strip st, byte* p, double[] pts, double dy0 = 0)
+        {
+            var S = Scale;
+            for (var i = 0; i + 3 < pts.Length; i += 2)
+            {
+                if (Look.Retro)
+                {
+                    int x0 = Rnd((pts[i] - st.X) * S), y0 = Rnd((pts[i + 1] + dy0 - st.Y) * S), x1 = Rnd((pts[i + 2] - st.X) * S), y1 = Rnd((pts[i + 3] + dy0 - st.Y) * S);
+                    int dx = Math.Abs(x1 - x0), dy = -Math.Abs(y1 - y0), sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1, e = dx + dy;
+                    for (var guard = 0; guard < 20000; guard++)
+                    {
+                        if (x0 >= 0 && y0 >= 0 && x0 < st.Pw && y0 < st.Ph) { var q = p + (y0 * st.Pw + x0) * 4; q[2] = 14; q[1] = 44; q[0] = 20; q[3] = 255; }
+                        if (x0 == x1 && y0 == y1) break;
+                        var e2 = 2 * e;
+                        if (e2 >= dy) { e += dy; x0 += sx; }
+                        if (e2 <= dx) { e += dx; y0 += sy; }
+                    }
+                    continue;
+                }
+                var half = 0.8 * S;
+                double ax = (pts[i] - st.X) * S, ay = (pts[i + 1] + dy0 - st.Y) * S, bx = (pts[i + 2] - st.X) * S, by = (pts[i + 3] + dy0 - st.Y) * S;
+                int minX = Math.Max(0, (int)(Math.Min(ax, bx) - half - 1)), maxX = Math.Min(st.Pw - 1, (int)(Math.Max(ax, bx) + half + 2));
+                int minY = Math.Max(0, (int)(Math.Min(ay, by) - half - 1)), maxY = Math.Min(st.Ph - 1, (int)(Math.Max(ay, by) + half + 2));
+                double vx = bx - ax, vy = by - ay, len2 = Math.Max(0.0001, vx * vx + vy * vy);
+                for (var y = minY; y <= maxY; y++)
+                    for (var x = minX; x <= maxX; x++)
+                    {
+                        double px = x + 0.5 - ax, py = y + 0.5 - ay;
+                        var t = Math.Max(0, Math.Min(1, (px * vx + py * vy) / len2));
+                        var d = Math.Sqrt((px - t * vx) * (px - t * vx) + (py - t * vy) * (py - t * vy));
+                        var c = Math.Max(0, Math.Min(1, half + 0.5 - d));
+                        if (c > 0) Over(p + (y * st.Pw + x) * 4, 18, 52.2, 27, c * 0.9);
+                    }
+            }
+        }
+
+        // The 8-bit bulbs: rows from the wire outwards; s = socket, b = glass, h = highlight.
+        static string[] RetroMap(BulbType t, out int glowV, out double glow)
+        {
+            switch (t)
+            {
+                case BulbType.C9: glowV = 4; glow = 1; return new[] { ".sss.", ".sss.", ".bhb.", "bhbbb", "bbbbb", ".bbb.", "..b.." };
+                case BulbType.C7: glowV = 2; glow = 0.8; return new[] { ".sss.", ".bhb.", ".bbb.", ".bbb.", "..b.." };
+                case BulbType.Mini:
+                case BulbType.Icicle: glowV = 2; glow = 0.55; return new[] { "s", "h", "b", "b" };
+                case BulbType.Led: glowV = 1; glow = 0.6; return new[] { "sss", "bhb", "bbb" };
+                case BulbType.Globe: glowV = 3; glow = 1.15; return new[] { ".sss.", ".bbb.", "bhbbb", "bhbbb", "bbbbb", ".bbb." };
+                default: glowV = 0; glow = 0.45; return new[] { "hb", "bb" };
+            }
+        }
+        static readonly double[] Bayer = new[] { 0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5 }.Select(v => (v + 0.5) / 16).ToArray();
+        static double Q(double v) => Math.Round(Math.Max(0, Math.Min(255, v)) / 51, MidpointRounding.AwayFromZero) * 51;
+
+        void DrawRetro(Strip st, byte* p, double x, double y, double angle, LRGB col, double br, double inten, bool socketOnly, bool glassOnly)
+        {
+            var rows = RetroMap(Look.Type, out var glowV, out var glowK);
+            int cx = Rnd((x - st.X) * Scale), cy = Rnd((y - st.Y) * Scale);
+            var turn = ((Rnd(angle / (Math.PI / 2)) % 4) + 4) % 4;     // 0 down, 1 left, 2 up, 3 right
+            void O(int u, int v, out int ox, out int oy) { if (turn == 0) { ox = u; oy = v; } else if (turn == 1) { ox = -v; oy = u; } else if (turn == 2) { ox = -u; oy = -v; } else { ox = v; oy = -u; } }
+            if (cx < -16 || cy < -16 || cx > st.Pw + 16 || cy > st.Ph + 16) return;
+            if (!socketOnly)
+            {
+                var R = (2 + 9 * Look.Glow) * br * glowK;
+                if (R > 1)
+                {
+                    O(0, glowV, out var gx, out var gy); gx += cx; gy += cy;
+                    var ir = (int)Math.Ceiling(R);
+                    for (var dy = -ir; dy <= ir; dy++)
+                        for (var dx = -ir; dx <= ir; dx++)
+                        {
+                            double d2 = dx * dx + dy * dy;
+                            if (d2 > R * R) continue;
+                            int px = gx + dx, py = gy + dy;
+                            if (px < 0 || py < 0 || px >= st.Pw || py >= st.Ph) continue;
+                            var f = (1 - Math.Sqrt(d2) / R) * br * (0.45 + 0.55 * inten);
+                            if (f > Bayer[((py & 3) << 2) | (px & 3)])
+                            {
+                                var t = p + (py * st.Pw + px) * 4;
+                                t[2] = B8(t[2] + col.R * 0.55); t[1] = B8(t[1] + col.G * 0.55); t[0] = B8(t[0] + col.B * 0.55);
+                                t[3] = Math.Max(t[3], Math.Max(t[2], Math.Max(t[1], t[0])));
+                            }
+                        }
+                }
+            }
+            double lit = 0.18 + 0.82 * br, ga = Look.Glass;
+            for (var v = 0; v < rows.Length; v++)
+                for (var ci = 0; ci < rows[v].Length; ci++)
+                {
+                    var ch = rows[v][ci];
+                    if (ch == '.') continue;
+                    O(ci - rows[v].Length / 2, v, out var ox, out var oy);
+                    int px = cx + ox, py = cy + oy;
+                    if (px < 0 || py < 0 || px >= st.Pw || py >= st.Ph) continue;
+                    var t = p + (py * st.Pw + px) * 4;
+                    if (ch == 's')
+                    {
+                        if (glassOnly) continue;
+                        var snowy = cap > 0 && v == 0 && turn == 0;
+                        t[2] = (byte)(snowy ? 240 : 18); t[1] = (byte)(snowy ? 246 : 58); t[0] = (byte)(snowy ? 255 : 26); t[3] = 255;
+                    }
+                    else
+                    {
+                        if (socketOnly) continue;
+                        double add = ch == 'h' ? 120 * br : 0, emit = ga + (1 - ga) * br * 0.8, ia = 1 - ga;
+                        t[2] = B8(Q(col.R * lit + add) * emit + t[2] * ia); t[1] = B8(Q(col.G * lit + add) * emit + t[1] * ia); t[0] = B8(Q(col.B * lit + add) * emit + t[0] * ia);
+                        t[3] = B8(255 * ga + t[3] * ia);
+                    }
+                }
+        }
+
+        void DrawSocket(Strip st, byte* p, int i, double x, double y)
+        {
+            int cx = Rnd((x - st.X) * Scale), cy = Rnd((y - st.Y) * Scale);
+            var brass = Look.Type == BulbType.Globe;
+            var top = int.MaxValue;
+            foreach (var s in socket[i]) top = Math.Min(top, s.Dy);
+            foreach (var s in socket[i])
+            {
+                int px = cx + s.Dx, py = cy + s.Dy;
+                if (px < 0 || py < 0 || px >= st.Pw || py >= st.Ph) continue;
+                var sh = s.Shade / 255.0;
+                if (cap > 0 && Math.Abs(Bulbs[i].Angle) < 0.8 && s.Dy - top < cap) Over(p + (py * st.Pw + px) * 4, 244, 248, 255, s.Cov / 255.0);
+                else Over(p + (py * st.Pw + px) * 4, (brass ? 150 : 30) * sh, (brass ? 120 : 82) * sh, (brass ? 60 : 40) * sh, s.Cov / 255.0);
+            }
+        }
+
+        void DrawGlass(Strip st, byte* p, int i, double x, double y, LRGB col, double br, double inten, bool glowPass)
+        {
+            int cx = Rnd((x - st.X) * Scale), cy = Rnd((y - st.Y) * Scale);
+            var reach = kr + (int)(Math.Abs(glowX[i]) + Math.Abs(glowY[i])) + 4;
+            if (cx < -reach || cy < -reach || cx > st.Pw + reach || cy > st.Ph + reach) return;
+            if (glowPass)
+            {
+                if (br <= 0.02 || Look.Glow <= 0.01) return;
+                int gx = cx + Rnd(glowX[i]), gy = cy + Rnd(glowY[i]), d = 2 * kr + 1;
+                var amp = br * (0.45 + 0.55 * inten) * (0.35 + 0.65 * Look.Glow);
+                int ar = (int)(col.R * amp * 0.62), ag = (int)(col.G * amp * 0.62), ab = (int)(col.B * amp * 0.62);
+                int y0 = Math.Max(0, gy - kr), y1 = Math.Min(st.Ph - 1, gy + kr), x0 = Math.Max(0, gx - kr), x1 = Math.Min(st.Pw - 1, gx + kr);
+                fixed (byte* kp = kernel)
+                    for (var yy = y0; yy <= y1; yy++)
+                    {
+                        var t = p + (yy * st.Pw + x0) * 4;
+                        var ki = (yy - gy + kr) * d + (x0 - gx + kr);
+                        for (var xx = x0; xx <= x1; xx++, t += 4, ki++)
+                        {
+                            int k = kp[ki];
+                            if (k == 0) continue;
+                            int r = Math.Min(255, t[2] + ((ar * k) >> 8)), g = Math.Min(255, t[1] + ((ag * k) >> 8)), b = Math.Min(255, t[0] + ((ab * k) >> 8));
+                            t[2] = (byte)r; t[1] = (byte)g; t[0] = (byte)b;
+                            t[3] = (byte)Math.Max(t[3], Math.Max(r, Math.Max(g, b)));
+                        }
+                    }
+                return;
+            }
+            double lit = 0.16 + 0.84 * br, ga = Look.Glass, emit = ga + (1 - ga) * br * 0.85;
+            foreach (var s in body[i])
+            {
+                int px = cx + s.Dx, py = cy + s.Dy;
+                if (px < 0 || py < 0 || px >= st.Pw || py >= st.Ph) continue;
+                double cov = s.Cov / 255.0, sh = s.Shade / 255.0, hot = s.Core / 255.0 * br * 0.78, sp = s.Spec / 255.0 * (55 + 120 * br);
+                double r = col.R * lit * sh, g = col.G * lit * sh, b = col.B * lit * sh;
+                r += (255 - r) * hot + sp; g += (255 - g) * hot + sp; b += (255 - b) * hot + sp;
+                var t = p + (py * st.Pw + px) * 4;
+                double a = cov * ga, ia = 1 - a, e = cov * emit;
+                double nr = Math.Min(255, r * e + t[2] * ia), ng = Math.Min(255, g * e + t[1] * ia), nb = Math.Min(255, b * e + t[0] * ia);
+                t[2] = (byte)nr; t[1] = (byte)ng; t[0] = (byte)nb;
+                t[3] = (byte)Math.Min(255, Math.Max(255 * a + t[3] * ia, Math.Max(nr, Math.Max(ng, nb))));
+            }
+        }
+
+        /// Draws the string. `hang` 0...1 is how much of it is up (1 = all of it), `lit` 0...1 how far along the bulbs
+        /// have been switched on. Returns false when nothing changed since the last frame.
+        public bool Render(Led[] leds, double hang, double lit, double inten, bool scaleBrightness)
+        {
+            var n = Bulbs.Length;
+            if (n == 0) return false;
+            var px = new double[n]; var py = new double[n]; var show = new bool[n]; var col = new LRGB[n]; var br = new double[n];
+            var moving = hang < 0.9999;
+            var gone = 1 - Math.Max(0, Math.Min(1, hang));
+            for (var i = 0; i < n; i++)
+            {
+                var b = Bulbs[i]; show[i] = true;
+                if (!moving) { px[i] = b.X; py[i] = b.Y; }
+                else if (Look.Type == BulbType.Icicle) { px[i] = b.X; py[i] = b.Y - gone * lift; }
+                else
+                {
+                    // reeled in towards the first bulb: each one slides along the string, the loose end sagging behind
+                    var s = i - gone * n;
+                    if (s < 0) show[i] = false;
+                    else
+                    {
+                        var j = Math.Min(n - 1, (int)s); var f = s - j; var nb = Bulbs[Math.Min(n - 1, j + 1)];
+                        var tail = Math.Max(0, 1 - (n - 1 - i) / 8.0);
+                        var droop = 12 * Look.Size * tail * tail * Math.Sin(Math.PI / 2 * Math.Min(1, gone * 5));
+                        px[i] = Bulbs[j].X + (nb.X - Bulbs[j].X) * f; py[i] = Bulbs[j].Y + (nb.Y - Bulbs[j].Y) * f + droop;
+                    }
+                }
+                if (leds.Length > 0)
+                {
+                    var l = leds[i % leds.Length];
+                    col[i] = Look.Rgbw ? l.C.Rgbw : l.C;
+                    if (i < lit * n) br[i] = Math.Max(0, Math.Min(1, l.B)) * (scaleBrightness ? 0.35 + 0.65 * inten : 1);
+                }
+            }
+            long sig = moving ? (long)(hang * 100000) : 7;
+            for (var i = 0; i < n; i++) sig = (sig * 31 + (long)(br[i] * 255) * 65537 + (long)col[i].R * 257 + (long)col[i].G * 17 + (long)col[i].B) & 0x7FFFFFFFFFFFL;
+            if (sig == lastSig) return false;
+            lastSig = sig;
+
+            foreach (var st in Strips)
+            {
+                if (!moving)
+                {
+                    if (st.Cache == null)
+                    {
+                        var c = new byte[st.Buf.Length];
+                        fixed (byte* p = c)
+                        {
+                            foreach (var w in Wires) DrawWire(st, p, w);
+                            for (var i = 0; i < n; i++)
+                            {
+                                if (Look.Retro) DrawRetro(st, p, Bulbs[i].X, Bulbs[i].Y, Bulbs[i].Angle, col[i], 0, inten, true, false);
+                                else DrawSocket(st, p, i, Bulbs[i].X, Bulbs[i].Y);
+                            }
+                        }
+                        st.Cache = c;
+                    }
+                    Buffer.BlockCopy(st.Cache, 0, st.Buf, 0, st.Buf.Length);
+                }
+                else Array.Clear(st.Buf, 0, st.Buf.Length);
+                fixed (byte* p = st.Buf)
+                {
+                    if (moving)
+                    {
+                        if (Look.Type == BulbType.Icicle) foreach (var w in Wires) DrawWire(st, p, w, -gone * lift);
+                        else
+                        {
+                            var line = new List<double>();
+                            for (var i = 0; i < n; i++) if (show[i]) { line.Add(px[i]); line.Add(py[i]); }
+                            DrawWire(st, p, line.ToArray());
+                        }
+                    }
+                    if (!Look.Retro) for (var i = 0; i < n; i++) if (show[i]) DrawGlass(st, p, i, px[i], py[i], col[i], br[i], inten, true);
+                    for (var i = 0; i < n; i++)
+                    {
+                        if (!show[i]) continue;
+                        if (Look.Retro) DrawRetro(st, p, px[i], py[i], Bulbs[i].Angle, col[i], br[i], inten, false, !moving);
+                        else
+                        {
+                            if (moving) DrawSocket(st, p, i, px[i], py[i]);
+                            DrawGlass(st, p, i, px[i], py[i], col[i], br[i], inten, false);
+                        }
+                    }
+                }
+            }
+            return true;
+        }
+
+        /// Forget the last frame (the next Render draws even if nothing changed).
+        public void Invalidate() { lastSig = -1; }
+    }
+}

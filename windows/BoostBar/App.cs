@@ -191,6 +191,9 @@ namespace BoostBar
             strip.CpuBackdrop = Prefs.CpuBackdrop; strip.BackdropTint = Prefs.BackdropTint;
             strip.ShowThermal = Prefs.ShowThermal && Thermal.Available;
             strip.ShowWeather = Prefs.ShowWeather;
+            strip.ShowLights = LightPrefs.Enabled; strip.LightsOn = LightPrefs.On; strip.LightsDecorator = LightPrefs.SwitchStyle == 1;
+            LightsController.Shared.Reading = m => Reading(m < 0 ? Prefs.BoostMetric : (BoostMetric)m);
+            LightsController.Shared.Apply();
             Weather.ApplySettings();
             strip.EyeSize = Prefs.EyeSize;
             strip.SingleEye = Prefs.SingleEye;
@@ -267,10 +270,13 @@ namespace BoostBar
         }
 
         /// The extra boost gauge's reading, 0…1.
-        double BoostReading()
+        double BoostReading() => Reading(Prefs.BoostMetric);
+
+        /// Any of the meters as 0…1 (the boost gauge reads one of them; the holiday lights can follow any).
+        public double Reading(BoostMetric metric)
         {
             var net = Math.Min(1, Math.Max(0, Math.Log10(Math.Max(Net.CurrentUp + Net.CurrentDown, 1000) / 1000) / 6));
-            switch (Prefs.BoostMetric)
+            switch (metric)
             {
                 case BoostMetric.Memory: return Mem.UsedFraction;
                 case BoostMetric.Network: return net;
@@ -588,6 +594,7 @@ namespace BoostBar
                 return;
             }
             if (seg == Segment.Eyes) { HideHover(); EyesClicked(); }
+            else if (seg == Segment.Lights) { HideHover(); LightPrefs.On = !LightPrefs.On; }
             else ShowMenu(Cursor.Position);
         }
 
@@ -957,6 +964,7 @@ namespace BoostBar
             menu.Items.Add(forItem);
             menu.Items.Add(Item("    Keep Display On Too", () => SetKeepDisplayAwake(!Sleep.KeepDisplayAwake), Sleep.KeepDisplayAwake));
             if (LidSleep.Available) menu.Items.Add(Item("Stay Awake With Lid Closed", ToggleLidSleep, LidDisabled));
+            if (LightPrefs.Enabled) { menu.Items.Add(new ToolStripSeparator()); menu.Items.Add(Item("Holiday Lights", () => LightPrefs.On = !LightPrefs.On, LightPrefs.On)); }
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(Item("Settings…", () => SettingsForm.ShowShared(null)));
             menu.Items.Add(Item("Check for Updates…", () => Updater.Check(true)));
@@ -1043,6 +1051,7 @@ namespace BoostBar
                 case Segment.Boost: return Prefs.ShowBoost;
                 case Segment.Thermal: return Prefs.ShowThermal && Thermal.Available;
                 case Segment.Weather: return Prefs.ShowWeather;
+                case Segment.Lights: return LightPrefs.Enabled;
                 default: return Prefs.ShowCPU;
             }
         }

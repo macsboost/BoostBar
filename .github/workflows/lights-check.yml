@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
   push:
     branches: [holiday-lights]
-    paths: ["Sources/**", "Package.swift", ".github/workflows/lights-check.yml"]
+    paths: ["Sources/**", "Package.swift", "windows/**", ".github/workflows/lights-check.yml"]
 
 concurrency:
   group: lights-check-${{ github.ref }}
@@ -40,3 +40,37 @@ jobs:
         with:
           name: lights-mac
           path: snaps/*.png
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - name: Build
+        shell: pwsh
+        run: |
+          dotnet build windows/BoostBar/BoostBar.csproj -c Release -o out 2>&1 | Tee-Object build.log | Select-Object -Last 4
+          if ($LASTEXITCODE -ne 0) { Select-String -Path build.log -Pattern "error" | Select-Object -First 40 | ForEach-Object { $_.Line }; exit 1 }
+      - name: Self-test
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath out/BoostBar.exe -ArgumentList "--lights-selftest", "$PWD\lights-selftest.txt" -PassThru
+          if (-not $p.WaitForExit(60000)) { $p.Kill(); throw "lights self-test timed out" }
+          Get-Content lights-selftest.txt | Where-Object { $_ -notmatch '^PASS' }
+          if ($p.ExitCode -ne 0) { throw "lights self-test failed" }
+      - name: Pictures
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath out/BoostBar.exe -ArgumentList "--snapshot-lights", "$PWD\snaps" -PassThru
+          if (-not $p.WaitForExit(120000)) { $p.Kill(); throw "snapshot timed out" }
+          Add-Type -AssemblyName System.Drawing
+          Get-ChildItem snaps -Filter *.png | ForEach-Object {
+            $img = [System.Drawing.Image]::FromFile($_.FullName); $ms = New-Object System.IO.MemoryStream
+            $img.Save($ms, [System.Drawing.Imaging.ImageFormat]::Jpeg); $img.Dispose()
+            Write-Output "IMG_BEGIN win_$($_.BaseName).jpg"
+            [Convert]::ToBase64String($ms.ToArray()) -split '(.{4000})' | Where-Object { $_ } | ForEach-Object { Write-Output $_ }
+            Write-Output "IMG_END"
+          }

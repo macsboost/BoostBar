@@ -7,7 +7,7 @@ using Microsoft.Win32;
 
 namespace BoostBar
 {
-    enum Segment { Eyes, Network, Battery, Disks, Cpu, Memory, Boost, Gpu, Thermal, Weather }
+    enum Segment { Eyes, Network, Battery, Disks, Cpu, Memory, Boost, Gpu, Thermal, Weather, Lights }
     enum Corner { None = 0, TopLeft, TopRight, BottomLeft, BottomRight }
 
     /// What the extra boost gauge reads (same numbers as the Mac's). Temperature and fan are offered where the PC shares them.
@@ -266,7 +266,7 @@ namespace BoostBar
         public static int FloatX { get => GetInt("floatX", int.MinValue); set => SetInt("floatX", value); }
         public static int FloatY { get => GetInt("floatY", int.MinValue); set => SetInt("floatY", value); }
 
-        public static readonly Segment[] DefaultOrder = { Segment.Eyes, Segment.Network, Segment.Battery, Segment.Cpu, Segment.Gpu, Segment.Memory, Segment.Thermal, Segment.Weather, Segment.Boost, Segment.Disks };
+        public static readonly Segment[] DefaultOrder = { Segment.Eyes, Segment.Network, Segment.Battery, Segment.Cpu, Segment.Gpu, Segment.Memory, Segment.Thermal, Segment.Weather, Segment.Boost, Segment.Disks, Segment.Lights };
         public static Segment[] SegmentOrder
         {
             get

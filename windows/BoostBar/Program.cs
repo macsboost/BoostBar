@@ -29,6 +29,11 @@ namespace BoostBar
             var selftest = Array.IndexOf(args, "--weather-selftest");
             if (selftest >= 0 && selftest + 1 < args.Length) return WeatherSelfTest.Run(args[selftest + 1]);
 
+            var lightsTest = Array.IndexOf(args, "--lights-selftest");
+            if (lightsTest >= 0 && lightsTest + 1 < args.Length) return LightsSelfTest.Run(args[lightsTest + 1]);
+            var lightsSnap = Array.IndexOf(args, "--snapshot-lights");
+            if (lightsSnap >= 0 && lightsSnap + 1 < args.Length) return LightsSelfTest.Snapshot(args[lightsSnap + 1]);
+
             var snap = Array.IndexOf(args, "--snapshot");
             if (snap >= 0 && snap + 1 < args.Length) return Snapshot(args[snap + 1]);
 

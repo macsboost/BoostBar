@@ -1,0 +1,819 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Net.Sockets;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+using System.Windows.Forms;
+
+namespace BoostBar
+{
+    static class LightsNative
+    {
+        [StructLayout(LayoutKind.Sequential)]
+        public struct BITMAPINFOHEADER { public int Size, Width, Height; public short Planes, BitCount; public int Compression, SizeImage, XPels, YPels, ClrUsed, ClrImportant; }
+        [DllImport("gdi32.dll")] public static extern IntPtr CreateDIBSection(IntPtr dc, ref BITMAPINFOHEADER bmi, uint usage, out IntPtr bits, IntPtr section, uint offset);
+        [DllImport("gdi32.dll")] public static extern IntPtr CreateSolidBrush(int color);
+        [DllImport("user32.dll")] public static extern int FillRect(IntPtr dc, ref Native.RECT r, IntPtr brush);
+        [DllImport("user32.dll")] public static extern bool SetLayeredWindowAttributes(IntPtr h, int key, byte alpha, int flags);
+        [DllImport("user32.dll")] public static extern bool SetWindowDisplayAffinity(IntPtr h, uint affinity);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr h, StringBuilder s, int max);
+        public const int LWA_COLORKEY = 1;
+        public const uint WDA_EXCLUDEFROMCAPTURE = 0x11;
+        public static int ClickThrough => Native.WS_EX_LAYERED | Native.WS_EX_TRANSPARENT | Native.WS_EX_TOOLWINDOW | Native.WS_EX_NOACTIVATE | Native.WS_EX_TOPMOST;
+
+        /// Another program's window covers a whole screen (a game, a video): the lights stay out of its way.
+        public static bool FullScreenAppInFront()
+        {
+            var h = Native.GetForegroundWindow();
+            if (h == IntPtr.Zero || !Native.GetWindowRect(h, out var r)) return false;
+            var name = new StringBuilder(64); GetClassName(h, name, 64);
+            var c = name.ToString();
+            if (c == "Progman" || c == "WorkerW" || c == "Shell_TrayWnd" || c.StartsWith("WindowsForms")) return false;
+            return Screen.AllScreens.Any(s => r.Left <= s.Bounds.Left && r.Top <= s.Bounds.Top && r.Right >= s.Bounds.Right && r.Bottom >= s.Bounds.Bottom);
+        }
+    }
+
+    /// A click-through window showing one strip of the lights (per-pixel alpha, through UpdateLayeredWindow).
+    sealed unsafe class LightStripWindow : Form
+    {
+        IntPtr memDC, dib, bits, oldBmp; int dibW, dibH;
+
+        public LightStripWindow()
+        {
+            FormBorderStyle = FormBorderStyle.None; ShowInTaskbar = false; StartPosition = FormStartPosition.Manual; TopMost = true;
+        }
+        protected override bool ShowWithoutActivation => true;
+        protected override CreateParams CreateParams { get { var cp = base.CreateParams; cp.ExStyle |= LightsNative.ClickThrough; return cp; } }
+
+        void Ensure(int w, int h)
+        {
+            if (w == dibW && h == dibH && dib != IntPtr.Zero) return;
+            Free();
+            var screen = Native.GetDC(IntPtr.Zero);
+            memDC = Native.CreateCompatibleDC(screen);
+            Native.ReleaseDC(IntPtr.Zero, screen);
+            var bi = new LightsNative.BITMAPINFOHEADER { Size = 40, Width = w, Height = -h, Planes = 1, BitCount = 32 };
+            dib = LightsNative.CreateDIBSection(memDC, ref bi, 0, out bits, IntPtr.Zero, 0);
+            oldBmp = Native.SelectObject(memDC, dib);
+            dibW = w; dibH = h;
+        }
+
+        void Free()
+        {
+            if (memDC != IntPtr.Zero) { Native.SelectObject(memDC, oldBmp); Native.DeleteDC(memDC); memDC = IntPtr.Zero; }
+            if (dib != IntPtr.Zero) { Native.DeleteObject(dib); dib = IntPtr.Zero; }
+        }
+
+        /// Shows a premultiplied BGRA buffer at (x, y) on the desktop, each buffer pixel `k` screen pixels square.
+        public void Present(byte[] buf, int pw, int ph, int k, int x, int y)
+        {
+            if (!IsHandleCreated) return;
+            int w = pw * k, h = ph * k;
+            Ensure(w, h);
+            if (bits == IntPtr.Zero) return;
+            fixed (byte* src = buf)
+            {
+                if (k == 1) Buffer.MemoryCopy(src, (void*)bits, (long)w * h * 4, (long)w * h * 4);
+                else
+                {
+                    var d = (uint*)bits; var s = (uint*)src;
+                    for (var yy = 0; yy < ph; yy++)
+                    {
+                        var row = d + (long)yy * k * w;
+                        for (var xx = 0; xx < pw; xx++) { var v = s[yy * pw + xx]; for (var i = 0; i < k; i++) row[xx * k + i] = v; }
+                        for (var i = 1; i < k; i++) Buffer.MemoryCopy(row, row + (long)i * w, (long)w * 4, (long)w * 4);
+                    }
+                }
+            }
+            var size = new Native.SIZE(w, h); var srcPt = new Native.POINT(0, 0); var dst = new Native.POINT(x, y);
+            var blend = new Native.BLENDFUNCTION { BlendOp = 0, BlendFlags = 0, SourceConstantAlpha = 255, AlphaFormat = 1 };
+            Native.UpdateLayeredWindow(Handle, IntPtr.Zero, ref dst, ref size, memDC, ref srcPt, 0, ref blend, Native.ULW_ALPHA);
+        }
+
+        protected override void Dispose(bool disposing) { Free(); base.Dispose(disposing); }
+    }
+
+    /// One display's snow: a click-through window keyed on one colour, with only the flakes' own pixels repainted.
+    ///
+    /// Flakes sit at a depth from 0 (far: small, slow, grey) to 1 (near: big, fast, white). The pointer stirs a coarse
+    /// grid of wind as it moves; every flake drifts on it, but by depth: the near ones are swept along, the middle ones
+    /// nudged, the far ones barely notice.
+    sealed class SnowWindow : Form
+    {
+        struct Flake { public double X, Y, Vx, Vy, Z, Size, Phase; public int Lx, Ly, Ls; }
+        const int Key = 0x00010001;      // COLORREF of the transparent colour (R 1, G 0, B 1)
+        const int GW = 32, GH = 18;
+        readonly Screen screen; readonly double scale, w, h, ground;
+        Flake[] flakes = new Flake[0];
+        public int Level; bool retro, piles;
+        readonly double[] wind = new double[GW * GH * 2]; bool windAlive;
+        readonly double[] heights; readonly int[] drawn;
+        const double Col = 4;
+        Point? lastMouse;
+        LRand rng = new LRand(0x2545F4914F6CDD1DUL);
+        readonly IntPtr keyBrush = LightsNative.CreateSolidBrush(Key);
+        readonly IntPtr[] brushes = { LightsNative.CreateSolidBrush(0x00B4A8A0), LightsNative.CreateSolidBrush(0x00E6DCD6), LightsNative.CreateSolidBrush(0x00FFFFFF) };
+        readonly IntPtr pileBrush = LightsNative.CreateSolidBrush(0x00FFFAF5);
+
+        public SnowWindow(Screen s, double scale)
+        {
+            screen = s; this.scale = scale;
+            w = s.Bounds.Width / scale; h = s.Bounds.Height / scale; ground = (s.WorkingArea.Bottom - s.Bounds.Top) / scale;
+            FormBorderStyle = FormBorderStyle.None; ShowInTaskbar = false; StartPosition = FormStartPosition.Manual; TopMost = true;
+            BackColor = Color.FromArgb(1, 0, 1);
+            Bounds = s.Bounds;
+            heights = new double[(int)(w / Col) + 2]; drawn = new int[heights.Length];
+        }
+        protected override bool ShowWithoutActivation => true;
+        protected override CreateParams CreateParams { get { var cp = base.CreateParams; cp.ExStyle |= LightsNative.ClickThrough; return cp; } }
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            LightsNative.SetLayeredWindowAttributes(Handle, Key, 0, LightsNative.LWA_COLORKEY);
+        }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            e.Graphics.Clear(BackColor);
+            for (var i = 0; i < flakes.Length; i++) flakes[i].Ls = 0;
+            Array.Clear(drawn, 0, drawn.Length);
+        }
+
+        public void Configure(int level, bool retro, bool piles)
+        {
+            this.piles = piles;
+            if (level == Level && retro == this.retro) return;
+            Level = level; this.retro = retro;
+            var want = level == 0 ? 0 : Math.Min(900, (int)(w * h / 9000 * new[] { 0, 1, 2.2, 4.5 }[Math.Min(3, level)]));
+            var old = flakes.Length;
+            if (IsHandleCreated && want < old) Invalidate();
+            Array.Resize(ref flakes, want);
+            for (var i = old; i < want; i++) Spawn(ref flakes[i], true);
+        }
+
+        void Spawn(ref Flake f, bool anywhere)
+        {
+            f.Z = rng.Next(); f.X = rng.Next() * w;
+            f.Y = anywhere ? rng.Next() * ground : -6 - rng.Next() * 30;
+            f.Phase = rng.Next() * 6.283; f.Size = 1.4 + 3.2 * f.Z * f.Z; f.Vx = 0; f.Vy = 20 + 55 * f.Z;
+        }
+
+        /// Advances the snow. Returns false once it is switched off and nothing is left on screen.
+        public bool Step(double dt, double t, Point mouse, bool wisps)
+        {
+            if (!IsHandleCreated) return Level > 0;
+            double mx = (mouse.X - screen.Bounds.Left) / scale, my = (mouse.Y - screen.Bounds.Top) / scale;
+            var inside = mx >= 0 && my >= 0 && mx <= w && my <= h;
+            double mvx = 0, mvy = 0;
+            if (lastMouse.HasValue && dt > 0) { mvx = (mouse.X - lastMouse.Value.X) / scale / dt; mvy = (mouse.Y - lastMouse.Value.Y) / scale / dt; }
+            lastMouse = mouse;
+            var mspeed = Math.Sqrt(mvx * mvx + mvy * mvy);
+            double cw = w / GW, ch = h / GH;
+
+            // the pointer stirs the air: a push along its path, and a shove outwards on either side of it
+            if (wisps && inside && mspeed > 30 && flakes.Length > 0)
+            {
+                double ux = mvx / mspeed, uy = mvy / mspeed, nx = -uy, ny = ux, R = 120, sp = Math.Min(mspeed, 2400);
+                int x0 = Math.Max(0, (int)((mx - R) / cw)), x1 = Math.Min(GW - 1, (int)((mx + R) / cw)), y0 = Math.Max(0, (int)((my - R) / ch)), y1 = Math.Min(GH - 1, (int)((my + R) / ch));
+                for (var gy = y0; gy <= y1; gy++)
+                    for (var gx = x0; gx <= x1; gx++)
+                    {
+                        double rx = (gx + 0.5) * cw - mx, ry = (gy + 0.5) * ch - my, dist = Math.Sqrt(rx * rx + ry * ry);
+                        if (dist > R) continue;
+                        double fall = (1 - dist / R) * (1 - dist / R), side = Math.Max(-1, Math.Min(1, (rx * nx + ry * ny) / 45)), gain = Math.Min(1, dt * 12);
+                        var i = (gy * GW + gx) * 2;
+                        wind[i] = Math.Max(-900, Math.Min(900, wind[i] + fall * sp * (ux * 0.5 + nx * side * 0.42) * gain));
+                        wind[i + 1] = Math.Max(-900, Math.Min(900, wind[i + 1] + fall * sp * (uy * 0.5 + ny * side * 0.42) * gain));
+                        windAlive = true;
+                    }
+            }
+            if (windAlive)
+            {
+                double keep = Math.Exp(-dt / 0.75), most = 0;
+                for (var i = 0; i < wind.Length; i++) { wind[i] *= keep; most = Math.Max(most, Math.Abs(wind[i])); }
+                if (most < 0.5) { windAlive = false; Array.Clear(wind, 0, wind.Length); }
+            }
+
+            var dc = Native.GetDC(Handle);
+            try
+            {
+                double gust = 10 * Math.Sin(t * 0.13) + 7 * Math.Sin(t * 0.31 + 1), pull = Math.Min(1, dt * 3.5);
+                var unit = retro ? (int)Math.Max(1, Math.Round(3 * scale)) : 1;
+                for (var i = 0; i < flakes.Length; i++)
+                {
+                    var f = flakes[i];
+                    double wx = 0, wy = 0;
+                    if (windAlive)
+                    {
+                        int gx = Math.Max(0, Math.Min(GW - 1, (int)(f.X / cw))), gy = Math.Max(0, Math.Min(GH - 1, (int)(f.Y / ch)));
+                        var k = 0.12 + 0.88 * f.Z * f.Z;         // layered: the near flakes ride the wind, the far ones barely feel it
+                        wx = wind[(gy * GW + gx) * 2] * k; wy = wind[(gy * GW + gx) * 2 + 1] * k;
+                    }
+                    var tx = wx + Math.Sin(t * 0.8 + f.Phase) * (5 + 9 * f.Z) + gust * (0.3 + 0.7 * f.Z);
+                    f.Vx += (tx - f.Vx) * pull; f.Vy += (20 + 55 * f.Z + wy - f.Vy) * pull;
+                    f.X += f.Vx * dt; f.Y += f.Vy * dt;
+                    if (f.X < -8) f.X += w + 16; else if (f.X > w + 8) f.X -= w + 16;
+                    var c = Math.Max(0, Math.Min(heights.Length - 1, (int)(f.X / Col)));
+                    if (f.Y >= ground - heights[c] || f.Y < -80)
+                    {
+                        if (f.Y > 0 && piles && Level > 0 && heights[c] < 44)
+                        {
+                            var add = f.Size * 0.45;
+                            heights[c] += add * 0.5;
+                            if (c > 0) heights[c - 1] += add * 0.25;
+                            if (c + 1 < heights.Length) heights[c + 1] += add * 0.25;
+                        }
+                        Spawn(ref f, false);
+                    }
+                    // repaint just this flake: its old square back to the key colour, its new one in its depth's shade
+                    int s = retro ? unit * (f.Z > 0.72 ? 2 : 1) : Math.Max(1, (int)Math.Round(f.Size * scale * 0.8));
+                    int nx2 = (int)(f.X * scale), ny2 = (int)(f.Y * scale);
+                    if (retro) { nx2 = nx2 / unit * unit; ny2 = ny2 / unit * unit; }
+                    if (f.Ls > 0 && (nx2 != f.Lx || ny2 != f.Ly || s != f.Ls)) { var o = new Native.RECT { Left = f.Lx, Top = f.Ly, Right = f.Lx + f.Ls, Bottom = f.Ly + f.Ls }; LightsNative.FillRect(dc, ref o, keyBrush); }
+                    if (ny2 < (ground - heights[c]) * scale - s)
+                    {
+                        var r = new Native.RECT { Left = nx2, Top = ny2, Right = nx2 + s, Bottom = ny2 + s };
+                        LightsNative.FillRect(dc, ref r, brushes[f.Z < 0.35 ? 0 : (f.Z < 0.7 ? 1 : 2)]);
+                        f.Lx = nx2; f.Ly = ny2; f.Ls = s;
+                    }
+                    else f.Ls = 0;
+                    flakes[i] = f;
+                }
+
+                // the drifts: they slump to a natural slope, the pointer brushes them away, and they melt once the snow stops
+                var tall = heights.Max();
+                if (tall > 0)
+                {
+                    if (!piles || Level == 0)
+                    {
+                        var keep = Math.Exp(-dt / 1.6);
+                        for (var i = 0; i < heights.Length; i++) heights[i] = heights[i] < 0.3 ? 0 : heights[i] * keep;
+                    }
+                    else
+                    {
+                        for (var i = 0; i + 1 < heights.Length; i++)
+                        {
+                            var d = heights[i] - heights[i + 1];
+                            if (Math.Abs(d) > 1.4) { var m = (Math.Abs(d) - 1.4) * 0.25 * (d > 0 ? 1 : -1); heights[i] -= m; heights[i + 1] += m; }
+                        }
+                        var c = (int)(mx / Col);
+                        if (inside && mspeed > 20 && c >= 0 && c < heights.Length && my > ground - heights[c] - 10)
+                            for (var j = Math.Max(0, c - 5); j <= Math.Min(heights.Length - 1, c + 5); j++)
+                                if (heights[j] > 0.2) heights[j] *= 1 - 0.6 * (1 - Math.Abs(j - c) / 6.0);
+                    }
+                }
+                int gpx = (int)(ground * scale), colPx = Math.Max(1, (int)Math.Round(Col * scale));
+                for (var i = 0; i < heights.Length; i++)
+                {
+                    var hp = (int)(heights[i] * scale);
+                    if (retro) hp = hp / unit * unit;
+                    if (hp == drawn[i]) continue;
+                    var r = new Native.RECT { Left = i * colPx, Right = (i + 1) * colPx, Top = gpx - Math.Max(hp, drawn[i]), Bottom = gpx - Math.Min(hp, drawn[i]) };
+                    LightsNative.FillRect(dc, ref r, hp > drawn[i] ? pileBrush : keyBrush);
+                    drawn[i] = hp;
+                }
+            }
+            finally { Native.ReleaseDC(Handle, dc); }
+            return Level > 0 || heights.Max() > 0.3;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            Native.DeleteObject(keyBrush); Native.DeleteObject(pileBrush);
+            foreach (var b in brushes) Native.DeleteObject(b);
+            base.Dispose(disposing);
+        }
+    }
+
+    /// Listens the way a NightDriverStrip does (TCP, port 49152 unless changed), so NightDriverServer, NDSCPP or any
+    /// other sender written for Dave Plummer's strips can drive the desktop string. Nothing is sent back. The wire
+    /// format has no sign-in, so the listener is on this computer only unless the local network is chosen, and frame
+    /// size and connection count are capped.
+    sealed class LightStreamServer
+    {
+        public const int MaxClients = 4;
+        readonly object gate = new object();
+        TcpListener listener; string config = ""; bool bigEndian;
+        readonly List<TcpClient> clients = new List<TcpClient>();
+        readonly List<KeyValuePair<double, StreamFrame>> pending = new List<KeyValuePair<double, StreamFrame>>();
+        readonly List<double> stamps = new List<double>();
+        public double LastFrameAt;
+        public bool Listening; public string Address = "", Error; public int Leds; public bool LooksSwapped;
+        public int Clients { get { lock (gate) return clients.Count; } }
+        public double Fps { get { lock (gate) { var now = Now; stamps.RemoveAll(s => now - s > 2); return stamps.Count / 2.0; } } }
+
+        public static double Now => (DateTime.UtcNow - new DateTime(1970, 1, 1)).TotalSeconds;
+
+        public void Start(int port, bool lan, bool big)
+        {
+            var key = port + "|" + lan + "|" + big;
+            if (listener != null && key == config) return;
+            Stop();
+            config = key; bigEndian = big;
+            try
+            {
+                var l = new TcpListener(lan ? IPAddress.Any : IPAddress.Loopback, port);
+                l.Start();
+                listener = l; Listening = true; Error = null; Address = (lan ? "every address" : "127.0.0.1") + ", port " + port;
+                new Thread(() => AcceptLoop(l)) { IsBackground = true, Name = "lights-stream" }.Start();
+            }
+            catch (Exception e) { Listening = false; Error = "Couldn't listen on port " + port + ": " + e.Message; }
+        }
+
+        public void Stop()
+        {
+            try { listener?.Stop(); } catch { }
+            listener = null; config = ""; Listening = false;
+            lock (gate) { foreach (var c in clients) try { c.Close(); } catch { } clients.Clear(); pending.Clear(); stamps.Clear(); }
+        }
+
+        void AcceptLoop(TcpListener l)
+        {
+            while (true)
+            {
+                TcpClient c;
+                try { c = l.AcceptTcpClient(); } catch { return; }
+                lock (gate)
+                {
+                    if (clients.Count >= MaxClients) { c.Close(); continue; }
+                    clients.Add(c);
+                }
+                new Thread(() => Read(c)) { IsBackground = true, Name = "lights-sender" }.Start();
+            }
+        }
+
+        void Read(TcpClient c)
+        {
+            var parser = new StreamParser(bigEndian);
+            var buf = new byte[1 << 16];
+            try
+            {
+                var s = c.GetStream();
+                while (true)
+                {
+                    var n = s.Read(buf, 0, buf.Length);
+                    if (n <= 0) break;
+                    var frames = parser.Feed(buf, n);
+                    if (frames.Count == 0) continue;
+                    var now = Now;
+                    lock (gate)
+                    {
+                        foreach (var f in frames)
+                        {
+                            if (f.Channel > 1) continue;       // channel 0 (all) and 1 are the desktop string
+                            pending.Add(new KeyValuePair<double, StreamFrame>(f.Due(now), f));
+                            stamps.Add(now); Leds = f.Count;
+                        }
+                        if (pending.Count > 240) pending.RemoveRange(0, pending.Count - 240);
+                        LooksSwapped = false;
+                    }
+                }
+            }
+            catch (StreamException e) { Error = "A sender was dropped: " + e.Message; LooksSwapped = parser.LooksSwapped; }
+            catch { }
+            finally { try { c.Close(); } catch { } lock (gate) clients.Remove(c); }
+        }
+
+        /// The newest frame whose time has come (earlier ones that are also due are skipped).
+        public StreamFrame Next(double now)
+        {
+            lock (gate)
+            {
+                StreamFrame found = null;
+                while (pending.Count > 0 && pending[0].Key <= now) { found = pending[0].Value; pending.RemoveAt(0); }
+                if (found != null) LastFrameAt = now;
+                return found;
+            }
+        }
+    }
+
+    /// The holiday lights on the desktop: the strip windows, the snow behind them, and the timers that run both.
+    /// Nothing here runs while the lights are switched off in Settings.
+    sealed class LightsController
+    {
+        public static readonly LightsController Shared = new LightsController();
+        public readonly LightEngine Engine = new LightEngine((ulong)DateTime.UtcNow.Ticks | 1);
+        readonly GaugeDriver gauge = new GaugeDriver();
+        public readonly LightStreamServer Stream = new LightStreamServer();
+        /// A meter's reading, 0...1 (a BoostMetric value, or -1 for whatever the boost gauge reads). Set by the app.
+        public Func<int, double> Reading;
+
+        sealed class Display { public Screen Screen; public LightScene Scene; public List<LightStripWindow> Windows = new List<LightStripWindow>(); public double Scale; }
+        readonly List<Display> displays = new List<Display>();
+        readonly List<SnowWindow> snow = new List<SnowWindow>();
+        string layoutKey = "", snowKey = "";
+        System.Windows.Forms.Timer timer, snowTimer;
+        DateTime last = DateTime.UtcNow, snowLast = DateTime.UtcNow, checkedAt;
+        double acc, hang, lit, snowClock, snowing; int quiet; bool hidden, locked, watching;
+        Led[] frameLeds = new Led[0];
+        StreamFrame streamFrame;
+
+        public int BulbCount => displays.Count > 0 ? displays[0].Scene.Bulbs.Length : 0;
+        bool WantHung => LightPrefs.Enabled && (LightPrefs.On || LightPrefs.SwitchMode == 0);
+        bool WantLit => LightPrefs.Enabled && LightPrefs.On;
+
+        static double DpiScale() { using (var g = Graphics.FromHwnd(IntPtr.Zero)) return Math.Max(1, g.DpiX / 96.0); }
+        static Screen[] Screens() => LightPrefs.AllDisplays ? Screen.AllScreens : new[] { Screen.PrimaryScreen };
+
+        /// Bring everything in line with the settings (called at launch and on any change).
+        public void Apply()
+        {
+            if (!watching)
+            {
+                watching = true;
+                Microsoft.Win32.SystemEvents.SessionSwitch += (s, e) =>
+                {
+                    if (e.Reason == Microsoft.Win32.SessionSwitchReason.SessionLock) locked = true;
+                    else if (e.Reason == Microsoft.Win32.SessionSwitchReason.SessionUnlock) { locked = false; last = snowLast = DateTime.UtcNow; }
+                };
+                Microsoft.Win32.SystemEvents.DisplaySettingsChanged += (s, e) => { layoutKey = ""; snowKey = ""; Apply(); };
+            }
+            if (!LightPrefs.Enabled)
+            {
+                Teardown(); Stream.Stop(); StopSnow();
+                timer?.Stop(); hang = 0; lit = 0;
+                return;
+            }
+            Engine.Pattern = LightPrefs.Pattern; Engine.Palette = LightPrefs.Palette;
+            Engine.Intensity = Math.Max(0.1, Math.Min(1, LightPrefs.Intensity / 100)); Engine.Speed = Math.Max(0.1, Math.Min(1, LightPrefs.Speed / 100));
+            if (LightPrefs.Source == LightSource.Stream) Stream.Start(LightPrefs.StreamPort, LightPrefs.StreamLAN, LightPrefs.StreamBigEndian);
+            else { Stream.Stop(); streamFrame = null; }
+            Rebuild();
+            foreach (var d in displays) d.Scene.Invalidate();
+            ApplySnow();
+            quiet = 0;
+            if (timer == null) { timer = new System.Windows.Forms.Timer { Interval = 33 }; timer.Tick += (s, e) => Step(); }
+            timer.Interval = 33; timer.Start();
+        }
+
+        void Rebuild()
+        {
+            var look = LightLook.Current; var list = Screens(); var scale = DpiScale();
+            var key = look.Key + "|" + LightPrefs.HideFromCapture + "|" + scale + "|" + string.Join(";", list.Select(s => s.Bounds + "" + s.WorkingArea));
+            if (key == layoutKey) return;
+            layoutKey = key;
+            Teardown(false);
+            foreach (var s in list)
+                displays.Add(new Display
+                {
+                    Screen = s, Scale = scale,
+                    Scene = new LightScene(s.Bounds.Width / scale, s.Bounds.Height / scale, 0, (s.WorkingArea.Bottom - s.Bounds.Top) / scale, scale, look),
+                });
+            Engine.Resize(displays.Count == 0 ? 0 : displays.Max(d => d.Scene.Bulbs.Length));
+            frameLeds = (Led[])Engine.Leds.Clone();
+        }
+
+        void Teardown(bool forget = true)
+        {
+            foreach (var d in displays) foreach (var w in d.Windows) { w.Hide(); w.Dispose(); }
+            displays.Clear();
+            if (forget) layoutKey = "";
+        }
+
+        void ShowWindows(Display d)
+        {
+            if (d.Windows.Count > 0) return;
+            foreach (var st in d.Scene.Strips)
+            {
+                var w = new LightStripWindow();
+                w.Show();
+                if (LightPrefs.HideFromCapture) LightsNative.SetWindowDisplayAffinity(w.Handle, LightsNative.WDA_EXCLUDEFROMCAPTURE);
+                d.Windows.Add(w);
+            }
+            d.Scene.Invalidate();
+        }
+
+        void HideWindows()
+        {
+            foreach (var d in displays) { foreach (var w in d.Windows) { w.Hide(); w.Dispose(); } d.Windows.Clear(); }
+        }
+
+        void Step()
+        {
+            var nowT = DateTime.UtcNow;
+            var dt = Math.Min(0.6, Math.Max(0, (nowT - last).TotalSeconds));
+            last = nowT;
+            if (!LightPrefs.Enabled || locked) return;
+            if ((nowT - checkedAt).TotalSeconds > 1)
+            {
+                checkedAt = nowT;
+                var was = hidden;
+                hidden = !LightPrefs.OverFullScreen && LightsNative.FullScreenAppInFront();
+                if (hidden && !was) { HideWindows(); foreach (var s in snow) s.Hide(); }
+                if (!hidden && was) foreach (var s in snow) if (s.Level > 0) s.Show();
+            }
+            if (hidden) return;
+
+            // the switch: off goes dark first and then (if it takes them down) reels the string in; on is the reverse
+            var takes = LightPrefs.SwitchMode == 1; var moved = false;
+            if (!WantLit && lit > 0) { lit = Math.Max(0, lit - dt / (takes ? 0.6 : 0.2)); moved = true; }
+            else if (!WantHung && hang > 0) { hang = Math.Max(0, hang - dt / 1.4); moved = true; }
+            else if (WantHung && hang < 1) { hang = Math.Min(1, hang + dt / (hang == 0 && !takes ? 0.001 : 1.2)); moved = true; }
+            else if (WantLit && lit < 1) { lit = Math.Min(1, lit + dt / (takes ? 0.6 : 0.2)); moved = true; }
+
+            if (hang <= 0 && !WantHung) { HideWindows(); timer.Interval = 500; return; }
+            foreach (var d in displays) ShowWindows(d);
+
+            // the 8-bit style steps at about 12 frames a second, like an old animated GIF (the reel-in runs smoothly)
+            var retro = displays.Count > 0 && displays[0].Scene.Look.Retro;
+            acc += dt;
+            if (retro && !moved && acc < 1.0 / 12) return;
+            var step = Math.Min(acc, 0.5); acc = 0;
+
+            if (frameLeds.Length != Engine.Count) frameLeds = (Led[])Engine.Leds.Clone();
+            var scaleBrightness = true; var source = LightPrefs.Source;
+            if (source == LightSource.Stream)
+            {
+                var now = LightStreamServer.Now;
+                var f = Stream.Next(now);
+                if (f != null) streamFrame = f;
+                // no frames for five seconds: back to the pattern until they resume
+                if (streamFrame != null && now - Stream.LastFrameAt < 5) { streamFrame.Fill(frameLeds, LightPrefs.StreamStretch); scaleBrightness = false; }
+                else source = LightSource.Pattern;
+            }
+            if (source == LightSource.Gauge)
+            {
+                gauge.Feed(Reading?.Invoke(LightPrefs.GaugeMetric) ?? 0, step);
+                var mode = LightPrefs.GaugeMode;
+                if (mode == GaugeMode.Intensity) { Engine.Intensity = 0.1 + 0.9 * gauge.Level; source = LightSource.Pattern; }
+                else if (mode == GaugeMode.Speed) { Engine.Speed = 0.1 + 0.9 * gauge.Level; source = LightSource.Pattern; }
+                else { gauge.Fill(frameLeds, mode); scaleBrightness = false; }
+            }
+            if (source == LightSource.Pattern) { Engine.Step(step); frameLeds = (Led[])Engine.Leds.Clone(); }
+
+            var changed = false;
+            foreach (var d in displays)
+            {
+                d.Scene.Cap = LightPrefs.SnowPiles && LightPrefs.Snow > 0 ? Math.Min(3, (int)(snowing / 40)) : 0;
+                if (!d.Scene.Render(frameLeds, hang, lit, Engine.Intensity, scaleBrightness)) continue;
+                changed = true;
+                var k = d.Scene.Look.Retro ? Math.Max(1, (int)Math.Round(LightScene.RetroPx * d.Scale)) : 1;
+                var unit = d.Scene.Look.Retro ? k / LightScene.RetroPx : d.Scale;        // screen pixels per point
+                for (var i = 0; i < d.Scene.Strips.Count && i < d.Windows.Count; i++)
+                {
+                    var st = d.Scene.Strips[i];
+                    d.Windows[i].Present(st.Buf, st.Pw, st.Ph, k, d.Screen.Bounds.Left + (int)Math.Round(st.X * unit), d.Screen.Bounds.Top + (int)Math.Round(st.Y * unit));
+                }
+            }
+            // a steady string draws once and then only checks in twice a second
+            quiet = changed || moved ? 0 : quiet + 1;
+            var want = quiet < 45 ? 33 : 500;
+            if (timer.Interval != want) timer.Interval = want;
+        }
+
+        /// One line for Settings.
+        public string StreamStatus
+        {
+            get
+            {
+                if (!LightPrefs.Enabled || LightPrefs.Source != LightSource.Stream) return "Off. Choose the light stream under “Driven by” to listen.";
+                var o = Stream.Listening ? "Listening on " + Stream.Address + "." : (Stream.Error ?? "Starting…");
+                if (Stream.Listening)
+                {
+                    var c = Stream.Clients;
+                    o += c == 0 ? " No sender connected." : " " + c + " sender" + (c == 1 ? "" : "s") + " connected, " + Math.Round(Stream.Fps) + " frames a second, " + Stream.Leds + " LEDs a frame.";
+                    if (Stream.Error != null) o += " " + Stream.Error;
+                }
+                if (Stream.LooksSwapped) o += " That looked like the other byte order: try the byte-order switch.";
+                return o + " This string has " + BulbCount + " bulbs.";
+            }
+        }
+
+        // ---- snow
+
+        void ApplySnow()
+        {
+            var level = LightPrefs.Enabled ? LightPrefs.Snow : 0;
+            var list = level > 0 ? Screens() : new Screen[0];
+            var key = string.Join(";", list.Select(s => s.Bounds + "" + s.WorkingArea));
+            if (level > 0 && key != snowKey)
+            {
+                foreach (var s in snow) { s.Hide(); s.Dispose(); }
+                snow.Clear(); snowKey = key;
+                var scale = DpiScale();
+                foreach (var s in list) { var w = new SnowWindow(s, scale); w.Show(); if (LightPrefs.HideFromCapture) LightsNative.SetWindowDisplayAffinity(w.Handle, LightsNative.WDA_EXCLUDEFROMCAPTURE); snow.Add(w); }
+            }
+            foreach (var s in snow) s.Configure(level, LightPrefs.Retro, LightPrefs.SnowPiles);
+            if (level == 0) snowing = 0;
+            if (snow.Count > 0)
+            {
+                if (snowTimer == null) { snowTimer = new System.Windows.Forms.Timer { Interval = 33 }; snowTimer.Tick += (s, e) => SnowStep(); }
+                snowLast = DateTime.UtcNow; snowTimer.Start();
+            }
+        }
+
+        void StopSnow()
+        {
+            foreach (var s in snow) { s.Hide(); s.Dispose(); }
+            snow.Clear(); snowKey = ""; snowTimer?.Stop(); snowing = 0;
+        }
+
+        void SnowStep()
+        {
+            var now = DateTime.UtcNow;
+            var dt = Math.Min(0.1, Math.Max(0, (now - snowLast).TotalSeconds));
+            snowLast = now;
+            if (locked || hidden) return;
+            snowClock += dt;
+            if (LightPrefs.Snow > 0) snowing += dt;
+            var alive = false;
+            foreach (var s in snow) if (s.Step(dt, snowClock, Cursor.Position, LightPrefs.SnowWisps)) alive = true;
+            if (!alive) StopSnow();      // switched off and the last drift has melted
+        }
+    }
+
+    /// The lights' control drawn as a wall switch: a toggle lever, or a decorator (rocker) paddle.
+    static class LightSwitchArt
+    {
+        public const float Width = 12;
+
+        public static void Draw(Graphics g, RectangleF r, bool on, bool decorator)
+        {
+            var old = g.SmoothingMode; g.SmoothingMode = SmoothingMode.AntiAlias;
+            float ph = Math.Min(r.Height - 3, 18), pw = 10;
+            var plate = new RectangleF(r.X + (r.Width - pw) / 2, r.Y + (r.Height - ph) / 2, pw, ph);
+            using (var path = Rounded(plate, 1.6f))
+            using (var fill = new SolidBrush(Color.FromArgb(242, 237, 222)))
+            using (var edge = new Pen(Color.FromArgb(190, 64, 64, 64), 0.6f))
+            using (var screw = new SolidBrush(Color.FromArgb(115, 115, 115)))
+            using (var ink = new Pen(Color.FromArgb(215, 50, 50, 50), 0.5f))
+            {
+                g.FillPath(fill, path); g.DrawPath(edge, path);
+                float mx = plate.X + plate.Width / 2, my = plate.Y + plate.Height / 2;
+                g.FillEllipse(screw, mx - 0.6f, plate.Y + 1.5f, 1.2f, 1.2f); g.FillEllipse(screw, mx - 0.6f, plate.Bottom - 2.7f, 1.2f, 1.2f);
+                if (decorator)
+                {
+                    // a rocker: the pressed half sits in shadow (top for on)
+                    var pad = new RectangleF(mx - 3, plate.Y + 3.6f, 6, plate.Height - 7.2f);
+                    using (var white = new SolidBrush(Color.FromArgb(252, 252, 252)))
+                    using (var shade = new SolidBrush(Color.FromArgb(189, 189, 189)))
+                    using (var lamp = new SolidBrush(Color.FromArgb(76, 242, 90)))
+                    {
+                        g.FillRectangle(white, pad);
+                        g.FillRectangle(shade, pad.X, on ? pad.Y : pad.Y + pad.Height / 2, pad.Width, pad.Height / 2);
+                        g.DrawRectangle(ink, pad.X, pad.Y, pad.Width, pad.Height);
+                        g.DrawLine(ink, pad.X, pad.Y + pad.Height / 2, pad.Right, pad.Y + pad.Height / 2);
+                        if (on) g.FillEllipse(lamp, mx - 0.7f, pad.Bottom - 2.3f, 1.4f, 1.4f);
+                    }
+                }
+                else
+                {
+                    // a toggle: the lever up for on, down for off, in a slot
+                    var slot = new RectangleF(mx - 2, my - 3.6f, 4, 7.2f);
+                    using (var dark = new SolidBrush(Color.FromArgb(158, 158, 158)))
+                    using (var lever = new SolidBrush(on ? Color.White : Color.FromArgb(230, 230, 230)))
+                    using (var sp = Rounded(slot, 0.8f))
+                    using (var lp = Rounded(new RectangleF(mx - 1.6f, on ? slot.Y - 1.2f : my - 0.4f, 3.2f, 5.2f), 1f))
+                    {
+                        g.FillPath(dark, sp); g.FillPath(lever, lp); g.DrawPath(ink, lp);
+                    }
+                }
+            }
+            g.SmoothingMode = old;
+        }
+
+        static GraphicsPath Rounded(RectangleF r, float rad)
+        {
+            var p = new GraphicsPath(); var d = rad * 2;
+            p.AddArc(r.X, r.Y, d, d, 180, 90); p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+            p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90); p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+            p.CloseFigure();
+            return p;
+        }
+    }
+
+    /// `BoostBar.exe --lights-selftest <file>` checks the patterns, the stream parser in both byte orders, the gauge and
+    /// the layout (the same checks as the Mac's); `--snapshot-lights <dir>` draws every bulb type in both styles.
+    static class LightsSelfTest
+    {
+        public static int Run(string file)
+        {
+            var o = new List<string>(); var fails = 0;
+            void Check(string name, bool ok) { o.Add((ok ? "PASS " : "FAIL ") + name); if (!ok) fails++; }
+            try
+            {
+                foreach (LightPattern p in Enum.GetValues(typeof(LightPattern)))
+                {
+                    var e = new LightEngine(42); e.Resize(60); e.Pattern = p;
+                    var ok = true; double litSum = 0;
+                    for (var k = 0; k < 240; k++)
+                    {
+                        e.Step(1.0 / 12);
+                        foreach (var l in e.Leds) if (!(l.B >= 0 && l.B <= 1.0001) || l.C.R < -0.01 || l.C.R > 255.01 || l.C.G > 255.01 || l.C.B > 255.01) ok = false;
+                        litSum += e.Leds.Count(l => l.B > 0.5);
+                    }
+                    o.Add("CHECK pattern " + LightNames.PatternKeys[(int)p] + " " + e.Checksum);
+                    Check("pattern " + LightNames.PatternKeys[(int)p] + " stays in range", ok);
+                    if (p == LightPattern.Steady) Check("steady lights every bulb", litSum == 60 * 240);
+                    if (p == LightPattern.Chase) Check("chase lights a third", Math.Abs(litSum / 240 - 20) < 0.01);
+                    if (p == LightPattern.Alternate) Check("blink lights half", Math.Abs(litSum / 240 - 30) < 0.01);
+                }
+                var frame = new StreamFrame { Seconds = 1800000000, Micros = 250000, Rgb = Enumerable.Range(0, 30).Select(i => (byte)(i * 8)).ToArray() };
+                foreach (var big in new[] { false, true })
+                {
+                    var name = big ? "big-endian" : "little-endian";
+                    var bytes = StreamParser.Encode(frame, big);
+                    Check(name + ": a frame is 24 bytes and its colours", bytes.Length == 54);
+                    var got = new StreamParser(big).Feed(bytes);
+                    Check(name + ": a frame parses", got.Count == 1 && got[0].Same(frame));
+                    var q = new StreamParser(big);
+                    var first = q.Feed(bytes.Take(11).ToArray());
+                    var rest = q.Feed(bytes.Skip(11).Concat(bytes).ToArray());
+                    Check(name + ": split across reads, then two at once", first.Count == 0 && rest.Count == 2 && rest[1].Same(frame));
+                    var packed = StreamParser.Encode(frame, big, true);
+                    var z = new StreamParser(big).Feed(packed);
+                    Check(name + ": a compressed frame parses", z.Count == 1 && z[0].Same(frame));
+                    var wrong = new StreamParser(!big); var threw = false;
+                    try { wrong.Feed(bytes); } catch (StreamException) { threw = true; }
+                    Check(name + ": the other byte order is refused, and says so", threw && wrong.LooksSwapped);
+                }
+                Check("little-endian header starts 03 00", StreamParser.Encode(frame, false)[0] == 3 && StreamParser.Encode(frame, false)[1] == 0);
+                var junk = false;
+                try { new StreamParser(false).Feed(new byte[] { 71, 69, 84, 32, 47, 32 }); } catch (StreamException) { junk = true; }
+                Check("anything else is refused", junk);
+                Check("no timestamp shows now", new StreamFrame().Due(500) == 500);
+                Check("a far timestamp shows now", new StreamFrame { Seconds = 9000 }.Due(500) == 500);
+                var g = new GaugeDriver();
+                for (var i = 0; i < 30; i++) g.Feed(1, 1.0 / 30);
+                var up = g.Level;
+                for (var i = 0; i < 6; i++) g.Feed(0, 1.0 / 30);
+                Check("the gauge rises fast and falls slower", up > 0.99 && g.Level > 0.5 && g.Level < 0.7);
+                foreach (var retro in new[] { false, true })
+                    foreach (BulbType t in Enum.GetValues(typeof(BulbType)))
+                    {
+                        var look = LightLook.Default; look.Type = t; look.Retro = retro;
+                        var top = LightScene.Layout(1470, 37, 900, look, null).Length;
+                        look.Perimeter = true;
+                        var all = LightScene.Layout(1470, 37, 900, look, null).Length;
+                        Check((retro ? "8-bit " : "realistic ") + t + ": bulbs along the top (" + top + "), more around the screen (" + all + ")", top >= 5 && (t == BulbType.Icicle || all > top));
+                    }
+                var scene = new LightScene(800, 500, 24, 480, 2, LightLook.Default);
+                var en = new LightEngine(3); en.Resize(scene.Bulbs.Length); en.Pattern = LightPattern.Steady; en.Step(0.1);
+                var drew = scene.Render(en.Leds, 1, 1, 0.7, true); var again = scene.Render(en.Leds, 1, 1, 0.7, true);
+                Check("a frame draws, and an unchanged one is skipped", drew && !again && scene.Strips[0].Buf.Any(b => b != 0));
+            }
+            catch (Exception e) { o.Add("FAIL exception " + e); fails++; }
+            o.Add(fails == 0 ? "lights self-test: all passed" : "lights self-test: " + fails + " FAILED");
+            File.WriteAllLines(file, o);
+            return fails == 0 ? 0 : 1;
+        }
+
+        static unsafe void Paste(LightScene scene, Graphics g, double y, double S)
+        {
+            foreach (var st in scene.Strips)
+                using (var bmp = new Bitmap(st.Pw, st.Ph, PixelFormat.Format32bppPArgb))
+                {
+                    var d = bmp.LockBits(new Rectangle(0, 0, st.Pw, st.Ph), ImageLockMode.WriteOnly, PixelFormat.Format32bppPArgb);
+                    for (var row = 0; row < st.Ph; row++) Marshal.Copy(st.Buf, row * st.Pw * 4, d.Scan0 + row * d.Stride, st.Pw * 4);
+                    bmp.UnlockBits(d);
+                    g.InterpolationMode = scene.Look.Retro ? InterpolationMode.NearestNeighbor : InterpolationMode.HighQualityBicubic;
+                    g.PixelOffsetMode = PixelOffsetMode.Half;
+                    g.DrawImage(bmp, new RectangleF((float)(st.X * S), (float)((y + st.Y) * S), (float)(st.W * S), (float)(st.H * S)));
+                }
+        }
+
+        public static int Snapshot(string dir)
+        {
+            Directory.CreateDirectory(dir);
+            double S = 2, W = 760, rowH = 74;
+            var types = (BulbType[])Enum.GetValues(typeof(BulbType));
+            foreach (var retro in new[] { false, true })
+                using (var bmp = new Bitmap((int)(W * S), (int)(rowH * types.Length * 2 * S), PixelFormat.Format32bppPArgb))
+                using (var g = Graphics.FromImage(bmp))
+                {
+                    for (var i = 0; i < types.Length; i++)
+                        for (var j = 0; j < 2; j++)
+                        {
+                            var row = i * 2 + j;
+                            using (var bg = new SolidBrush(j == 1 ? Color.FromArgb(219, 224, 230) : Color.FromArgb(18, 26, 43))) g.FillRectangle(bg, 0, (float)(row * rowH * S), (float)(W * S), (float)(rowH * S));
+                            var look = LightLook.Default; look.Type = types[i]; look.Retro = retro;
+                            if (j == 1) look.Glass = 0.4;
+                            var scene = new LightScene(W, 400, 0, 400, S, look);
+                            var e = new LightEngine(11); e.Resize(scene.Bulbs.Length); e.Pattern = j == 0 ? LightPattern.Steady : LightPattern.Twinkle;
+                            for (var k = 0; k < 40; k++) e.Step(1.0 / 12);
+                            scene.Render(e.Leds, 1, 1, 0.7, true);
+                            Paste(scene, g, row * rowH, S);
+                        }
+                    bmp.Save(Path.Combine(dir, retro ? "lights_8bit.png" : "lights_realistic.png"), ImageFormat.Png);
+                }
+            using (var bmp = new Bitmap(16 * 8 * 8, 26 * 8, PixelFormat.Format32bppPArgb))
+            using (var g = Graphics.FromImage(bmp))
+            {
+                g.ScaleTransform(8, 8);
+                for (var k = 0; k < 8; k++)
+                {
+                    using (var bg = new SolidBrush(k >= 4 ? Color.FromArgb(36, 36, 36) : Color.FromArgb(230, 230, 230))) g.FillRectangle(bg, k * 16, 0, 16, 26);
+                    LightSwitchArt.Draw(g, new RectangleF(k * 16 + 2, 2, 12, 22), k % 2 == 0, k % 4 >= 2);
+                }
+                bmp.Save(Path.Combine(dir, "lights_switches.png"), ImageFormat.Png);
+            }
+            return 0;
+        }
+    }
+}

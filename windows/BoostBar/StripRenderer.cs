@@ -107,7 +107,9 @@ namespace BoostBar
         const float Pad = 3, DotWidth = 6, GraphWidth = 30, LinkIconWidth = 13, IconWidth = 20, GaugeWidth = 27, LabelWidth = 7;
         static readonly float[] LedDiameters = { 7, 11, 15 };
         static readonly SizeF[] EyeSizes = { new SizeF(9, 13), new SizeF(12, 17), new SizeF(15, 20) };
-        public RectangleF NetworkRect, BatteryRect, DiskRect, EyesRect, CpuRect, MemoryRect, BoostRect, AlertRect, GpuRect, ThermalRect, WeatherRect;
+        public RectangleF NetworkRect, BatteryRect, DiskRect, EyesRect, CpuRect, MemoryRect, BoostRect, AlertRect, GpuRect, ThermalRect, WeatherRect, LightsRect;
+        /// The holiday lights' wall switch (see LightSwitchArt): shown, its position, and toggle or decorator.
+        public bool ShowLights, LightsOn, LightsDecorator;
         const float SparkWidth = 16, WeatherGlyphWidth = 15;
         const float BadgeWidth = 9;
         readonly List<(string Id, RectangleF Rect)> netRowRects = new List<(string, RectangleF)>();
@@ -150,7 +152,7 @@ namespace BoostBar
             Awake == AwakeState.LidAwake || (Awake == AwakeState.KeepAwake && !(EyesShowAwake && ShowEyes));
         bool ShowsBattery => ShowBattery && Battery != null;
         bool ShowsDisks => ShowDisks && Leds.Count > 0;
-        bool ShowsAnything => ShowNetwork || ShowsBattery || ShowsDisks || ShowEyes || ShowCPU || ShowGPU || ShowMemory || ShowBoost || ShowThermal || ShowWeather;
+        bool ShowsAnything => ShowNetwork || ShowsBattery || ShowsDisks || ShowEyes || ShowCPU || ShowGPU || ShowMemory || ShowBoost || ShowThermal || ShowWeather || ShowLights;
         SizeF EyeDims => EyeSizes[Math.Min(Math.Max(EyeSize, 0), 2)];
         float PupilRadius => EyeDims.Width * 0.27f;
         public SizeF PupilTravel => new SizeF(EyeDims.Width / 2 - PupilRadius - 1, EyeDims.Height / 2 - PupilRadius - 1);
@@ -188,7 +190,7 @@ namespace BoostBar
         {
             const float h = BandHeight;
             float x = Pad;
-            NetworkRect = BatteryRect = DiskRect = EyesRect = CpuRect = MemoryRect = BoostRect = AlertRect = GpuRect = ThermalRect = WeatherRect = RectangleF.Empty;
+            NetworkRect = BatteryRect = DiskRect = EyesRect = CpuRect = MemoryRect = BoostRect = AlertRect = GpuRect = ThermalRect = WeatherRect = LightsRect = RectangleF.Empty;
             if (AlertBadge) { AlertRect = new RectangleF(x, 0, BadgeWidth, h); x += BadgeWidth + 1; }
             if (ShowsAwakeDot || !ShowsAnything) x += DotWidth;
             netRowRects.Clear(); labelRects.Clear(); ledRects.Clear(); EyeRects.Clear();
@@ -288,6 +290,12 @@ namespace BoostBar
                         ThermalRect = new RectangleF(x, 0, (ThermalSpark.Length > 0 ? SparkWidth + 3 : 0) + (float)Math.Ceiling(tw) + 1, h);
                         x = ThermalRect.Right;
                         break;
+                    case Segment.Lights:
+                        if (!ShowLights) break;
+                        Gap(5);
+                        LightsRect = new RectangleF(x, 0, LightSwitchArt.Width, h);
+                        x = LightsRect.Right;
+                        break;
                     case Segment.Weather:
                         if (!ShowWeather) break;
                         Gap(prev == Segment.Disks ? 6 : 5); Label("WX");
@@ -336,6 +344,7 @@ namespace BoostBar
                 case Segment.Boost: return BoostRect;
                 case Segment.Thermal: return ThermalRect;
                 case Segment.Weather: return WeatherRect;
+                case Segment.Lights: return LightsRect;
                 default: return DiskRect;
             }
         }
@@ -436,6 +445,7 @@ namespace BoostBar
             if (ShowBoost && !BoostRect.IsEmpty) DrawGauge(g, BoostRect, BoostLevel, BoostLabel);
             if (ShowThermal && !ThermalRect.IsEmpty) DrawThermal(g, ThermalRect, ink);
             if (ShowWeather && !WeatherRect.IsEmpty) DrawWeather(g, WeatherRect, ink);
+            if (ShowLights && !LightsRect.IsEmpty) LightSwitchArt.Draw(g, LightsRect, LightsOn, LightsDecorator);
             if (ShowNetwork)
             {
                 if (NetSlim)
