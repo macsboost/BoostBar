@@ -256,11 +256,13 @@ final class LightsController {
         while d.layers.count < strips.count { let l = CALayer(); l.contentsGravity = .resize; root.addSublayer(l); d.layers.append(l) }
         for (i, st) in strips.enumerated() {
             let l = d.layers[i], home = st.edge ? backRoot ?? root : root
+            // a layer keeps its picture until the new one is drawn, unless it now shows a different strip
+            let same = l.superlayer === home && abs(Double(l.bounds.width) - st.w) < 0.5 && abs(Double(l.bounds.height) - st.h) < 0.5
             if l.superlayer !== home { l.removeFromSuperlayer(); home.addSublayer(l) }
             l.frame = CGRect(x: st.x, y: Double(h) - (st.y + st.h), width: st.w, height: st.h)
+            if !same { l.contents = nil }
             l.magnificationFilter = d.scene.look.retro ? .nearest : .linear
             l.minificationFilter = d.scene.look.retro ? .nearest : .linear
-            l.contents = nil
         }
         CATransaction.commit()
         d.scene.invalidate()
@@ -429,6 +431,10 @@ final class LightsController {
     }
 
     private func step() {
+        // one transaction for the whole step: a string that is rebuilt (a window moved) and its new picture reach the
+        // screen together, never the emptied layer on its own
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
         let now = CACurrentMediaTime()
         let dt = min(0.6, max(0, now - last))
         last = now
