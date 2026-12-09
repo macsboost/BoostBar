@@ -31,11 +31,17 @@ namespace BoostBar
         public struct Bulb { public double X, Y, Angle; }
         /// A string between two points (the top of an app window, or one the user hung), sagging `Sag` points in the middle.
         /// `Tag` names the app window it hangs on (0 for a string the user hung): strings with a tag can be moved without redrawing.
-        public struct Span { public double X0, Y0, X1, Y1, Sag; public long Tag; public string Key => X0 + "," + Y0 + "," + X1 + "," + Y1 + "," + Sag + "," + Tag; }
+        public struct Span
+        {
+            public double X0, Y0, X1, Y1, Sag; public long Tag;
+            /// Windows in front of this one (left, top, right, bottom): the string is cut away where they are.
+            public double[][] Holes;
+            public string Key => X0 + "," + Y0 + "," + X1 + "," + Y1 + "," + Sag + "," + Tag + (Holes == null ? "" : "/" + string.Join("/", Holes.Select(h => string.Join(" ", h))));
+        }
         struct Px { public int Dx, Dy; public byte Cov, Shade, Core, Spec; }
         public sealed class Strip
         {
-            public double X, Y, W, H; public int Pw, Ph; public byte[] Buf; public byte[] Cache;
+            public double X, Y, W, H; public int Pw, Ph; public byte[] Buf; public byte[] Cache; public double[][] Holes;
             public Strip(double x, double y, double w, double h, double scale)
             {
                 X = x; Y = y; W = w; H = h;
@@ -186,7 +192,7 @@ namespace BoostBar
                 double sy0 = free ? Math.Min(sp.Y0, sp.Y1) - 4 : Math.Max(0, Math.Min(sp.Y0, sp.Y1) - 4);
                 var sy1 = (free ? Math.Max(sp.Y0, sp.Y1) : Math.Min(height, Math.Max(sp.Y0, sp.Y1))) + (look.Flush ? 0 : sp.Sag) + reach + 6;
                 var stripAt = -1;
-                if (sx1 - sx0 > 2 && sy1 - sy0 > 2) { Strips.Add(new Strip(sx0, sy0, sx1 - sx0, sy1 - sy0, Scale)); stripAt = Strips.Count - 1; }
+                if (sx1 - sx0 > 2 && sy1 - sy0 > 2) { Strips.Add(new Strip(sx0, sy0, sx1 - sx0, sy1 - sy0, Scale) { Holes = sp.Holes }); stripAt = Strips.Count - 1; }
                 parts.Add(new Part { Tag = sp.Tag, Start = start, Count = n + 1, Wire = Wires.Count - 1, Strip = stripAt });
             }
             Bulbs = all.ToArray(); runStart = starts.ToArray(); runLen = lens.ToArray();
@@ -532,6 +538,15 @@ namespace BoostBar
                         }
                     }
                 }
+                // a window in front hides what hangs behind it
+                if (st.Holes != null)
+                    foreach (var hole in st.Holes)
+                    {
+                        int hx0 = Math.Max(0, (int)Math.Floor((hole[0] - st.X) * Scale)), hx1 = Math.Min(st.Pw, (int)Math.Ceiling((hole[2] - st.X) * Scale));
+                        int hy0 = Math.Max(0, (int)Math.Floor((hole[1] - st.Y) * Scale)), hy1 = Math.Min(st.Ph, (int)Math.Ceiling((hole[3] - st.Y) * Scale));
+                        if (hx0 >= hx1) continue;
+                        for (var yy = hy0; yy < hy1; yy++) Array.Clear(st.Buf, (yy * st.Pw + hx0) * 4, (hx1 - hx0) * 4);
+                    }
             }
             return true;
         }

@@ -129,6 +129,17 @@ enum LightsSelfTest {
                 let off = LightScene(width: 800, height: 500, top: 24, bottom: 480, pixelScale: 2, look: look, spans: [LightScene.Span(x0: -200, y0: 100, x1: 300, y1: 100, sag: 4, tag: 5)])
                 check("a window hanging off the screen keeps its whole strip", off.strips.count == 1 && off.strips[0].x < -200)
             }
+            do {
+                var behind = LightScene.Span(x0: 100, y0: 200, x1: 500, y1: 200, sag: 4, tag: 7)
+                let open = LightScene(width: 800, height: 500, top: 24, bottom: 480, pixelScale: 2, look: look, spans: [behind])
+                behind.holes = [[300, 205, 900, 400]]       // a window in front, starting just below this one's top edge
+                let cut = LightScene(width: 800, height: 500, top: 24, bottom: 480, pixelScale: 2, look: look, spans: [behind])
+                open.render(leds: e.leds, hang: 1, lit: 1, inten: 0.7, scaleBrightness: true); cut.render(leds: e.leds, hang: 1, lit: 1, inten: 0.7, scaleBrightness: true)
+                let st = cut.strips[0], row = Int((215 - st.y) * 2), from = Int((310 - st.x) * 2)
+                let hidden = st.buf[(row * st.pw + from) * 4..<(row * st.pw + st.pw) * 4].allSatisfy { $0 == 0 }
+                check("a window in front hides the bulbs hanging behind it, and only those",
+                      hidden && cut.strips[0].buf.filter { $0 != 0 }.count < open.strips[0].buf.filter { $0 != 0 }.count && cut.strips[0].buf.contains { $0 != 0 })
+            }
             check("with no strings and no screen edge there is nothing to draw", LightScene(width: 800, height: 500, top: 24, bottom: 480, pixelScale: 2, look: look).bulbs.isEmpty)
             look.placement = 0; look.flush = true
             let flush = LightScene(width: 800, height: 500, top: 24, bottom: 480, pixelScale: 2, look: look)

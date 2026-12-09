@@ -36,7 +36,10 @@ final class LightScene {
     struct Bulb { var x: Double; var y: Double; var angle: Double }
     /// A string between two points (the top of an app window, or one the user hung), sagging `sag` points in the middle.
     /// `tag` names the app window it hangs on (0 for a string the user hung): strings with a tag can be moved without redrawing.
-    struct Span: Equatable { var x0: Double; var y0: Double; var x1: Double; var y1: Double; var sag: Double; var tag = 0 }
+    struct Span: Equatable { var x0: Double; var y0: Double; var x1: Double; var y1: Double; var sag: Double; var tag = 0
+        /// Windows in front of this one (left, top, right, bottom): the string is cut away where they are.
+        var holes: [[Double]] = []
+    }
     struct Px { var dx: Int32; var dy: Int32; var cov: UInt8; var shade: UInt8; var core: UInt8; var spec: UInt8 }
 
     final class Strip {
@@ -45,6 +48,7 @@ final class LightScene {
         let pw: Int, ph: Int
         var buf: [UInt8]
         var cache: [UInt8]?
+        var holes: [[Double]] = []
         init(x: Double, y: Double, w: Double, h: Double, scale: Double) {
             self.x = x; self.y = y; self.w = w; self.h = h
             pw = max(1, Int((w * scale).rounded(.up))); ph = max(1, Int((h * scale).rounded(.up)))
@@ -194,7 +198,7 @@ final class LightScene {
             let y0 = free ? min(sp.y0, sp.y1) - 4 : max(0, min(sp.y0, sp.y1) - 4)
             let y1 = (free ? max(sp.y0, sp.y1) : min(height, max(sp.y0, sp.y1))) + (look.flush ? 0 : sp.sag) + reach + 6
             var stripAt: Int?
-            if x1 - x0 > 2, y1 - y0 > 2 { strips.append(Strip(x: x0, y: y0, w: x1 - x0, h: y1 - y0, scale: scale)); stripAt = strips.count - 1 }
+            if x1 - x0 > 2, y1 - y0 > 2 { strips.append(Strip(x: x0, y: y0, w: x1 - x0, h: y1 - y0, scale: scale)); stripAt = strips.count - 1; strips[strips.count - 1].holes = sp.holes }
             parts.append((sp.tag, start, n + 1, wires.count - 1, stripAt))
         }
         if look.perimeter {
@@ -520,6 +524,13 @@ final class LightScene {
                         if moving { drawSocket(st, p, i, x: pos[i].x, y: pos[i].y) }
                         drawGlass(st, p, i, x: pos[i].x, y: pos[i].y, col: col[i], br: br[i], inten: inten, glowPass: false)
                     }
+                }
+                // a window in front hides what hangs behind it
+                for hole in st.holes where hole.count == 4 {
+                    let x0 = max(0, Int(((hole[0] - st.x) * scale).rounded(.down))), x1 = min(st.pw, Int(((hole[2] - st.x) * scale).rounded(.up)))
+                    let y0 = max(0, Int(((hole[1] - st.y) * scale).rounded(.down))), y1 = min(st.ph, Int(((hole[3] - st.y) * scale).rounded(.up)))
+                    guard x0 < x1, y0 < y1 else { continue }
+                    for yy in y0..<y1 { (p + (yy * st.pw + x0) * 4).update(repeating: 0, count: (x1 - x0) * 4) }
                 }
             }
         }

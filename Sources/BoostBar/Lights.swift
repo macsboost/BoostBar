@@ -109,7 +109,11 @@ enum LightPrefs {
     private static func f(_ k: String, _ def: Double) -> Double { d.object(forKey: k) as? Double ?? def }
 
     /// The switch is in the bar (and so the lights can be hung at all).
-    static var enabled: Bool { get { b("lights.enabled", false) } set { d.set(newValue, forKey: "lights.enabled") } }
+    /// Until the user chooses, they are up in December (if `decemberAuto`) and down the rest of the year.
+    static var enabled: Bool {
+        get { d.object(forKey: "lights.enabled") as? Bool ?? (decemberAuto && Calendar.current.component(.month, from: Date()) == 12) }
+        set { d.set(newValue, forKey: "lights.enabled") }
+    }
     /// The switch's position.
     static var on: Bool { get { b("lights.on", true) } set { d.set(newValue, forKey: "lights.on") } }
     /// 0 = a toggle lever, 1 = a decorator rocker.
@@ -132,8 +136,22 @@ enum LightPrefs {
     static var glass: Double { get { f("lights.glass", 85) } set { d.set(newValue, forKey: "lights.glass") } }
     static var glow: Double { get { f("lights.glow", 70) } set { d.set(newValue, forKey: "lights.glow") } }
     static var rgbw: Bool { get { b("lights.rgbw", false) } set { d.set(newValue, forKey: "lights.rgbw") } }
-    /// Where the string hangs: 0 = along the top of the screen, 1 = around the whole screen, 2 = over the top of each app window.
-    static var placement: Int { get { i("lights.placement", b("lights.perimeter", false) ? 1 : 0) } set { d.set(newValue, forKey: "lights.placement") } }
+    /// The string along the screen's own edge: 0 = none, 1 = along the top, 2 = all the way round.
+    static var edge: Int {
+        get { d.object(forKey: "lights.edge") as? Int ?? [1, 2, 0][max(0, min(2, i("lights.placement", b("lights.perimeter", false) ? 1 : 0)))] }
+        set { d.set(newValue, forKey: "lights.edge") }
+    }
+    /// A string along the top of each app window as well (on its own, or with the screen's).
+    static var onWindows: Bool {
+        get { d.object(forKey: "lights.onWindows") as? Bool ?? (i("lights.placement", 0) == 2) }
+        set { d.set(newValue, forKey: "lights.onWindows") }
+    }
+    /// The screen-edge choice the way the scene takes it: 0 = top, 1 = all round, 2 = no edge string.
+    static var placement: Int { [2, 0, 1][max(0, min(2, edge))] }
+    /// In December the lights go up without being asked (until the user says otherwise).
+    static var decemberAuto: Bool { get { b("lights.decemberAuto", true) } set { d.set(newValue, forKey: "lights.decemberAuto") } }
+    /// How see-through the whole string is, 0 (solid) to 90.
+    static var transparency: Double { get { f("lights.transparency", 0) } set { d.set(newValue, forKey: "lights.transparency") } }
     /// No wire or sockets: just the bulbs, poking in flush from the edge.
     static var flush: Bool { get { b("lights.flush", false) } set { d.set(newValue, forKey: "lights.flush") } }
     /// The strings the user hung themselves: "display,x0,y0,x1,y1" (fractions of that display), separated by ";".

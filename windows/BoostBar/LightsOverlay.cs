@@ -88,6 +88,8 @@ namespace BoostBar
     sealed unsafe class LightStripWindow : Form
     {
         IntPtr memDC, dib, bits, oldBmp; int dibW, dibH;
+        /// How solid every strip is shown, 0...255 (the Transparency slider).
+        public static byte Alpha = 255;
 
         public LightStripWindow()
         {
@@ -140,7 +142,7 @@ namespace BoostBar
                 }
             }
             var size = new Native.SIZE(w, h); var srcPt = new Native.POINT(0, 0); var dst = new Native.POINT(x, y);
-            var blend = new Native.BLENDFUNCTION { BlendOp = 0, BlendFlags = 0, SourceConstantAlpha = 255, AlphaFormat = 1 };
+            var blend = new Native.BLENDFUNCTION { BlendOp = 0, BlendFlags = 0, SourceConstantAlpha = Alpha, AlphaFormat = 1 };
             Native.UpdateLayeredWindow(Handle, IntPtr.Zero, ref dst, ref size, memDC, ref srcPt, 0, ref blend, Native.ULW_ALPHA);
         }
 
@@ -569,6 +571,7 @@ namespace BoostBar
                 return;
             }
             Engine.Pattern = LightPrefs.Pattern; Engine.Palette = LightPrefs.Palette;
+            LightStripWindow.Alpha = (byte)Math.Round(255 * (1 - Math.Max(0, Math.Min(90, LightPrefs.Transparency)) / 100));
             Engine.Intensity = Math.Max(0.1, Math.Min(1, LightPrefs.Intensity / 100)); Engine.Speed = Math.Max(0.1, Math.Min(1, LightPrefs.Speed / 100));
             if (LightPrefs.Source == LightSource.Stream) Stream.Start(LightPrefs.StreamPort, LightPrefs.StreamLAN, LightPrefs.StreamBigEndian);
             else { Stream.Stop(); streamFrame = null; }
@@ -595,7 +598,7 @@ namespace BoostBar
                 double dx = (st.X1 - st.X0) * w, dy = (st.Y1 - st.Y0) * h;
                 o.Add(new LightScene.Span { X0 = st.X0 * w, Y0 = st.Y0 * h, X1 = st.X1 * w, Y1 = st.Y1 * h, Sag = Math.Min(70, Math.Sqrt(dx * dx + dy * dy) * 0.08) + LightPrefs.Swag * 0.3 });
             }
-            if (LightPrefs.Placement == 2)
+            if (LightPrefs.OnWindows)
             {
                 // the uncovered parts of the top edge of each app window, front window first
                 var front = new List<Native.RECT>();
@@ -621,7 +624,10 @@ namespace BoostBar
                         foreach (var part in parts)
                         {
                             double x0 = Math.Round((part[0] - s.Bounds.Left) / scale) + 8, x1 = Math.Round((part[1] - s.Bounds.Left) / scale) - 8;
-                            if (x1 - x0 > 70 && x1 > 0 && x0 < w) o.Add(new LightScene.Span { X0 = x0, Y0 = y, X1 = x1, Y1 = y, Sag = LightPrefs.Swag * 0.3, Tag = win.Key.ToInt64() });
+                            // the bulbs hang below the edge, so a window in front that starts a little lower still has to hide them
+                            var holes = front.Where(c => (c.Bottom - s.Bounds.Top) / scale > y - 6 && (c.Top - s.Bounds.Top) / scale < y + 160)
+                                .Select(c => new[] { (c.Left - s.Bounds.Left) / scale, (c.Top - s.Bounds.Top) / scale, (c.Right - s.Bounds.Left) / scale, (c.Bottom - s.Bounds.Top) / scale }).ToArray();
+                            if (x1 - x0 > 70 && x1 > 0 && x0 < w) o.Add(new LightScene.Span { X0 = x0, Y0 = y, X1 = x1, Y1 = y, Sag = LightPrefs.Swag * 0.3, Tag = win.Key.ToInt64(), Holes = holes });
                         }
                     }
                     front.Add(r);
@@ -694,7 +700,7 @@ namespace BoostBar
         /// times otherwise.
         void TrackWindows(DateTime now)
         {
-            if (LightPrefs.Placement != 2) { dragWindow = IntPtr.Zero; return; }
+            if (!LightPrefs.OnWindows) { dragWindow = IntPtr.Zero; return; }
             var down = LightsNative.MouseDown;
             if (down) lastDownAt = now;
             void FullLook()
@@ -830,15 +836,35 @@ namespace BoostBar
             }
             // a steady string draws once and then only checks in twice a second
             quiet = changed || moved ? 0 : quiet + 1;
-            var dragging = LightPrefs.Placement == 2 && (nowT - lastDownAt).TotalSeconds < 0.5;
+            var dragging = LightPrefs.OnWindows && (nowT - lastDownAt).TotalSeconds < 0.5;
             // following windows, an idle string still checks the mouse button twenty times a second so a drag is caught at once
-            var want = dragging ? 16 : (quiet < 45 ? (onBattery ? 66 : 33) : (LightPrefs.Placement == 2 ? 50 : 500));
+            var want = dragging ? 16 : (quiet < 45 ? (onBattery ? 66 : 33) : (LightPrefs.OnWindows ? 50 : 500));
             if (timer.Interval != want) timer.Interval = want;
             // the snow: 15 frames a second on battery or while the lights are steady, 30 otherwise
             if (snowTimer != null) { var sw = onBattery || quiet >= 45 ? 66 : 33; if (snowTimer.Interval != sw) snowTimer.Interval = sw; }
         }
 
         bool onBattery, reduceMotion = LightsNative.ReduceMotion;
+
+        /// One line for Settings: where a sender points.
+        public string AddressLine
+        {
+            get
+            {
+                var ips = new List<string>();
+                try
+                {
+                    foreach (var n in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces())
+                    {
+                        if (n.OperationalStatus != System.Net.NetworkInformation.OperationalStatus.Up || n.NetworkInterfaceType == System.Net.NetworkInformation.NetworkInterfaceType.Loopback) continue;
+                        foreach (var a in n.GetIPProperties().UnicastAddresses) if (a.Address.AddressFamily == AddressFamily.InterNetwork) ips.Add(a.Address.ToString());
+                    }
+                }
+                catch { }
+                var net = LightPrefs.StreamLAN ? (ips.Count == 0 ? "no network address found" : string.Join(" or ", ips)) : "not open to the network (tick the box below)";
+                return "Send to: 127.0.0.1 from this computer; from another device, " + net + ". Light stream: TCP port " + LightPrefs.StreamPort + ". Art-Net: UDP port 6454. sACN: UDP port 5568.";
+            }
+        }
 
         /// One line for Settings.
         public string StreamStatus

@@ -295,6 +295,7 @@ namespace BoostBar
             p.Header("Holiday Lights");
             p.Check("Hang holiday lights across the desktop (adds a light switch to the bar)", () => LightPrefs.Enabled, v => LightPrefs.Enabled = v);
             p.Note("Clicks pass straight through the lights. Click the switch in the bar to work them.");
+            p.Check("In December, hang the lights without being asked", () => LightPrefs.DecemberAuto, v => LightPrefs.DecemberAuto = v);
             p.Popup("Switch look", new[] { "Toggle", "Decorator" }, () => LightPrefs.SwitchStyle, i => LightPrefs.SwitchStyle = i);
             p.Popup("Switch does", new[] { "Turns the lights on and off", "Hangs the lights and takes them down" }, () => LightPrefs.SwitchMode, i => LightPrefs.SwitchMode = i);
             p.Header("Bulbs");
@@ -304,11 +305,13 @@ namespace BoostBar
             p.Check("Warm-white bulbs (a fourth, warm white light inside each bulb makes the white)", () => LightPrefs.Rgbw, v => LightPrefs.Rgbw = v);
             p.Slider("Bulb glass", 0, 100, () => LightPrefs.Glass, v => LightPrefs.Glass = v, Pct);
             p.Note("Lower lets the desktop show through the bulbs.", true);
+            p.Slider("Transparency", 0, 90, () => LightPrefs.Transparency, v => LightPrefs.Transparency = v, Pct);
             p.Slider("Glow", 0, 100, () => LightPrefs.Glow, v => LightPrefs.Glow = v, Pct);
             p.Slider("Bulb size", 60, 160, () => LightPrefs.Size, v => LightPrefs.Size = v, Pct);
             p.Slider("Spacing", 60, 200, () => LightPrefs.Spacing, v => LightPrefs.Spacing = v, Pct);
             p.Slider("Droop between hooks", 0, 30, () => LightPrefs.Swag, v => LightPrefs.Swag = v, v => v.ToString("0") + " pt");
-            p.Popup("Where", new[] { "Along the top of the screen", "Around the whole screen", "Over the top of each app window" }, () => LightPrefs.Placement, i => LightPrefs.Placement = i);
+            p.Popup("Screen edge", new[] { "No lights on the screen edge", "Along the top of the screen", "Around the whole screen" }, () => LightPrefs.Edge, i => LightPrefs.Edge = i);
+            p.Check("Along the top of each app window too", () => LightPrefs.OnWindows, v => LightPrefs.OnWindows = v);
             p.Check("Hide the wires (only the bulbs poke in, flush with the edge)", () => LightPrefs.Flush, v => LightPrefs.Flush = v);
             p.Buttons(("Hang Your Own Strings…", () => { LightPrefs.Enabled = true; LightStringEditor.Open(); }), ("Take Down My Strings", () =>
             {
@@ -330,6 +333,7 @@ namespace BoostBar
                     i => LightPrefs.GaugeMetric = i == 0 ? -1 : (int)metrics[i - 1]);
             p.Popup("Shown as", LightNames.GaugeModes, () => (int)LightPrefs.GaugeMode, i => LightPrefs.GaugeMode = (GaugeMode)i);
             p.Fold("Advanced: Light Stream and DMX");
+            p.Note(LightsController.Shared.AddressLine, true);
             p.Note("Light stream (Plummer-compatible): BoostBar listens the way a NightDriverStrip does, so NightDriverServer or any sender written for Dave Plummer's strips can drive the string. After five seconds without frames the pattern above takes over again.");
             p.Text("Port", "49152", () => LightPrefs.StreamPort.ToString(), v => LightPrefs.StreamPort = int.TryParse(v.Trim(), out var n) ? Math.Max(1, Math.Min(65535, n)) : 49152, 90);
             p.Check("Accept senders on the local network (off: this computer only)", () => LightPrefs.StreamLAN, v => LightPrefs.StreamLAN = v);

@@ -1181,6 +1181,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             p.header("Holiday Lights")
             p.check("Hang holiday lights across the desktop (adds a light switch to the bar)", get: { LightPrefs.enabled }, set: { LightPrefs.enabled = $0; changed() })
             p.note("Clicks pass straight through the lights. Click the switch in the bar to work them.")
+            p.check("In December, hang the lights without being asked", get: { LightPrefs.decemberAuto }, set: { LightPrefs.decemberAuto = $0; changed() })
             p.popup("Switch look", items: ["Toggle", "Decorator"], get: { LightPrefs.switchStyle }, set: { LightPrefs.switchStyle = $0; changed() })
             p.popup("Switch does", items: ["Turns the lights on and off", "Hangs the lights and takes them down"],
                     get: { LightPrefs.switchMode }, set: { LightPrefs.switchMode = $0; changed() })
@@ -1192,12 +1193,15 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             p.check("Warm-white bulbs (a fourth, warm white light inside each bulb makes the white)", get: { LightPrefs.rgbw }, set: { LightPrefs.rgbw = $0; changed() })
             p.slider("Bulb glass", min: 0, max: 100, get: { LightPrefs.glass }, set: { LightPrefs.glass = $0; changed() },
                      value: { String(format: "%.0f%%", $0) }, caption: "Lower lets the desktop show through the bulbs.")
+            p.slider("Transparency", min: 0, max: 90, get: { LightPrefs.transparency }, set: { LightPrefs.transparency = $0; changed() },
+                     value: { String(format: "%.0f%%", $0) }, caption: "Fades the whole string, wire and glow included.")
             p.slider("Glow", min: 0, max: 100, get: { LightPrefs.glow }, set: { LightPrefs.glow = $0; changed() }, value: { String(format: "%.0f%%", $0) })
             p.slider("Bulb size", min: 60, max: 160, get: { LightPrefs.size }, set: { LightPrefs.size = $0; changed() }, value: { String(format: "%.0f%%", $0) })
             p.slider("Spacing", min: 60, max: 200, get: { LightPrefs.spacing }, set: { LightPrefs.spacing = $0; changed() }, value: { String(format: "%.0f%%", $0) })
             p.slider("Droop between hooks", min: 0, max: 30, get: { LightPrefs.swag }, set: { LightPrefs.swag = $0; changed() }, value: { String(format: "%.0f pt", $0) })
-            p.popup("Where", items: ["Along the top of the screen", "Around the whole screen", "Over the top of each app window"],
-                    get: { LightPrefs.placement }, set: { LightPrefs.placement = $0; changed() })
+            p.popup("Screen edge", items: ["No lights on the screen edge", "Along the top of the screen", "Around the whole screen"],
+                    get: { LightPrefs.edge }, set: { LightPrefs.edge = $0; changed() })
+            p.check("Along the top of each app window too", get: { LightPrefs.onWindows }, set: { LightPrefs.onWindows = $0; changed() })
             p.label { lights.trackingStatus }
             p.check("Hide the wires (only the bulbs poke in, flush with the edge)", get: { LightPrefs.flush }, set: { LightPrefs.flush = $0; changed() })
             p.button("Hang Your Own Strings…") { LightPrefs.enabled = true; changed(); LightStringEditor.shared.open() }
@@ -1224,6 +1228,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             p.popup("Shown as", items: GaugeMode.allCases.map(\.title), get: { LightPrefs.gaugeMode.rawValue },
                     set: { LightPrefs.gaugeMode = GaugeMode(rawValue: $0) ?? .bargraph; changed() }, enabled: { LightPrefs.source == .gauge })
             p.fold("Advanced: Light Stream and DMX")
+            p.label { lights.addressLine }
             p.note("Light stream (Plummer-compatible): BoostBar listens the way a NightDriverStrip does, so NightDriverServer or any sender written for Dave Plummer's strips can drive the string. After five seconds without frames the pattern above takes over again.")
             p.text("Port", placeholder: "49152", width: 90, get: { String(LightPrefs.streamPort) },
                    set: { LightPrefs.streamPort = max(1, min(65535, Int($0.trimmingCharacters(in: .whitespaces)) ?? 49152)); changed() })

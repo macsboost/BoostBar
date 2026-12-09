@@ -66,7 +66,8 @@ namespace BoostBar
     static class LightPrefs
     {
         static int Clamp(int v, int n) => v < 0 || v >= n ? 0 : v;
-        public static bool Enabled { get => Prefs.GetBool("lights.enabled", false); set => Prefs.SetBool("lights.enabled", value); }
+        /// Until the user chooses, they are up in December (if DecemberAuto) and down the rest of the year.
+        public static bool Enabled { get => Prefs.GetBool("lights.enabled", DecemberAuto && DateTime.Now.Month == 12); set => Prefs.SetBool("lights.enabled", value); }
         public static bool On { get => Prefs.GetBool("lights.on", true); set => Prefs.SetBool("lights.on", value); }
         /// 0 = a toggle lever, 1 = a decorator rocker.
         public static int SwitchStyle { get => Prefs.GetInt("lights.switchStyle", 0); set => Prefs.SetInt("lights.switchStyle", value); }
@@ -82,8 +83,20 @@ namespace BoostBar
         public static double Glass { get => Prefs.GetDouble("lights.glass", 85); set => Prefs.SetDouble("lights.glass", value); }
         public static double Glow { get => Prefs.GetDouble("lights.glow", 70); set => Prefs.SetDouble("lights.glow", value); }
         public static bool Rgbw { get => Prefs.GetBool("lights.rgbw", false); set => Prefs.SetBool("lights.rgbw", value); }
-        /// Where the string hangs: 0 = along the top of the screen, 1 = around the whole screen, 2 = over the top of each app window.
-        public static int Placement { get => Prefs.GetInt("lights.placement", Prefs.GetBool("lights.perimeter", false) ? 1 : 0); set => Prefs.SetInt("lights.placement", value); }
+        /// The string along the screen's own edge: 0 = none, 1 = along the top, 2 = all the way round.
+        public static int Edge
+        {
+            get { var v = Prefs.GetInt("lights.edge", -1); return v >= 0 ? Math.Min(2, v) : new[] { 1, 2, 0 }[Clamp(Prefs.GetInt("lights.placement", Prefs.GetBool("lights.perimeter", false) ? 1 : 0), 3)]; }
+            set => Prefs.SetInt("lights.edge", value);
+        }
+        /// A string along the top of each app window as well (on its own, or with the screen's).
+        public static bool OnWindows { get => Prefs.GetBool("lights.onWindows", Prefs.GetInt("lights.placement", 0) == 2); set => Prefs.SetBool("lights.onWindows", value); }
+        /// The screen-edge choice the way the scene takes it: 0 = top, 1 = all round, 2 = no edge string.
+        public static int Placement => new[] { 2, 0, 1 }[Clamp(Edge, 3)];
+        /// In December the lights go up without being asked (until the user says otherwise).
+        public static bool DecemberAuto { get => Prefs.GetBool("lights.decemberAuto", true); set => Prefs.SetBool("lights.decemberAuto", value); }
+        /// How see-through the whole string is, 0 (solid) to 90.
+        public static double Transparency { get => Prefs.GetDouble("lights.transparency", 0); set => Prefs.SetDouble("lights.transparency", value); }
         /// No wire or sockets: just the bulbs, poking in flush from the edge.
         public static bool Flush { get => Prefs.GetBool("lights.flush", false); set => Prefs.SetBool("lights.flush", value); }
         /// The strings the user hung themselves: "display,x0,y0,x1,y1" (fractions of that display), separated by ";".

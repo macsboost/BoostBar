@@ -96,7 +96,7 @@ final class LightsController {
         } else { stream.stop(); streamFrame = nil }
         if LightPrefs.source == .dmx { dmx.start(lan: LightPrefs.streamLAN) } else { dmx.stop() }
         rebuildIfNeeded()
-        for d in displays { d.scene.invalidate() }
+        for d in displays { d.scene.invalidate(); d.host?.alphaValue = CGFloat(1 - max(0, min(90, LightPrefs.transparency)) / 100) }
         applySnow()
         quiet = 0
         retime(fast: true)
@@ -121,7 +121,7 @@ final class LightsController {
             let dx = (st.x1 - st.x0) * w, dy = (st.y1 - st.y0) * h
             out.append(.init(x0: st.x0 * w, y0: st.y0 * h, x1: st.x1 * w, y1: st.y1 * h, sag: min(70, (dx * dx + dy * dy).squareRoot() * 0.08) + LightPrefs.swag * 0.3))
         }
-        if LightPrefs.placement == 2 { out += Self.windowSpans(on: s) }
+        if LightPrefs.onWindows { out += Self.windowSpans(on: s) }
         return out
     }
 
@@ -159,7 +159,10 @@ final class LightsController {
             }
             for (a, z) in parts {
                 let x0 = (a - sx).rounded() + 8, x1 = (z - sx).rounded() - 8
-                if x1 - x0 > 70, x1 > 0, x0 < Double(f.width) { out.append(.init(x0: x0, y0: y, x1: x1, y1: y, sag: LightPrefs.swag * 0.3, tag: id)) }
+                // the bulbs hang below the edge, so a window in front that starts a little lower still has to hide them
+                let holes = front.filter { Double($0.maxY) - sy > y - 6 && Double($0.minY) - sy < y + 160 }
+                    .map { [Double($0.minX) - sx, Double($0.minY) - sy, Double($0.maxX) - sx, Double($0.maxY) - sy] }
+                if x1 - x0 > 70, x1 > 0, x0 < Double(f.width) { out.append(.init(x0: x0, y0: y, x1: x1, y1: y, sag: LightPrefs.swag * 0.3, tag: id, holes: holes)) }
             }
         }
         return out
@@ -220,6 +223,7 @@ final class LightsController {
     private func showWindows(_ d: Display) {
         guard d.host == nil else { return }
         let w = Self.overlayWindow(d.screen.frame, below: 1, retro: false)
+        w.alphaValue = CGFloat(1 - max(0, min(90, LightPrefs.transparency)) / 100)
         w.orderFrontRegardless()
         d.host = w
         syncLayers(d)
@@ -260,11 +264,11 @@ final class LightsController {
         return CGRect(dictionaryRepresentation: b as CFDictionary)
     }
 
-    private var dragActive: Bool { LightPrefs.placement == 2 && CACurrentMediaTime() - lastDownAt < 0.5 }
+    private var dragActive: Bool { LightPrefs.onWindows && CACurrentMediaTime() - lastDownAt < 0.5 }
 
     /// A mouse button went down somewhere: wake up at once if the lights follow windows.
     private func pressed() {
-        guard LightPrefs.enabled, LightPrefs.placement == 2, !paused else { return }
+        guard LightPrefs.enabled, LightPrefs.onWindows, !paused else { return }
         lastDownAt = CACurrentMediaTime()
         retime(fast: true)
     }
@@ -273,7 +277,7 @@ final class LightsController {
     /// asked for by itself every frame and its string is slid along with it, not redrawn; the whole list (which strings
     /// other windows cover, new and closed windows) is read ten times a second during a drag and four times otherwise.
     private func trackWindows(_ now: Double) {
-        guard LightPrefs.placement == 2 else { dragID = 0; return }
+        guard LightPrefs.onWindows else { dragID = 0; return }
         let down = NSEvent.pressedMouseButtons & 1 != 0
         if down { lastDownAt = now }
         func fullLook() {
@@ -395,7 +399,7 @@ final class LightsController {
 
     private func retime(fast: Bool) {
         guard !paused else { return }
-        let want = fast ? frameTime : (LightPrefs.placement == 2 ? 0.25 : 0.5)
+        let want = fast ? frameTime : (LightPrefs.onWindows ? 0.25 : 0.5)
         if timer != nil, abs(want - interval) < 0.001 { return }
         timer?.invalidate()
         interval = want
@@ -509,9 +513,33 @@ final class LightsController {
         return out + " This string has \(bulbCount) bulbs."
     }
 
+    /// This computer's addresses on the network (IPv4, not the loopback one).
+    static var localAddresses: [String] {
+        var out: [String] = []
+        var first: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&first) == 0 else { return [] }
+        defer { freeifaddrs(first) }
+        var at = first
+        while let a = at {
+            at = a.pointee.ifa_next
+            guard let sa = a.pointee.ifa_addr, sa.pointee.sa_family == UInt8(AF_INET),
+                  a.pointee.ifa_flags & UInt32(IFF_UP) != 0, a.pointee.ifa_flags & UInt32(IFF_LOOPBACK) == 0 else { continue }
+            var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            if getnameinfo(sa, socklen_t(sa.pointee.sa_len), &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST) == 0 { out.append(String(cString: host)) }
+        }
+        return out
+    }
+
+    /// One line for Settings: where a sender points.
+    var addressLine: String {
+        let ips = Self.localAddresses
+        let net = LightPrefs.streamLAN ? (ips.isEmpty ? "no network address found" : ips.joined(separator: " or ")) : "not open to the network (tick the box below)"
+        return "Send to: 127.0.0.1 from this computer; from another device, \(net). Light stream: TCP port \(LightPrefs.streamPort). Art-Net: UDP port 6454. sACN: UDP port 5568."
+    }
+
     /// One line for Settings: what following the app windows costs.
     var trackingStatus: String {
-        guard LightPrefs.enabled, LightPrefs.placement == 2 else { return "" }
+        guard LightPrefs.enabled, LightPrefs.onWindows else { return "" }
         return String(format: "Window tracking: the last full look took %.1f ms, the last look at one dragged window %.2f ms.", scanMs, quickScanMs)
     }
 
