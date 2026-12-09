@@ -145,6 +145,9 @@ namespace BoostBar
         /// `fromDeg` (compass degrees), with north at the top of the screen: a west wind carries it right. Only the
         /// east-west part of the wind shows, and it is capped so the snow still falls.
         public static double SnowDrift(double speedMS, double fromDeg) => Math.Max(-120, Math.Min(120, -Math.Sin(fromDeg * Math.PI / 180) * speedMS * 12));
+        /// The screen-edge string hangs in front of everything. Off: it sits at the bottom of the window stack, so
+        /// every window covers it.
+        public static bool Foreground { get => Prefs.GetBool("lights.foreground", true); set => Prefs.SetBool("lights.foreground", value); }
         /// Icicle lights drip: every moving pattern runs down all the drops, instead of along the string drop by drop.
         public static bool Drip { get => Prefs.GetBool("lights.drip", true); set => Prefs.SetBool("lights.drip", value); }
         public static bool SnowWisps { get => Prefs.GetBool("lights.snowWisps", true); set => Prefs.SetBool("lights.snowWisps", value); }

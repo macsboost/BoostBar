@@ -22,6 +22,8 @@ final class LightsController {
         var spans: [LightScene.Span]
         /// One click-through window over the whole screen; each of the scene's strips is a layer in it.
         var host: NSWindow?
+        /// A second one down on the desktop, behind every window, for the screen-edge string when it isn't in the foreground.
+        var back: NSWindow?
         var layers: [CALayer] = []
         init(screen: NSScreen, scene: LightScene, spans: [LightScene.Span]) { self.screen = screen; self.scene = scene; self.spans = spans }
     }
@@ -101,7 +103,7 @@ final class LightsController {
         if LightPrefs.source == .dmx { dmx.start(lan: LightPrefs.streamLAN) } else { dmx.stop() }
         if !LightPrefs.openRGB { openRGB.stop() }
         rebuildIfNeeded()
-        for d in displays { d.scene.invalidate(); d.host?.alphaValue = CGFloat(1 - max(0, min(90, LightPrefs.transparency)) / 100) }
+        for d in displays { d.scene.invalidate(); d.host?.alphaValue = CGFloat(1 - max(0, min(90, LightPrefs.transparency)) / 100); d.back?.alphaValue = d.host?.alphaValue ?? 1 }
         applySnow()
         quiet = 0
         retime(fast: true)
@@ -177,10 +179,10 @@ final class LightsController {
     private func rebuildIfNeeded() {
         let look = LightLook.current
         let list = screens()
-        let key = "\(look)|\(LightPrefs.hideFromCapture)|\(LightPrefs.overFullScreen)|" + list.map { "\($0.frame)\($0.visibleFrame)\($0.backingScaleFactor)" }.joined()
+        let key = "\(look)|\(LightPrefs.foreground)|\(LightPrefs.hideFromCapture)|\(LightPrefs.overFullScreen)|" + list.map { "\($0.frame)\($0.visibleFrame)\($0.backingScaleFactor)" }.joined()
         if key != layoutKey {
             layoutKey = key
-            for d in displays { d.host?.orderOut(nil) }
+            for d in displays { d.host?.orderOut(nil); d.back?.orderOut(nil) }
             displays = []
             for (i, s) in list.enumerated() {
                 let sp = spans(for: s, index: i)
@@ -200,7 +202,7 @@ final class LightsController {
     }
 
     private func teardown() {
-        for d in displays { d.host?.orderOut(nil) }
+        for d in displays { d.host?.orderOut(nil); d.back?.orderOut(nil) }
         displays = []
         layoutKey = ""
     }
@@ -232,18 +234,29 @@ final class LightsController {
         w.alphaValue = CGFloat(1 - max(0, min(90, LightPrefs.transparency)) / 100)
         w.orderFrontRegardless()
         d.host = w
+        if !LightPrefs.foreground {
+            // on the desktop: just above the wallpaper, so windows, desktop icons and widgets all cover the string
+            let b = Self.overlayWindow(d.screen.frame, below: 1, retro: false)
+            b.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopWindow)) + 1)
+            b.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
+            b.alphaValue = w.alphaValue
+            b.orderFrontRegardless()
+            d.back = b
+        }
         syncLayers(d)
     }
 
     /// One layer per strip, laid where the strip is on the screen.
     private func syncLayers(_ d: Display) {
         guard let root = d.host?.contentView?.layer else { return }
+        let backRoot = d.back?.contentView?.layer
         let strips = d.scene.strips, h = d.screen.frame.height
         CATransaction.begin(); CATransaction.setDisableActions(true)
         while d.layers.count > strips.count { d.layers.removeLast().removeFromSuperlayer() }
         while d.layers.count < strips.count { let l = CALayer(); l.contentsGravity = .resize; root.addSublayer(l); d.layers.append(l) }
         for (i, st) in strips.enumerated() {
-            let l = d.layers[i]
+            let l = d.layers[i], home = st.edge ? backRoot ?? root : root
+            if l.superlayer !== home { l.removeFromSuperlayer(); home.addSublayer(l) }
             l.frame = CGRect(x: st.x, y: Double(h) - (st.y + st.h), width: st.w, height: st.h)
             l.magnificationFilter = d.scene.look.retro ? .nearest : .linear
             l.minificationFilter = d.scene.look.retro ? .nearest : .linear
@@ -320,7 +333,7 @@ final class LightsController {
     }
 
     private func hideWindows(_ d: Display) {
-        d.host?.orderOut(nil); d.host = nil; d.layers = []
+        d.host?.orderOut(nil); d.host = nil; d.back?.orderOut(nil); d.back = nil; d.layers = []
     }
 
     // MARK: Running

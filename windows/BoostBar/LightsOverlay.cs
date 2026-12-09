@@ -90,6 +90,8 @@ namespace BoostBar
         /// How solid every strip is shown, 0...255 (the Transparency slider).
         public static byte Alpha = 255;
 
+        /// At the bottom of the window stack (true) or on top of everything; `Placed` once that has been applied.
+        public bool Low, Placed;
         public LightStripWindow()
         {
             FormBorderStyle = FormBorderStyle.None; ShowInTaskbar = false; StartPosition = FormStartPosition.Manual; TopMost = true;
@@ -781,7 +783,7 @@ namespace BoostBar
         void Rebuild()
         {
             var look = LightLook.Current; var list = Screens(); var scale = DpiScale();
-            var key = look.Key + "|" + LightPrefs.HideFromCapture + "|" + scale + "|" + string.Join(";", list.Select(s => s.Bounds + "" + s.WorkingArea));
+            var key = look.Key + "|" + LightPrefs.Foreground + "|" + LightPrefs.HideFromCapture + "|" + scale + "|" + string.Join(";", list.Select(s => s.Bounds + "" + s.WorkingArea));
             if (key != layoutKey)
             {
                 layoutKey = key;
@@ -832,6 +834,16 @@ namespace BoostBar
                 w.Show();
                 if (LightPrefs.HideFromCapture) LightsNative.SetWindowDisplayAffinity(w.Handle, LightsNative.WDA_EXCLUDEFROMCAPTURE);
                 d.Windows.Add(w);
+            }
+            // the screen's own string either stays on top with the rest or drops to the bottom of the window stack
+            for (var i = 0; i < d.Windows.Count; i++)
+            {
+                var low = d.Scene.Strips[i].Edge && !LightPrefs.Foreground;
+                if (d.Windows[i].Low != low || !d.Windows[i].Placed)
+                {
+                    d.Windows[i].Low = low; d.Windows[i].Placed = true;
+                    LightsNative.SetWindowPos(d.Windows[i].Handle, new IntPtr(low ? 1 : -1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010);
+                }
             }
             d.Scene.Invalidate();
         }

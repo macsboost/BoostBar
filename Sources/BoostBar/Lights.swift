@@ -204,6 +204,9 @@ enum LightPrefs {
     static func snowDrift(speedMS: Double, fromDeg: Double) -> Double {
         max(-120, min(120, -sin(fromDeg * .pi / 180) * speedMS * 12))
     }
+    /// The screen-edge string hangs in front of everything. Off: it hangs on the desktop, behind windows (and, on the
+    /// Mac, behind the desktop's icons and widgets).
+    static var foreground: Bool { get { b("lights.foreground", true) } set { d.set(newValue, forKey: "lights.foreground") } }
     /// Icicle lights drip: every moving pattern runs down all the drops, instead of along the string drop by drop.
     static var drip: Bool { get { b("lights.drip", true) } set { d.set(newValue, forKey: "lights.drip") } }
     static var snowWisps: Bool { get { b("lights.snowWisps", true) } set { d.set(newValue, forKey: "lights.snowWisps") } }

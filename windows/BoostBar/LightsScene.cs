@@ -42,6 +42,8 @@ namespace BoostBar
         public sealed class Strip
         {
             public double X, Y, W, H; public int Pw, Ph; public byte[] Buf; public byte[] Cache; public double[][] Holes;
+            /// Part of the string round the screen's edge (not one on a window or one hung by hand).
+            public bool Edge;
             public Strip(double x, double y, double w, double h, double scale)
             {
                 X = x; Y = y; W = w; H = h;
@@ -175,7 +177,7 @@ namespace BoostBar
             lowest = Math.Max(0, lowest - top);
             var topH = Math.Min(bottom - top, (look.Perimeter ? Math.Max(lowest, look.Swag + 5) : lowest) + reach + 4);
             lift = topH + 20;
-            if (look.Placement != 2) Strips.Add(new Strip(0, top, width, topH, Scale));
+            if (look.Placement != 2) Strips.Add(new Strip(0, top, width, topH, Scale) { Edge = true });
             // the extra strings: bulbs along each one, a wire, and a strip of its own just big enough for it
             var gap = sh.Gap * look.Spacing * Math.Max(0.6, look.Size);
             if (look.Retro) gap = Math.Max(gap, (look.Type == BulbType.Strip ? 4 : (look.Type == BulbType.Mini || look.Type == BulbType.Icicle || look.Type == BulbType.Led ? 6 : 10)) * RetroPx);
@@ -214,9 +216,9 @@ namespace BoostBar
             if (look.Perimeter)
             {
                 double side = 6 + reach + 6, midY = top + topH, midH = Math.Max(1, bottom - top - topH - side);
-                Strips.Add(new Strip(width - side, midY, side, midH, Scale));
-                Strips.Add(new Strip(0, bottom - side, width, side, Scale));
-                Strips.Add(new Strip(0, midY, side, midH, Scale));
+                Strips.Add(new Strip(width - side, midY, side, midH, Scale) { Edge = true });
+                Strips.Add(new Strip(0, bottom - side, width, side, Scale) { Edge = true });
+                Strips.Add(new Strip(0, midY, side, midH, Scale) { Edge = true });
             }
             if (!look.Retro)
             {

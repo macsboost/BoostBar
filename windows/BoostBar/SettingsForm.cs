@@ -314,7 +314,12 @@ namespace BoostBar
             p.Slider("Bulb size", 60, 160, () => LightPrefs.Size, v => LightPrefs.Size = v, Pct);
             p.Slider("Spacing", 60, 200, () => LightPrefs.Spacing, v => LightPrefs.Spacing = v, Pct);
             p.Slider("Droop between hooks", 0, 30, () => LightPrefs.Swag, v => LightPrefs.Swag = v, v => v.ToString("0") + " pt");
-            p.Popup("Screen edge", new[] { "No lights on the screen edge", "Along the top of the screen", "Around the whole screen" }, () => LightPrefs.Edge, i => LightPrefs.Edge = i);
+            var edgeBox = p.Popup("Screen edge", new[] { "No lights on the screen edge", "Along the top of the screen", "Around the whole screen" }, () => LightPrefs.Edge, i => LightPrefs.Edge = i);
+            var fore = new CheckBox { Text = "Foreground", AutoSize = true, Left = edgeBox.Right + 12, Top = edgeBox.Top + 2 };
+            fore.CheckedChanged += (s, e) => { if (!loading) { LightPrefs.Foreground = fore.Checked; RefreshAll(); } };
+            edgeBox.Parent.Controls.Add(fore);
+            p.Refreshers.Add(() => { fore.Checked = LightPrefs.Foreground; fore.Visible = LightPrefs.Edge != 0; });
+            p.Note("Foreground off drops the screen's string to the bottom of the window stack, so every window covers it.", true);
             p.Check("Along the top of each app window too", () => LightPrefs.OnWindows, v => LightPrefs.OnWindows = v);
             p.Check("Hide the wires (only the bulbs poke in, flush with the edge)", () => LightPrefs.Flush, v => LightPrefs.Flush = v);
             p.Buttons(("Hang Your Own Strings…", () => { LightPrefs.Enabled = true; LightStringEditor.Open(); }), ("Take Down My Strings", () =>

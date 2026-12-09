@@ -49,6 +49,8 @@ final class LightScene {
         var buf: [UInt8]
         var cache: [UInt8]?
         var holes: [[Double]] = []
+        /// Part of the string round the screen's edge (not one on a window or one hung by hand).
+        var edge = false
         init(x: Double, y: Double, w: Double, h: Double, scale: Double) {
             self.x = x; self.y = y; self.w = w; self.h = h
             pw = max(1, Int((w * scale).rounded(.up))); ph = max(1, Int((h * scale).rounded(.up)))
@@ -186,7 +188,7 @@ final class LightScene {
         let lowest = max(0, (l.bulbs.prefix { $0.angle < 1 }.map(\.y).max() ?? top) - top)
         let topH = min(bottom - top, (look.perimeter ? max(lowest, look.swag + 5) : lowest) + reach + 4)
         lift = topH + 20
-        if look.placement != 2 { strips.append(Strip(x: 0, y: top, w: width, h: topH, scale: scale)) }
+        if look.placement != 2 { strips.append(Strip(x: 0, y: top, w: width, h: topH, scale: scale)); strips[0].edge = true }
         // the extra strings: bulbs along each one, a wire, and a strip of its own just big enough for it
         var gap = sh.gap * look.spacing * max(0.6, look.size)
         if look.retro { gap = max(gap, (look.type == .strip ? 4 : (look.type == .mini || look.type == .icicle || look.type == .led ? 6 : 10)) * Self.retroPx) }
@@ -224,6 +226,7 @@ final class LightScene {
             strips.append(Strip(x: width - side, y: midY, w: side, h: midH, scale: scale))
             strips.append(Strip(x: 0, y: bottom - side, w: width, h: side, scale: scale))
             strips.append(Strip(x: 0, y: midY, w: side, h: midH, scale: scale))
+            for s in strips.suffix(3) { s.edge = true }
         }
         if !look.retro {
             buildSprites(sh)

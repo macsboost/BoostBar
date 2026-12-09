@@ -193,6 +193,12 @@ enum LightsSelfTest {
                   litRow(0) == 2 && litRow(1) == 0 && litRow(2) == 1
                   && LightScene.dripIndex(base: 74, row: 2, dir: 1, count: 300) == 76 && LightScene.dripIndex(base: 1, row: 3, dir: -1, count: 10) == 8)
         }
+        do {
+            var lk = LightLook.current; lk.type = .c9; lk.placement = 1
+            let sc = LightScene(width: 800, height: 500, top: 0, bottom: 500, pixelScale: 1, look: lk, spans: [LightScene.Span(x0: 100, y0: 200, x1: 400, y1: 200, sag: 0, tag: 0, holes: [])])
+            check("the screen's own string is told apart from the ones on windows (it can hang behind them)",
+                  sc.strips.filter(\.edge).count == 4 && sc.strips.filter { !$0.edge }.count == 1)
+        }
         print(fails == 0 ? "lights self-test: all passed" : "lights self-test: \(fails) FAILED")
         exit(fails == 0 ? 0 : 1)
     }

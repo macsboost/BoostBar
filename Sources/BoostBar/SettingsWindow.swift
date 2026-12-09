@@ -1213,7 +1213,9 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             p.slider("Spacing", min: 60, max: 200, get: { LightPrefs.spacing }, set: { LightPrefs.spacing = $0; changed() }, value: { String(format: "%.0f%%", $0) })
             p.slider("Droop between hooks", min: 0, max: 30, get: { LightPrefs.swag }, set: { LightPrefs.swag = $0; changed() }, value: { String(format: "%.0f pt", $0) })
             p.popup("Screen edge", items: ["No lights on the screen edge", "Along the top of the screen", "Around the whole screen"],
-                    get: { LightPrefs.edge }, set: { LightPrefs.edge = $0; changed() })
+                    get: { LightPrefs.edge }, set: { LightPrefs.edge = $0; changed(); p.refresh() },
+                    trailing: p.makeCheck("Foreground", get: { LightPrefs.foreground }, set: { LightPrefs.foreground = $0; changed() }, visible: { LightPrefs.edge != 0 }))
+            p.note("Foreground off hangs the screen's string on the desktop: windows cover it, and so do the desktop's icons and widgets.")
             p.check("Along the top of each app window too", get: { LightPrefs.onWindows }, set: { LightPrefs.onWindows = $0; changed() })
             p.label { lights.trackingStatus }
             p.check("Hide the wires (only the bulbs poke in, flush with the edge)", get: { LightPrefs.flush }, set: { LightPrefs.flush = $0; changed() })
