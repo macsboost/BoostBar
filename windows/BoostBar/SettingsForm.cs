@@ -308,7 +308,10 @@ namespace BoostBar
             p.Slider("Bulb size", 60, 160, () => LightPrefs.Size, v => LightPrefs.Size = v, Pct);
             p.Slider("Spacing", 60, 200, () => LightPrefs.Spacing, v => LightPrefs.Spacing = v, Pct);
             p.Slider("Swag", 0, 30, () => LightPrefs.Swag, v => LightPrefs.Swag = v, v => v.ToString("0") + " pt");
-            p.Check("Run the lights around the whole screen", () => LightPrefs.Perimeter, v => LightPrefs.Perimeter = v);
+            p.Popup("Where", new[] { "Along the top of the screen", "Around the whole screen", "Over the top of each app window" }, () => LightPrefs.Placement, i => LightPrefs.Placement = i);
+            p.Check("Hide the wires (only the bulbs poke in, flush with the edge)", () => LightPrefs.Flush, v => LightPrefs.Flush = v);
+            p.Buttons(("Hang Your Own Strings…", () => { LightPrefs.Enabled = true; LightStringEditor.Open(); }), ("Take Down My Strings", () => LightPrefs.Strings = new List<LightString>()));
+            p.Note("Drag across the screen to hang a string anywhere, then drag its ends to move them. Your strings show alongside the choice above.", true);
             p.Header("What the Lights Show");
             p.Popup("Driven by", LightNames.Sources, () => (int)LightPrefs.Source, i => LightPrefs.Source = (LightSource)i);
             p.Popup("Pattern", LightNames.Patterns, () => (int)LightPrefs.Pattern, i => LightPrefs.Pattern = (LightPattern)i);

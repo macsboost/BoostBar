@@ -82,7 +82,16 @@ namespace BoostBar
         public static double Glass { get => Prefs.GetDouble("lights.glass", 85); set => Prefs.SetDouble("lights.glass", value); }
         public static double Glow { get => Prefs.GetDouble("lights.glow", 70); set => Prefs.SetDouble("lights.glow", value); }
         public static bool Rgbw { get => Prefs.GetBool("lights.rgbw", false); set => Prefs.SetBool("lights.rgbw", value); }
-        public static bool Perimeter { get => Prefs.GetBool("lights.perimeter", false); set => Prefs.SetBool("lights.perimeter", value); }
+        /// Where the string hangs: 0 = along the top of the screen, 1 = around the whole screen, 2 = over the top of each app window.
+        public static int Placement { get => Prefs.GetInt("lights.placement", Prefs.GetBool("lights.perimeter", false) ? 1 : 0); set => Prefs.SetInt("lights.placement", value); }
+        /// No wire or sockets: just the bulbs, poking in flush from the edge.
+        public static bool Flush { get => Prefs.GetBool("lights.flush", false); set => Prefs.SetBool("lights.flush", value); }
+        /// The strings the user hung themselves: "display,x0,y0,x1,y1" (fractions of that display), separated by ";".
+        public static List<LightString> Strings
+        {
+            get => Prefs.GetString("lights.strings", "").Split(new[] { ';' }, StringSplitOptions.RemoveEmptyEntries).Select(LightString.Parse).Where(x => x != null).Select(x => x.Value).ToList();
+            set => Prefs.SetString("lights.strings", string.Join(";", value.Select(x => x.Text)));
+        }
         public static double Size { get => Prefs.GetDouble("lights.size", 100); set => Prefs.SetDouble("lights.size", value); }
         public static double Spacing { get => Prefs.GetDouble("lights.spacing", 100); set => Prefs.SetDouble("lights.spacing", value); }
         public static double Swag { get => Prefs.GetDouble("lights.swag", 14); set => Prefs.SetDouble("lights.swag", value); }
@@ -102,6 +111,22 @@ namespace BoostBar
         public static int Snow { get => Prefs.GetInt("lights.snow", 0); set => Prefs.SetInt("lights.snow", value); }
         public static bool SnowWisps { get => Prefs.GetBool("lights.snowWisps", true); set => Prefs.SetBool("lights.snowWisps", value); }
         public static bool SnowPiles { get => Prefs.GetBool("lights.snowPiles", false); set => Prefs.SetBool("lights.snowPiles", value); }
+    }
+
+    /// A string of lights the user hung: two ends, as fractions of a display's width and height.
+    struct LightString
+    {
+        public int Display; public double X0, Y0, X1, Y1;
+        static readonly System.Globalization.CultureInfo C = System.Globalization.CultureInfo.InvariantCulture;
+        public static LightString? Parse(string text)
+        {
+            var p = text.Split(',');
+            if (p.Length != 5) return null;
+            var v = new double[5];
+            for (var i = 0; i < 5; i++) if (!double.TryParse(p[i], System.Globalization.NumberStyles.Float, C, out v[i])) return null;
+            return new LightString { Display = (int)v[0], X0 = v[1], Y0 = v[2], X1 = v[3], Y1 = v[4] };
+        }
+        public string Text => string.Format(C, "{0},{1:0.0000},{2:0.0000},{3:0.0000},{4:0.0000}", Display, X0, Y0, X1, Y1);
     }
 
     /// A small seeded generator (xorshift64), the same on the Mac and on Windows.

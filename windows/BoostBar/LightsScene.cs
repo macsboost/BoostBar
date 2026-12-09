@@ -7,14 +7,19 @@ namespace BoostBar
     /// How the string looks (as opposed to what it is showing).
     struct LightLook
     {
-        public BulbType Type; public bool Retro; public double Glass, Glow; public bool Rgbw; public double Size, Spacing, Swag; public bool Perimeter;
+        public BulbType Type; public bool Retro; public double Glass, Glow; public bool Rgbw; public double Size, Spacing, Swag;
+        /// 0 = along the top of the screen, 1 = around the whole screen, 2 = only the spans it is given (app windows).
+        public int Placement;
+        /// No wire or sockets: just the bulbs, poking in flush from the edge.
+        public bool Flush;
+        public bool Perimeter { get => Placement == 1; set => Placement = value ? 1 : 0; }
         public static LightLook Default => new LightLook { Type = BulbType.C9, Glass = 0.85, Glow = 0.7, Size = 1, Spacing = 1, Swag = 14 };
         public static LightLook Current => new LightLook
         {
             Type = LightPrefs.Type, Retro = LightPrefs.Retro, Glass = LightPrefs.Glass / 100, Glow = LightPrefs.Glow / 100, Rgbw = LightPrefs.Rgbw,
-            Size = LightPrefs.Size / 100, Spacing = LightPrefs.Spacing / 100, Swag = LightPrefs.Swag, Perimeter = LightPrefs.Perimeter,
+            Size = LightPrefs.Size / 100, Spacing = LightPrefs.Spacing / 100, Swag = LightPrefs.Swag, Placement = LightPrefs.Placement, Flush = LightPrefs.Flush,
         };
-        public string Key => $"{Type}|{Retro}|{Glass}|{Glow}|{Rgbw}|{Size}|{Spacing}|{Swag}|{Perimeter}";
+        public string Key => $"{Type}|{Retro}|{Glass}|{Glow}|{Rgbw}|{Size}|{Spacing}|{Swag}|{Placement}|{Flush}";
     }
 
     /// One display's string of lights, drawn in software into thin strips along the screen's edges: a port of the Mac's
@@ -24,6 +29,8 @@ namespace BoostBar
     sealed unsafe class LightScene
     {
         public struct Bulb { public double X, Y, Angle; }
+        /// A string between two points (the top of an app window, or one the user hung), sagging `Sag` points in the middle.
+        public struct Span { public double X0, Y0, X1, Y1, Sag; public string Key => X0 + "," + Y0 + "," + X1 + "," + Y1 + "," + Sag; }
         struct Px { public int Dx, Dy; public byte Cov, Shade, Core, Spec; }
         public sealed class Strip
         {
@@ -43,9 +50,10 @@ namespace BoostBar
         public Bulb[] Bulbs;
         public List<double[]> Wires = new List<double[]>();     // x, y, x, y, ...
         public List<Strip> Strips = new List<Strip>();
-        Px[][] body, socket;
+        List<Px[]> body = new List<Px[]>(), socket = new List<Px[]>();
+        int[] sprite, runStart, runLen; int liftCount, liftWires;      // bulbs with the same tilt share a sprite; a string is reeled in on its own
         byte[] kernel = new byte[0]; int kr;
-        double[] glowX, glowY;
+        List<double> glowX = new List<double>(), glowY = new List<double>();
         long lastSig = -1; double lift;
         int cap;
         /// Snow sitting on the sockets, 0...3 (drawn into the cached wire).
@@ -74,14 +82,16 @@ namespace BoostBar
             var sh = ShapeOf(look.Type);
             var gap = sh.Gap * look.Spacing * Math.Max(0.6, look.Size);
             if (look.Retro) gap = Math.Max(gap, (look.Type == BulbType.Strip ? 4 : (look.Type == BulbType.Mini || look.Type == BulbType.Icicle || look.Type == BulbType.Led ? 6 : 10)) * RetroPx);
-            double m = 6, y0 = top + 5;
+            double m = 6, inset = look.Retro ? 0 : sh.Sh * look.Size;
+            // flush: each bulb's socket sits just off the screen, so only the glass pokes in
+            var y0 = look.Flush ? top - inset : top + 5;
             int topN = Math.Max(4, (int)((w - 2 * m) / gap)), per = 7;
             var bulbs = new List<Bulb>();
             double Tilt(int k)
             {
-                if (look.Retro || look.Type == BulbType.Strip) return 0;
+                if (look.Retro || look.Type == BulbType.Strip || look.Flush) return 0;
                 var h = Math.Sin(k * 12.9898) * 43758.5453;
-                return (h - Math.Floor(h) - 0.5) * 0.44;
+                return Math.Round((h - Math.Floor(h) - 0.5) * 4, MidpointRounding.AwayFromZero) * 0.11;
             }
             if (look.Type == BulbType.Icicle)
             {
@@ -104,15 +114,15 @@ namespace BoostBar
                 wires?.Add(main.ToArray());
                 return bulbs.ToArray();
             }
-            var swag = look.Type == BulbType.Strip ? 0 : look.Swag;
+            var swag = look.Type == BulbType.Strip || look.Flush ? 0 : look.Swag;
             for (var k = 0; k <= topN; k++)
                 bulbs.Add(new Bulb { X = m + (w - 2 * m) * k / topN, Y = y0 + swag * Math.Sin(Math.PI * (k % per) / per), Angle = Tilt(k) });
             if (look.Perimeter)
             {
                 int sideN = Math.Max(3, (int)((bottom - top - 2 * m) / gap)); var H = bottom - top - 2 * m;
-                for (var k = 1; k < sideN; k++) bulbs.Add(new Bulb { X = w - m - 3, Y = top + m + H * k / sideN, Angle = Math.PI / 2 + Tilt(k + 100) });
-                for (var k = topN; k >= 0; k--) bulbs.Add(new Bulb { X = m + (w - 2 * m) * k / topN, Y = bottom - m, Angle = Math.PI + Tilt(k + 200) });
-                for (var k = sideN - 1; k >= 1; k--) bulbs.Add(new Bulb { X = m + 3, Y = top + m + H * k / sideN, Angle = 1.5 * Math.PI + Tilt(k + 300) });
+                for (var k = 1; k < sideN; k++) bulbs.Add(new Bulb { X = look.Flush ? w + inset : w - m - 3, Y = top + m + H * k / sideN, Angle = Math.PI / 2 + Tilt(k + 100) });
+                for (var k = topN; k >= 0; k--) bulbs.Add(new Bulb { X = m + (w - 2 * m) * k / topN, Y = look.Flush ? bottom + inset : bottom - m, Angle = Math.PI + Tilt(k + 200) });
+                for (var k = sideN - 1; k >= 1; k--) bulbs.Add(new Bulb { X = look.Flush ? -inset : m + 3, Y = top + m + H * k / sideN, Angle = 1.5 * Math.PI + Tilt(k + 300) });
             }
             if (wires != null)
             {
@@ -123,20 +133,53 @@ namespace BoostBar
             return bulbs.ToArray();
         }
 
-        public LightScene(double width, double height, double top, double bottom, double pixelScale, LightLook look)
+        public LightScene(double width, double height, double top, double bottom, double pixelScale, LightLook look, Span[] spans = null)
         {
             Look = look; Width = width; Height = height;
             Scale = look.Retro ? 1 / RetroPx : pixelScale;
-            Bulbs = Layout(width, top, bottom, look, Wires);
+            var all = new List<Bulb>(look.Placement == 2 ? new Bulb[0] : Layout(width, top, bottom, look, Wires));
+            Bulbs = all.ToArray();
             var sh = ShapeOf(look.Type);
+            if (look.Type == BulbType.Icicle) { liftCount = all.Count; liftWires = Wires.Count; }
+            var starts = Enumerable.Repeat(0, all.Count).ToList(); var lens = Enumerable.Repeat(all.Count, all.Count).ToList();
             var glowR = (5 + 14 * look.Glow) * look.Size * sh.Glow;
             var reach = Math.Max(glowR + (sh.Sh + sh.Len) * look.Size * 0.6, (sh.Sh + sh.Len) * look.Size) + 6;
             var lowest = top;
             foreach (var b in Bulbs) { if (b.Angle >= 1) break; lowest = Math.Max(lowest, b.Y); }
-            lowest -= top;
+            lowest = Math.Max(0, lowest - top);
             var topH = Math.Min(bottom - top, (look.Perimeter ? Math.Max(lowest, look.Swag + 5) : lowest) + reach + 4);
             lift = topH + 20;
-            Strips.Add(new Strip(0, top, width, topH, Scale));
+            if (look.Placement != 2) Strips.Add(new Strip(0, top, width, topH, Scale));
+            // the extra strings: bulbs along each one, a wire, and a strip of its own just big enough for it
+            var gap = sh.Gap * look.Spacing * Math.Max(0.6, look.Size);
+            if (look.Retro) gap = Math.Max(gap, (look.Type == BulbType.Strip ? 4 : (look.Type == BulbType.Mini || look.Type == BulbType.Icicle || look.Type == BulbType.Led ? 6 : 10)) * RetroPx);
+            var drop = look.Retro ? 0 : sh.Sh * look.Size;
+            for (var si = 0; spans != null && si < spans.Length; si++)
+            {
+                var sp = spans[si];
+                var len = Math.Sqrt((sp.X1 - sp.X0) * (sp.X1 - sp.X0) + (sp.Y1 - sp.Y0) * (sp.Y1 - sp.Y0));
+                if (len <= gap * 0.8) continue;
+                int n = Math.Max(1, (int)(len / gap)), start = all.Count;
+                var line = new List<double>();
+                for (var k = 0; k <= n; k++)
+                {
+                    var t = (double)k / n;
+                    double x = sp.X0 + (sp.X1 - sp.X0) * t, y = sp.Y0 + (sp.Y1 - sp.Y0) * t + (look.Flush ? 0 : sp.Sag * 4 * t * (1 - t)), tilt = 0;
+                    if (!look.Retro && look.Type != BulbType.Strip && !look.Flush)
+                    {
+                        var h = Math.Sin((k + si * 37) * 12.9898) * 43758.5453;
+                        tilt = Math.Round((h - Math.Floor(h) - 0.5) * 4, MidpointRounding.AwayFromZero) * 0.11;
+                    }
+                    all.Add(new Bulb { X = x, Y = look.Flush ? y - drop : y + 2, Angle = tilt });
+                    line.Add(x); line.Add(y + (look.Flush ? 0 : 2));
+                    starts.Add(start); lens.Add(n + 1);
+                }
+                Wires.Add(line.ToArray());
+                double sx0 = Math.Max(0, Math.Min(sp.X0, sp.X1) - reach), sx1 = Math.Min(width, Math.Max(sp.X0, sp.X1) + reach);
+                double sy0 = Math.Max(0, Math.Min(sp.Y0, sp.Y1) - 4), sy1 = Math.Min(height, Math.Max(sp.Y0, sp.Y1) + (look.Flush ? 0 : sp.Sag) + reach + 6);
+                if (sx1 - sx0 > 2 && sy1 - sy0 > 2) Strips.Add(new Strip(sx0, sy0, sx1 - sx0, sy1 - sy0, Scale));
+            }
+            Bulbs = all.ToArray(); runStart = starts.ToArray(); runLen = lens.ToArray();
             if (look.Perimeter)
             {
                 double side = 6 + reach + 6, midY = top + topH, midH = Math.Max(1, bottom - top - topH - side);
@@ -166,10 +209,13 @@ namespace BoostBar
         {
             double S = Scale, k = Look.Size;
             var maxR = Enumerable.Range(0, 21).Max(i => sh.R(i / 20.0));
-            body = new Px[Bulbs.Length][]; socket = new Px[Bulbs.Length][];
-            glowX = new double[Bulbs.Length]; glowY = new double[Bulbs.Length];
+            sprite = new int[Bulbs.Length];
+            var known = new Dictionary<int, int>();
             for (var bi = 0; bi < Bulbs.Length; bi++)
             {
+                var key = (int)Math.Round(Bulbs[bi].Angle * 1000, MidpointRounding.AwayFromZero);
+                if (known.TryGetValue(key, out var have)) { sprite[bi] = have; continue; }
+                known[key] = body.Count; sprite[bi] = body.Count;
                 double ca = Math.Cos(Bulbs[bi].Angle), sa = Math.Sin(Bulbs[bi].Angle);
                 var ext = (int)Math.Ceiling(((sh.Sh + sh.Len) * k + 2) * S);
                 var glass = new List<Px>(); var sock = new List<Px>();
@@ -196,9 +242,9 @@ namespace BoostBar
                         if (covB > 0) glass.Add(new Px { Dx = px, Dy = py, Cov = (byte)(covB * 255 / 4), Shade = B8(shade / covB * 255), Core = B8(core / covB * 255), Spec = B8(spec / covB * 255) });
                         else if (covS > 0) sock.Add(new Px { Dx = px, Dy = py, Cov = (byte)(covS * 255 / 4), Shade = B8(shade / covS * 255) });
                     }
-                body[bi] = glass.ToArray(); socket[bi] = sock.ToArray();
+                body.Add(glass.ToArray()); socket.Add(sock.ToArray());
                 var gv = (sh.Sh + sh.Len * 0.45) * k * S;
-                glowX[bi] = -sa * gv; glowY[bi] = ca * gv;
+                glowX.Add(-sa * gv); glowY.Add(ca * gv);
             }
         }
 
@@ -215,6 +261,7 @@ namespace BoostBar
         void DrawWire(Strip st, byte* p, double[] pts, double dy0 = 0)
         {
             var S = Scale;
+            if (Look.Flush) return;
             for (var i = 0; i + 3 < pts.Length; i += 2)
             {
                 if (Look.Retro)
@@ -277,7 +324,7 @@ namespace BoostBar
                 var R = (2 + 9 * Look.Glow) * br * glowK;
                 if (R > 1)
                 {
-                    O(0, glowV, out var gx, out var gy); gx += cx; gy += cy;
+                    O(0, glowV - (Look.Flush ? rows.Count(r => r.Contains("s")) : 0), out var gx, out var gy); gx += cx; gy += cy;
                     var ir = (int)Math.Ceiling(R);
                     for (var dy = -ir; dy <= ir; dy++)
                         for (var dx = -ir; dx <= ir; dx++)
@@ -297,12 +344,13 @@ namespace BoostBar
                 }
             }
             double lit = 0.18 + 0.82 * br, ga = Look.Glass;
+            var skip = Look.Flush ? rows.Count(r => r.Contains("s")) : 0;
             for (var v = 0; v < rows.Length; v++)
                 for (var ci = 0; ci < rows[v].Length; ci++)
                 {
                     var ch = rows[v][ci];
-                    if (ch == '.') continue;
-                    O(ci - rows[v].Length / 2, v, out var ox, out var oy);
+                    if (ch == '.' || (Look.Flush && ch == 's')) continue;
+                    O(ci - rows[v].Length / 2, v - skip, out var ox, out var oy);
                     int px = cx + ox, py = cy + oy;
                     if (px < 0 || py < 0 || px >= st.Pw || py >= st.Ph) continue;
                     var t = p + (py * st.Pw + px) * 4;
@@ -327,8 +375,9 @@ namespace BoostBar
             int cx = Rnd((x - st.X) * Scale), cy = Rnd((y - st.Y) * Scale);
             var brass = Look.Type == BulbType.Globe;
             var top = int.MaxValue;
-            foreach (var s in socket[i]) top = Math.Min(top, s.Dy);
-            foreach (var s in socket[i])
+            if (Look.Flush) return;
+            foreach (var s in socket[sprite[i]]) top = Math.Min(top, s.Dy);
+            foreach (var s in socket[sprite[i]])
             {
                 int px = cx + s.Dx, py = cy + s.Dy;
                 if (px < 0 || py < 0 || px >= st.Pw || py >= st.Ph) continue;
@@ -341,12 +390,13 @@ namespace BoostBar
         void DrawGlass(Strip st, byte* p, int i, double x, double y, LRGB col, double br, double inten, bool glowPass)
         {
             int cx = Rnd((x - st.X) * Scale), cy = Rnd((y - st.Y) * Scale);
-            var reach = kr + (int)(Math.Abs(glowX[i]) + Math.Abs(glowY[i])) + 4;
+            double gox = glowX[sprite[i]], goy = glowY[sprite[i]];
+            var reach = kr + (int)(Math.Abs(gox) + Math.Abs(goy)) + 4;
             if (cx < -reach || cy < -reach || cx > st.Pw + reach || cy > st.Ph + reach) return;
             if (glowPass)
             {
                 if (br <= 0.02 || Look.Glow <= 0.01) return;
-                int gx = cx + Rnd(glowX[i]), gy = cy + Rnd(glowY[i]), d = 2 * kr + 1;
+                int gx = cx + Rnd(gox), gy = cy + Rnd(goy), d = 2 * kr + 1;
                 var amp = br * (0.45 + 0.55 * inten) * (0.35 + 0.65 * Look.Glow);
                 int ar = (int)(col.R * amp * 0.62), ag = (int)(col.G * amp * 0.62), ab = (int)(col.B * amp * 0.62);
                 int y0 = Math.Max(0, gy - kr), y1 = Math.Min(st.Ph - 1, gy + kr), x0 = Math.Max(0, gx - kr), x1 = Math.Min(st.Pw - 1, gx + kr);
@@ -367,7 +417,7 @@ namespace BoostBar
                 return;
             }
             double lit = 0.16 + 0.84 * br, ga = Look.Glass, emit = ga + (1 - ga) * br * 0.85;
-            foreach (var s in body[i])
+            foreach (var s in body[sprite[i]])
             {
                 int px = cx + s.Dx, py = cy + s.Dy;
                 if (px < 0 || py < 0 || px >= st.Pw || py >= st.Ph) continue;
@@ -395,16 +445,17 @@ namespace BoostBar
             {
                 var b = Bulbs[i]; show[i] = true;
                 if (!moving) { px[i] = b.X; py[i] = b.Y; }
-                else if (Look.Type == BulbType.Icicle) { px[i] = b.X; py[i] = b.Y - gone * lift; }
+                else if (i < liftCount) { px[i] = b.X; py[i] = b.Y - gone * lift; }
                 else
                 {
-                    // reeled in towards the first bulb: each one slides along the string, the loose end sagging behind
-                    var s = i - gone * n;
+                    // reeled in towards its string's first bulb: each one slides along, the loose end sagging behind
+                    int rs = runStart[i], rn = runLen[i];
+                    var s = i - rs - gone * rn;
                     if (s < 0) show[i] = false;
                     else
                     {
-                        var j = Math.Min(n - 1, (int)s); var f = s - j; var nb = Bulbs[Math.Min(n - 1, j + 1)];
-                        var tail = Math.Max(0, 1 - (n - 1 - i) / 8.0);
+                        var j = rs + Math.Min(rn - 1, (int)s); var f = s - (j - rs); var nb = Bulbs[Math.Min(rs + rn - 1, j + 1)];
+                        var tail = Math.Max(0, 1 - (rs + rn - 1 - i) / 8.0);
                         var droop = 12 * Look.Size * tail * tail * Math.Sin(Math.PI / 2 * Math.Min(1, gone * 5));
                         px[i] = Bulbs[j].X + (nb.X - Bulbs[j].X) * f; py[i] = Bulbs[j].Y + (nb.Y - Bulbs[j].Y) * f + droop;
                     }
@@ -446,11 +497,12 @@ namespace BoostBar
                 {
                     if (moving)
                     {
-                        if (Look.Type == BulbType.Icicle) foreach (var w in Wires) DrawWire(st, p, w, -gone * lift);
-                        else
+                        for (var wi = 0; wi < liftWires; wi++) DrawWire(st, p, Wires[wi], -gone * lift);
+                        for (var i = liftCount; i < n;)
                         {
+                            var end = runStart[i] + runLen[i];
                             var line = new List<double>();
-                            for (var i = 0; i < n; i++) if (show[i]) { line.Add(px[i]); line.Add(py[i]); }
+                            for (; i < end; i++) if (show[i]) { line.Add(px[i]); line.Add(py[i]); }
                             DrawWire(st, p, line.ToArray());
                         }
                     }

@@ -25,6 +25,36 @@ namespace BoostBar
         [DllImport("user32.dll")] public static extern bool SetWindowDisplayAffinity(IntPtr h, uint affinity);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr h, StringBuilder s, int max);
         public const int LWA_COLORKEY = 1;
+        public delegate bool EnumProc(IntPtr h, IntPtr l);
+        [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc f, IntPtr l);
+        [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+        [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
+        [DllImport("user32.dll")] public static extern int GetWindowTextLength(IntPtr h);
+        [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+        [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h, int attr, out Native.RECT r, int size);
+        [DllImport("dwmapi.dll", EntryPoint = "DwmGetWindowAttribute")] public static extern int DwmGetWindowInt(IntPtr h, int attr, out int v, int size);
+
+        /// The frames of the app windows on screen, front window first (what the lights hang over).
+        public static List<Native.RECT> AppWindows()
+        {
+            var o = new List<Native.RECT>();
+            var me = (uint)System.Diagnostics.Process.GetCurrentProcess().Id;
+            EnumWindows((h, l) =>
+            {
+                if (o.Count >= 24 || !IsWindowVisible(h) || IsIconic(h) || GetWindowTextLength(h) == 0) return true;
+                if ((Native.GetWindowLong(h, -20) & Native.WS_EX_TOOLWINDOW) != 0) return true;
+                GetWindowThreadProcessId(h, out var pid);
+                if (pid == me) return true;
+                if (DwmGetWindowInt(h, 14, out var cloaked, 4) == 0 && cloaked != 0) return true;       // on another desktop, or a suspended app
+                var name = new StringBuilder(64); GetClassName(h, name, 64);
+                var c = name.ToString();
+                if (c == "Progman" || c == "WorkerW" || c == "Shell_TrayWnd") return true;
+                if (DwmGetWindowAttribute(h, 9, out var r, 16) != 0 && !Native.GetWindowRect(h, out r)) return true;
+                if (r.Width > 150 && r.Height > 80) o.Add(r);
+                return true;
+            }, IntPtr.Zero);
+            return o;
+        }
         public const uint WDA_EXCLUDEFROMCAPTURE = 0x11;
         public static int ClickThrough => Native.WS_EX_LAYERED | Native.WS_EX_TRANSPARENT | Native.WS_EX_TOOLWINDOW | Native.WS_EX_NOACTIVATE | Native.WS_EX_TOPMOST;
 
@@ -404,12 +434,12 @@ namespace BoostBar
         /// A meter's reading, 0...1 (a BoostMetric value, or -1 for whatever the boost gauge reads). Set by the app.
         public Func<int, double> Reading;
 
-        sealed class Display { public Screen Screen; public LightScene Scene; public List<LightStripWindow> Windows = new List<LightStripWindow>(); public double Scale; }
+        sealed class Display { public Screen Screen; public LightScene Scene; public List<LightStripWindow> Windows = new List<LightStripWindow>(); public double Scale; public LightScene.Span[] Spans; public string SpanKey; public bool Shown; }
         readonly List<Display> displays = new List<Display>();
         readonly List<SnowWindow> snow = new List<SnowWindow>();
         string layoutKey = "", snowKey = "";
         System.Windows.Forms.Timer timer, snowTimer;
-        DateTime last = DateTime.UtcNow, snowLast = DateTime.UtcNow, checkedAt;
+        DateTime last = DateTime.UtcNow, snowLast = DateTime.UtcNow, checkedAt, windowsAt;
         double acc, hang, lit, snowClock, snowing; int quiet; bool hidden, locked, watching;
         Led[] frameLeds = new Led[0];
         StreamFrame streamFrame;
@@ -452,21 +482,82 @@ namespace BoostBar
             timer.Interval = 33; timer.Start();
         }
 
+        static LightScene Make(Screen s, double scale, LightLook look, LightScene.Span[] spans) =>
+            new LightScene(s.Bounds.Width / scale, s.Bounds.Height / scale, 0, (s.WorkingArea.Bottom - s.Bounds.Top) / scale, scale, look, spans);
+
+        /// The extra strings on a display: the ones the user hung there, and (if chosen) the top of each app window.
+        static LightScene.Span[] SpansFor(Screen s, int index, double scale)
+        {
+            double w = s.Bounds.Width / scale, h = s.Bounds.Height / scale;
+            var o = new List<LightScene.Span>();
+            foreach (var st in LightPrefs.Strings)
+            {
+                if (st.Display != index && !(st.Display >= Screen.AllScreens.Length && index == 0)) continue;
+                double dx = (st.X1 - st.X0) * w, dy = (st.Y1 - st.Y0) * h;
+                o.Add(new LightScene.Span { X0 = st.X0 * w, Y0 = st.Y0 * h, X1 = st.X1 * w, Y1 = st.Y1 * h, Sag = Math.Min(70, Math.Sqrt(dx * dx + dy * dy) * 0.08) + LightPrefs.Swag * 0.3 });
+            }
+            if (LightPrefs.Placement == 2)
+            {
+                // the uncovered parts of the top edge of each app window, front window first
+                var front = new List<Native.RECT>();
+                foreach (var r in LightsNative.AppWindows())
+                {
+                    var y = Math.Max(0, Math.Round((r.Top - s.Bounds.Top) / scale));
+                    if (r.Top >= s.Bounds.Top - 12 && y < h - 30)
+                    {
+                        var parts = new List<double[]> { new double[] { r.Left, r.Right } };
+                        foreach (var c in front)
+                        {
+                            if (!(c.Top <= r.Top && c.Bottom > r.Top + 2)) continue;
+                            var next = new List<double[]>();
+                            foreach (var part in parts)
+                            {
+                                if (c.Right <= part[0] || c.Left >= part[1]) { next.Add(part); continue; }
+                                if (c.Left > part[0]) next.Add(new double[] { part[0], c.Left });
+                                if (c.Right < part[1]) next.Add(new double[] { part[1] > c.Right ? c.Right : part[1], part[1] });
+                            }
+                            parts = next;
+                        }
+                        foreach (var part in parts)
+                        {
+                            double x0 = Math.Round(Math.Max(0, (part[0] - s.Bounds.Left) / scale)) + 8, x1 = Math.Round(Math.Min(w, (part[1] - s.Bounds.Left) / scale)) - 8;
+                            if (x1 - x0 > 70) o.Add(new LightScene.Span { X0 = x0, Y0 = y, X1 = x1, Y1 = y, Sag = LightPrefs.Swag * 0.3 });
+                        }
+                    }
+                    front.Add(r);
+                }
+            }
+            return o.ToArray();
+        }
+
         void Rebuild()
         {
             var look = LightLook.Current; var list = Screens(); var scale = DpiScale();
             var key = look.Key + "|" + LightPrefs.HideFromCapture + "|" + scale + "|" + string.Join(";", list.Select(s => s.Bounds + "" + s.WorkingArea));
-            if (key == layoutKey) return;
-            layoutKey = key;
-            Teardown(false);
-            foreach (var s in list)
-                displays.Add(new Display
+            if (key != layoutKey)
+            {
+                layoutKey = key;
+                Teardown(false);
+                for (var i = 0; i < list.Length; i++)
                 {
-                    Screen = s, Scale = scale,
-                    Scene = new LightScene(s.Bounds.Width / scale, s.Bounds.Height / scale, 0, (s.WorkingArea.Bottom - s.Bounds.Top) / scale, scale, look),
-                });
-            Engine.Resize(displays.Count == 0 ? 0 : displays.Max(d => d.Scene.Bulbs.Length));
-            frameLeds = (Led[])Engine.Leds.Clone();
+                    var sp = SpansFor(list[i], i, scale);
+                    displays.Add(new Display { Screen = list[i], Scale = scale, Spans = sp, SpanKey = string.Join(";", sp.Select(x => x.Key)), Scene = Make(list[i], scale, look, sp) });
+                }
+            }
+            else
+            {
+                // only the strings changed (a window moved, or one was hung): that display gets a new scene
+                for (var i = 0; i < displays.Count; i++)
+                {
+                    var d = displays[i];
+                    var sp = SpansFor(d.Screen, i, scale); var k = string.Join(";", sp.Select(x => x.Key));
+                    if (k == d.SpanKey) continue;
+                    d.Spans = sp; d.SpanKey = k; d.Scene = Make(d.Screen, scale, look, sp);
+                    if (d.Shown) SyncWindows(d);
+                }
+            }
+            Engine.Resize(Math.Max(1, displays.Count == 0 ? 0 : displays.Max(d => d.Scene.Bulbs.Length)));
+            if (frameLeds.Length != Engine.Count) frameLeds = (Led[])Engine.Leds.Clone();
         }
 
         void Teardown(bool forget = true)
@@ -478,8 +569,16 @@ namespace BoostBar
 
         void ShowWindows(Display d)
         {
-            if (d.Windows.Count > 0) return;
-            foreach (var st in d.Scene.Strips)
+            if (d.Shown) return;
+            d.Shown = true;
+            SyncWindows(d);
+        }
+
+        /// One window per strip (kept from scene to scene; each is moved and sized when its strip is shown).
+        void SyncWindows(Display d)
+        {
+            while (d.Windows.Count > d.Scene.Strips.Count) { var w = d.Windows[d.Windows.Count - 1]; d.Windows.RemoveAt(d.Windows.Count - 1); w.Hide(); w.Dispose(); }
+            while (d.Windows.Count < d.Scene.Strips.Count)
             {
                 var w = new LightStripWindow();
                 w.Show();
@@ -491,7 +590,7 @@ namespace BoostBar
 
         void HideWindows()
         {
-            foreach (var d in displays) { foreach (var w in d.Windows) { w.Hide(); w.Dispose(); } d.Windows.Clear(); }
+            foreach (var d in displays) { foreach (var w in d.Windows) { w.Hide(); w.Dispose(); } d.Windows.Clear(); d.Shown = false; }
         }
 
         void Step()
@@ -518,6 +617,8 @@ namespace BoostBar
             else if (WantLit && lit < 1) { lit = Math.Min(1, lit + dt / (takes ? 0.6 : 0.2)); moved = true; }
 
             if (hang <= 0 && !WantHung) { HideWindows(); timer.Interval = 500; return; }
+            // app windows move: look again a few times a second
+            if (LightPrefs.Placement == 2 && (nowT - windowsAt).TotalSeconds > 0.25) { windowsAt = nowT; Rebuild(); }
             foreach (var d in displays) ShowWindows(d);
 
             // the 8-bit style steps at about 12 frames a second, like an old animated GIF (the reel-in runs smoothly)
@@ -563,7 +664,7 @@ namespace BoostBar
             }
             // a steady string draws once and then only checks in twice a second
             quiet = changed || moved ? 0 : quiet + 1;
-            var want = quiet < 45 ? 33 : 500;
+            var want = quiet < 45 ? 33 : (LightPrefs.Placement == 2 ? 250 : 500);
             if (timer.Interval != want) timer.Interval = want;
         }
 
@@ -625,6 +726,104 @@ namespace BoostBar
             var alive = false;
             foreach (var s in snow) if (s.Step(dt, snowClock, Cursor.Position, LightPrefs.SnowWisps)) alive = true;
             if (!alive) StopSnow();      // switched off and the last drift has melted
+        }
+    }
+
+    /// A dimmed sheet over a display for hanging strings by hand: drag from one point to another to hang one, drag an
+    /// end to move it, right-click a string to take it down. Esc or Done closes it.
+    sealed class LightStringEditor : Form
+    {
+        static readonly List<LightStringEditor> open = new List<LightStringEditor>();
+        readonly int display; int grab = -1, grabEnd;
+
+        public static void Open()
+        {
+            if (open.Count > 0) return;
+            var screens = Screen.AllScreens;
+            for (var i = 0; i < screens.Length; i++) { var f = new LightStringEditor(screens[i], i); open.Add(f); f.Show(); }
+            if (open.Count > 0) open[0].Activate();
+        }
+        static void CloseAll() { foreach (var f in open.ToArray()) f.Close(); open.Clear(); }
+
+        LightStringEditor(Screen s, int index)
+        {
+            display = index;
+            FormBorderStyle = FormBorderStyle.None; ShowInTaskbar = false; StartPosition = FormStartPosition.Manual; TopMost = true; KeyPreview = true;
+            Bounds = s.Bounds; BackColor = Color.Black; Opacity = 0.4; DoubleBuffered = true; Cursor = Cursors.Cross;
+            var done = new Button { Text = "Done", AutoSize = true, BackColor = SystemColors.Control, Cursor = Cursors.Default };
+            done.Click += (a, b) => CloseAll();
+            Controls.Add(done);
+            Shown += (a, b) => done.Location = new Point((ClientSize.Width - done.Width) / 2, 150);
+            KeyDown += (a, e) => { if (e.KeyCode == Keys.Escape) CloseAll(); };
+        }
+
+        PointF At(double x, double y) => new PointF((float)(x * ClientSize.Width), (float)(y * ClientSize.Height));
+        static double Dist(PointF a, PointF b) => Math.Sqrt((a.X - b.X) * (a.X - b.X) + (a.Y - b.Y) * (a.Y - b.Y));
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            var all = LightPrefs.Strings; PointF p = e.Location;
+            for (var i = 0; i < all.Count; i++)
+            {
+                if (all[i].Display != display) continue;
+                PointF a = At(all[i].X0, all[i].Y0), b = At(all[i].X1, all[i].Y1);
+                if (e.Button == MouseButtons.Right)
+                {
+                    float vx = b.X - a.X, vy = b.Y - a.Y, t = Math.Max(0, Math.Min(1, ((p.X - a.X) * vx + (p.Y - a.Y) * vy) / Math.Max(1, vx * vx + vy * vy)));
+                    if (Dist(p, new PointF(a.X + t * vx, a.Y + t * vy)) < 22) { all.RemoveAt(i); LightPrefs.Strings = all; Invalidate(); return; }
+                    continue;
+                }
+                if (Dist(p, a) < 16) { grab = i; grabEnd = 0; return; }
+                if (Dist(p, b) < 16) { grab = i; grabEnd = 1; return; }
+            }
+            if (e.Button != MouseButtons.Left) return;
+            double fx = (double)p.X / ClientSize.Width, fy = (double)p.Y / ClientSize.Height;
+            all.Add(new LightString { Display = display, X0 = fx, Y0 = fy, X1 = fx, Y1 = fy });
+            grab = all.Count - 1; grabEnd = 1;
+            LightPrefs.Strings = all;
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            if (grab < 0) return;
+            var all = LightPrefs.Strings;
+            if (grab >= all.Count) { grab = -1; return; }
+            double fx = Math.Max(0, Math.Min(1, (double)e.X / ClientSize.Width)), fy = Math.Max(0, Math.Min(1, (double)e.Y / ClientSize.Height));
+            var s = all[grab];
+            if (grabEnd == 0) { s.X0 = fx; s.Y0 = fy; } else { s.X1 = fx; s.Y1 = fy; }
+            all[grab] = s;
+            LightPrefs.Strings = all;
+            Invalidate();
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            if (grab < 0) return;
+            var all = LightPrefs.Strings;
+            // a click without a drag leaves no string
+            if (grab < all.Count && Dist(At(all[grab].X0, all[grab].Y0), At(all[grab].X1, all[grab].Y1)) < 40) { all.RemoveAt(grab); LightPrefs.Strings = all; }
+            grab = -1;
+            Invalidate();
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (var font = new Font("Segoe UI", 13, FontStyle.Bold))
+            using (var dash = new Pen(Color.White, 1.5f) { DashStyle = DashStyle.Dash })
+            using (var ring = new Pen(Color.LimeGreen, 3))
+            {
+                var text = "Drag to hang a string of lights. Drag an end to move it. Right-click a string to take it down. Esc when done.";
+                var size = g.MeasureString(text, font);
+                g.DrawString(text, font, Brushes.White, (ClientSize.Width - size.Width) / 2, 100);
+                foreach (var s in LightPrefs.Strings)
+                {
+                    if (s.Display != display) continue;
+                    PointF a = At(s.X0, s.Y0), b = At(s.X1, s.Y1);
+                    g.DrawLine(dash, a, b);
+                    foreach (var q in new[] { a, b }) { g.FillEllipse(Brushes.White, q.X - 7, q.Y - 7, 14, 14); g.DrawEllipse(ring, q.X - 7, q.Y - 7, 14, 14); }
+                }
+            }
         }
     }
 
@@ -757,6 +956,19 @@ namespace BoostBar
                 var en = new LightEngine(3); en.Resize(scene.Bulbs.Length); en.Pattern = LightPattern.Steady; en.Step(0.1);
                 var drew = scene.Render(en.Leds, 1, 1, 0.7, true); var again = scene.Render(en.Leds, 1, 1, 0.7, true);
                 Check("a frame draws, and an unchanged one is skipped", drew && !again && scene.Strips[0].Buf.Any(b => b != 0));
+            }
+                var wl = LightLook.Default; wl.Placement = 2;
+                var two = new LightScene(800, 500, 24, 480, 2, wl, new[] { new LightScene.Span { X0 = 100, Y0 = 200, X1 = 500, Y1 = 200, Sag = 4 }, new LightScene.Span { X0 = 300, Y0 = 60, X1 = 700, Y1 = 320, Sag = 30 } });
+                var e2 = new LightEngine(3); e2.Resize(two.Bulbs.Length); e2.Pattern = LightPattern.Steady; e2.Step(0.1);
+                Check("two strings of their own: a strip each, bulbs on both", two.Strips.Count == 2 && two.Bulbs.Length > 20 && two.Render(e2.Leds, 1, 1, 0.7, true) && two.Strips.All(st => st.Buf.Any(b => b != 0)));
+                Check("with no strings and no screen edge there is nothing to draw", new LightScene(800, 500, 24, 480, 2, wl).Bulbs.Length == 0);
+                wl.Placement = 0; wl.Flush = true;
+                var flush = new LightScene(800, 500, 24, 480, 2, wl);
+                flush.Render(e2.Leds, 1, 1, 0.7, true);
+                Check("hidden wires: the bulbs start at the very edge", flush.Strips[0].Buf.Take(flush.Strips[0].Pw * 4).Any(b => b != 0) && flush.Bulbs.All(b => b.Angle == 0));
+                var str = new LightString { Display = 1, X0 = 0.25, Y0 = 0.5, X1 = 0.75, Y1 = 0.125 };
+                var back = LightString.Parse(str.Text);
+                Check("a hung string is saved and read back", back != null && back.Value.Display == 1 && back.Value.X1 == 0.75 && back.Value.Y1 == 0.125);
             }
             catch (Exception e) { o.Add("FAIL exception " + e); fails++; }
             o.Add(fails == 0 ? "lights self-test: all passed" : "lights self-test: " + fails + " FAILED");
