@@ -165,6 +165,11 @@ namespace BoostBar
         readonly double[] heights; readonly int[] drawn;
         const double Col = 4;
         Point? lastMouse;
+        /// Little whirls shed behind the moving pointer, alternately to its left and right.
+        struct Eddy { public double X, Y, Vx, Vy, Spin, Age; }
+        readonly List<Eddy> eddies = new List<Eddy>();
+        double eddyTravel, eddySide = 1;
+        const double EddyLife = 1.7, EddyRadius = 55;
         LRand rng = new LRand(0x2545F4914F6CDD1DUL);
         readonly IntPtr keyBrush = LightsNative.CreateSolidBrush(Key);
         readonly IntPtr[] brushes = { LightsNative.CreateSolidBrush(0x00B4A8A0), LightsNative.CreateSolidBrush(0x00E6DCD6), LightsNative.CreateSolidBrush(0x00FFFFFF) };
@@ -222,6 +227,23 @@ namespace BoostBar
             if (lastMouse.HasValue && dt > 0) { mvx = (mouse.X - lastMouse.Value.X) / scale / dt; mvy = (mouse.Y - lastMouse.Value.Y) / scale / dt; }
             lastMouse = mouse;
             var mspeed = Math.Sqrt(mvx * mvx + mvy * mvy);
+            // eddies: every so often along its path a fast pointer leaves a whirl spinning off to one side, then the other
+            for (var i = eddies.Count - 1; i >= 0; i--)
+            {
+                var e = eddies[i]; e.Age += dt; e.X += e.Vx * dt; e.Y += e.Vy * dt;
+                if (e.Age > EddyLife) eddies.RemoveAt(i); else eddies[i] = e;
+            }
+            if (wisps && inside && mspeed > 60 && mspeed < 20000 && flakes.Length > 0)
+            {
+                eddyTravel += mspeed * dt;
+                if (eddyTravel > 75)
+                {
+                    eddyTravel = 0; eddySide = -eddySide;
+                    double eux = mvx / mspeed, euy = mvy / mspeed;
+                    if (eddies.Count >= 12) eddies.RemoveAt(0);
+                    eddies.Add(new Eddy { X = mx - euy * 30 * eddySide, Y = my + eux * 30 * eddySide, Vx = mvx * 0.12, Vy = mvy * 0.12, Spin = eddySide * Math.Min(mspeed, 1800) * 0.24 });
+                }
+            }
             double cw = w / GW, ch = h / GH;
 
             // the pointer stirs the air: a push along its path, and a shove outwards on either side of it
@@ -262,6 +284,19 @@ namespace BoostBar
                         int gx = Math.Max(0, Math.Min(GW - 1, (int)(f.X / cw))), gy = Math.Max(0, Math.Min(GH - 1, (int)(f.Y / ch)));
                         var k = 0.12 + 0.88 * f.Z * f.Z;         // layered: the near flakes ride the wind, the far ones barely feel it
                         wx = wind[(gy * GW + gx) * 2] * k; wy = wind[(gy * GW + gx) * 2 + 1] * k;
+                    }
+                    if (eddies.Count > 0)
+                    {
+                        // each whirl carries the flakes round it (fastest at its rim, fading as it ages), again by depth
+                        var ek = 0.12 + 0.88 * f.Z * f.Z;
+                        foreach (var ed in eddies)
+                        {
+                            double edx = f.X - ed.X, edy = f.Y - ed.Y, r2 = edx * edx + edy * edy;
+                            if (r2 > EddyRadius * EddyRadius * 6 || r2 < 1) continue;
+                            double er = Math.Sqrt(r2), q = er / EddyRadius;
+                            var swirl = ed.Spin * (1 - ed.Age / EddyLife) * q * Math.Exp(0.5 * (1 - q * q)) * ek / er;
+                            wx -= edy * swirl; wy += edx * swirl;
+                        }
                     }
                     var tx = wx + Math.Sin(t * 0.8 + f.Phase) * (5 + 9 * f.Z) + gust * (0.3 + 0.7 * f.Z);
                     f.Vx += (tx - f.Vx) * pull; f.Vy += (20 + 55 * f.Z + wy - f.Vy) * pull;

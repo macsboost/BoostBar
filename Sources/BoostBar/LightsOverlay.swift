@@ -626,6 +626,12 @@ final class SnowField {
     private var pileAt = 0.0
     private var pileDirty = false
     private var lastMouse: NSPoint?
+    /// Little whirls shed behind the moving pointer, alternately to its left and right: where, how they drift, which
+    /// way and how hard they turn, and how old they are.
+    private var eddies: [(x: Double, y: Double, vx: Double, vy: Double, spin: Double, age: Double)] = []
+    private var eddyTravel = 0.0
+    private var eddySide = 1.0
+    private static let eddyLife = 1.7, eddyRadius = 55.0
     private var rng = LRand(s: 0x2545F4914F6CDD1D)
 
     init(screen: NSScreen, key: String) {
@@ -691,6 +697,18 @@ final class SnowField {
         if let lm = lastMouse, dt > 0 { mvx = Double(mouse.x - lm.x) / dt; mvy = -Double(mouse.y - lm.y) / dt }
         lastMouse = mouse
         let mspeed = (mvx * mvx + mvy * mvy).squareRoot()
+        // eddies: every so often along its path a fast pointer leaves a whirl spinning off to one side, then the other
+        for i in eddies.indices { eddies[i].age += dt; eddies[i].x += eddies[i].vx * dt; eddies[i].y += eddies[i].vy * dt }
+        eddies.removeAll { $0.age > Self.eddyLife }
+        if wisps, inside, mspeed > 60, mspeed < 20_000, !flakes.isEmpty {
+            eddyTravel += mspeed * dt
+            if eddyTravel > 75 {
+                eddyTravel = 0; eddySide = -eddySide
+                let ux = mvx / mspeed, uy = mvy / mspeed
+                if eddies.count >= 12 { eddies.removeFirst() }
+                eddies.append((mx - uy * 30 * eddySide, my + ux * 30 * eddySide, mvx * 0.12, mvy * 0.12, eddySide * min(mspeed, 1800) * 0.24, 0))
+            }
+        }
         let gw = Self.gw, gh = Self.gh, cw = w / Double(gw), ch = h / Double(gh)
 
         // the pointer stirs the air: a push along its path, and a shove outwards on either side of it
@@ -730,6 +748,17 @@ final class SnowField {
                 // layered: the near flakes ride the wind, the far ones barely feel it
                 let k = 0.12 + 0.88 * f.z * f.z
                 wx = wind[(gy * gw + gx) * 2] * k; wy = wind[(gy * gw + gx) * 2 + 1] * k
+            }
+            if !eddies.isEmpty {
+                // each whirl carries the flakes round it (fastest at its rim, fading as it ages), again by depth
+                let k = 0.12 + 0.88 * f.z * f.z, R = Self.eddyRadius
+                for e in eddies {
+                    let dx = f.x - e.x, dy = f.y - e.y, r2 = dx * dx + dy * dy
+                    if r2 > R * R * 6 || r2 < 1 { continue }
+                    let r = r2.squareRoot(), q = r / R
+                    let pull = e.spin * (1 - e.age / Self.eddyLife) * q * exp(0.5 * (1 - q * q)) * k / r
+                    wx -= dy * pull; wy += dx * pull
+                }
             }
             let fallV = 20 + 55 * f.z
             let tx = wx + (sin(t * 0.8 + f.phase) * (5 + 9 * f.z) + gust * (0.3 + 0.7 * f.z))
