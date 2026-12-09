@@ -1,0 +1,31 @@
+import AppKit
+
+/// `BoostBar --selftest`: checks the version comparison and the release-notes cleanup the updater relies on, then exits
+/// (0 = all passed). Run by CI on every build.
+enum SelfTest {
+    static func run() -> Never {
+        var checks = 0, failures = 0
+        func expect(_ ok: Bool, _ what: String) {
+            checks += 1
+            if !ok { failures += 1; print("FAIL \(what)") }
+        }
+        let newer: [(String, String, Bool)] = [
+            ("1.3.148", "1.3.147", true), ("1.3.147", "1.3.148", false), ("1.3.147", "1.3.147", false),
+            ("1.10.0", "1.9.9", true), ("2.0", "1.99.99", true), ("1.3", "1.3.0", false), ("1.3.0.1", "1.3", true),
+            ("1.3.148-beta", "1.3.147", true), ("1.3.147", "1.3.147-beta", false), ("v1.3.148", "1.3.147", false),
+        ]
+        for (a, b, want) in newer { expect(Updater.isVersion(a, newerThan: b) == want, "isVersion(\(a), newerThan: \(b)) should be \(want)") }
+
+        let notes: [(String?, String)] = [
+            (nil, ""),
+            ("## What's Changed\n* Fix by @someone in https://github.com/x/y/pull/1\n\n**Full Changelog**: https://x", "Fix by @someone in"),
+            ("Santa season: a **hat** on the [eyes](https://x.com).\n\nSecond paragraph.", "Santa season: a hat on the eyes."),
+            ("- one\n- two", "one two"),
+        ]
+        for (body, want) in notes { expect(Updater.plainNotes(body) == want, "plainNotes(\(body ?? "nil")) = \"\(Updater.plainNotes(body))\", wanted \"\(want)\"") }
+        expect(Updater.plainNotes(String(repeating: "word ", count: 200)).count <= 281, "plainNotes is capped")
+
+        print(failures == 0 ? "self-test: all \(checks) checks passed" : "self-test: \(failures) of \(checks) checks FAILED")
+        exit(failures == 0 ? 0 : 1)
+    }
+}

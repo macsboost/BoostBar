@@ -82,6 +82,23 @@ jobs:
         run: |
           dist/BoostBar.app/Contents/MacOS/BoostBar --weather-selftest --live
 
+      - name: Self-test (updater version comparison and notes)
+        run: dist/BoostBar.app/Contents/MacOS/BoostBar --selftest
+
+      - name: Launch smoke test (BoostBar starts and keeps running; idle cost on this runner)
+        run: |
+          dist/BoostBar.app/Contents/MacOS/BoostBar > "$RUNNER_TEMP/boostbar.out" 2>&1 &
+          PID=$!
+          sleep 15
+          if ! kill -0 "$PID" 2>/dev/null; then echo "::error::BoostBar quit within 15 s"; cat "$RUNNER_TEMP/boostbar.out"; exit 1; fi
+          screencapture -x "$RUNNER_TEMP/smoke.png" 2>/dev/null || true
+          cpu() { ps -o time= -p "$PID" | awk -F'[:.]' '{ printf "%.2f", ($1 * 60) + $2 + ("0." $3) }'; }
+          T0=$(cpu); sleep 60; T1=$(cpu)
+          if ! kill -0 "$PID" 2>/dev/null; then echo "::error::BoostBar quit while idle"; cat "$RUNNER_TEMP/boostbar.out"; exit 1; fi
+          echo "Idle CPU over 60 s on the CI runner (a virtual Mac, not real hardware): $(echo "$T1 - $T0" | bc) s of CPU time"
+          top -l 2 -s 10 -pid "$PID" -stats pid,cpu,idlew,power | tail -2 || true
+          kill "$PID"
+
       - name: Notarize & staple
         if: steps.cert.outputs.identity != '-'
         env:

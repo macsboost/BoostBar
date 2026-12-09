@@ -230,27 +230,31 @@ final class Updater {
 
     #endif
 
-    /// The release notes as a short plain paragraph: the first paragraph only, without Markdown symbols or links.
+    /// The release notes as a short plain paragraph: the first paragraph with words in it, without headings, Markdown
+    /// symbols or links (GitHub's generated "Full Changelog" line is skipped).
     static func plainNotes(_ body: String?, limit: Int = 280) -> String {
         guard let body else { return "" }
-        let paragraphs = body.replacingOccurrences(of: "\r", with: "").components(separatedBy: "\n\n")
-        guard var p = paragraphs.map({ $0.trimmingCharacters(in: .whitespacesAndNewlines) })
-            .first(where: { !$0.isEmpty && !$0.hasPrefix("#") && !$0.lowercased().hasPrefix("full changelog") }) else { return "" }
         let rules: [(String, String)] = [
             (#"!\[[^\]]*\]\([^)]*\)"#, ""),            // images
             (#"\[([^\]]*)\]\([^)]*\)"#, "$1"),         // [text](link) -> text
             (#"https?://\S+"#, ""),                    // bare links
             (#"(?m)^\s*([-*+]|\d+\.)\s+"#, ""),          // list markers
             (#"(?m)^\s*>\s?"#, ""),                    // quotes
-            (#"[*_`~#]+"#, ""),                         // emphasis, code, headings
+            (#"[*_`~]+"#, ""),                          // emphasis, code
             (#"\s+"#, " "),
         ]
-        for (pattern, template) in rules {
-            p = p.replacingOccurrences(of: pattern, with: template, options: .regularExpression)
+        for para in body.replacingOccurrences(of: "\r", with: "").components(separatedBy: "\n\n") {
+            var p = para.components(separatedBy: "\n").filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("#") }
+                .joined(separator: "\n")
+            for (pattern, template) in rules {
+                p = p.replacingOccurrences(of: pattern, with: template, options: .regularExpression)
+            }
+            p = p.trimmingCharacters(in: .whitespaces)
+            if p.isEmpty || p.lowercased().hasPrefix("full changelog") { continue }
+            if p.count > limit { p = String(p.prefix(limit)).trimmingCharacters(in: .whitespaces) + "…" }
+            return p
         }
-        p = p.trimmingCharacters(in: .whitespaces)
-        if p.count > limit { p = String(p.prefix(limit)).trimmingCharacters(in: .whitespaces) + "…" }
-        return p
+        return ""
     }
 
     static func isVersion(_ a: String, newerThan b: String) -> Bool {

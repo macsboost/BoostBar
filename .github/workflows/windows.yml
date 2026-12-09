@@ -60,13 +60,22 @@ jobs:
           Get-Content weather-selftest.txt | Where-Object { $_ -notmatch '^PASS' }
           if ($p.ExitCode -ne 0) { throw "weather self-test failed" }
 
+      - name: Self-test (updater version comparison and notes)
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath build/win/app/BoostBar.exe -ArgumentList "--selftest", "$PWD\selftest.txt" -PassThru
+          if (-not $p.WaitForExit(60000)) { $p.Kill(); throw "self-test timed out" }
+          Get-Content selftest.txt
+          if ($p.ExitCode -ne 0) { throw "self-test failed" }
+
       - name: Render snapshots
         shell: pwsh
-        continue-on-error: true
         run: |
           New-Item -ItemType Directory -Force snapshots | Out-Null
           $p = Start-Process -FilePath build/win/app/BoostBar.exe -ArgumentList "--snapshot", "$PWD\snapshots" -PassThru
-          if (-not $p.WaitForExit(180000)) { $p.Kill(); Write-Warning "snapshot timed out" }
+          if (-not $p.WaitForExit(180000)) { $p.Kill(); throw "snapshot timed out" }
+          if ($p.ExitCode -ne 0) { throw "snapshot exit code $($p.ExitCode)" }
+          if (-not (Get-ChildItem snapshots -Filter settings_*.png)) { throw "no Settings snapshots were written" }
           Get-ChildItem snapshots | Format-Table Name, Length
           Get-ChildItem snapshots -Filter *.txt | ForEach-Object { Write-Output "--- $($_.Name)"; Get-Content $_.FullName | Select-Object -First 30 }
           # the Settings tabs go into the log too (as JPEG, wrapped: very long log lines get dropped), to check them without the artifact
@@ -79,9 +88,8 @@ jobs:
             Write-Output "IMG_END"
           }
 
-      - name: Smoke test (run the app and a screen saver, screenshot the desktop)
+      - name: Smoke test (run the app and the screen savers, screenshot the desktop; fails if any of them dies)
         shell: pwsh
-        continue-on-error: true
         run: |
           New-Item -ItemType Directory -Force snapshots | Out-Null
           Add-Type -AssemblyName System.Windows.Forms, System.Drawing
@@ -96,6 +104,15 @@ jobs:
           Start-Sleep 15
           Shot "smoke_desktop"
           "BoostBar running after 15 s: $(-not $app.HasExited)" | Tee-Object snapshots/smoke.txt
+          $problems = @()
+          if ($app.HasExited) { $problems += "BoostBar quit by itself" }
+          else {
+            # idle cost on this CI virtual machine (not a real PC): CPU time used over 60 quiet seconds
+            $app.Refresh(); $t0 = $app.TotalProcessorTime.TotalMilliseconds
+            Start-Sleep 60
+            $app.Refresh(); $t1 = $app.TotalProcessorTime.TotalMilliseconds
+            "Idle CPU over 60 s on the CI runner: $([math]::Round($t1 - $t0)) ms of CPU time = $([math]::Round(($t1 - $t0) / 600, 3))% of one core" | Tee-Object -Append snapshots/smoke.txt
+          }
           Get-Process | Where-Object { $_.ProcessName -in 'explorer','BoostBar' } | Format-Table ProcessName, Id | Out-String | Add-Content snapshots/smoke.txt
           if ($app.HasExited) { "Exit code: $($app.ExitCode)" | Add-Content snapshots/smoke.txt }
           Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = (Get-Date).AddMinutes(-3) } -ErrorAction SilentlyContinue |
@@ -107,7 +124,8 @@ jobs:
           $s = Start-Process build/win/saver/BoostBarFlyingCars.scr -ArgumentList "/w" -PassThru
           Start-Sleep 20
           Shot "smoke_saver"
-          "Saver running after 20 s: $(-not $s.HasExited)" | Add-Content snapshots/smoke.txt
+          "Saver running after 20 s: $(-not $s.HasExited)" | Tee-Object -Append snapshots/smoke.txt
+          if ($s.HasExited) { $problems += "Flying Cars quit by itself" }
           if (-not $s.HasExited) { $s.Kill() }
           # Starlink flying up and to the right (flock angle 45°), to check entry/exit at a non-default angle
           New-Item -ItemType Directory -Force "$env:APPDATA\BoostBar" | Out-Null
@@ -116,7 +134,7 @@ jobs:
           $s2 = Start-Process build/win/saver/BoostBarStarlink.scr -ArgumentList "/w" -PassThru
           Start-Sleep 25
           Shot "smoke_starlink_45"
-          if (-not $s2.HasExited) { $s2.Kill() }
+          if ($s2.HasExited) { $problems += "Starlink quit by itself" } else { $s2.Kill() }
           # Watercraft Racing with #8 set to win, on MAYHEM's 12 ft surf: on the start line, then out on the course
           '{"jetrace":{"winner":"8","celebration":"backflip","captions":true,"water":"mayhem"}}' | Set-Content -Encoding utf8 "$env:APPDATA\BoostBar\Screen Savers.json"
           Copy-Item build/win/saver/BoostBarSaver.exe build/win/saver/BoostBarWatercraftRacing.scr
@@ -125,7 +143,9 @@ jobs:
           Shot "smoke_jetrace_start"
           Start-Sleep 25
           Shot "smoke_jetrace_race"
-          "Watercraft Racing running after 45 s: $(-not $s3.HasExited)" | Add-Content snapshots/smoke.txt
+          "Watercraft Racing running after 45 s: $(-not $s3.HasExited)" | Tee-Object -Append snapshots/smoke.txt
+          if ($s3.HasExited) { $problems += "Watercraft Racing quit by itself" }
+          if ($app.HasExited) { $problems += "BoostBar quit while the savers ran" }
           # (its two frames in the log too, for reviewers who can't download the artifacts)
           foreach ($n in "smoke_jetrace_start", "smoke_jetrace_race") {
             $f = Get-ChildItem snapshots -Filter "$n.*" | Select-Object -First 1
@@ -141,6 +161,7 @@ jobs:
           Remove-Item build/win/saver/BoostBarFlyingCars.scr, build/win/saver/BoostBarStarlink.scr, build/win/saver/BoostBarWatercraftRacing.scr, build/win/saver/savers -Recurse -Force
           $log = "$env:LOCALAPPDATA\BoostBar\BoostBar.log"
           if (Test-Path $log) { Copy-Item $log snapshots/BoostBar.log; Get-Content $log }
+          if ($problems) { throw ($problems -join "; ") }
 
       - name: Check the installer and the screensaver pack (install silently, then install the pack just built)
         # Uses the local pack: a draft release's files can't be downloaded. Fails the job if anything is missing.

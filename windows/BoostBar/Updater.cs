@@ -206,21 +206,53 @@ namespace BoostBar
             return "GitHub answered with an error (HTTP " + code + "). Try again later.";
         }
 
-        /// The release notes as a short plain paragraph: the first paragraph only, without Markdown symbols or links.
+        /// The release notes as a short plain paragraph: the first paragraph with words in it, without headings, Markdown
+        /// symbols or links (GitHub's generated "Full Changelog" line is skipped).
         public static string PlainNotes(string body, int limit = 280)
         {
             if (string.IsNullOrWhiteSpace(body)) return "";
-            var p = body.Replace("\r", "").Split(new[] { "\n\n" }, StringSplitOptions.None).Select(x => x.Trim())
-                .FirstOrDefault(x => x != "" && !x.StartsWith("#") && !x.ToLowerInvariant().StartsWith("full changelog"));
-            if (p == null) return "";
-            foreach (var (pattern, repl) in new[]
+            foreach (var para in body.Replace("\r", "").Split(new[] { "\n\n" }, StringSplitOptions.None))
             {
-                (@"!\[[^\]]*\]\([^)]*\)", ""), (@"\[([^\]]*)\]\([^)]*\)", "$1"), (@"https?://\S+", ""),
-                (@"(?m)^\s*([-*+]|\d+\.)\s+", ""), (@"(?m)^\s*>\s?", ""), (@"[*_`~#]+", ""), (@"\s+", " "),
+                var p = string.Join("\n", para.Split('\n').Where(l => !l.TrimStart().StartsWith("#")));
+                foreach (var (pattern, repl) in new[]
+                {
+                    (@"!\[[^\]]*\]\([^)]*\)", ""), (@"\[([^\]]*)\]\([^)]*\)", "$1"), (@"https?://\S+", ""),
+                    (@"(?m)^\s*([-*+]|\d+\.)\s+", ""), (@"(?m)^\s*>\s?", ""), (@"[*_`~]+", ""), (@"\s+", " "),
+                })
+                    p = System.Text.RegularExpressions.Regex.Replace(p, pattern, repl);
+                p = p.Trim();
+                if (p == "" || p.ToLowerInvariant().StartsWith("full changelog")) continue;
+                return p.Length > limit ? p.Substring(0, limit).Trim() + "…" : p;
+            }
+            return "";
+        }
+
+        /// `BoostBar.exe --selftest <file>`: the version comparison and the notes cleanup the updater relies on, written to
+        /// the file (a Windows app has no console); exit 0 = passed.
+        public static int SelfTest(string path)
+        {
+            int checks = 0, failures = 0;
+            var log = new System.Text.StringBuilder();
+            void Expect(bool ok, string what) { checks++; if (!ok) { failures++; log.AppendLine("FAIL " + what); } }
+            foreach (var (a, b, want) in new[]
+            {
+                ("1.3.148", "1.3.147", true), ("1.3.147", "1.3.148", false), ("1.3.147", "1.3.147", false),
+                ("1.10.0", "1.9.9", true), ("2.0", "1.99.99", true), ("1.3", "1.3.0", false), ("1.3.0.1", "1.3", true),
+                ("1.3.148-beta", "1.3.147", true), ("1.3.147", "1.3.147-beta", false), ("v1.3.148", "1.3.147", false),
             })
-                p = System.Text.RegularExpressions.Regex.Replace(p, pattern, repl);
-            p = p.Trim();
-            return p.Length > limit ? p.Substring(0, limit).Trim() + "…" : p;
+                Expect(IsNewer(a, b) == want, "IsNewer(" + a + ", " + b + ") should be " + want);
+            foreach (var (body, want) in new[]
+            {
+                ((string)null, ""),
+                ("## What's Changed\n* Fix by @someone in https://github.com/x/y/pull/1\n\n**Full Changelog**: https://x", "Fix by @someone in"),
+                ("Santa season: a **hat** on the [eyes](https://x.com).\n\nSecond paragraph.", "Santa season: a hat on the eyes."),
+                ("- one\n- two", "one two"),
+            })
+                Expect(PlainNotes(body) == want, "PlainNotes(" + (body ?? "null") + ") = \"" + PlainNotes(body) + "\", wanted \"" + want + "\"");
+            Expect(PlainNotes(string.Concat(Enumerable.Repeat("word ", 200))).Length <= 281, "PlainNotes is capped");
+            log.AppendLine(failures == 0 ? "self-test: all " + checks + " checks passed" : "self-test: " + failures + " of " + checks + " checks FAILED");
+            if (path != null) File.WriteAllText(path, log.ToString());
+            return failures == 0 ? 0 : 1;
         }
 
         public static bool IsNewer(string a, string b)
