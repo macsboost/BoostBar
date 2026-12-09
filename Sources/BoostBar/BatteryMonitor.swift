@@ -177,7 +177,7 @@ enum BatteryMonitor {
                 lines.append("Battery idle\(pct)")
             }
         }
-        if r.estimated { lines.append("Just \(r.externalConnected ? "plugged in" : "unplugged") — estimated until the battery reports its current") }
+        if r.estimated { lines.append("Just \(r.externalConnected ? "plugged in" : "unplugged"), estimated until the battery reports its current") }
         if r.externalConnected, let a = r.adapterWatts {
             var s = "Adapter supplying \(formatWatts(a))"
             if let sys = r.systemWatts { s += " · Mac using \(formatWatts(sys))" }

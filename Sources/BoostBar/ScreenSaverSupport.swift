@@ -265,7 +265,7 @@ final class SaverPreviewWindow: NSObject, NSWindowDelegate {
             injectionTime: .atDocumentStart, forMainFrameOnly: true))
         let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 960, height: 600),
                          styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
-        w.title = "\(which.name) — Preview"
+        w.title = "\(which.name): Preview"
         w.isReleasedWhenClosed = false
         w.delegate = self
         w.backgroundColor = .black
@@ -314,7 +314,7 @@ enum SaverPack {
         if busy { return "Downloading the pack…" }
         guard isPartlyInstalled else { return "Not installed. The pack has all four: Flying Cars, Starships, Starlink and Watercraft Racing." }
         let v = installedVersion.map { " (version \($0))" } ?? ""
-        return isInstalled ? "✓ Installed\(v) in your Library ▸ Screen Savers folder." : "Partly installed\(v) — Install again to get all four."
+        return isInstalled ? "✓ Installed\(v) in your Library ▸ Screen Savers folder." : "Partly installed\(v). Install again to get all four."
     }
 
     /// At launch: the first time, ask; afterwards keep an installed pack at BoostBar's own version, quietly.
@@ -329,7 +329,7 @@ enum SaverPack {
         }
         guard !d.bool(forKey: askedKey) else { return }
         d.set(true, forKey: askedKey)
-        offer(reason: "Screensavers not detected.") { _ in }
+        PromptQueue.add { done in offer(reason: "Screensavers not detected.") { _ in done() } }
     }
 
     /// "Do you want to download them?" — Download installs the pack (then calls back true).
@@ -348,7 +348,7 @@ enum SaverPack {
     /// Downloads the pack for this version of BoostBar, checks every saver is signed by the same team as BoostBar,
     /// and copies them into ~/Library/Screen Savers.
     static func install(quiet: Bool, then done: @escaping (Bool) -> Void) {
-        guard !busy else { return }
+        guard !busy else { done(false); return }
         busy = true
         NotificationCenter.default.post(name: .boostBarStateChanged, object: nil)
         if !quiet, let screen = NSScreen.main {

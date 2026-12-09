@@ -197,7 +197,7 @@ namespace BoostBar
             var advisory = new WeatherAlert { Event = "Wind Advisory", Expires = t0.AddSeconds(7200) };
             const StationCaps allCaps = StationCaps.Temperature | StationCaps.Wind | StationCaps.Rain | StationCaps.Lightning | StationCaps.Pressure;
             LightningStrike Strike(double ago, double km) => new LightningStrike { Time = t0.AddSeconds(-ago), Km = km };
-            string D(WeatherTile x) => x.Rung + " " + x.Glyph + " “" + x.Text + "” " + x.Tint + (x.Dot ? " dot" : "") + (x.Dim ? " dim" : "") + " — " + x.Reason;
+            string D(WeatherTile x) => x.Rung + " " + x.Glyph + " “" + x.Text + "” " + x.Tint + (x.Dot ? " dot" : "") + (x.Dim ? " dim" : "") + ", " + x.Reason;
 
             var l = new WeatherLadder();
             var t = l.Evaluate(Input());

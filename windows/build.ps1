@@ -16,6 +16,9 @@ if ($LASTEXITCODE) { throw "app build failed" }
 dotnet build windows/BoostBarSaver/BoostBarSaver.csproj -c Release -p:Version=$Version -o "$B/saver" --nologo
 if ($LASTEXITCODE) { throw "screen saver build failed" }
 
+# Licences: About ▸ Licenses opens THIRD-PARTY-NOTICES.txt next to BoostBar.exe
+Copy-Item LICENSE, THIRD-PARTY-NOTICES.txt "$B/app/"
+
 # The scene pages: the same self-contained three.js pages the Mac version uses for its preview window.
 $three = "build/saver/three.min.js"; $gltf = "build/saver/GLTFLoader.js"
 if (-not (Test-Path $three)) { Invoke-WebRequest https://cdn.jsdelivr.net/npm/three@0.147.0/build/three.min.js -OutFile $three }
@@ -34,6 +37,15 @@ Get-ChildItem "$B/saver" -Exclude *.pdb | Copy-Item -Destination $P -Recurse -Fo
 foreach ($n in "BoostBarFlyingCars", "BoostBarStarships", "BoostBarStarlink", "BoostBarWatercraftRacing") { Copy-Item "$B/saver/BoostBarSaver.exe" "$P/$n.scr" }
 Copy-Item "$B/savers/*.html" "$P/savers/"
 Set-Content -NoNewline -Encoding ascii "$P/savers/pack.version" $Version
+# Licences that travel with the pack: three.js (in every scene page), the WebView2 SDK libraries, and Watercraft Racing's
+# own PolyForm Noncommercial terms with its Required Notice line.
+Copy-Item THIRD-PARTY-NOTICES.txt "$P/savers/"
+Copy-Item Saver/watercraft/LICENSE.md "$P/savers/Watercraft-LICENSE.md"
+Copy-Item Saver/watercraft/NOTICE.md "$P/savers/Watercraft-NOTICE.md"
+$nuget = (dotnet nuget locals global-packages --list) -replace '^global-packages:\s*', ''
+$wv2 = Get-ChildItem (Join-Path $nuget.Trim() "microsoft.web.webview2") -Recurse -Include LICENSE.txt, LICENSE, license.txt -ErrorAction SilentlyContinue | Select-Object -First 1
+if (-not $wv2) { throw "WebView2 SDK licence not found under $nuget" }
+Copy-Item $wv2.FullName "$P/savers/WebView2-LICENSE.txt"
 $zip = "$B/out/BoostBar-Screensavers-Windows.zip"
 Compress-Archive -Path "$P/*" -DestinationPath $zip -Force
 # published as .saverpack (still a zip): Macs on 1.3.114 and earlier update from the first ".zip" in a release

@@ -25,6 +25,8 @@ namespace BoostBar
 
         public static void ShowShared(string tab)
         {
+            // follows Windows' light or dark app mode, as the Mac's Settings follows macOS
+            if (shared != null && !shared.IsDisposed && shared.dark != Theme.AppsUseDark && !shared.Visible) { shared.Dispose(); shared = null; }
             if (shared == null || shared.IsDisposed) shared = new SettingsForm();
             if (tab != null) shared.Select(tab);
             shared.RefreshAll();
@@ -63,7 +65,25 @@ namespace BoostBar
             Add("Screen Saver", BuildSaver);
             Add("Sleep & Scrolling", p => { BuildSleep(p); BuildScrolling(p); });
             RefreshAll();
+            if (dark)
+            {
+                BackColor = Theme.DarkBack;
+                tabs.DrawMode = TabDrawMode.OwnerDrawFixed;
+                tabs.DrawItem += (s, e) =>
+                {
+                    var page = tabs.TabPages[e.Index];
+                    var sel = e.Index == tabs.SelectedIndex;
+                    using (var bg = new SolidBrush(sel ? Theme.DarkBack : Theme.DarkField)) e.Graphics.FillRectangle(bg, e.Bounds);
+                    TextRenderer.DrawText(e.Graphics, page.Text, Font, e.Bounds, sel ? Color.White : Theme.DarkGray,
+                        TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+                };
+                Theme.Darken(this);
+                HandleCreated += (s, e) => Theme.TitleBar(this, true);
+            }
         }
+
+        /// Built for dark mode (Windows Settings > Personalization > Colors > app mode).
+        readonly bool dark = Theme.AppsUseDark;
 
         void Add(string title, Action<Pane> build)
         {
@@ -80,13 +100,14 @@ namespace BoostBar
             var p = panes[title];
             p.Clear();
             builders[title](p);
+            if (dark) Theme.Darken(p.Flow);
             RefreshAll();
         }
 
         void RefreshAll()
         {
             var keys = string.Join(",", App.Shared?.Disk.Drives.Select(d => d.Key) ?? new string[0]);
-            if (keys != diskKeys && panes.ContainsKey(DisksTab)) { diskKeys = keys; var p = panes[DisksTab]; p.Clear(); builders[DisksTab](p); }
+            if (keys != diskKeys && panes.ContainsKey(DisksTab)) { diskKeys = keys; var p = panes[DisksTab]; p.Clear(); builders[DisksTab](p); if (dark) Theme.Darken(p.Flow); }
             loading = true;
             try { foreach (var p in panes.Values) foreach (var r in p.Refreshers) r(); }
             finally { loading = false; }
@@ -373,24 +394,26 @@ namespace BoostBar
         void BuildGeneral(Pane p)
         {
             p.Header("Startup");
-            p.Check("Launch BoostBar when I sign in", () => LoginItem.IsEnabled, LoginItem.Set);
+            p.Check("Start BoostBar when I sign in", () => LoginItem.IsEnabled, LoginItem.Set);
             p.Header("Updates");
-            p.Check("Check for updates when BoostBar starts", () => Prefs.CheckOnLaunch, v => Prefs.CheckOnLaunch = v);
+            p.Check("Check for updates automatically (at start and once a day)", () => Prefs.CheckOnLaunch, v => Prefs.CheckOnLaunch = v);
             p.Check("Install updates automatically", () => Prefs.AutoUpdate, v => Prefs.AutoUpdate = v);
-            p.Note("A newer version found at startup is downloaded, checked against its published SHA-256 checksum, installed and relaunched — no prompt.");
+            p.Note("A newer version found at startup is downloaded, checked against its published SHA-256 checksum, installed and relaunched, with no prompt.");
             p.Header("Privacy");
             p.Check("Share anonymous install count", () => Prefs.ShareInstallCount, v => { Prefs.ShareInstallCount = v; if (v) InstallPing.SendIfNeeded(); });
             p.Note("Sends biz-cord.com a random ID, the BoostBar version, Windows version and CPU type, once per version. No personal info.");
             p.Header("About");
             p.Dynamic(() => "BoostBar " + Updater.CurrentVersion + " for Windows · by Mac McAlpine · MacsBoost");
             p.Buttons(("About BoostBar…", AboutForm.ShowShared), ("Check for Updates…", () => App.Shared?.Updater.Check(true)), ("GitHub", () => Shell.Open(Updater.RepoPage)));
+            p.Buttons(("Open Log Folder", () => { System.IO.Directory.CreateDirectory(Program.LogDir); Shell.Open(Program.LogDir); }));
+            p.Note("BoostBar writes problems to BoostBar.log in that folder (kept under 1 MB). Attach it when you report a bug.");
         }
 
         void BuildTaskbar(Pane p)
         {
             p.Header("Placement");
             p.Popup("Show BoostBar", new[] { "On the taskbar", "As a floating bar" }, () => Prefs.Placement, i => Prefs.Placement = i);
-            p.Note("On the taskbar it sits just left of the clock and tray icons. A floating bar can be dragged anywhere and stays on top (it hides over full-screen apps). Right-click either one for the menu.");
+            p.Note("On the taskbar it sits just left of the clock and tray icons. A floating bar can be dragged anywhere and stays on top (it hides over full-screen apps). Right-click either one for the menu. With more than one display, BoostBar sits on the main taskbar only, not on the taskbars of the other displays.");
             p.Header("Layout");
             p.Check("Label the pieces with stacked text: NET, BAT, CPU, HDD", () => Prefs.VerticalLabels, v => Prefs.VerticalLabels = v);
             p.Check("Name the boost gauges inside the dial: CPU, GPU, MEM", () => Prefs.GaugeLabels, v => Prefs.GaugeLabels = v);
@@ -401,7 +424,7 @@ namespace BoostBar
                 v => Math.Abs(v) < 0.04 ? "Off" : (v < 0 ? "Dark " : "Light ") + (Math.Abs(v) * 100).ToString("0") + "%");
             p.Popup("Backdrop tint", new[] { "No tint" }.Concat(ColorNames).ToArray(), () => Prefs.BackdropTintName == "" ? 0 : ColorIndex(Prefs.BackdropTintName) + 1,
                 i => Prefs.BackdropTintName = i == 0 ? "" : Palette.Named[i - 1].Name);
-            p.Note("The plate behind every gauge and chart — CPU, GPU, memory, the extra gauge and the network graph — so they stand out on a busy taskbar: dark ← off → light, plain or tinted. One setting serves them all.", small: true);
+            p.Note("The plate behind every gauge and chart (CPU, GPU, memory, the extra gauge and the network graph) so they stand out on a busy taskbar: dark ← off → light, plain or tinted. One setting serves them all.", small: true);
             p.Header("Extra Boost Gauge");
             p.Check("Show an extra boost gauge", () => Prefs.ShowBoost, v => Prefs.ShowBoost = v);
             p.Popup("Reads", BoostMetrics.Offered.Select(BoostMetrics.Title).ToArray(), () => Math.Max(0, Array.IndexOf(BoostMetrics.Offered, Prefs.BoostMetric)),
@@ -412,14 +435,14 @@ namespace BoostBar
                 i => Prefs.HoverMinutes = new[] { 5, 15, 60 }[i]);
             p.Check("List the busiest apps in the CPU and memory graphs", () => Prefs.TopApps, v => Prefs.TopApps = v);
             p.Buttons(("Export the Last Hour as CSV…", () => App.Shared?.ExportHistory()));
-            p.Note("Hover over any piece for its graph. BoostBar keeps the last hour of readings in memory — CPU, memory, network and battery, one a second — and writes nothing to disk unless you export it.");
+            p.Note("Hover over any piece for its graph. BoostBar keeps the last hour of readings in memory (CPU, memory, network and battery, one a second) and writes nothing to disk unless you export it.");
         }
 
         void BuildSleep(Pane p)
         {
             var app = App.Shared;
             p.Header("Keep Awake");
-            p.Check("Keep PC awake", () => app?.Sleep.IsPreventing ?? false, v => { if (v) app?.KeepAwakeFor(null); else app?.Sleep.Allow(); });
+            p.Check("Keep PC Awake", () => app?.Sleep.IsPreventing ?? false, v => { if (v) app?.KeepAwakeFor(null); else app?.Sleep.Allow(); });
             p.Popup("Keep awake for", App.AwakeDurations.Select(d => d.Label).ToArray(), () => 0, i => app?.KeepAwakeFor(App.AwakeDurations[i].Minutes));
             p.Check("Keep the display on too", () => Prefs.KeepDisplayAwake, v => app?.SetKeepDisplayAwake(v));
             p.Note("Keep Awake is also in the BoostBar menu for one-click access. It ends when you turn it off, when the timer runs out, or when BoostBar quits.");
@@ -461,7 +484,7 @@ namespace BoostBar
             if (BatteryMonitor.HasBattery)
             {
                 p.Check("Show battery power (watts in / out)", () => Prefs.ShowBattery, v => Prefs.ShowBattery = v);
-                p.Note("Green IN = charging, orange OUT = running on battery. Hover over the readout for a power chart — charging above, discharging below — with the time to full or empty, cycle count and battery health.");
+                p.Note("Green IN = charging, orange OUT = running on battery. Hover over the readout for a power chart (charging above, discharging below) with the time to full or empty, cycle count and battery health.");
             }
             else p.Note("No battery found on this PC, so the battery readout is hidden.");
         }
@@ -484,7 +507,7 @@ namespace BoostBar
                 i => Prefs.SetBarColorName("gpu", i == 0 ? "" : Palette.Named[i - 1].Name));
             p.Dynamic(() => App.Shared == null ? "" : App.Shared.Gpu.Available ? "Reading: " + App.Shared.Gpu.Name + "." :
                 "This PC doesn't share GPU load (it needs Windows 10 version 1709 or later, and a graphics driver that reports it).");
-            p.Note("The chart shows the last 30 seconds of GPU load — the busiest engine, 3D, video, copy or compute, as in Task Manager — with a strip beside it for the GPU memory in use. Hover over it for load and memory over time, with the adapter's name and the peak.");
+            p.Note("The chart shows the last 30 seconds of GPU load (the busiest engine, 3D, video, copy or compute, as in Task Manager) with a strip beside it for the GPU memory in use. Hover over it for load and memory over time, with the adapter's name and the peak.");
         }
 
         void BuildMemory(Pane p)
@@ -494,7 +517,7 @@ namespace BoostBar
             p.Popup("Style", new[] { "History chart (with a commit strip)", "Boost gauge (half-round, with a needle)", "Single bar (slim)" }, () => Prefs.MemoryStyle, i => Prefs.MemoryStyle = i);
             p.Popup("Single-bar color", new[] { "Automatic (by load)" }.Concat(ColorNames).ToArray(), () => Prefs.BarColorName("memory") == "" ? 0 : ColorIndex(Prefs.BarColorName("memory")) + 1,
                 i => Prefs.SetBarColorName("memory", i == 0 ? "" : Palette.Named[i - 1].Name));
-            p.Note("The chart shows how much memory is in use over the last 30 seconds — green, then yellow from 75% load and red from 90% — with a purple strip beside it for the commit charge (memory promised to apps, including the page file). The gauge and the bar show memory in use right now.");
+            p.Note("The chart shows how much memory is in use over the last 30 seconds (green, then yellow from 75% load and red from 90%) with a purple strip beside it for the commit charge (memory promised to apps, including the page file). The gauge and the bar show memory in use right now.");
             p.Note("Hover over the meter for memory in use above and committed below, with what's available and cached, and the apps using the most (their private working set, as in Task Manager).");
         }
 
@@ -518,7 +541,7 @@ namespace BoostBar
             p.Check("Show the weather", () => Prefs.ShowWeather, v => Prefs.ShowWeather = v);
             p.Popup("Units", new[] { "°F, mph, inches, miles", "°C, km/h, millimetres, kilometres" }, () => (int)Prefs.WeatherUnits, i => Prefs.WeatherUnits = (WeatherUnits)i);
             p.Dynamic(() => w?.Summary ?? "");
-            p.Note("A glyph and one number: the sky and the temperature. When the weather turns, the glyph shows the worst thing happening and the number becomes the one worth acting on — see What Takes Over the Tile below. The tile greys out after 20 minutes without a fresh reading.");
+            p.Note("A glyph and one number: the sky and the temperature. When the weather turns, the glyph shows the worst thing happening and the number becomes the one worth acting on: see What Takes Over the Tile below. The tile greys out after 20 minutes without a fresh reading.");
 
             p.Header("Location");
             p.Popup("Weather for", new[] { "This PC's location", "A place I type in" }, () => Prefs.WeatherManual ? 1 : 0, i => { Prefs.WeatherManual = i == 1; Again(); });
@@ -528,8 +551,8 @@ namespace BoostBar
 
             p.Header("Forecast");
             p.Popup("Source", new[] { "US National Weather Service (United States only)", "Open-Meteo (worldwide)" }, () => Prefs.WeatherProvider, i => { Prefs.WeatherProvider = i; Again(); });
-            if (Prefs.WeatherProvider == 1) p.Text("Open-Meteo key", "optional — from an Open-Meteo subscription", () => Prefs.WeatherOpenMeteoKey, v => Prefs.WeatherOpenMeteoKey = v);
-            p.Note("The Weather Service is public-domain data and needs no key. Open-Meteo covers the whole world and adds a minutes-until-rain countdown; without a key its free service is for non-commercial use only (see open-meteo.com/en/terms), and with a key from one of its subscriptions BoostBar uses your account instead. Severe-weather alerts and the radar come from US sources whichever you choose.");
+            if (Prefs.WeatherProvider == 1) p.Text("Open-Meteo key", "optional, from an Open-Meteo subscription", () => Prefs.WeatherOpenMeteoKey, v => Prefs.WeatherOpenMeteoKey = v);
+            p.Note("The Weather Service is public-domain data and needs no key. Open-Meteo covers the whole world and adds a minutes-until-rain countdown; without a key its free service is for non-commercial use only (see open-meteo.com/en/terms), and with a key from one of its subscriptions BoostBar uses your account instead. Severe-weather alerts come from US sources whichever you choose. RainViewer radar covers most of the world; NEXRAD radar covers the United States only.");
 
             p.Header("Weather Station");
             p.Popup("Station", StationKinds.All.Select(StationKinds.Title).ToArray(), () => (int)Prefs.WeatherStation, i => { Prefs.WeatherStation = (StationKind)i; Again(); });
@@ -537,7 +560,7 @@ namespace BoostBar
                 p.Text("Address", "the station's address on your network, e.g. 192.168.1.50", () => Prefs.WeatherStationHost, v => Prefs.WeatherStationHost = v);
             p.Dynamic(() => w?.StationStatus ?? "");
             p.Dynamic(() => w?.StationReadings ?? "");
-            p.Note("A station on your own network supplies what's happening right now — temperature, wind, rain and (Tempest, or Ecowitt with its lightning sensor) lightning — while the forecast, alerts and radar still come from the source above. If the station falls silent for three minutes the tile goes back to the forecast source. For a Tempest, Windows Firewall asks once to let BoostBar receive on your network.");
+            p.Note("A station on your own network supplies what's happening right now: temperature, wind, rain and lightning (Tempest, or Ecowitt with its lightning sensor). The forecast, alerts and radar still come from the source above. If the station falls silent for three minutes the tile goes back to the forecast source. For a Tempest, Windows Firewall asks once to let BoostBar receive on your network.");
 
             p.Header("What Takes Over the Tile");
             p.Check("Always show the temperature", () => Prefs.WeatherTempOnly, v => Prefs.WeatherTempOnly = v);
@@ -559,7 +582,7 @@ namespace BoostBar
             p.Note("A reading takes the tile the moment it trips and lets go only after things have stayed calm for a while (30 minutes after the last lightning strike, 10 for wind and temperature, 5 for rain), so the tile never flickers at a threshold. Heavy rain is 0.3 inches (7.6 mm) an hour; dangerous temperatures are a heat index of 100 °F, a wind chill of 20 °F, or a freeze.", small: true);
 
             p.Header("Hover Panel");
-            p.Check("Show the radar loop (contiguous United States)", () => Prefs.WeatherRadar, v => Prefs.WeatherRadar = v);
+            p.Check("Show the radar loop", () => Prefs.WeatherRadar, v => Prefs.WeatherRadar = v);
             p.Popup("Radar", WeatherRadar.StyleTitles, () => (int)Prefs.WeatherRadarStyle, i => Prefs.WeatherRadarStyle = (RadarStyle)i);
             p.Popup("Radar zoom", WeatherRadar.Spans.Select(WeatherRadar.Title).ToArray(), () => (int)Prefs.WeatherRadarSpan, i => Prefs.WeatherRadarSpan = (RadarSpan)i);
             p.Note("Hover over the tile for why it shows what it shows, wind, humidity, pressure and rain, the next 24 hours (temperature as a line, chance of rain as bars) and the last 50 minutes of radar around you. Radar is from RainViewer, or NEXRAD from the Iowa Environmental Mesonet, over the Mesonet's state and county lines; it's only downloaded while the panel is open.");
@@ -643,7 +666,7 @@ namespace BoostBar
                 (Func<bool>)(() => !Prefs.EmotionsOff.Contains(e)),
                 (Action<bool>)(v => { var off = Prefs.EmotionsOff; if (v) off.Remove(e); else off.Add(e); Prefs.EmotionsOff = off; }))).ToArray(),
                 enabled: () => Prefs.ShowEyes, hover: (i, on) => App.Shared?.PreviewEmotion(Emotions.All[i], on));   // hover a name to see the eyes do it
-            p.Note("Sleepy when idle, alarmed or angry when the CPU is slammed, sweating after a minute flat out, happy on the charger, sad with no network, suspicious of a lingering pointer, a one-eye skeptical squint when you whip the pointer around, startled by a new drive, bored now and then — and hearts for a tip. Hover over a name to see the eyes do it (and when it shows).", small: true);
+            p.Note("Sleepy when idle, alarmed or angry when the CPU is slammed, sweating after a minute flat out, happy on the charger, sad with no network, suspicious of a lingering pointer, a one-eye skeptical squint when you whip the pointer around, startled by a new drive, bored now and then, and hearts for a tip. Hover over a name to see the eyes do it (and when it shows).", small: true);
             p.Note("Click the eyes to open MacsBoost's Amazon picks on macsboost.com (the toy picks while they wear the Santa hat), or the About window with that turned off. Circle the pointer over them two and a half times to spin them. A tribute to the classic desktop toys that kept an eye on your cursor.", small: true);
         }
 

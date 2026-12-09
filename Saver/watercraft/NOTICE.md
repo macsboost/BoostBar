@@ -22,12 +22,14 @@ By offering a change to this repository you agree that the copyright holder may 
 
 ## Other people's work used by the game
 
-None of these is stored in this repository; the game loads them from public servers when it runs, each under its own licence.
+None of these is stored in this repository. Each is under its own licence.
 
-| What | Used for | Licence |
-|---|---|---|
-| three.js r147 | 3D rendering | MIT |
-| PeerJS 1.5.4 | Peer-to-peer multiplayer | MIT |
-| Michroma (Google Fonts) | "RACING" lettering on the buoys | SIL Open Font License 1.1 |
+| What | Used for | Licence | How it gets there |
+|---|---|---|---|
+| three.js r147 (and its GLTFLoader) | 3D rendering | MIT | Bundled into the BoostBar Watercraft Racing screen saver when it is built. The web game loads it from a public server. |
+| PeerJS 1.5.4 | Peer-to-peer multiplayer | MIT | Loaded from a public server by the web game only. Not in the screen saver. |
+| Michroma (Google Fonts) | "RACING" lettering on the buoys | SIL Open Font License 1.1 | Loaded from a public server by the web game only. The screen saver uses it only if it is already installed on the computer. |
+
+The licence text for three.js ships with the screen saver in THIRD-PARTY-NOTICES.txt.
 
 The ski and rider models, the water and sky shaders, the screen saver page in `vendor/` and the logo artwork are Mac McAlpine's own.

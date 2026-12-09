@@ -50,7 +50,7 @@ namespace BoostBar
                 if (!IsPartlyInstalled) return "Not installed. The pack has all four: Flying Cars, Starships, Starlink and Watercraft Racing.";
                 var v = InstalledVersion;
                 var vs = v != null && v != "0" ? " (version " + v + ")" : "";
-                return IsInstalled ? "✓ Installed" + vs + "." : "Partly installed" + vs + " — Install again to get all four.";
+                return IsInstalled ? "✓ Installed" + vs + "." : "Partly installed" + vs + ". Install again to get all four.";
             }
         }
 
@@ -66,7 +66,7 @@ namespace BoostBar
             }
             if (Prefs.GetBool(AskedKey, false)) return;     // asked before (here, or by the installer)
             Prefs.SetBool(AskedKey, true);
-            Offer("Screensavers not detected.", null);
+            PromptQueue.Add(done => Offer("Screensavers not detected.", ok => done()));
         }
 
         /// "Do you want to download them?"; Yes installs the pack, then calls back with whether it worked.
@@ -89,14 +89,21 @@ namespace BoostBar
 
         /// Downloads the pack for this version, checks it against its published SHA-256 checksum, unpacks it next to
         /// BoostBar.exe. Returns an error message, or null when it worked.
-        public static async Task<string> DownloadAndInstall()
+        /// A local pack (and its .sha256 beside it) can be given instead, for CI: release assets of a draft can't be downloaded.
+        public static async Task<string> DownloadAndInstall(string localPack)
         {
             var url = "https://github.com/" + Updater.Repo + "/releases/download/v" + Updater.CurrentVersion + "/" + Asset;
             var work = Path.Combine(Path.GetTempPath(), "BoostBarSavers-" + Guid.NewGuid().ToString("N"));
             try
             {
                 byte[] bytes; string expected;
-                using (var c = Client())
+                if (localPack != null)
+                {
+                    if (!File.Exists(localPack) || !File.Exists(localPack + ".sha256")) return "No pack (or no .sha256) at " + localPack + ".";
+                    expected = File.ReadAllText(localPack + ".sha256").Trim().Split(' ', '\t', '\r', '\n')[0].ToLowerInvariant();
+                    bytes = File.ReadAllBytes(localPack);
+                }
+                else using (var c = Client())
                 {
                     var sha = await c.GetAsync(url + ".sha256");
                     if (!sha.IsSuccessStatusCode) return "GitHub doesn't have the pack for BoostBar " + Updater.CurrentVersion + " (HTTP " + (int)sha.StatusCode + ").";
@@ -129,11 +136,11 @@ namespace BoostBar
 
         public static void Install(bool quiet, Action<bool> done)
         {
-            if (Busy) return;
+            if (Busy) { done?.Invoke(false); return; }
             Busy = true;
             SettingsForm.RefreshOpen();
             var ui = System.Threading.SynchronizationContext.Current;
-            Task.Run(DownloadAndInstall).ContinueWith(t =>
+            Task.Run(() => DownloadAndInstall(null)).ContinueWith(t =>
             {
                 void Finish(object _)
                 {
@@ -174,11 +181,11 @@ namespace BoostBar
         }
 
         /// The installer's "--install-savers": install now, no BoostBar window; exit code 0 = installed.
-        public static int InstallHeadless()
+        public static int InstallHeadless(string localPack = null)
         {
             try
             {
-                var error = Task.Run(DownloadAndInstall).GetAwaiter().GetResult();
+                var error = Task.Run(() => DownloadAndInstall(localPack)).GetAwaiter().GetResult();
                 Prefs.SetBool(AskedKey, true);
                 if (error != null) Program.Log(new Exception("Screensaver pack: " + error));
                 return error == null ? 0 : 1;

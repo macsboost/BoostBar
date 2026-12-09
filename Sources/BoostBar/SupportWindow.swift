@@ -1,7 +1,7 @@
 import AppKit
 
 /// "About BoostBar" + energydrinkware support page.
-/// Shown once after the first install, and any time from the menu.
+/// In the menu any time, and shown once a few days after a fresh install.
 final class SupportWindow: NSObject, NSWindowDelegate {
     static let shared = SupportWindow()
 
@@ -32,12 +32,25 @@ final class SupportWindow: NSObject, NSWindowDelegate {
 
     private var window: NSWindow?
 
-    /// Call at launch: pops the window up the first time BoostBar runs.
-    func showIfFirstLaunch() {
+    private var onClose: (() -> Void)?
+
+    /// Not part of first run any more: the tip jar shows once, a few days after a fresh install, in turn with any
+    /// other prompt. It is always in the menu ("Buy Mac an Energy Drink"). Called at launch and once a day.
+    func showAfterAFewDays() {
         let d = UserDefaults.standard
-        guard !d.bool(forKey: Self.shownKey) else { return }
+        guard !d.bool(forKey: Self.shownKey), let first = d.object(forKey: "firstLaunchDate") as? Date,
+              Date().timeIntervalSince(first) > 4 * 86400 else { return }
         d.set(true, forKey: Self.shownKey)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { self.show() }
+        PromptQueue.add { done in
+            self.onClose = done
+            self.show()
+        }
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        let f = onClose
+        onClose = nil
+        f?()
     }
 
     func show() {
@@ -109,6 +122,12 @@ final class SupportWindow: NSObject, NSWindowDelegate {
 
     @objc private func openTMOG() { Self.open(Self.tmogURL) }
 
+    /// The third-party notices shipped inside the app (falls back to the copy on GitHub).
+    @objc private func openLicenses() {
+        if let u = Bundle.main.url(forResource: "THIRD-PARTY-NOTICES", withExtension: "txt") { NSWorkspace.shared.open(u) }
+        else { Self.open("https://github.com/macsboost/BoostBar/blob/main/THIRD-PARTY-NOTICES.txt") }
+    }
+
     @objc private func closeWindow() { window?.close() }
 
     // MARK: Layout
@@ -132,7 +151,7 @@ final class SupportWindow: NSObject, NSWindowDelegate {
             let iv = NSImageView(frame: NSRect(x: 0, y: bodyH, width: width, height: bannerH))
             iv.image = banner
             iv.imageScaling = .scaleProportionallyUpOrDown
-            iv.toolTip = "MacsBoost — Ultimate Energy"
+            iv.toolTip = "MacsBoost: Ultimate Energy"
             content.addSubview(iv)
         }
 
@@ -145,9 +164,9 @@ final class SupportWindow: NSObject, NSWindowDelegate {
 
         y -= 44
         #if APPSTORE
-        let blurbText = "It's free. If you like it, buy Mac an energy drink — it keeps the boost coming.\nBy Mac McAlpine · MacsBoost"
+        let blurbText = "It's free. If you like it, buy Mac an energy drink: it keeps the boost coming.\nBy Mac McAlpine · MacsBoost"
         #else
-        let blurbText = "It's free. If you like it, buy Mac an energy drink — $\(Self.amount) keeps the boost coming.\nBy Mac McAlpine · MacsBoost"
+        let blurbText = "It's free. If you like it, buy Mac an energy drink: $\(Self.amount) keeps the boost coming.\nBy Mac McAlpine · MacsBoost"
         #endif
         let blurb = NSTextField(wrappingLabelWithString: blurbText)
         blurb.alignment = .center
@@ -173,7 +192,7 @@ final class SupportWindow: NSObject, NSWindowDelegate {
         var x: CGFloat = 0
 
         y -= 26
-        let hint = NSTextField(labelWithString: "Tips are handled securely by the App Store and don’t unlock anything — just thanks.")
+        let hint = NSTextField(labelWithString: "Tips are handled securely by the App Store and don’t unlock anything. Just thanks.")
         hint.font = .systemFont(ofSize: 11)
         hint.textColor = .tertiaryLabelColor
         hint.alignment = .center
@@ -268,7 +287,7 @@ final class SupportWindow: NSObject, NSWindowDelegate {
         }
 
         // Credit: HDD LED inspiration
-        let credit = NSMutableAttributedString(string: "Thanks to Dave Plummer for the HDD LED inspiration — check out ", attributes: [
+        let credit = NSMutableAttributedString(string: "Thanks to Dave Plummer for the HDD LED inspiration. Check out ", attributes: [
             .font: NSFont.systemFont(ofSize: 12), .foregroundColor: NSColor.secondaryLabelColor,
         ])
         credit.append(NSAttributedString(string: "TMOG (Task Manager OG)", attributes: [
@@ -291,14 +310,25 @@ final class SupportWindow: NSObject, NSWindowDelegate {
         nd.frame = NSRect(x: 20, y: 80, width: width - 40, height: 15)
         content.addSubview(nd)
 
-        let footer = NSTextField(labelWithString: "Free to use either way — may the boost be with you!")
+        let footer = NSTextField(labelWithString: "Free to use either way, may the boost be with you!")
         footer.font = .systemFont(ofSize: 11)
         footer.textColor = .secondaryLabelColor
-        footer.frame = NSRect(x: 20, y: 30, width: 480, height: 16)
+        footer.frame = NSRect(x: 20, y: 30, width: 380, height: 16)
         content.addSubview(footer)
 
+        let licenses = NSButton(title: "", target: self, action: #selector(openLicenses))
+        licenses.isBordered = false
+        licenses.attributedTitle = NSAttributedString(string: "Licenses", attributes: [
+            .font: NSFont.systemFont(ofSize: 11, weight: .medium), .foregroundColor: NSColor.linkColor,
+            .underlineStyle: NSUnderlineStyle.single.rawValue,
+        ])
+        licenses.toolTip = "BoostBar's licence and the third-party notices"
+        licenses.sizeToFit()
+        licenses.frame.origin = NSPoint(x: width - 20 - 90 - 14 - licenses.frame.width, y: 20)
+        content.addSubview(licenses)
+
         let privacy = NSTextField(labelWithString:
-            "BoostBar sends biz-cord.com one anonymous install count per version (no personal info). Turn it off in the menu.")
+            "BoostBar sends biz-cord.com one anonymous install count per version (no personal info). Turn it off in Settings ▸ General.")
         privacy.font = .systemFont(ofSize: 10)
         privacy.textColor = .tertiaryLabelColor
         privacy.frame = NSRect(x: 20, y: 12, width: 500, height: 14)

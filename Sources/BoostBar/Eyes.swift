@@ -390,7 +390,7 @@ final class EyesAnimator {
             } else {
                 lazyTarget[i] = target
             }
-            if googly {
+            if googly && !Motion.reduced {
                 target.y -= travel.height * 0.18          // googly pupils sag a little
                 vel[i].x = (vel[i].x + (target.x - pos[i].x) * 0.22) * 0.80
                 vel[i].y = (vel[i].y + (target.y - pos[i].y) * 0.22) * 0.80
@@ -411,8 +411,8 @@ final class EyesAnimator {
         }
 
         let now = ProcessInfo.processInfo.systemUptime
-        if swingPom(v, mouse: mouse, now: now) { changed = true }
-        if trackCircles(mouse: mouse, mid: mid, halfSpan: (centers.last!.x - centers.first!.x) / 2 + v.pupilTravel.width + 6, now: now) {
+        if !Motion.reduced, swingPom(v, mouse: mouse, now: now) { changed = true }
+        if !Motion.reduced, trackCircles(mouse: mouse, mid: mid, halfSpan: (centers.last!.x - centers.first!.x) / 2 + v.pupilTravel.width + 6, now: now) {
             v.wheelAngle = wheelAngle
             v.pupilOffsets = pos
             face = EyeFace(); v.eyeFace = face
@@ -503,4 +503,16 @@ final class EyesAnimator {
         }
         return changed
     }
+}
+
+/// The system's Reduce Motion setting (System Settings > Accessibility > Display), kept current. With it on, the
+/// googly pupils move straight to where they look (no wobble), the Santa hat's pom doesn't swing, and eye circles
+/// don't make them dizzy.
+enum Motion {
+    private(set) static var reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    private static let observer = NSWorkspace.shared.notificationCenter.addObserver(
+        forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil, queue: .main) { _ in
+        Motion.reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    }
+    static func watch() { _ = observer }
 }

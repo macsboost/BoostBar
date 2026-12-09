@@ -28,7 +28,7 @@ namespace BoostBar
                 var c = Prefs.WeatherCoordinate;
                 if (!c.HasValue) return Prefs.WeatherManual ? (looking != null ? "Looking up “" + looking + "”…" : "Type a ZIP code, a town, or latitude, longitude.") : "Finding this PC's location…";
                 var place = Prefs.WeatherPlace;
-                return (place == "" ? "" : place + " — ") + c.Value.Lat.ToString("0.00", CultureInfo.InvariantCulture) + ", " + c.Value.Lon.ToString("0.00", CultureInfo.InvariantCulture);
+                return (place == "" ? "" : place + ", ") + c.Value.Lat.ToString("0.00", CultureInfo.InvariantCulture) + ", " + c.Value.Lon.ToString("0.00", CultureInfo.InvariantCulture);
             }
         }
 
@@ -328,7 +328,7 @@ namespace BoostBar
                 if (c.TempC.HasValue) parts.Add(Format.Temp(c.TempC.Value));
                 if (c.Sky != Sky.Unknown) parts.Add(c.Sky.Title().ToLowerInvariant());
                 if (c.WindMS.HasValue) parts.Add("wind " + Format.Speed(c.WindMS.Value));
-                var s = "Now: " + string.Join(", ", parts) + " — from " + SourceName + ".";
+                var s = "Now: " + string.Join(", ", parts) + " (from " + SourceName + ").";
                 if (LastError != null) s += " Last update failed: " + LastError;
                 return s;
             }
@@ -460,7 +460,7 @@ namespace BoostBar
                 var bits = new List<string>();
                 if (cur.TempC.HasValue) bits.Add(f.Temp(cur.TempC.Value));
                 if (cur.Sky != Sky.Unknown) bits.Add(cur.Sky.Title());
-                if (bits.Count > 0) title += " — " + string.Join(" ", bits);
+                if (bits.Count > 0) title += ", " + string.Join(" ", bits);
             }
             if (Prefs.WeatherPlace != "") title += "  ·  " + Prefs.WeatherPlace;
 
@@ -508,7 +508,7 @@ namespace BoostBar
                 "Feels 77°  ·  Humidity 78%  ·  Wind SW 14 mph, gusts 26", "Pressure 29.71 inHg falling  ·  Today 0.12 in",
             };
             var draw = Drawer(hours, f, radar, Math.Max(0, radar.FrameCount - 1), credits, out var height);
-            return Panel("Weather — 74° Thunderstorm  ·  Myrtle Beach, SC", lines, height, draw);
+            return Panel("Weather: 74° Thunderstorm  ·  Myrtle Beach, SC", lines, height, draw);
         }
 
         static readonly Font TinyFont = new Font("Segoe UI Semibold", 9.5f, GraphicsUnit.Pixel);

@@ -28,6 +28,7 @@ rm -rf "$OUT"
 mkdir -p "$OUT/Contents/MacOS" "$OUT/Contents/Resources"
 python3 tools/build_saver_html.py "$W/three.min.js" "$W/GLTFLoader.js" "$OUT/Contents/Resources/saver.html" "$SCENE"
 cp Saver/thumbs/"$SCENE"/thumbnail*.png "$OUT/Contents/Resources/" 2>/dev/null || true
+cp THIRD-PARTY-NOTICES.txt "$OUT/Contents/Resources/"     # three.js r147 and GLTFLoader (MIT) are inside every saver
 # models for the native (SceneKit) renderer; the car liveries are pre-painted by tools/bake_liveries.py
 case "$SCENE" in
   cars)      cp Saver/native/X1_*.glb "$OUT/Contents/Resources/" ;;
@@ -36,7 +37,8 @@ case "$SCENE" in
   # the game's scene is a script (run in JavaScriptCore with three.js and the models inside it); SceneKit draws it
   jetrace)   python3 tools/build_watercraft.py "$W/three.min.js" "$W/GLTFLoader.js" "$W/watercraft"
              cp "$W/watercraft/watercraft.js" "$W/watercraft/watercraft-finder.js" Saver/watercraft/game/assets/fish.png Saver/watercraft/game/assets/word.png "$OUT/Contents/Resources/"
-             cp Saver/watercraft/LICENSE.md "$OUT/Contents/Resources/Watercraft LICENSE.md" ;;
+             cp Saver/watercraft/LICENSE.md "$OUT/Contents/Resources/Watercraft LICENSE.md"
+             cp Saver/watercraft/NOTICE.md "$OUT/Contents/Resources/Watercraft NOTICE.md" ;;   # has the Required Notice line
 esac
 sed -e "s/__VERSION__/$VERSION/" -e "s/__BUILD__/$BUILD/" -e "s/__ID__/$ID/" -e "s/__NAME__/$NAME/g" \
     -e "s/__EXEC__/$EXEC/" -e "s/__CLASS__/$CLASS/" -e "s/__CREDIT__/$CREDIT/" Saver/Info.plist > "$OUT/Contents/Info.plist"

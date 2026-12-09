@@ -11,6 +11,8 @@ final class PermissionGuide: NSObject, NSWindowDelegate {
     private var pollTimer: Timer?
 
     var isVisible: Bool { window?.isVisible ?? false }
+    /// The person picked Later (or closed the window) without granting the permission.
+    var onLater: (() -> Void)?
 
     func show() {
         if let w = window, w.isVisible { return }   // already on screen: don't steal focus again
@@ -36,6 +38,7 @@ final class PermissionGuide: NSObject, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
         pollTimer?.invalidate()
         pollTimer = nil
+        if !ScrollReverser.hasPermission { onLater?() }
     }
 
     @objc private func openSettings() {
@@ -44,7 +47,10 @@ final class PermissionGuide: NSObject, NSWindowDelegate {
         ScrollReverser.openAccessibilitySettings()
     }
 
-    @objc private func later() { close() }
+    @objc private func later() {
+        close()
+        if !ScrollReverser.hasPermission { onLater?() }
+    }
 
     private func makeWindow() -> NSWindow {
         let size = NSSize(width: 540, height: 470)

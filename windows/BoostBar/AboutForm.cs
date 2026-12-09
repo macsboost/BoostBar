@@ -16,17 +16,28 @@ namespace BoostBar
         };
         static readonly (string Title, string Url)[] Socials = { ("@realx1racing", "https://x.com/realx1racing"), ("@macsboost", "https://x.com/macsboost"), ("@solarsi_d", "https://x.com/solarsi_d") };
 
-        public static void ShowIfFirstLaunch()
+        /// Not part of first run any more: the tip jar shows once, a few days after a fresh install, in turn with any other
+        /// prompt. It is always in the menu. Called at launch and once a day.
+        public static void ShowAfterAFewDays()
         {
             if (Prefs.GetBool("supportShownOnce", false)) return;
+            if (!DateTime.TryParse(Prefs.GetString("firstLaunchDate", ""), System.Globalization.CultureInfo.InvariantCulture,
+                    System.Globalization.DateTimeStyles.RoundtripKind, out var first) || (DateTime.UtcNow - first).TotalDays < 4) return;
             Prefs.SetBool("supportShownOnce", true);
-            var t = new Timer { Interval = 1500 };
-            t.Tick += (s, e) => { t.Stop(); t.Dispose(); ShowShared(); };
-            t.Start();
+            PromptQueue.Add(done =>
+            {
+                ShowShared();
+                // the window hides rather than closes, so its turn ends when it is hidden
+                EventHandler h = null;
+                h = (s, e) => { if (!shared.Visible) { shared.VisibleChanged -= h; done(); } };
+                shared.VisibleChanged += h;
+            });
         }
 
         public static void ShowShared()
         {
+            // follows Windows' light or dark app mode, like Settings (and the Mac's About)
+            if (shared != null && !shared.IsDisposed && shared.dark != Theme.AppsUseDark && !shared.Visible) { shared.Dispose(); shared = null; }
             if (shared == null || shared.IsDisposed) shared = new AboutForm();
             shared.Show();
             shared.Activate();
@@ -78,7 +89,7 @@ namespace BoostBar
             };
 
             Add(Lbl("BoostBar " + Updater.CurrentVersion + " is energydrinkware ⚡", Color.FromArgb(116, 251, 76), new Font("Segoe UI Semibold", 14f)));
-            Add(Lbl("It's free. If you like it, buy Mac an energy drink — $" + Amount + " keeps the boost coming.\nBy Mac McAlpine · MacsBoost"), 0, 12);
+            Add(Lbl("It's free. If you like it, buy Mac an energy drink: $" + Amount + " keeps the boost coming.\nBy Mac McAlpine · MacsBoost"), 0, 12);
 
             var pays = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false };
             void Pay(string text, Color c, string tip, Action act)
@@ -111,7 +122,7 @@ namespace BoostBar
             social.Controls.Add(Link("GitHub", Updater.RepoPage));
             Add(social, 0, 10);
 
-            var credit = new LinkLabel { Text = "Thanks to Dave Plummer for the HDD LED inspiration — check out TMOG (Task Manager OG).", AutoSize = true, MaximumSize = new Size(TextW, 0),
+            var credit = new LinkLabel { Text = "Thanks to Dave Plummer for the HDD LED inspiration. Check out TMOG (Task Manager OG).", AutoSize = true, MaximumSize = new Size(TextW, 0),
                 TextAlign = ContentAlignment.MiddleCenter, LinkColor = Color.FromArgb(116, 251, 76), ForeColor = Color.FromArgb(200, 200, 200) };
             credit.Links.Add(credit.Text.IndexOf("TMOG"), "TMOG (Task Manager OG)".Length, "https://tmog.org");
             credit.LinkClicked += (s, e) => Shell.Open((string)e.Link.LinkData);
@@ -119,11 +130,39 @@ namespace BoostBar
             // the holiday lights' light stream speaks the same protocol as Dave Plummer's NightDriverStrip
             Add(Lbl("The holiday lights can play a light stream made for NightDriverStrip, Dave Plummer's open-source LED project.",
                     Color.FromArgb(170, 170, 170), new Font("Segoe UI", 8.5f)), 0, 8);
-            Add(Lbl("Free to use either way — may the boost be with you!"), 0, 10);
+            Add(Lbl("Free to use either way, may the boost be with you!"), 0, 10);
             var small = new Font("Segoe UI", 8.5f);
             Add(Lbl("BoostBar sends biz-cord.com one anonymous install count per version (no personal info). Turn it off in Settings ▸ General.", Color.FromArgb(150, 150, 150), small));
-            Add(Lbl("© 2026 MacsBoost / X1 Racing · Mac McAlpine · MIT License", Color.FromArgb(150, 150, 150), small), 0, 0);
+            Add(Lbl("© 2026 MacsBoost / X1 Racing · Mac McAlpine · MIT License", Color.FromArgb(150, 150, 150), small), 0, 2);
+            // the notices installed next to BoostBar.exe (falls back to the copy on GitHub)
+            var licenses = new LinkLabel { Text = "Licenses", AutoSize = true, Font = small, LinkColor = Color.FromArgb(116, 251, 76), ActiveLinkColor = Color.White };
+            licenses.LinkClicked += (s, e) =>
+            {
+                var local = System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "THIRD-PARTY-NOTICES.txt");
+                Shell.Open(System.IO.File.Exists(local) ? local : Updater.RepoPage + "/blob/main/THIRD-PARTY-NOTICES.txt");
+            };
+            Add(licenses, 0, 8);
             FitToContent();
+            if (dark) HandleCreated += (s, e) => Theme.TitleBar(this, true);
+            else Lighten(this);
+        }
+
+        readonly bool dark = Theme.AppsUseDark;
+
+        /// Light mode: the dark page's colours swapped for light ones (the pay buttons keep their own colours).
+        void Lighten(Control root)
+        {
+            if (root == this) { BackColor = SystemColors.Window; ForeColor = SystemColors.WindowText; }
+            foreach (Control c in root.Controls)
+            {
+                if (c is Button) continue;
+                if (c.BackColor.ToArgb() == Color.FromArgb(18, 19, 18).ToArgb()) c.BackColor = SystemColors.Window;
+                var f = c.ForeColor;
+                if (f.ToArgb() == Color.White.ToArgb()) c.ForeColor = SystemColors.WindowText;
+                else if (f.R == f.G && f.G == f.B && f.R >= 140) c.ForeColor = Color.FromArgb(95, 95, 95);   // the greys
+                if (c is LinkLabel l) { l.LinkColor = Color.FromArgb(30, 125, 20); l.ActiveLinkColor = Color.FromArgb(10, 80, 10); }
+                Lighten(c);
+            }
         }
 
         PictureBox banner;

@@ -102,7 +102,7 @@ namespace BoostBar
                     case AlertKind.Battery:
                         if (!i.BatteryPercent.HasValue) { over.Remove(k); break; }
                         if (Held(k, !i.OnCharger && i.BatteryPercent.Value <= (on ? t + 2 : t), 0))
-                            next.Add((k, "Battery at " + i.BatteryPercent.Value + "% — time to plug in"));
+                            next.Add((k, "Battery at " + i.BatteryPercent.Value + "%: time to plug in"));
                         break;
                     case AlertKind.Disk:
                         if (!i.DiskFreeFraction.HasValue) break;

@@ -94,8 +94,13 @@ enum Prefs {
     /// The bar's order before December 2026, kept for installs that never rearranged it.
     private static let formerOrder = ["eyes", "network", "battery", "cpu", "gpu", "memory", "thermal", "weather", "boost", "disks"]
 
+    /// True for the first launch of a fresh install (set by registerDefaults).
+    private(set) static var freshInstall = false
+
     static func registerDefaults() {
         let fresh = d.object(forKey: "supportShownOnce") == nil && d.object(forKey: K.showEyes) == nil
+        freshInstall = fresh
+        if fresh { d.set(Date(), forKey: "firstLaunchDate") }
         // Existing installs that never rearranged the bar keep the order they have always had (the default changed).
         if !fresh, d.object(forKey: K.segmentOrder) == nil { d.set(formerOrder, forKey: K.segmentOrder) }
         // Fresh install (BoostBar has never run here): start set up the way Mac McAlpine runs it (December 2026).
@@ -118,9 +123,7 @@ enum Prefs {
             d.set(true, forKey: K.keepDisplayAwake)
             d.set(Corner.topLeft.rawValue, forKey: K.cornerAwake)
             d.set(Corner.topRight.rawValue, forKey: K.cornerSaver)
-            #if !APPSTORE
-            d.set(true, forKey: K.reverseScroll)
-            #endif
+            // Reverse scrolling stays off on a fresh install (it needs Accessibility and surprises people).
         }
         d.register(defaults: [
             K.reverseScroll: false,

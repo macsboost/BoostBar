@@ -69,6 +69,15 @@ final class ScrollReverser {
         onStateChange?()
     }
 
+    /// Stop polling for the Accessibility switch (the person picked Later). Turning reverse scrolling on again, or
+    /// relaunching, starts it again.
+    func stopWaiting() {
+        guard permissionTimer != nil else { return }
+        permissionTimer?.invalidate()
+        permissionTimer = nil
+        onStateChange?()
+    }
+
     func stop() {
         permissionTimer?.invalidate()
         permissionTimer = nil

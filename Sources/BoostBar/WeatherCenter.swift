@@ -7,6 +7,7 @@ final class WeatherLocation: NSObject, CLLocationManagerDelegate {
     private let manager = CLLocationManager()
     private let geocoder = CLGeocoder()
     private var asked = false
+    private var answered: (() -> Void)?
     private var lastRequest = Date.distantPast
     private(set) var problem: String?
     var onChange: (() -> Void)?
@@ -21,7 +22,7 @@ final class WeatherLocation: NSObject, CLLocationManagerDelegate {
         if let problem { return problem }
         guard let c = Prefs.weatherCoordinate else { return Prefs.weatherManual ? "Type a ZIP code, a town, or latitude, longitude." : "Finding this Mac's location…" }
         let place = Prefs.weatherPlace
-        return (place.isEmpty ? "" : "\(place) — ") + String(format: "%.2f, %.2f", c.lat, c.lon)
+        return (place.isEmpty ? "" : "\(place), ") + String(format: "%.2f, %.2f", c.lat, c.lon)
     }
 
     /// "33.69, -78.89" → a coordinate, without asking anyone.
@@ -61,7 +62,16 @@ final class WeatherLocation: NSObject, CLLocationManagerDelegate {
     private func locate() {
         switch manager.authorizationStatus {
         case .notDetermined:
-            if !asked { asked = true; manager.requestWhenInUseAuthorization() }
+            if !asked {
+                asked = true
+                // in turn with the other first-run prompts; done when answered (or after a minute)
+                PromptQueue.add { [weak self] done in
+                    guard let self, self.manager.authorizationStatus == .notDetermined else { done(); return }
+                    self.answered = done
+                    self.manager.requestWhenInUseAuthorization()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 60) { done() }
+                }
+            }
             problem = Prefs.weatherCoordinate == nil ? "Allow BoostBar in the Location Services prompt, or type a place below." : nil
         case .denied, .restricted:
             problem = "Location Services is off for BoostBar (System Settings ▸ Privacy & Security ▸ Location Services). Type a place below instead."
@@ -115,6 +125,7 @@ final class WeatherLocation: NSObject, CLLocationManagerDelegate {
     }
 
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        if manager.authorizationStatus != .notDetermined, let f = answered { answered = nil; f() }
         guard Prefs.showWeather, !Prefs.weatherManual else { return }
         locate()
         onChange?()
@@ -336,7 +347,7 @@ final class WeatherCenter {
         if let t = c.tempC { parts.append(format.temp(t)) }
         if c.sky != .unknown { parts.append(c.sky.title.lowercased()) }
         if let w = c.windMS { parts.append("wind \(format.speed(w))") }
-        var s = "Now: " + parts.joined(separator: ", ") + " — from \(sourceName)."
+        var s = "Now: " + parts.joined(separator: ", ") + " (from \(sourceName))."
         if let e = lastError { s += " Last update failed: \(e)" }
         return s
     }
@@ -441,7 +452,7 @@ final class WeatherCenter {
             var bits: [String] = []
             if let v = c.tempC { bits.append(f.temp(v)) }
             if c.sky != .unknown { bits.append(c.sky.title) }
-            if !bits.isEmpty { title += " — " + bits.joined(separator: " ") }
+            if !bits.isEmpty { title += ": " + bits.joined(separator: " ") }
         }
         if !Prefs.weatherPlace.isEmpty { title += "  ·  " + Prefs.weatherPlace }
 
@@ -512,7 +523,7 @@ final class WeatherCenter {
         }
         let radar = WeatherRadar()
         let credits = ["Now: your Tempest station", "Forecast and alerts: US National Weather Service", WeatherRadar.attribution]
-        var c = HoverContent(title: "Weather — 74° Thunderstorm  ·  Myrtle Beach, SC",
+        var c = HoverContent(title: "Weather: 74° Thunderstorm  ·  Myrtle Beach, SC",
                              lines: ["Showing lightning: 4 mi, 3 min ago", "• Rain likely within the hour: 80%", "• Wind Advisory",
                                      "Feels 77°  ·  Humidity 78%  ·  Wind SW 14 mph, gusts 26", "Pressure 29.71 inHg falling  ·  Today 0.12 in"],
                              top: .init(label: "", values: [], color: .clear, format: { _ in "" }),

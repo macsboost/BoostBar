@@ -1,7 +1,8 @@
 import AppKit
 
 /// Screen corners that trigger an action when the pointer rests in them for a moment.
-/// Uses NSEvent.mouseLocation polling — no permission needed.
+/// Woken by mouse-moved events (global and local monitors, no permission needed for mouse events), with a
+/// once-a-second check as a fallback, instead of polling 12 times a second.
 enum Corner: Int, CaseIterable {
     case none, topLeft, topRight, bottomLeft, bottomRight
     var title: String {
@@ -21,6 +22,8 @@ final class HotCorners {
     var dwell: TimeInterval = 0.35
 
     private var timer: Timer?
+    private var dwellTimer: Timer?
+    private var monitors: [Any] = []
     private var current: Corner = .none
     private var enteredAt: TimeInterval = 0
     private var fired = false
@@ -28,13 +31,20 @@ final class HotCorners {
     private func update() {
         let on = !watched.subtracting([.none]).isEmpty
         if on, timer == nil {
-            let t = Timer(timeInterval: 0.08, repeats: true) { [weak self] _ in self?.tick() }
-            t.tolerance = 0.012
+            let t = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.tick() }
+            t.tolerance = 0.2
             RunLoop.main.add(t, forMode: .common)
             timer = t
+            let mask: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged, .rightMouseDragged]
+            if let g = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: { [weak self] _ in self?.tick() }) { monitors.append(g) }
+            if let l = NSEvent.addLocalMonitorForEvents(matching: mask, handler: { [weak self] e in self?.tick(); return e }) { monitors.append(l) }
         } else if !on {
             timer?.invalidate()
             timer = nil
+            dwellTimer?.invalidate()
+            dwellTimer = nil
+            monitors.forEach { NSEvent.removeMonitor($0) }
+            monitors = []
         }
     }
 
@@ -54,6 +64,14 @@ final class HotCorners {
             current = c
             enteredAt = now
             fired = false
+            dwellTimer?.invalidate()
+            dwellTimer = nil
+            // the pointer stops moving once it's in the corner, so look again when the dwell is up
+            if c != .none, watched.contains(c) {
+                let t = Timer(timeInterval: dwell + 0.02, repeats: false) { [weak self] _ in self?.tick() }
+                RunLoop.main.add(t, forMode: .common)
+                dwellTimer = t
+            }
             return
         }
         if c != .none, !fired, watched.contains(c), now - enteredAt >= dwell {

@@ -29,9 +29,9 @@
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSLocationUsageDescription</key>
-    <string>BoostBar uses your location for the weather gauge, if you turn it on (kept to the nearest kilometre and sent only to the forecast source you choose), and to show your Wi‑Fi network name in the network chart, which macOS only shares with apps allowed to use Location Services.</string>
+    <string>Shows local weather and your Wi-Fi network name. Your location is rounded to about a kilometre and sent only to the weather service you pick.</string>
     <key>NSLocationWhenInUseUsageDescription</key>
-    <string>BoostBar uses your location for the weather gauge, if you turn it on (kept to the nearest kilometre and sent only to the forecast source you choose), and to show your Wi‑Fi network name in the network chart, which macOS only shares with apps allowed to use Location Services.</string>
+    <string>Shows local weather and your Wi-Fi network name. Your location is rounded to about a kilometre and sent only to the weather service you pick.</string>
     <key>NSLocalNetworkUsageDescription</key>
     <string>Reads a weather station you pick in Settings (Tempest, Ecowitt or Davis). Lets holiday lights receive a light stream or DMX (Art-Net, sACN) from your network when you turn that on.</string>
     <key>NSAppTransportSecurity</key>

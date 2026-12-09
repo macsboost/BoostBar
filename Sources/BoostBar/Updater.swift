@@ -49,12 +49,12 @@ final class Updater {
                 guard err == nil, status == 200, let data,
                       let release = try? JSONDecoder().decode(Release.self, from: data) else {
                     if userInitiated {
-                        let why = err?.localizedDescription ?? (status == 404 ? "No releases published yet." : "GitHub returned HTTP \(status).")
-                        Self.alert("Couldn't check for updates", why)
+                        Self.alert("Couldn't check for updates", Self.friendly(err, status: status, response: resp as? HTTPURLResponse))
                     }
                     return
                 }
-                self.handle(release, userInitiated: userInitiated)
+                if userInitiated { self.handle(release, userInitiated: true) }
+                else { PromptQueue.add { done in self.handle(release, userInitiated: false); done() } }   // in turn with other prompts
             }
         }.resume()
     }
@@ -78,9 +78,8 @@ final class Updater {
         let a = NSAlert()
         a.messageText = "BoostBar \(latest) is available"
         var info = "You have \(Self.currentVersion)."
-        if let body = release.body?.trimmingCharacters(in: .whitespacesAndNewlines), !body.isEmpty {
-            info += "\n\n" + String(body.prefix(600))
-        }
+        let notes = Self.plainNotes(release.body)
+        if !notes.isEmpty { info += "\n\n" + notes }
         a.informativeText = info
         if canInstall { a.addButton(withTitle: "Install & Relaunch") }
         a.addButton(withTitle: "View Release")
@@ -127,11 +126,10 @@ final class Updater {
     }
 
     private func install(from url: URL, quiet: Bool, version: String) {
-        if quiet {
-            DispatchQueue.main.async {
-                if let screen = NSScreen.main {
-                    Toast.shared.show("Updating to \(version)…", symbol: "arrow.down.circle.fill", near: .topRight, on: screen)
-                }
+        DispatchQueue.main.async {
+            if let screen = NSScreen.main {
+                Toast.shared.show(quiet ? "Updating to \(version)…" : "Downloading update \(version)…",
+                                  symbol: "arrow.down.circle.fill", near: .topRight, on: screen)
             }
         }
         URLSession.shared.downloadTask(with: url) { tmp, _, err in
@@ -153,15 +151,31 @@ final class Updater {
                 guard ok else {
                     try? fm.removeItem(at: work)
                     if quiet { return }   // try again next launch; don't nag
-                    Self.alert("Update failed", err?.localizedDescription ?? "The download couldn't be verified as a notarized MacsBoost build.")
+                    Self.alert("Update failed", err.map { Self.friendly($0, status: 0, response: nil) }
+                               ?? "The download couldn't be verified as a notarized MacsBoost build.")
                     return
                 }
-                Self.swapAndRelaunch(newApp: newApp, scratch: work)
+                Self.swapAndRelaunch(newApp: newApp, scratch: work, version: version)
             }
         }.resume()
     }
 
-    private static func swapAndRelaunch(newApp: URL, scratch: URL) {
+    /// Written by the swap script when it couldn't replace the app; read (and removed) at the next launch.
+    static var failedMarker: URL { FileManager.default.temporaryDirectory.appendingPathComponent("boostbar-update-failed.txt") }
+
+    /// At launch: say so if the last update couldn't be swapped in (the old version was put back and reopened).
+    static func reportFailedSwap() {
+        guard let v = try? String(contentsOf: failedMarker, encoding: .utf8) else { return }
+        try? FileManager.default.removeItem(at: failedMarker)
+        let version = v.trimmingCharacters(in: .whitespacesAndNewlines)
+        PromptQueue.add { done in
+            alert("Update didn't install", "BoostBar \(version) was downloaded, but it couldn't replace this copy, so BoostBar \(currentVersion) "
+                + "is still installed. Quit BoostBar, then download \(version) from the releases page and drag it to Applications.")
+            done()
+        }
+    }
+
+    private static func swapAndRelaunch(newApp: URL, scratch: URL, version: String) {
         let dest = Bundle.main.bundleURL.path
         let pid = ProcessInfo.processInfo.processIdentifier
         let script = """
@@ -169,14 +183,19 @@ final class Updater {
         while kill -0 \(pid) 2>/dev/null; do sleep 0.3; done
         DEST=\(Shell.quote(dest))
         NEW=\(Shell.quote(newApp.path))
+        FAILED=\(Shell.quote(failedMarker.path))
         if mv "$DEST" "$DEST.old" 2>/dev/null; then
-          if /usr/bin/ditto "$NEW" "$DEST"; then rm -rf "$DEST.old"; else rm -rf "$DEST"; mv "$DEST.old" "$DEST"; fi
+          if /usr/bin/ditto "$NEW" "$DEST"; then rm -rf "$DEST.old"; else rm -rf "$DEST"; mv "$DEST.old" "$DEST"; echo \(Shell.quote(version)) > "$FAILED"; fi
+        else
+          echo \(Shell.quote(version)) > "$FAILED"
         fi
         /usr/bin/xattr -dr com.apple.quarantine "$DEST" 2>/dev/null
         /usr/bin/open "$DEST"
         rm -rf \(Shell.quote(scratch.path))
+        rm -f "$0"
         """
         let scriptURL = FileManager.default.temporaryDirectory.appendingPathComponent("boostbar-update-\(pid).sh")
+        // (the script removes itself and the download when it's done)
         do {
             try script.write(to: scriptURL, atomically: true, encoding: .utf8)
             let p = Process()
@@ -192,7 +211,51 @@ final class Updater {
         NSApp.terminate(nil)
     }
 
+    /// Plain words for a failed request: offline, GitHub's rate limit, or the error itself.
+    static func friendly(_ err: Error?, status: Int, response: HTTPURLResponse?) -> String {
+        if let e = err as? URLError {
+            switch e.code {
+            case .notConnectedToInternet, .networkConnectionLost, .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed, .timedOut:
+                return "This Mac seems to be offline, or GitHub can't be reached. Try again when you're connected."
+            default: return e.localizedDescription
+            }
+        }
+        if let err { return err.localizedDescription }
+        if status == 403 || status == 429, response?.value(forHTTPHeaderField: "x-ratelimit-remaining") == "0" || status == 429 {
+            return "GitHub is limiting how often this Mac can check. Try again in an hour, or open the releases page."
+        }
+        if status == 404 { return "No releases are published yet." }
+        return "GitHub answered with an error (HTTP \(status)). Try again later."
+    }
+
     #endif
+
+    /// The release notes as a short plain paragraph: the first paragraph with words in it, without headings, Markdown
+    /// symbols or links (GitHub's generated "Full Changelog" line is skipped).
+    static func plainNotes(_ body: String?, limit: Int = 280) -> String {
+        guard let body else { return "" }
+        let rules: [(String, String)] = [
+            (#"!\[[^\]]*\]\([^)]*\)"#, ""),            // images
+            (#"\[([^\]]*)\]\([^)]*\)"#, "$1"),         // [text](link) -> text
+            (#"https?://\S+"#, ""),                    // bare links
+            (#"(?m)^\s*([-*+]|\d+\.)\s+"#, ""),          // list markers
+            (#"(?m)^\s*>\s?"#, ""),                    // quotes
+            (#"[*_`~]+"#, ""),                          // emphasis, code
+            (#"\s+"#, " "),
+        ]
+        for para in body.replacingOccurrences(of: "\r", with: "").components(separatedBy: "\n\n") {
+            var p = para.components(separatedBy: "\n").filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("#") }
+                .joined(separator: "\n")
+            for (pattern, template) in rules {
+                p = p.replacingOccurrences(of: pattern, with: template, options: .regularExpression)
+            }
+            p = p.trimmingCharacters(in: .whitespaces)
+            if p.isEmpty || p.lowercased().hasPrefix("full changelog") { continue }
+            if p.count > limit { p = String(p.prefix(limit)).trimmingCharacters(in: .whitespaces) + "…" }
+            return p
+        }
+        return ""
+    }
 
     static func isVersion(_ a: String, newerThan b: String) -> Bool {
         func parts(_ s: String) -> [Int] {

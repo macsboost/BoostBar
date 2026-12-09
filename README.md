@@ -33,7 +33,8 @@
   <a href="https://github.com/macsboost/BoostBar/releases/latest/download/BoostBar-Setup.exe">
     <img src="https://img.shields.io/badge/⬇%20Download%20BoostBar-FREE%20for%20Windows-0078D4?style=for-the-badge&labelColor=0e0f0e" height="44" alt="Download BoostBar, free for Windows">
   </a><br>
-  <sub><b><a href="https://github.com/macsboost/BoostBar/releases/latest/download/BoostBar-Setup.exe">BoostBar-Setup.exe</a></b> · Windows 10 (1809+) and 11 · <a href="#boostbar-for-windows">details</a></sub>
+  <sub><b><a href="https://github.com/macsboost/BoostBar/releases/latest/download/BoostBar-Setup.exe">BoostBar-Setup.exe</a></b> · Windows 10 (1809+) and 11 · <a href="#boostbar-for-windows">details</a></sub><br>
+  <sub>Windows may say it protected your PC. Click More info, then Run anyway.</sub>
 </p>
 
 <p align="center">
@@ -124,7 +125,7 @@ The same strip, with the googly eyes, network graph, battery watts, CPU meter an
 - **Stay awake with the lid closed** (laptops) sets the power plan's lid action to *Do nothing*, plugged in and on battery, and puts your old setting back when you turn it off. Like on the Mac it stays on after quitting until you turn it off.
 - **Reverse mouse scrolling** in every app, with no permission needed. (Touchpads keep their own setting in Windows Settings.)
 - **Hot corners** for Keep Awake, Sleep now and the screen saver.
-- **Screen savers:** Flying Cars, Starships, Starlink and Watercraft Racing come in the **Greatest Thing Since Flying Bread Screensaver Pack**, a separate download. The installer offers it and installs it on its own after 10 seconds unless you click No; you can add or remove it later in Settings ▸ Screen Saver. In **Settings ▸ Screen Saver** pick one, set its options, **Preview** it, and click **Use as My Screen Saver**: Windows lets apps set it directly. They need the Microsoft Edge WebView2 Runtime, which is built into Windows 11 and nearly every Windows 10 PC.
+- **Screen savers:** Flying Cars, Starships, Starlink and Watercraft Racing come in the **Greatest Thing Since Flying Bread Screensaver Pack**, a separate download. The installer asks whether you want it and waits for your answer; nothing is downloaded unless you click Yes. You can add or remove it later in Settings ▸ Screen Saver. In **Settings ▸ Screen Saver** pick one, set its options, **Preview** it, and click **Use as My Screen Saver**: Windows lets apps set it directly. They need the Microsoft Edge WebView2 Runtime, which is built into Windows 11 and nearly every Windows 10 PC.
 - **Updates:** BoostBar checks this page at startup. The download is checked against the SHA-256 checksum published with each release before it installs (silently, if you turn on automatic updates).
 - Settings live in `HKEY_CURRENT_USER\Software\MacsBoost\BoostBar`. Not on Windows: the dizzy (shake) eyes, which need the MacBook's motion sensor.
 - **Eye emotions** work on Windows too (Settings ▸ Eyes ▸ Emotions). There the eyes sweat after the CPU has run flat out for a minute, rather than by temperature.
@@ -135,7 +136,7 @@ Build it yourself on Windows with the .NET SDK, Python 3 and Inno Setup 6: `pwsh
 
 ## The Greatest Thing Since Flying Bread Screensaver Pack
 
-The four screen savers, Flying Cars, Starships, Starlink and Watercraft Racing, are their own download, so BoostBar itself stays small. On a Mac, BoostBar asks the first time it runs ("Screensavers not detected. Do you want to download them?"); on Windows the installer asks, and installs the pack on its own after 10 seconds if you don't answer. Either way, **Settings ▸ Screen Saver** has **Download & Install** and **Remove Screensavers from This Mac / PC**, which takes all four (and their options) off the computer in one click. An installed pack updates itself along with BoostBar. Downloads are checked before they're installed: on the Mac every saver must be signed by MacsBoost, on Windows the pack must match its published SHA-256 checksum.
+The four screen savers, Flying Cars, Starships, Starlink and Watercraft Racing, are their own download, so BoostBar itself stays small. On a Mac, BoostBar asks the first time it runs ("Screensavers not detected. Do you want to download them?"); on Windows the installer asks and waits for your answer (nothing is downloaded unless you click Yes). Either way, **Settings ▸ Screen Saver** has **Download & Install** and **Remove Screensavers from This Mac / PC**, which takes all four (and their options) off the computer in one click. An installed pack updates itself along with BoostBar. Downloads are checked before they're installed: on the Mac every saver must be signed by MacsBoost, on Windows the pack must match its published SHA-256 checksum.
 
 ## Flying Cars screen saver ✈️
 

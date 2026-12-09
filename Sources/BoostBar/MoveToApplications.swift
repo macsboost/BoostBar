@@ -46,8 +46,12 @@ enum MoveToApplications {
         let fm = FileManager.default
         let dest = URL(fileURLWithPath: "/Applications/BoostBar.app")
         let q = Shell.quote
-        // Replace an older copy, copy this one in (keeping its signature), clear the download quarantine.
-        let script = "rm -rf \(q(dest.path)) && /usr/bin/ditto \(q(src.path)) \(q(dest.path)) && /usr/bin/xattr -dr com.apple.quarantine \(q(dest.path))"
+        // Copy this one in under a temporary name first (keeping its signature) and clear the download quarantine; only
+        // when that worked, swap it in for an older copy. A failed copy leaves the older copy untouched.
+        let tmp = q(dest.path + ".new"), old = q(dest.path + ".old"), d = q(dest.path)
+        let script = "rm -rf \(tmp) \(old) && /usr/bin/ditto \(q(src.path)) \(tmp) && /usr/bin/xattr -dr com.apple.quarantine \(tmp)"
+            + " && { [ ! -e \(d) ] || mv \(d) \(old); } && { mv \(tmp) \(d) || { [ ! -e \(old) ] || mv \(old) \(d); false; }; }"
+            + " && rm -rf \(old)"
         var ok = Shell.run("/bin/sh", ["-c", script]).status == 0
         if !ok {
             ok = Shell.runAsAdmin(script, prompt: "BoostBar needs your password to move itself into Applications.")

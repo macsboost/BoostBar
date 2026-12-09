@@ -93,24 +93,19 @@ begin
 end;
 
 // ---- the screensaver pack ----
-// MessageBoxTimeoutW: a message box that closes itself (returns 32000) after the timeout.
-function MessageBoxTimeout(hWnd: HWND; lpText, lpCaption: String; uType: Cardinal; wLanguageId: Word; dwMilliseconds: Cardinal): Integer;
-  external 'MessageBoxTimeoutW@user32.dll stdcall';
-
 procedure CurStepChanged(CurStep: TSetupStep);
 var
-  r, rc: Integer;
+  rc: Integer;
 begin
   if (CurStep <> ssPostInstall) or WizardSilent then exit;
   // already there (an earlier install, or downloaded from BoostBar): BoostBar keeps it at its own version
   if FileExists(ExpandConstant('{app}\BoostBarSaver.exe')) then exit;
-  r := MessageBoxTimeout(WizardForm.Handle,
-    'Install the Greatest Thing Since Flying Bread Screensaver Pack?' + #13#10#13#10 +
-    'X1 SkyRacer Flying Cars, Starships, Starlink and Watercraft Racing as real Windows screen savers (a separate download, about 10 MB).' + #13#10#13#10 +
-    'It installs on its own in 10 seconds unless you choose No. You can add or remove it later in BoostBar > Settings > Screen Saver.',
-    'BoostBar', $4 or $20 or $10000, 0, 10000);   // MB_YESNO, MB_ICONQUESTION, MB_SETFOREGROUND
+  // Waits for an answer: nothing is downloaded unless the person clicks Yes.
   RegWriteDWordValue(HKEY_CURRENT_USER, 'Software\MacsBoost\BoostBar', 'saverPackAsked', 1);
-  if r = 7 then exit;   // IDNO (IDYES = 6; 32000 = timed out, which counts as yes)
+  if MsgBox('Install the Greatest Thing Since Flying Bread Screensaver Pack?' + #13#10#13#10 +
+    'X1 SkyRacer Flying Cars, Starships, Starlink and Watercraft Racing as real Windows screen savers (a separate download, about 10 MB).' + #13#10#13#10 +
+    'You can add or remove it later in BoostBar > Settings > Screen Saver.',
+    mbConfirmation, MB_YESNO) <> IDYES then exit;
   WizardForm.StatusLabel.Caption := 'Downloading the Greatest Thing Since Flying Bread Screensaver Pack...';
   WizardForm.ProgressGauge.Style := npbstMarquee;
   if not Exec(ExpandConstant('{app}\BoostBar.exe'), '--install-savers', '', SW_HIDE, ewWaitUntilTerminated, rc) or (rc <> 0) then

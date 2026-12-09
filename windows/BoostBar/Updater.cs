@@ -77,17 +77,17 @@ namespace BoostBar
                     {
                         c.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
                         var resp = await c.GetAsync("https://api.github.com/repos/" + Repo + "/releases/latest");
-                        if (resp.StatusCode == HttpStatusCode.NotFound) error = "No releases published yet.";
-                        else if (!resp.IsSuccessStatusCode) error = "GitHub returned HTTP " + (int)resp.StatusCode + ".";
+                        if (!resp.IsSuccessStatusCode) error = Friendly(null, resp);
                         else rel = Json.Parse(await resp.Content.ReadAsStringAsync());
                     }
                 }
-                catch (Exception e) { error = e.Message; }
+                catch (Exception e) { error = Friendly(e, null); }
                 ui.Post(_ =>
                 {
                     checking = false;
                     if (rel == null) { if (userInitiated) Alert("Couldn't check for updates", error ?? "Unexpected reply from GitHub."); return; }
-                    Handle(rel, userInitiated);
+                    if (userInitiated) Handle(rel, true);
+                    else PromptQueue.Add(done => { try { Handle(rel, false); } finally { done(); } });   // in turn with other prompts
                 }, null);
             });
         }
@@ -120,8 +120,7 @@ namespace BoostBar
             }
             if (!userInitiated && Prefs.AutoUpdate) { Install(setupUrl, shaUrl, latest, quiet: true); return; }
 
-            var notes = (rel.Str("body") ?? "").Trim();
-            if (notes.Length > 600) notes = notes.Substring(0, 600) + "…";
+            var notes = PlainNotes(rel.Str("body"));
             using (var f = new UpdatePrompt(latest, notes))
             {
                 var r = f.ShowDialog();
@@ -133,6 +132,7 @@ namespace BoostBar
 
         void Install(string setupUrl, string shaUrl, string version, bool quiet)
         {
+            App.Shared?.Flash(quiet ? "⬇  Updating BoostBar to " + version + "…" : "⬇  Downloading update " + version + "…");
             Task.Run(async () =>
             {
                 string error = null, path = null;
@@ -153,19 +153,106 @@ namespace BoostBar
                         }
                     }
                 }
-                catch (Exception e) { error = e.Message; }
+                catch (Exception e) { error = Friendly(e, null); }
                 ui.Post(_ =>
                 {
                     if (error != null) { if (!quiet) Alert("Update failed", error); return; }   // quiet: try again next launch
-                    try
+                    void Run()
                     {
-                        Process.Start(new ProcessStartInfo(path, quiet ? "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS" : "/SILENT /NORESTART /CLOSEAPPLICATIONS")
-                        { UseShellExecute = true });
-                        Application.Exit();
+                        try
+                        {
+                            Process.Start(new ProcessStartInfo(path, quiet ? "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS" : "/SILENT /NORESTART /CLOSEAPPLICATIONS")
+                            { UseShellExecute = true });
+                            Application.Exit();
+                        }
+                        catch (Exception e) { if (!quiet) Alert("Update failed", e.Message); }
                     }
-                    catch (Exception e) { if (!quiet) Alert("Update failed", e.Message); }
+                    if (!quiet) { Run(); return; }
+                    // a quiet update: say so for a moment before BoostBar closes for the installer
+                    App.Shared?.Flash("⬇  Installing BoostBar " + version + ". Back in a moment.");
+                    var t = new System.Windows.Forms.Timer { Interval = 2500 };
+                    t.Tick += (s, e) => { t.Stop(); t.Dispose(); Run(); };
+                    t.Start();
                 }, null);
             });
+        }
+
+        /// At launch: delete installers left in the temp folder by earlier updates (an installer can't delete itself).
+        public static void DeleteOldInstallers()
+        {
+            try
+            {
+                foreach (var f in Directory.GetFiles(Path.GetTempPath(), "BoostBar-Setup-*.exe"))
+                    try { if ((DateTime.Now - File.GetLastWriteTime(f)).TotalMinutes > 10) File.Delete(f); } catch { }
+            }
+            catch { }
+        }
+
+        /// Plain words for a failed request: offline, GitHub's rate limit, or the error itself.
+        static string Friendly(Exception e, HttpResponseMessage resp)
+        {
+            if (e != null)
+            {
+                var b = e is AggregateException ae ? ae.GetBaseException() : e;
+                if (b is HttpRequestException || b is TaskCanceledException || b is WebException)
+                    return "This PC seems to be offline, or GitHub can't be reached. Try again when you're connected.";
+                return b.Message;
+            }
+            var code = (int)resp.StatusCode;
+            var remaining = resp.Headers.TryGetValues("X-RateLimit-Remaining", out var v) ? v.FirstOrDefault() : null;
+            if (code == 429 || (code == 403 && remaining == "0"))
+                return "GitHub is limiting how often this PC can check. Try again in an hour, or open the releases page.";
+            if (code == 404) return "No releases are published yet.";
+            return "GitHub answered with an error (HTTP " + code + "). Try again later.";
+        }
+
+        /// The release notes as a short plain paragraph: the first paragraph with words in it, without headings, Markdown
+        /// symbols or links (GitHub's generated "Full Changelog" line is skipped).
+        public static string PlainNotes(string body, int limit = 280)
+        {
+            if (string.IsNullOrWhiteSpace(body)) return "";
+            foreach (var para in body.Replace("\r", "").Split(new[] { "\n\n" }, StringSplitOptions.None))
+            {
+                var p = string.Join("\n", para.Split('\n').Where(l => !l.TrimStart().StartsWith("#")));
+                foreach (var (pattern, repl) in new[]
+                {
+                    (@"!\[[^\]]*\]\([^)]*\)", ""), (@"\[([^\]]*)\]\([^)]*\)", "$1"), (@"https?://\S+", ""),
+                    (@"(?m)^\s*([-*+]|\d+\.)\s+", ""), (@"(?m)^\s*>\s?", ""), (@"[*_`~]+", ""), (@"\s+", " "),
+                })
+                    p = System.Text.RegularExpressions.Regex.Replace(p, pattern, repl);
+                p = p.Trim();
+                if (p == "" || p.ToLowerInvariant().StartsWith("full changelog")) continue;
+                return p.Length > limit ? p.Substring(0, limit).Trim() + "…" : p;
+            }
+            return "";
+        }
+
+        /// `BoostBar.exe --selftest <file>`: the version comparison and the notes cleanup the updater relies on, written to
+        /// the file (a Windows app has no console); exit 0 = passed.
+        public static int SelfTest(string path)
+        {
+            int checks = 0, failures = 0;
+            var log = new System.Text.StringBuilder();
+            void Expect(bool ok, string what) { checks++; if (!ok) { failures++; log.AppendLine("FAIL " + what); } }
+            foreach (var (a, b, want) in new[]
+            {
+                ("1.3.148", "1.3.147", true), ("1.3.147", "1.3.148", false), ("1.3.147", "1.3.147", false),
+                ("1.10.0", "1.9.9", true), ("2.0", "1.99.99", true), ("1.3", "1.3.0", false), ("1.3.0.1", "1.3", true),
+                ("1.3.148-beta", "1.3.147", true), ("1.3.147", "1.3.147-beta", false), ("v1.3.148", "1.3.147", false),
+            })
+                Expect(IsNewer(a, b) == want, "IsNewer(" + a + ", " + b + ") should be " + want);
+            foreach (var (body, want) in new[]
+            {
+                ((string)null, ""),
+                ("## What's Changed\n* Fix by @someone in https://github.com/x/y/pull/1\n\n**Full Changelog**: https://x", "Fix by @someone in"),
+                ("Santa season: a **hat** on the [eyes](https://x.com).\n\nSecond paragraph.", "Santa season: a hat on the eyes."),
+                ("- one\n- two", "one two"),
+            })
+                Expect(PlainNotes(body) == want, "PlainNotes(" + (body ?? "null") + ") = \"" + PlainNotes(body) + "\", wanted \"" + want + "\"");
+            Expect(PlainNotes(string.Concat(Enumerable.Repeat("word ", 200))).Length <= 281, "PlainNotes is capped");
+            log.AppendLine(failures == 0 ? "self-test: all " + checks + " checks passed" : "self-test: " + failures + " of " + checks + " checks FAILED");
+            if (path != null) File.WriteAllText(path, log.ToString());
+            return failures == 0 ? 0 : 1;
         }
 
         public static bool IsNewer(string a, string b)

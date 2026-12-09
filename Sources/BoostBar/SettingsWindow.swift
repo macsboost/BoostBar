@@ -851,13 +851,13 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
         // General: the app itself
         list.append(Pane(title: "General", symbol: "gearshape") { p in
             p.header("Startup")
-            p.check("Launch BoostBar at login", get: { LoginItem.isEnabled }, set: { _ in app.toggleLaunchAtLogin() })
+            p.check("Start BoostBar when I log in", get: { LoginItem.isEnabled }, set: { _ in app.toggleLaunchAtLogin() })
             p.label(indent: true) { LoginItem.needsApproval ? "Waiting for approval in System Settings ▸ General ▸ Login Items" : "" }
             #if !APPSTORE
             p.header("Updates")
-            p.check("Check for updates when BoostBar starts", get: { Prefs.checkOnLaunch }, set: { Prefs.checkOnLaunch = $0 })
+            p.check("Check for updates automatically (at start and once a day)", get: { Prefs.checkOnLaunch }, set: { Prefs.checkOnLaunch = $0 })
             p.check("Install updates automatically", indent: true, get: { Prefs.autoUpdate }, set: { Prefs.autoUpdate = $0 })
-            p.note("A newer version found at startup is downloaded, checked against Apple's notarization and the MacsBoost signature, swapped in and relaunched — no prompt.", indent: true)
+            p.note("A newer version found at startup is downloaded, checked against Apple's notarization and the MacsBoost signature, swapped in and relaunched, with no prompt.", indent: true)
             p.buttons([p.makeButton("Check Now") { app.checkForUpdates() }, p.makeButton("BoostBar on GitHub") { app.openGitHub() }])
             #endif
             p.header("Privacy")
@@ -876,7 +876,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             p.divider()
             p.check("Split the bar into two menu bar items", get: { Prefs.splitBar },
                     set: { Prefs.splitBar = $0; app.applySettings(); p.refresh() })
-            p.note("When the menu bar runs out of room beside the notch, macOS hides whole items, starting from the left. As one item, BoostBar disappears completely; in two, the right-hand item stays — so keep what matters most on the right. The right-hand item holds every piece that fits between it and the notch and the left one only the overflow (when everything fits there is just one item); the alert badge and keep-awake dot ride on the right. On macOS 27 the overflow sits behind the menu bar's own expand button. Drag a piece along either item to rearrange them, as with the one-piece bar.", indent: true)
+            p.note("When the menu bar runs out of room beside the notch, macOS hides whole items, starting from the left. As one item, BoostBar disappears completely; in two, the right-hand item stays, so keep what matters most on the right. The right-hand item holds every piece that fits between it and the notch and the left one only the overflow (when everything fits there is just one item); the alert badge and keep-awake dot ride on the right. On macOS 27 the overflow sits behind the menu bar's own expand button. Drag a piece along either item to rearrange them, as with the one-piece bar.", indent: true)
             p.check("Squeeze the bar to fit beside the notch", get: { Prefs.fitBar },
                     set: { Prefs.fitBar = $0; app.applySettings(); p.refresh() })
             p.note("When the bar is longer than the room beside the notch, it shrinks until it fits: first the stacked labels go, then dials and charts become slim bars, then (in one piece) pieces are put away from the left. It grows back when there is room, such as on an external display.", indent: true)
@@ -887,19 +887,19 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             var copyLog: NSButton?
             copyLog = p.button("Copy Bar Log", indent: true) {
                 app.copyBarLog()
-                copyLog?.title = "Copied — Paste It into a Message"
+                copyLog?.title = "Copied. Paste It into a Message"
                 DispatchQueue.main.asyncAfter(deadline: .now() + 3) { copyLog?.title = "Copy Bar Log" }
             }
             p.note("Records where the bar sits and every change it makes while either option above is on. If the bar misbehaves, press this afterwards and paste the result to whoever is helping.", indent: true)
             p.divider()
-            p.check("Label the pieces with stacked text: NET, BAT, HDD", get: { Prefs.verticalLabels },
+            p.check("Label the pieces with stacked text: NET, BAT, CPU, HDD", get: { Prefs.verticalLabels },
                     set: { Prefs.verticalLabels = $0; app.applySettings() })
             p.check("Name the boost gauges inside the dial: CPU, GPU, MEM", get: { Prefs.gaugeLabels },
                     set: { Prefs.gaugeLabels = $0; app.applySettings() })
             p.fold("Gauge Backdrop")
             p.backdrop(level: { Prefs.cpuBackdrop }, setLevel: { Prefs.cpuBackdrop = $0 }, tintKey: Prefs.K.cpuBackdropTint,
                        changed: { app.applySettings() })
-            p.note("The plate behind every gauge and chart — CPU, GPU, memory, the extra gauge and the network graph — so they stand out on a busy menu bar. One setting serves them all.")
+            p.note("The plate behind every gauge and chart (CPU, GPU, memory, the extra gauge and the network graph) so they stand out on a busy menu bar. One setting serves them all.")
             p.header("Extra Boost Gauge")
             p.check("Show an extra boost gauge", get: { Prefs.showBoost }, set: { Prefs.showBoost = $0; app.applySettings() })
             let metrics = BoostMetric.offered
@@ -911,7 +911,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
                     get: { [5, 15, 60].firstIndex(of: Prefs.hoverMinutes) ?? 0 }, set: { Prefs.hoverMinutes = [5, 15, 60][$0] })
             p.check("List the busiest apps in the CPU and memory graphs", get: { Prefs.topApps }, set: { Prefs.topApps = $0 })
             p.buttons([p.makeButton("Export the Last Hour as CSV…") { app.exportHistory() }])
-            p.note("Hover over any piece for its graph. BoostBar keeps the last hour of readings in memory — CPU, GPU, memory, swap, network, battery and temperatures, one a second — and writes nothing to disk unless you export it.")
+            p.note("Hover over any piece for its graph. BoostBar keeps the last hour of readings in memory (CPU, GPU, memory, swap, network, battery and temperatures, one a second) and writes nothing to disk unless you export it.")
         })
 
         // CPU & GPU
@@ -935,14 +935,14 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
                      value: { $0 < 0.2 ? "Off" : String(format: "%g s", ($0 * 2).rounded() / 2) }, caption: "how long peaks stay",
                      visible: { Prefs.cpuStyle == 1 })
             p.note("The gauge reads all cores together: green at idle, through yellow and orange, to red at full boost. The needle and bars glide between readings; at 20 Hz and above the meter also redraws that often (up to 60 frames a second), which uses a little more power.")
-            p.note("Hover over the meter for a chart — user load above, system below — with the busiest core and the apps using the most CPU (100% = one core flat out). The chart is sampled once a second whatever the update rate.")
+            p.note("Hover over the meter for a chart (user load above, system below) with the busiest core and the apps using the most CPU (100% = one core flat out). The chart is sampled once a second whatever the update rate.")
 
             p.header("GPU Meter")
             p.check("Show GPU meter", get: { Prefs.showGPU }, set: { Prefs.showGPU = $0; app.applySettings() })
             p.popup("Style", items: ["History chart (with a memory strip)", "Boost gauge (half-round, with a needle)", "Single bar (slim)"],
                     get: { Prefs.gpuStyle }, set: { Prefs.gpuStyle = $0; app.applySettings(); p.refresh() })
             barColor(p, "gpu", auto: "green to red by load", isBar: { Prefs.gpuStyle == 2 })
-            p.note("The CPU meter's twin, as wide as the spectrum analyzer: an amber chart of the last 30 seconds of GPU load, with a teal strip beside it that fills with the memory the GPU has in use — or the same boost gauge as the CPU's. It reads once a second. Hover over it for a chart of load and memory.")
+            p.note("The CPU meter's twin, as wide as the spectrum analyzer: an amber chart of the last 30 seconds of GPU load, with a teal strip beside it that fills with the memory the GPU has in use, or the same boost gauge as the CPU's. It reads once a second. Hover over it for a chart of load and memory.")
         })
 
         // System: memory, temperature and fans, battery
@@ -952,7 +952,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             p.popup("Style", items: ["History chart (with a swap strip)", "Boost gauge (half-round, with a needle)", "Single bar (slim)"],
                     get: { Prefs.memoryStyle }, set: { Prefs.memoryStyle = $0; app.applySettings(); p.refresh() })
             barColor(p, "memory", auto: "green, yellow or red by pressure", isBar: { Prefs.memoryStyle == 2 })
-            p.note("The chart shows how much memory is in use over the last 30 seconds, coloured by memory pressure — green, yellow, then red, as in Activity Monitor — with a purple strip beside it for swap in use. The gauge and the bar show memory in use right now. Hover over the meter for memory above and swap below, with app, wired, compressed and cached memory and the apps using the most (only your own: system processes can't be read without admin rights).")
+            p.note("The chart shows how much memory is in use over the last 30 seconds, coloured by memory pressure (green, yellow, then red, as in Activity Monitor) with a purple strip beside it for swap in use. The gauge and the bar show memory in use right now. Hover over the meter for memory above and swap below, with app, wired, compressed and cached memory and the apps using the most (only your own: system processes can't be read without admin rights).")
 
             p.header("Temperature and Fans")
             p.check("Show temperature", get: { Prefs.showThermal }, set: { Prefs.showThermal = $0; app.applySettings() },
@@ -971,7 +971,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
                     get: { BatteryMonitor.hasBattery && Prefs.showBattery },
                     set: { Prefs.showBattery = $0; app.applySettings() },
                     enabled: { BatteryMonitor.hasBattery })
-            p.note("Green IN = charging, orange OUT = running on battery. Hover over the readout for a power chart — charging above, discharging below — with the time to full or empty, cycle count and battery health.")
+            p.note("Green IN = charging, orange OUT = running on battery. Hover over the readout for a power chart (charging above, discharging below) with the time to full or empty, cycle count and battery health.")
         })
 
         // Network & Disks: what's moving
@@ -1024,7 +1024,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             p.popup("Units", items: ["°F, mph, inches, miles", "°C, km/h, millimetres, kilometres"],
                     get: { Prefs.weatherUnits.rawValue }, set: { Prefs.weatherUnits = WeatherUnits(rawValue: $0) ?? .us; app.applySettings(); p.refresh() })
             p.label { app.weather.summary }
-            p.note("A glyph and one number: the sky and the temperature. When the weather turns, the glyph shows the worst thing happening and the number becomes the one worth acting on — see What Takes Over the Tile below. The tile greys out after 20 minutes without a fresh reading.")
+            p.note("A glyph and one number: the sky and the temperature. When the weather turns, the glyph shows the worst thing happening and the number becomes the one worth acting on: see What Takes Over the Tile below. The tile greys out after 20 minutes without a fresh reading.")
 
             p.header("Location")
             p.popup("Weather for", items: ["This Mac's location", "A place I type in"],
@@ -1038,10 +1038,10 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             p.header("Forecast")
             p.popup("Source", items: ["US National Weather Service (United States only)", "Open-Meteo (worldwide)"],
                     get: { Prefs.weatherProvider }, set: { Prefs.weatherProvider = $0; app.applySettings(); p.refresh() })
-            p.text("Open-Meteo key", placeholder: "optional — from an Open-Meteo subscription",
+            p.text("Open-Meteo key", placeholder: "optional, from an Open-Meteo subscription",
                    get: { Prefs.weatherOpenMeteoKey }, set: { Prefs.weatherOpenMeteoKey = $0; app.applySettings() },
                    visible: { Prefs.weatherProvider == 1 })
-            p.note("The Weather Service is public-domain data and needs no key. Open-Meteo covers the whole world and adds a minutes-until-rain countdown; without a key its free service is for non-commercial use only (see open-meteo.com/en/terms), and with a key from one of its subscriptions BoostBar uses your account instead. Severe-weather alerts and the radar come from US sources whichever you choose.")
+            p.note("The Weather Service is public-domain data and needs no key. Open-Meteo covers the whole world and adds a minutes-until-rain countdown; without a key its free service is for non-commercial use only (see open-meteo.com/en/terms), and with a key from one of its subscriptions BoostBar uses your account instead. Severe-weather alerts come from US sources whichever you choose. RainViewer radar covers most of the world; NEXRAD radar covers the United States only.")
 
             p.header("Weather Station")
             let kinds = StationKind.allCases
@@ -1052,7 +1052,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
                    visible: { Prefs.weatherStation.needsHost })
             p.label { app.weather.stationStatus }
             p.label { app.weather.stationReadings }
-            p.note("A station on your own network supplies what's happening right now — temperature, wind, rain and (Tempest, or Ecowitt with its lightning sensor) lightning — while the forecast, alerts and radar still come from the source above. If the station falls silent for three minutes the tile goes back to the forecast source. macOS asks once to let BoostBar find devices on your local network.")
+            p.note("A station on your own network supplies what's happening right now: temperature, wind, rain and lightning (Tempest, or Ecowitt with its lightning sensor). The forecast, alerts and radar still come from the source above. If the station falls silent for three minutes the tile goes back to the forecast source. macOS asks once to let BoostBar find devices on your local network.")
 
             p.header("What Takes Over the Tile")
             p.check("Always show the temperature", get: { Prefs.weatherTempOnly },
@@ -1181,7 +1181,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
                 let off = Prefs.emotionsOff
                 for (i, e) in all.enumerated() { moodBoxes[i].state = off.contains(e) ? .off : .on; moodBoxes[i].isEnabled = Prefs.showEyes }
             })
-            p.note("Sleepy when idle, alarmed or angry when the CPU is slammed, sweating when hot, happy on the charger, sad with no network, suspicious of a lingering pointer, a one-eye skeptical squint when you whip the pointer around, startled by a new drive, bored now and then — and hearts for a tip. Hover over a name to see the eyes do it (and when it shows).")
+            p.note("Sleepy when idle, alarmed or angry when the CPU is slammed, sweating when hot, happy on the charger, sad with no network, suspicious of a lingering pointer, a one-eye skeptical squint when you whip the pointer around, startled by a new drive, bored now and then, and hearts for a tip. Hover over a name to see the eyes do it (and when it shows).")
             p.footnote("Click the eyes to open MacsBoost's Amazon picks on macsboost.com (the toy picks while they wear the Santa hat), or the About window with that turned off. Circle the pointer over them two and a half times to spin them. On a MacBook with a motion sensor, shake the Mac to make them dizzy. A tribute to the classic desktop toys that kept an eye on your cursor.")
         })
 
@@ -1304,7 +1304,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
                 p.makeButton("Preview") { SaverPreviewWindow.shared.show(current) },
                 p.makeButton("Use in System Settings…") { current.install(); p.refresh() },
             ])
-            p.label { current.isInstalled ? "✓ Installed. To use it: System Settings ▸ Wallpaper ▸ Screen Saver, then pick it under Other (at the end)." : "Not installed yet — it comes with the screensaver pack above." }
+            p.label { current.isInstalled ? "✓ Installed. To use it: System Settings ▸ Wallpaper ▸ Screen Saver, then pick it under Other (at the end)." : "Not installed yet. It comes with the screensaver pack above." }
             p.note("A hot corner can start the screen saver: Sleep & Scrolling ▸ Hot Corners.")
 
             // Watercraft Racing: who wins, how they celebrate, and how the race is covered
@@ -1415,7 +1415,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
         // Sleep & Scrolling: the things BoostBar does to the Mac (the App Store edition has no scroll reversing)
         list.append(Pane(title: SettingsWindow.sleepTab, symbol: "moon.zzz") { p in
             p.header("Keep Awake")
-            p.check("Keep Mac awake", get: { app.sleep.isPreventing }, set: { on in on ? app.sleep.prevent(for: nil) : app.sleep.allow() })
+            p.check("Keep Mac Awake", get: { app.sleep.isPreventing }, set: { on in on ? app.sleep.prevent(for: nil) : app.sleep.allow() })
             p.label(indent: true) {
                 if let u = app.sleep.until { return "Until \(DateFormatter.localizedString(from: u, dateStyle: .none, timeStyle: .short))" }
                 return app.sleep.isPreventing ? "Until you turn it off" : ""

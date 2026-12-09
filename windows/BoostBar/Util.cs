@@ -121,18 +121,105 @@ namespace BoostBar
     static class Theme
     {
         /// Is the taskbar light (dark text)? Windows draws the taskbar in the "system" theme, not the app theme.
+        /// Read from the registry once, then again only when Windows says a setting changed (not every second).
         public static bool TaskbarIsLight
+        {
+            get
+            {
+                Watch();
+                if (taskbarLight == null)
+                {
+                    try
+                    {
+                        using (var k = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"))
+                            taskbarLight = k?.GetValue("SystemUsesLightTheme") is int v && v == 1;
+                    }
+                    catch { taskbarLight = false; }
+                }
+                return taskbarLight.Value;
+            }
+        }
+        static bool? taskbarLight;
+        static bool watching;
+        static void Watch()
+        {
+            if (watching) return;
+            watching = true;
+            try { SystemEvents.UserPreferenceChanged += (s, e) => { taskbarLight = null; }; } catch { }
+        }
+
+        /// Are apps set to dark mode (Settings > Personalization > Colors > app mode)?
+        public static bool AppsUseDark
         {
             get
             {
                 try
                 {
                     using (var k = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"))
-                        return k?.GetValue("SystemUsesLightTheme") is int v && v == 1;
+                        return k?.GetValue("AppsUseLightTheme") is int v && v == 0;
                 }
                 catch { return false; }
             }
         }
+
+        [System.Runtime.InteropServices.DllImport("dwmapi.dll")]
+        static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
+
+        /// A dark title bar on Windows 10 (20H1) and later; ignored elsewhere.
+        public static void TitleBar(System.Windows.Forms.Form f, bool dark)
+        {
+            try { int v = dark ? 1 : 0; if (DwmSetWindowAttribute(f.Handle, 20, ref v, 4) != 0) DwmSetWindowAttribute(f.Handle, 19, ref v, 4); } catch { }
+        }
+
+        public static readonly Color DarkBack = Color.FromArgb(32, 32, 32), DarkField = Color.FromArgb(45, 45, 45),
+            DarkButton = Color.FromArgb(55, 55, 55), DarkGray = Color.FromArgb(165, 165, 165), DarkLink = Color.FromArgb(120, 185, 255);
+
+        /// Repaints a window built with system colours in dark colours (Settings, the welcome). Only system colours
+        /// are replaced, so colour swatches and other deliberate colours stay as they are.
+        public static void Darken(System.Windows.Forms.Control root)
+        {
+            foreach (System.Windows.Forms.Control c in root.Controls)
+            {
+                if (c is System.Windows.Forms.TextBox || c is System.Windows.Forms.ComboBox || c is System.Windows.Forms.NumericUpDown || c is System.Windows.Forms.ListBox)
+                {
+                    c.BackColor = DarkField; c.ForeColor = Color.White;
+                    if (c is System.Windows.Forms.ComboBox cb) cb.FlatStyle = System.Windows.Forms.FlatStyle.Flat;
+                }
+                else if (c is System.Windows.Forms.Button b)
+                {
+                    if (b.BackColor.IsSystemColor) { b.FlatStyle = System.Windows.Forms.FlatStyle.Flat; b.BackColor = DarkButton; b.ForeColor = Color.White; }
+                }
+                else
+                {
+                    if (c.BackColor.IsSystemColor) c.BackColor = DarkBack;
+                    if (c.ForeColor == SystemColors.GrayText) c.ForeColor = DarkGray;
+                    else if (c.ForeColor.IsSystemColor) c.ForeColor = Color.White;
+                    if (c is System.Windows.Forms.LinkLabel l && l.LinkColor.IsKnownColor) l.LinkColor = DarkLink;
+                }
+                Darken(c);
+            }
+        }
+
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        static extern bool SystemParametersInfo(int action, int param, out bool value, int winIni);
+
+        /// Windows' "Animation effects" switch (Settings > Accessibility > Visual effects) turned off: the googly pupils
+        /// move straight to where they look, the pom doesn't swing and eye circles don't make them dizzy. Read every
+        /// few seconds at most.
+        public static bool ReduceMotion
+        {
+            get
+            {
+                var now = Environment.TickCount;
+                if (unchecked(now - reduceReadAt) > 3000 || reduceReadAt == 0)
+                {
+                    reduceReadAt = now;
+                    try { reduceMotion = SystemParametersInfo(0x1042 /* SPI_GETCLIENTAREAANIMATION */, 0, out var on, 0) && !on; } catch { reduceMotion = false; }
+                }
+                return reduceMotion;
+            }
+        }
+        static bool reduceMotion; static int reduceReadAt;
 
         public static bool IsWindows11 => Environment.OSVersion.Version.Build >= 22000;
     }

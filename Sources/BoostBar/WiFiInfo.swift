@@ -1,8 +1,10 @@
+import AppKit
 import CoreLocation
 import CoreWLAN
 
 /// The current Wi‑Fi network name, for the network hover chart. Since macOS 14 the SSID is only
-/// given to apps allowed to use Location Services, so the first time it's needed BoostBar asks once.
+/// given to apps allowed to use Location Services, so the first time it's needed BoostBar explains why in one line, then
+/// macOS asks. "Not Now" is remembered.
 /// This class never starts location updates — here the permission just unlocks the network name. (The weather
 /// gauge, if it's on, does ask for a coarse location: see WeatherLocation.)
 final class WiFiInfo: NSObject, CLLocationManagerDelegate {
@@ -15,7 +17,8 @@ final class WiFiInfo: NSObject, CLLocationManagerDelegate {
         manager.delegate = self
     }
 
-    enum Name { case name(String), needsPermission, denied, none }
+    enum Name { case name(String), needsPermission, declined, denied, none }
+    private static let declinedKey = "wifiNameLocationDeclined"
 
     /// SSID of the Wi‑Fi interface `bsd` (or the default Wi‑Fi interface).
     func networkName(for bsd: String? = nil) -> Name {
@@ -24,11 +27,23 @@ final class WiFiInfo: NSObject, CLLocationManagerDelegate {
         if let ssid = iface?.ssid(), !ssid.isEmpty { return .name(ssid) }
         switch manager.authorizationStatus {
         case .notDetermined:
-            if !asked {
+            if !asked, !UserDefaults.standard.bool(forKey: Self.declinedKey) {
                 asked = true
-                manager.requestWhenInUseAuthorization()
+                // one line of why, then macOS's own prompt (in turn with any other prompt)
+                PromptQueue.add { [weak self] done in
+                    guard let self, self.manager.authorizationStatus == .notDetermined else { done(); return }
+                    NSApp.activate(ignoringOtherApps: true)
+                    let a = NSAlert()
+                    a.messageText = "Show your Wi-Fi network's name?"
+                    a.informativeText = "macOS only shares it with apps allowed to use Location Services, so it will ask next. BoostBar doesn't track where you are."
+                    a.addButton(withTitle: "Continue")
+                    a.addButton(withTitle: "Not Now")
+                    if a.runModal() == .alertFirstButtonReturn { self.manager.requestWhenInUseAuthorization() }
+                    else { UserDefaults.standard.set(true, forKey: Self.declinedKey) }
+                    done()
+                }
             }
-            return .needsPermission
+            return UserDefaults.standard.bool(forKey: Self.declinedKey) ? .declined : .needsPermission
         case .denied, .restricted:
             return .denied
         default:
@@ -40,8 +55,8 @@ final class WiFiInfo: NSObject, CLLocationManagerDelegate {
     func line(for bsd: String? = nil) -> String? {
         switch networkName(for: bsd) {
         case .name(let n): return "Network: \(n)"
-        case .needsPermission: return "Network name: allow BoostBar in the Location Services prompt to show it"
-        case .denied: return "Network name hidden — allow BoostBar in System Settings ▸ Privacy & Security ▸ Location Services"
+        case .needsPermission: return "Network name: needs Location Services (BoostBar asks once)"
+        case .declined, .denied: return "Network name hidden. Allow BoostBar in System Settings ▸ Privacy & Security ▸ Location Services to show it."
         case .none: return nil
         }
     }
