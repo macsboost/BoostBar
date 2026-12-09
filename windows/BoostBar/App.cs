@@ -146,12 +146,17 @@ namespace BoostBar
             packTimer.Tick += (s, e) => { packTimer.Stop(); packTimer.Dispose(); SaverPack.CheckAtLaunch(); };
             packTimer.Start();
             InstallPing.SendIfNeeded();
+            Updater.DeleteOldInstallers();
             if (Prefs.CheckOnLaunch)
             {
                 var t = new Timer { Interval = 3000 };
                 t.Tick += (s, e) => { t.Stop(); t.Dispose(); Updater.Check(false); };
                 t.Start();
             }
+            // Once a day while running: check for updates (BoostBar runs for weeks), and the tip jar's one showing.
+            var daily = new Timer { Interval = 24 * 3600 * 1000 };
+            daily.Tick += (s, e) => { if (Prefs.CheckOnLaunch) Updater.Check(false); AboutForm.ShowAfterAFewDays(); };
+            daily.Start();
             Application.ApplicationExit += (s, e) => Shutdown();
         }
 

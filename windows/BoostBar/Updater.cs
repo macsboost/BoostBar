@@ -77,17 +77,17 @@ namespace BoostBar
                     {
                         c.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
                         var resp = await c.GetAsync("https://api.github.com/repos/" + Repo + "/releases/latest");
-                        if (resp.StatusCode == HttpStatusCode.NotFound) error = "No releases published yet.";
-                        else if (!resp.IsSuccessStatusCode) error = "GitHub returned HTTP " + (int)resp.StatusCode + ".";
+                        if (!resp.IsSuccessStatusCode) error = Friendly(null, resp);
                         else rel = Json.Parse(await resp.Content.ReadAsStringAsync());
                     }
                 }
-                catch (Exception e) { error = e.Message; }
+                catch (Exception e) { error = Friendly(e, null); }
                 ui.Post(_ =>
                 {
                     checking = false;
                     if (rel == null) { if (userInitiated) Alert("Couldn't check for updates", error ?? "Unexpected reply from GitHub."); return; }
-                    Handle(rel, userInitiated);
+                    if (userInitiated) Handle(rel, true);
+                    else PromptQueue.Add(done => { try { Handle(rel, false); } finally { done(); } });   // in turn with other prompts
                 }, null);
             });
         }
@@ -120,8 +120,7 @@ namespace BoostBar
             }
             if (!userInitiated && Prefs.AutoUpdate) { Install(setupUrl, shaUrl, latest, quiet: true); return; }
 
-            var notes = (rel.Str("body") ?? "").Trim();
-            if (notes.Length > 600) notes = notes.Substring(0, 600) + "…";
+            var notes = PlainNotes(rel.Str("body"));
             using (var f = new UpdatePrompt(latest, notes))
             {
                 var r = f.ShowDialog();
@@ -133,6 +132,7 @@ namespace BoostBar
 
         void Install(string setupUrl, string shaUrl, string version, bool quiet)
         {
+            App.Shared?.Flash(quiet ? "⬇  Updating BoostBar to " + version + "…" : "⬇  Downloading update " + version + "…");
             Task.Run(async () =>
             {
                 string error = null, path = null;
@@ -153,19 +153,74 @@ namespace BoostBar
                         }
                     }
                 }
-                catch (Exception e) { error = e.Message; }
+                catch (Exception e) { error = Friendly(e, null); }
                 ui.Post(_ =>
                 {
                     if (error != null) { if (!quiet) Alert("Update failed", error); return; }   // quiet: try again next launch
-                    try
+                    void Run()
                     {
-                        Process.Start(new ProcessStartInfo(path, quiet ? "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS" : "/SILENT /NORESTART /CLOSEAPPLICATIONS")
-                        { UseShellExecute = true });
-                        Application.Exit();
+                        try
+                        {
+                            Process.Start(new ProcessStartInfo(path, quiet ? "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS" : "/SILENT /NORESTART /CLOSEAPPLICATIONS")
+                            { UseShellExecute = true });
+                            Application.Exit();
+                        }
+                        catch (Exception e) { if (!quiet) Alert("Update failed", e.Message); }
                     }
-                    catch (Exception e) { if (!quiet) Alert("Update failed", e.Message); }
+                    if (!quiet) { Run(); return; }
+                    // a quiet update: say so for a moment before BoostBar closes for the installer
+                    App.Shared?.Flash("⬇  Installing BoostBar " + version + ". Back in a moment.");
+                    var t = new System.Windows.Forms.Timer { Interval = 2500 };
+                    t.Tick += (s, e) => { t.Stop(); t.Dispose(); Run(); };
+                    t.Start();
                 }, null);
             });
+        }
+
+        /// At launch: delete installers left in the temp folder by earlier updates (an installer can't delete itself).
+        public static void DeleteOldInstallers()
+        {
+            try
+            {
+                foreach (var f in Directory.GetFiles(Path.GetTempPath(), "BoostBar-Setup-*.exe"))
+                    try { if ((DateTime.Now - File.GetLastWriteTime(f)).TotalMinutes > 10) File.Delete(f); } catch { }
+            }
+            catch { }
+        }
+
+        /// Plain words for a failed request: offline, GitHub's rate limit, or the error itself.
+        static string Friendly(Exception e, HttpResponseMessage resp)
+        {
+            if (e != null)
+            {
+                var b = e is AggregateException ae ? ae.GetBaseException() : e;
+                if (b is HttpRequestException || b is TaskCanceledException || b is WebException)
+                    return "This PC seems to be offline, or GitHub can't be reached. Try again when you're connected.";
+                return b.Message;
+            }
+            var code = (int)resp.StatusCode;
+            var remaining = resp.Headers.TryGetValues("X-RateLimit-Remaining", out var v) ? v.FirstOrDefault() : null;
+            if (code == 429 || (code == 403 && remaining == "0"))
+                return "GitHub is limiting how often this PC can check. Try again in an hour, or open the releases page.";
+            if (code == 404) return "No releases are published yet.";
+            return "GitHub answered with an error (HTTP " + code + "). Try again later.";
+        }
+
+        /// The release notes as a short plain paragraph: the first paragraph only, without Markdown symbols or links.
+        public static string PlainNotes(string body, int limit = 280)
+        {
+            if (string.IsNullOrWhiteSpace(body)) return "";
+            var p = body.Replace("\r", "").Split(new[] { "\n\n" }, StringSplitOptions.None).Select(x => x.Trim())
+                .FirstOrDefault(x => x != "" && !x.StartsWith("#") && !x.ToLowerInvariant().StartsWith("full changelog"));
+            if (p == null) return "";
+            foreach (var (pattern, repl) in new[]
+            {
+                (@"!\[[^\]]*\]\([^)]*\)", ""), (@"\[([^\]]*)\]\([^)]*\)", "$1"), (@"https?://\S+", ""),
+                (@"(?m)^\s*([-*+]|\d+\.)\s+", ""), (@"(?m)^\s*>\s?", ""), (@"[*_`~#]+", ""), (@"\s+", " "),
+            })
+                p = System.Text.RegularExpressions.Regex.Replace(p, pattern, repl);
+            p = p.Trim();
+            return p.Length > limit ? p.Substring(0, limit).Trim() + "…" : p;
         }
 
         public static bool IsNewer(string a, string b)

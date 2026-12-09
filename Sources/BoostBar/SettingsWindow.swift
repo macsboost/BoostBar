@@ -843,7 +843,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             p.label(indent: true) { LoginItem.needsApproval ? "Waiting for approval in System Settings ▸ General ▸ Login Items" : "" }
             #if !APPSTORE
             p.header("Updates")
-            p.check("Check for updates when BoostBar starts", get: { Prefs.checkOnLaunch }, set: { Prefs.checkOnLaunch = $0 })
+            p.check("Check for updates automatically (at start and once a day)", get: { Prefs.checkOnLaunch }, set: { Prefs.checkOnLaunch = $0 })
             p.check("Install updates automatically", indent: true, get: { Prefs.autoUpdate }, set: { Prefs.autoUpdate = $0 })
             p.note("A newer version found at startup is downloaded, checked against Apple's notarization and the MacsBoost signature, swapped in and relaunched — no prompt.", indent: true)
             p.buttons([p.makeButton("Check Now") { app.checkForUpdates() }, p.makeButton("BoostBar on GitHub") { app.openGitHub() }])

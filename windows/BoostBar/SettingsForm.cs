@@ -293,7 +293,7 @@ namespace BoostBar
             p.Header("Startup");
             p.Check("Launch BoostBar when I sign in", () => LoginItem.IsEnabled, LoginItem.Set);
             p.Header("Updates");
-            p.Check("Check for updates when BoostBar starts", () => Prefs.CheckOnLaunch, v => Prefs.CheckOnLaunch = v);
+            p.Check("Check for updates automatically (at start and once a day)", () => Prefs.CheckOnLaunch, v => Prefs.CheckOnLaunch = v);
             p.Check("Install updates automatically", () => Prefs.AutoUpdate, v => Prefs.AutoUpdate = v);
             p.Note("A newer version found at startup is downloaded, checked against its published SHA-256 checksum, installed and relaunched — no prompt.");
             p.Header("Privacy");

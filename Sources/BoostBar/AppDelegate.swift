@@ -361,12 +361,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         InstallPing.sendIfNeeded()
 
 #if !APPSTORE
+        Updater.reportFailedSwap()
         if Prefs.checkOnLaunch {
             DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
                 self?.updater.check(userInitiated: false)
             }
         }
 #endif
+        // Once a day while running: check for updates (menu bar apps run for weeks), and the tip jar's one showing.
+        let daily = Timer(timeInterval: 24 * 3600, repeats: true) { [weak self] _ in
+#if !APPSTORE
+            if Prefs.checkOnLaunch { self?.updater.check(userInitiated: false) }
+#endif
+            SupportWindow.shared.showAfterAFewDays()
+        }
+        daily.tolerance = 3600
+        RunLoop.main.add(daily, forMode: .common)
     }
 
     func applicationWillTerminate(_ notification: Notification) {
