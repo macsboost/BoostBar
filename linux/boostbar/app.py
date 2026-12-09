@@ -114,7 +114,7 @@ class BarWindow(Gtk.Window):
         disp = Gdk.Display.get_default()
         mon = disp.get_primary_monitor() or disp.get_monitor(0)
         wa = mon.get_workarea()
-        w, _ = self.get_size()
+        w = int(round(self.app.strip.width * self.scale))   # (get_size isn't right until the window is shown)
         self.move(wa.x + wa.width - w - 12, wa.y + 8)
 
     def relayout(self):
@@ -122,6 +122,10 @@ class BarWindow(Gtk.Window):
         sw, sh = int(round(w * self.scale)), int(round(render.H * self.scale))
         self.area.set_size_request(sw, sh)
         self.resize(sw, sh)
+        # never put anywhere by hand: keep the right edge at the top right as pieces come and go
+        if self.app.prefs['bar_x'] is None and getattr(self, 'placed', False):
+            self.place_default()
+        self.placed = True
 
     def on_draw(self, widget, cr):
         cr.set_operator(cairo.OPERATOR_CLEAR)
