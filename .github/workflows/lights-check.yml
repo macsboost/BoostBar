@@ -31,6 +31,11 @@ jobs:
           "$BIN" --snapshot-lights "$PWD/snaps"
           "$BIN" --snapshot-settings "$PWD/settings" >/dev/null 2>&1 || true
           cp settings/Lights.png snaps/settings_lights.png 2>/dev/null || ls settings | head -20
+          for f in snaps/*.png; do
+            n=$(basename "$f" .png)
+            sips -s format jpeg -s formatOptions 80 "$f" --out "snaps/$n.jpg" >/dev/null 2>&1 || true
+            echo "IMG_BEGIN ${n}.jpg"; base64 -b 4000 -i "snaps/$n.jpg"; echo "IMG_END"   # wrapped: very long log lines get dropped
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: lights-mac
