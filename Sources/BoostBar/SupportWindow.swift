@@ -122,6 +122,12 @@ final class SupportWindow: NSObject, NSWindowDelegate {
 
     @objc private func openTMOG() { Self.open(Self.tmogURL) }
 
+    /// The third-party notices shipped inside the app (falls back to the copy on GitHub).
+    @objc private func openLicenses() {
+        if let u = Bundle.main.url(forResource: "THIRD-PARTY-NOTICES", withExtension: "txt") { NSWorkspace.shared.open(u) }
+        else { Self.open("https://github.com/macsboost/BoostBar/blob/main/THIRD-PARTY-NOTICES.txt") }
+    }
+
     @objc private func closeWindow() { window?.close() }
 
     // MARK: Layout
@@ -299,11 +305,22 @@ final class SupportWindow: NSObject, NSWindowDelegate {
         let footer = NSTextField(labelWithString: "Free to use either way — may the boost be with you!")
         footer.font = .systemFont(ofSize: 11)
         footer.textColor = .secondaryLabelColor
-        footer.frame = NSRect(x: 20, y: 30, width: 480, height: 16)
+        footer.frame = NSRect(x: 20, y: 30, width: 380, height: 16)
         content.addSubview(footer)
 
+        let licenses = NSButton(title: "", target: self, action: #selector(openLicenses))
+        licenses.isBordered = false
+        licenses.attributedTitle = NSAttributedString(string: "Licenses", attributes: [
+            .font: NSFont.systemFont(ofSize: 11, weight: .medium), .foregroundColor: NSColor.linkColor,
+            .underlineStyle: NSUnderlineStyle.single.rawValue,
+        ])
+        licenses.toolTip = "BoostBar's licence and the third-party notices"
+        licenses.sizeToFit()
+        licenses.frame.origin = NSPoint(x: width - 20 - 90 - 14 - licenses.frame.width, y: 20)
+        content.addSubview(licenses)
+
         let privacy = NSTextField(labelWithString:
-            "BoostBar sends biz-cord.com one anonymous install count per version (no personal info). Turn it off in the menu.")
+            "BoostBar sends biz-cord.com one anonymous install count per version (no personal info). Turn it off in Settings ▸ General.")
         privacy.font = .systemFont(ofSize: 10)
         privacy.textColor = .tertiaryLabelColor
         privacy.frame = NSRect(x: 20, y: 12, width: 500, height: 14)
