@@ -90,8 +90,8 @@ enum BulbType: Int, CaseIterable {
 
 /// What sets the bulbs' colours: a built-in pattern, a stream of frames over the network, or one of the meters.
 enum LightSource: Int, CaseIterable {
-    case pattern, stream, gauge
-    var title: String { ["A pattern", "A light stream over the network (Plummer-compatible)", "A gauge"][rawValue] }
+    case pattern, stream, gauge, dmx
+    var title: String { ["A pattern", "A light stream over the network (Plummer-compatible)", "A gauge", "DMX over IP (Art-Net and sACN)"][rawValue] }
 }
 
 enum GaugeMode: Int, CaseIterable {
@@ -160,6 +160,10 @@ enum LightPrefs {
     /// A stream with a different bulb count: false = one to one from the first bulb, true = stretched to fit.
     static var streamStretch: Bool { get { b("lights.streamStretch", false) } set { d.set(newValue, forKey: "lights.streamStretch") } }
 
+    /// The DMX universe the first bulb is in; -1 = the lowest one heard.
+    static var dmxUniverse: Int { get { i("lights.dmxUniverse", -1) } set { d.set(newValue, forKey: "lights.dmxUniverse") } }
+    /// Four DMX channels a bulb (red, green, blue, white) instead of three.
+    static var dmxRGBW: Bool { get { b("lights.dmxRGBW", false) } set { d.set(newValue, forKey: "lights.dmxRGBW") } }
     /// 0 = off, 1 = light, 2 = medium, 3 = heavy.
     static var snow: Int { get { i("lights.snow", 0) } set { d.set(newValue, forKey: "lights.snow") } }
     static var snowWisps: Bool { get { b("lights.snowWisps", true) } set { d.set(newValue, forKey: "lights.snowWisps") } }
@@ -357,6 +361,67 @@ final class GaugeDriver {
             for i in 0..<n { leds[i].c = c; leds[i].b = 0.35 + 0.65 * level }
         case .intensity, .speed:
             break       // these drive the pattern engine instead
+        }
+    }
+}
+
+// MARK: - DMX over IP
+
+/// One universe of DMX levels from the network: an Art-Net ArtDmx packet (UDP 6454) or an sACN / E1.31 data packet
+/// (UDP 5568).
+struct DMXPacket: Equatable {
+    var universe: Int
+    var data: [UInt8]
+    private static let artID: [UInt8] = [65, 114, 116, 45, 78, 101, 116, 0]     // "Art-Net" and a zero
+    private static let acnID: [UInt8] = Array("ASC-E1.17".utf8)
+
+    static func parse(_ b: [UInt8]) -> DMXPacket? {
+        if b.count >= 18, Array(b[0..<8]) == artID {
+            guard b[8] == 0x00, b[9] == 0x50 else { return nil }        // only ArtDmx (OpCode 0x5000, low byte first)
+            let len = min(512, Int(b[16]) << 8 | Int(b[17]), b.count - 18)
+            return DMXPacket(universe: Int(b[14]) | Int(b[15] & 0x7F) << 8, data: Array(b[18..<(18 + len)]))
+        }
+        if b.count >= 126, b[0] == 0, b[1] == 0x10, Array(b[4..<13]) == acnID {
+            // root vector 4 (data), framing vector 2 (DMP), DMP vector 2 (set property), start code 0 (levels)
+            guard Array(b[18..<22]) == [0, 0, 0, 4], Array(b[40..<44]) == [0, 0, 0, 2], b[117] == 2, b[125] == 0 else { return nil }
+            let len = min(512, max(0, (Int(b[123]) << 8 | Int(b[124])) - 1), b.count - 126)
+            return DMXPacket(universe: Int(b[113]) << 8 | Int(b[114]), data: Array(b[126..<(126 + len)]))
+        }
+        return nil
+    }
+
+    static func artNet(universe: Int, data: [UInt8]) -> [UInt8] {
+        artID + [0x00, 0x50, 0, 14, 0, 0, UInt8(universe & 255), UInt8(universe >> 8 & 0x7F), UInt8(data.count >> 8), UInt8(data.count & 255)] + data
+    }
+
+    static func sacn(universe: Int, data: [UInt8]) -> [UInt8] {
+        var b = [UInt8](repeating: 0, count: 126)
+        b[1] = 0x10; b.replaceSubrange(4..<13, with: acnID); b[21] = 4; b[43] = 2; b[108] = 100
+        b[113] = UInt8(universe >> 8 & 255); b[114] = UInt8(universe & 255)
+        b[117] = 2; b[118] = 0xa1; b[122] = 1; b[123] = UInt8((data.count + 1) >> 8); b[124] = UInt8((data.count + 1) & 255)
+        return b + data
+    }
+}
+
+/// The universes heard so far, and the bulbs they light: three channels a bulb (170 bulbs to a universe) or four with
+/// white (128), each universe carrying on where the one before stopped.
+struct DMXState {
+    var universes: [Int: [UInt8]] = [:]
+    mutating func take(_ p: DMXPacket) { universes[p.universe] = p.data }
+    /// The universe the first bulb is in: the one asked for, or the lowest heard.
+    func first(_ asked: Int) -> Int { asked >= 0 ? asked : (universes.keys.min() ?? 0) }
+
+    func fill(_ leds: inout [LightEngine.Led], first: Int, rgbw: Bool) {
+        let cpb = rgbw ? 4 : 3, per = 512 / cpb
+        for i in leds.indices {
+            let o = (i % per) * cpb
+            guard let u = universes[first + i / per], o + cpb <= u.count else { leds[i].b = 0; continue }
+            var r = Double(u[o]), g = Double(u[o + 1]), b = Double(u[o + 2])
+            if rgbw { let w = Double(u[o + 3]); r = min(255, r + w); g = min(255, g + w * 0.77); b = min(255, b + w * 0.43) }
+            let top = max(r, g, b)
+            if top <= 0 { leds[i].b = 0; continue }
+            leds[i].c = LRGB(r / top * 255, g / top * 255, b / top * 255)
+            leds[i].b = top / 255
         }
     }
 }

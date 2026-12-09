@@ -29,7 +29,7 @@ namespace BoostBar
     enum LightPattern { Cycle, Twinkle, Chase, Meteor, Scroll, Stars, Flicker, Alternate, Steady }
     enum LightPalette { Classic, RedGreen, Candy, Warm, Icy, BlueSilver, MacsBoost, Rainbow, Red, Green, Blue, Cool }
     enum BulbType { C9, C7, Mini, Led, Globe, Icicle, Strip }
-    enum LightSource { Pattern, Stream, Gauge }
+    enum LightSource { Pattern, Stream, Gauge, Dmx }
     enum GaugeMode { Bargraph, Vu, Intensity, Speed, Colour }
 
     static class LightNames
@@ -38,7 +38,7 @@ namespace BoostBar
         public static readonly string[] PatternKeys = { "cycle", "twinkle", "chase", "meteor", "scroll", "stars", "flicker", "alternate", "steady" };
         public static readonly string[] Palettes = { "Classic C9 bulbs", "Red & green", "Candy cane", "Warm white", "Icy blue", "Blue & silver", "MacsBoost green", "Rainbow (RGB)", "Red", "Green", "Blue", "Cool white" };
         public static readonly string[] Bulbs = { "C9 (big outdoor bulbs)", "C7 (candle bulbs)", "Mini lights", "5 mm LEDs", "G40 globes", "Icicle lights", "LED strip" };
-        public static readonly string[] Sources = { "A pattern", "A light stream over the network (Plummer-compatible)", "A gauge" };
+        public static readonly string[] Sources = { "A pattern", "A light stream over the network (Plummer-compatible)", "A gauge", "DMX over IP (Art-Net and sACN)" };
         public static readonly string[] GaugeModes = { "Bargraph along the string", "VU meter from the middle", "The pattern's intensity", "The pattern's speed", "Colour, cold blue to hot red" };
 
         /// null is the rainbow: a hue per bulb, drifting.
@@ -98,7 +98,7 @@ namespace BoostBar
         public static bool AllDisplays { get => Prefs.GetBool("lights.allDisplays", true); set => Prefs.SetBool("lights.allDisplays", value); }
         public static bool HideFromCapture { get => Prefs.GetBool("lights.hideFromCapture", false); set => Prefs.SetBool("lights.hideFromCapture", value); }
         public static bool OverFullScreen { get => Prefs.GetBool("lights.overFullScreen", false); set => Prefs.SetBool("lights.overFullScreen", value); }
-        public static LightSource Source { get => (LightSource)Clamp(Prefs.GetInt("lights.source", 0), 3); set => Prefs.SetInt("lights.source", (int)value); }
+        public static LightSource Source { get => (LightSource)Clamp(Prefs.GetInt("lights.source", 0), 4); set => Prefs.SetInt("lights.source", (int)value); }
         public static GaugeMode GaugeMode { get => (GaugeMode)Clamp(Prefs.GetInt("lights.gaugeMode", 0), 5); set => Prefs.SetInt("lights.gaugeMode", (int)value); }
         /// -1 = whatever the boost gauge reads; otherwise a BoostMetric value.
         public static int GaugeMetric { get => Prefs.GetInt("lights.gaugeMetric", -1); set => Prefs.SetInt("lights.gaugeMetric", value); }
@@ -107,6 +107,10 @@ namespace BoostBar
         /// The byte order of the numbers in a frame's header. Little-endian is what the ESP32 strips and their senders use.
         public static bool StreamBigEndian { get => Prefs.GetBool("lights.streamBigEndian", false); set => Prefs.SetBool("lights.streamBigEndian", value); }
         public static bool StreamStretch { get => Prefs.GetBool("lights.streamStretch", false); set => Prefs.SetBool("lights.streamStretch", value); }
+        /// The DMX universe the first bulb is in; -1 = the lowest one heard.
+        public static int DmxUniverse { get => Prefs.GetInt("lights.dmxUniverse", -1); set => Prefs.SetInt("lights.dmxUniverse", value); }
+        /// Four DMX channels a bulb (red, green, blue, white) instead of three.
+        public static bool DmxRgbw { get => Prefs.GetBool("lights.dmxRgbw", false); set => Prefs.SetBool("lights.dmxRgbw", value); }
         /// 0 = off, 1 = light, 2 = medium, 3 = heavy.
         public static int Snow { get => Prefs.GetInt("lights.snow", 0); set => Prefs.SetInt("lights.snow", value); }
         public static bool SnowWisps { get => Prefs.GetBool("lights.snowWisps", true); set => Prefs.SetBool("lights.snowWisps", value); }
@@ -355,6 +359,79 @@ namespace BoostBar
                         for (var i = 0; i < n; i++) { leds[i].C = c; leds[i].B = 0.35 + 0.65 * Level; }
                         break;
                     }
+            }
+        }
+    }
+
+    // ---- DMX over IP
+
+    /// One universe of DMX levels from the network: an Art-Net ArtDmx packet (UDP 6454) or an sACN / E1.31 data packet
+    /// (UDP 5568).
+    sealed class DMXPacket
+    {
+        public int Universe; public byte[] Data = new byte[0];
+        static readonly byte[] ArtId = { 65, 114, 116, 45, 78, 101, 116, 0 };                       // "Art-Net" and a zero
+        static readonly byte[] AcnId = { 0x41, 0x53, 0x43, 0x2d, 0x45, 0x31, 0x2e, 0x31, 0x37 };   // "ASC-E1.17"
+        static bool At(byte[] b, int at, byte[] want) { for (var i = 0; i < want.Length; i++) if (b[at + i] != want[i]) return false; return true; }
+
+        public static DMXPacket Parse(byte[] b)
+        {
+            if (b == null) return null;
+            if (b.Length >= 18 && At(b, 0, ArtId))
+            {
+                if (b[8] != 0x00 || b[9] != 0x50) return null;          // only ArtDmx (OpCode 0x5000, low byte first)
+                var len = Math.Min(512, Math.Min(b[16] << 8 | b[17], b.Length - 18));
+                return new DMXPacket { Universe = b[14] | (b[15] & 0x7F) << 8, Data = b.Skip(18).Take(len).ToArray() };
+            }
+            if (b.Length >= 126 && b[0] == 0 && b[1] == 0x10 && At(b, 4, AcnId))
+            {
+                // root vector 4 (data), framing vector 2 (DMP), DMP vector 2 (set property), start code 0 (levels)
+                if (!At(b, 18, new byte[] { 0, 0, 0, 4 }) || !At(b, 40, new byte[] { 0, 0, 0, 2 }) || b[117] != 2 || b[125] != 0) return null;
+                var len = Math.Min(512, Math.Min(Math.Max(0, (b[123] << 8 | b[124]) - 1), b.Length - 126));
+                return new DMXPacket { Universe = b[113] << 8 | b[114], Data = b.Skip(126).Take(len).ToArray() };
+            }
+            return null;
+        }
+
+        public static byte[] ArtNet(int universe, byte[] data)
+        {
+            var head = new byte[] { 0x00, 0x50, 0, 14, 0, 0, (byte)universe, (byte)(universe >> 8 & 0x7F), (byte)(data.Length >> 8), (byte)data.Length };
+            return ArtId.Concat(head).Concat(data).ToArray();
+        }
+
+        public static byte[] Sacn(int universe, byte[] data)
+        {
+            var b = new byte[126 + data.Length];
+            b[1] = 0x10; AcnId.CopyTo(b, 4); b[21] = 4; b[43] = 2; b[108] = 100;
+            b[113] = (byte)(universe >> 8); b[114] = (byte)universe;
+            b[117] = 2; b[118] = 0xa1; b[122] = 1; b[123] = (byte)((data.Length + 1) >> 8); b[124] = (byte)(data.Length + 1);
+            data.CopyTo(b, 126);
+            return b;
+        }
+    }
+
+    /// The universes heard so far, and the bulbs they light: three channels a bulb (170 bulbs to a universe) or four
+    /// with white (128), each universe carrying on where the one before stopped.
+    sealed class DMXState
+    {
+        public readonly SortedDictionary<int, byte[]> Universes = new SortedDictionary<int, byte[]>();
+        public void Take(DMXPacket p) { Universes[p.Universe] = p.Data; }
+        /// The universe the first bulb is in: the one asked for, or the lowest heard.
+        public int First(int asked) => asked >= 0 ? asked : (Universes.Count > 0 ? Universes.Keys.First() : 0);
+
+        public void Fill(Led[] leds, int first, bool rgbw)
+        {
+            int cpb = rgbw ? 4 : 3, per = 512 / cpb;
+            for (var i = 0; i < leds.Length; i++)
+            {
+                var o = (i % per) * cpb;
+                if (!Universes.TryGetValue(first + i / per, out var u) || o + cpb > u.Length) { leds[i].B = 0; continue; }
+                double r = u[o], g = u[o + 1], b = u[o + 2];
+                if (rgbw) { double w = u[o + 3]; r = Math.Min(255, r + w); g = Math.Min(255, g + w * 0.77); b = Math.Min(255, b + w * 0.43); }
+                var top = Math.Max(r, Math.Max(g, b));
+                if (top <= 0) { leds[i].B = 0; continue; }
+                leds[i].C = new LRGB(r / top * 255, g / top * 255, b / top * 255);
+                leds[i].B = top / 255;
             }
         }
     }

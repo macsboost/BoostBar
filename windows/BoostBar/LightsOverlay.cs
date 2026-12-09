@@ -423,6 +423,78 @@ namespace BoostBar
         }
     }
 
+    /// DMX over IP: listens for Art-Net (UDP 6454) and sACN / E1.31 (UDP 5568, with the multicast groups of universes
+    /// 1 to 8 joined when the local network is allowed). On this computer only unless the local network is chosen.
+    sealed class LightDMXServer
+    {
+        readonly object gate = new object();
+        readonly List<UdpClient> socks = new List<UdpClient>();
+        readonly DMXState state = new DMXState();
+        readonly List<double> stamps = new List<double>();
+        double lastAt; string config = "", error;
+
+        public bool Live { get { lock (gate) return LightStreamServer.Now - lastAt < 5; } }
+        public void Fill(Led[] leds, int first, bool rgbw) { lock (gate) state.Fill(leds, state.First(first), rgbw); }
+
+        public void Start(bool lan)
+        {
+            if (socks.Count > 0 && config == lan.ToString()) return;
+            Stop(); config = lan.ToString(); error = null;
+            foreach (var port in new[] { 6454, 5568 })
+                try
+                {
+                    var u = new UdpClient(); u.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
+                    u.Client.Bind(new IPEndPoint(lan ? IPAddress.Any : IPAddress.Loopback, port));
+                    if (lan && port == 5568) for (var g = 1; g <= 8; g++) try { u.JoinMulticastGroup(IPAddress.Parse("239.255.0." + g)); } catch { }
+                    socks.Add(u);
+                    Listen(u);
+                }
+                catch (Exception e) { error = "Couldn't listen on UDP port " + port + ": " + e.Message; }
+        }
+
+        void Listen(UdpClient u)
+        {
+            try
+            {
+                u.BeginReceive(r =>
+                {
+                    try
+                    {
+                        var from = new IPEndPoint(IPAddress.Any, 0);
+                        var p = DMXPacket.Parse(u.EndReceive(r, ref from));
+                        if (p != null) lock (gate) { state.Take(p); lastAt = LightStreamServer.Now; stamps.Add(lastAt); if (stamps.Count > 400) stamps.RemoveRange(0, 200); }
+                    }
+                    catch (ObjectDisposedException) { return; }
+                    catch { }
+                    Listen(u);
+                }, null);
+            }
+            catch { }
+        }
+
+        public void Stop()
+        {
+            foreach (var u in socks) try { u.Close(); } catch { }
+            socks.Clear(); config = "";
+            lock (gate) { state.Universes.Clear(); stamps.Clear(); lastAt = 0; }
+        }
+
+        public string Status
+        {
+            get
+            {
+                lock (gate)
+                {
+                    if (socks.Count == 0) return error ?? "Starting…";
+                    var now = LightStreamServer.Now; var pps = stamps.Count(s => now - s < 2) / 2;
+                    var o = "Listening for Art-Net (UDP 6454) and sACN (UDP 5568).";
+                    o += state.Universes.Count == 0 || !(now - lastAt < 5) ? " Nothing heard." : " Hearing universe" + (state.Universes.Count == 1 ? " " : "s ") + string.Join(", ", state.Universes.Keys.OrderBy(k => k)) + ", " + pps + " packets a second.";
+                    return error == null ? o : o + " " + error;
+                }
+            }
+        }
+    }
+
     /// The holiday lights on the desktop: the strip windows, the snow behind them, and the timers that run both.
     /// Nothing here runs while the lights are switched off in Settings.
     sealed class LightsController
@@ -433,6 +505,7 @@ namespace BoostBar
         public readonly LightStreamServer Stream = new LightStreamServer();
         /// A meter's reading, 0...1 (a BoostMetric value, or -1 for whatever the boost gauge reads). Set by the app.
         public Func<int, double> Reading;
+        public readonly LightDMXServer Dmx = new LightDMXServer();
 
         sealed class Display { public Screen Screen; public LightScene Scene; public List<LightStripWindow> Windows = new List<LightStripWindow>(); public double Scale; public LightScene.Span[] Spans; public string SpanKey; public bool Shown; }
         readonly List<Display> displays = new List<Display>();
@@ -466,7 +539,7 @@ namespace BoostBar
             }
             if (!LightPrefs.Enabled)
             {
-                Teardown(); Stream.Stop(); StopSnow();
+                Teardown(); Stream.Stop(); Dmx.Stop(); StopSnow();
                 timer?.Stop(); hang = 0; lit = 0;
                 return;
             }
@@ -474,6 +547,7 @@ namespace BoostBar
             Engine.Intensity = Math.Max(0.1, Math.Min(1, LightPrefs.Intensity / 100)); Engine.Speed = Math.Max(0.1, Math.Min(1, LightPrefs.Speed / 100));
             if (LightPrefs.Source == LightSource.Stream) Stream.Start(LightPrefs.StreamPort, LightPrefs.StreamLAN, LightPrefs.StreamBigEndian);
             else { Stream.Stop(); streamFrame = null; }
+            if (LightPrefs.Source == LightSource.Dmx) Dmx.Start(LightPrefs.StreamLAN); else Dmx.Stop();
             Rebuild();
             foreach (var d in displays) d.Scene.Invalidate();
             ApplySnow();
@@ -638,6 +712,12 @@ namespace BoostBar
                 if (streamFrame != null && now - Stream.LastFrameAt < 5) { streamFrame.Fill(frameLeds, LightPrefs.StreamStretch); scaleBrightness = false; }
                 else source = LightSource.Pattern;
             }
+            if (source == LightSource.Dmx)
+            {
+                // Art-Net or sACN; no packets for five seconds: back to the pattern until they resume
+                if (Dmx.Live) { Dmx.Fill(frameLeds, LightPrefs.DmxUniverse, LightPrefs.DmxRgbw); scaleBrightness = false; }
+                else source = LightSource.Pattern;
+            }
             if (source == LightSource.Gauge)
             {
                 gauge.Feed(Reading?.Invoke(LightPrefs.GaugeMetric) ?? 0, step);
@@ -673,7 +753,8 @@ namespace BoostBar
         {
             get
             {
-                if (!LightPrefs.Enabled || LightPrefs.Source != LightSource.Stream) return "Off. Choose the light stream under “Driven by” to listen.";
+                if (LightPrefs.Enabled && LightPrefs.Source == LightSource.Dmx) return Dmx.Status + " This string has " + BulbCount + " bulbs (" + (LightPrefs.DmxRgbw ? 128 : 170) + " to a universe).";
+                if (!LightPrefs.Enabled || LightPrefs.Source != LightSource.Stream) return "Off. Choose the light stream or DMX under “Driven by” to listen.";
                 var o = Stream.Listening ? "Listening on " + Stream.Address + "." : (Stream.Error ?? "Starting…");
                 if (Stream.Listening)
                 {
@@ -956,7 +1037,6 @@ namespace BoostBar
                 var en = new LightEngine(3); en.Resize(scene.Bulbs.Length); en.Pattern = LightPattern.Steady; en.Step(0.1);
                 var drew = scene.Render(en.Leds, 1, 1, 0.7, true); var again = scene.Render(en.Leds, 1, 1, 0.7, true);
                 Check("a frame draws, and an unchanged one is skipped", drew && !again && scene.Strips[0].Buf.Any(b => b != 0));
-            }
                 var wl = LightLook.Default; wl.Placement = 2;
                 var two = new LightScene(800, 500, 24, 480, 2, wl, new[] { new LightScene.Span { X0 = 100, Y0 = 200, X1 = 500, Y1 = 200, Sag = 4 }, new LightScene.Span { X0 = 300, Y0 = 60, X1 = 700, Y1 = 320, Sag = 30 } });
                 var e2 = new LightEngine(3); e2.Resize(two.Bulbs.Length); e2.Pattern = LightPattern.Steady; e2.Step(0.1);
@@ -969,6 +1049,16 @@ namespace BoostBar
                 var str = new LightString { Display = 1, X0 = 0.25, Y0 = 0.5, X1 = 0.75, Y1 = 0.125 };
                 var back = LightString.Parse(str.Text);
                 Check("a hung string is saved and read back", back != null && back.Value.Display == 1 && back.Value.X1 == 0.75 && back.Value.Y1 == 0.125);
+                var dmx = new byte[512]; dmx[0] = 255; dmx[4] = 128; dmx[509] = 9; dmx[510] = 77;
+                var art = DMXPacket.Parse(DMXPacket.ArtNet(3, dmx)); var sacn = DMXPacket.Parse(DMXPacket.Sacn(7, dmx));
+                Check("Art-Net: an ArtDmx packet parses", art != null && art.Universe == 3 && art.Data.SequenceEqual(dmx));
+                Check("sACN: an E1.31 data packet parses", sacn != null && sacn.Universe == 7 && sacn.Data.SequenceEqual(dmx));
+                Check("DMX: anything else is ignored", DMXPacket.Parse(new byte[200]) == null && DMXPacket.Parse(new byte[] { 65, 114, 116 }) == null);
+                var ds = new DMXState(); ds.Take(new DMXPacket { Universe = 4, Data = dmx }); ds.Take(new DMXPacket { Universe = 5, Data = new byte[] { 0, 0, 255 } });
+                var dl = new Led[172]; ds.Fill(dl, ds.First(-1), false);
+                Check("DMX: 170 RGB bulbs a universe, the next universe carries on", ds.First(-1) == 4 && dl[0].C.Equals(new LRGB(255, 0, 0)) && Math.Abs(dl[1].B - 128.0 / 255) < 1e-9 && dl[169].B > 0 && dl[170].C.Equals(new LRGB(0, 0, 255)) && dl[171].B == 0);
+                var d4 = new Led[2]; ds.Fill(d4, 4, true);
+                Check("DMX: four channels a bulb reads RGBW", d4[0].B == 1 && d4[1].C.Equals(new LRGB(255, 0, 0)));
             }
             catch (Exception e) { o.Add("FAIL exception " + e); fails++; }
             o.Add(fails == 0 ? "lights self-test: all passed" : "lights self-test: " + fails + " FAILED");

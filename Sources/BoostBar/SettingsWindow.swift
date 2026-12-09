@@ -1221,6 +1221,11 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             p.check("Big-endian byte order (off: little-endian, what NightDriver senders use)", get: { LightPrefs.streamBigEndian },
                     set: { LightPrefs.streamBigEndian = $0; changed() })
             p.check("Stretch a stream with a different bulb count to fit the string", get: { LightPrefs.streamStretch }, set: { LightPrefs.streamStretch = $0; changed() })
+            p.header("DMX over IP")
+            p.note("Art-Net on UDP port 6454 and sACN (E1.31) on 5568. Three channels a bulb, red, green, blue, so 170 bulbs to a universe; the next universe carries on. Uses the local-network choice above.")
+            p.text("First universe", placeholder: "lowest heard", width: 110, get: { LightPrefs.dmxUniverse < 0 ? "" : String(LightPrefs.dmxUniverse) },
+                   set: { LightPrefs.dmxUniverse = Int($0.trimmingCharacters(in: .whitespaces)).map { max(0, min(63999, $0)) } ?? -1; changed() })
+            p.check("Four channels a bulb (red, green, blue, white)", get: { LightPrefs.dmxRGBW }, set: { LightPrefs.dmxRGBW = $0; changed() })
             p.label { lights.streamStatus }
             p.header("Snow")
             p.popup("Snow", items: ["Off", "Light", "Medium", "Heavy"], get: { LightPrefs.snow }, set: { LightPrefs.snow = $0; changed() })

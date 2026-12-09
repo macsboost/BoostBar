@@ -125,6 +125,20 @@ enum LightsSelfTest {
             check("hidden wires: the bulbs start at the very edge", row0 && flush.bulbs.allSatisfy { $0.angle == 0 })
             check("a hung string is saved and read back", LightString(LightString(display: 1, x0: 0.25, y0: 0.5, x1: 0.75, y1: 0.125).text) == LightString(display: 1, x0: 0.25, y0: 0.5, x1: 0.75, y1: 0.125))
         }
+        do {
+            var levels = [UInt8](repeating: 0, count: 512); levels[0] = 255; levels[4] = 128; levels[509] = 9; levels[510] = 77
+            check("Art-Net: an ArtDmx packet parses", DMXPacket.parse(DMXPacket.artNet(universe: 3, data: levels)) == DMXPacket(universe: 3, data: levels))
+            check("sACN: an E1.31 data packet parses", DMXPacket.parse(DMXPacket.sacn(universe: 7, data: levels)) == DMXPacket(universe: 7, data: levels))
+            check("DMX: anything else is ignored", DMXPacket.parse([UInt8](repeating: 0, count: 200)) == nil && DMXPacket.parse([65, 114, 116]) == nil)
+            var ds = DMXState(); ds.take(DMXPacket(universe: 4, data: levels)); ds.take(DMXPacket(universe: 5, data: [0, 0, 255]))
+            var dl = [LightEngine.Led](repeating: .init(), count: 172)
+            ds.fill(&dl, first: ds.first(-1), rgbw: false)
+            check("DMX: 170 RGB bulbs a universe, the next universe carries on", ds.first(-1) == 4 && dl[0].c == LRGB(255, 0, 0) && abs(dl[1].b - 128.0 / 255) < 1e-9
+                  && dl[169].b > 0 && dl[170].c == LRGB(0, 0, 255) && dl[171].b == 0)
+            var d4 = [LightEngine.Led](repeating: .init(), count: 2)
+            ds.fill(&d4, first: 4, rgbw: true)
+            check("DMX: four channels a bulb reads RGBW", d4[0].b == 1 && d4[1].c == LRGB(255, 0, 0))
+        }
         print(fails == 0 ? "lights self-test: all passed" : "lights self-test: \(fails) FAILED")
         exit(fails == 0 ? 0 : 1)
     }

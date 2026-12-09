@@ -328,6 +328,10 @@ namespace BoostBar
             p.Check("Accept senders on the local network (off: this computer only)", () => LightPrefs.StreamLAN, v => LightPrefs.StreamLAN = v);
             p.Check("Big-endian byte order (off: little-endian, what NightDriver senders use)", () => LightPrefs.StreamBigEndian, v => LightPrefs.StreamBigEndian = v);
             p.Check("Stretch a stream with a different bulb count to fit the string", () => LightPrefs.StreamStretch, v => LightPrefs.StreamStretch = v);
+            p.Header("DMX over IP");
+            p.Note("Art-Net on UDP port 6454 and sACN (E1.31) on 5568. Three channels a bulb, red, green, blue, so 170 bulbs to a universe; the next universe carries on. Uses the local-network choice above.");
+            p.Text("First universe", "lowest heard", () => LightPrefs.DmxUniverse < 0 ? "" : LightPrefs.DmxUniverse.ToString(), v => LightPrefs.DmxUniverse = int.TryParse(v.Trim(), out var n) ? Math.Max(0, Math.Min(63999, n)) : -1, 110);
+            p.Check("Four channels a bulb (red, green, blue, white)", () => LightPrefs.DmxRgbw, v => LightPrefs.DmxRgbw = v);
             p.Note(LightsController.Shared.StreamStatus, true);
             p.Header("Snow");
             p.Popup("Snow", new[] { "Off", "Light", "Medium", "Heavy" }, () => LightPrefs.Snow, i => LightPrefs.Snow = i);

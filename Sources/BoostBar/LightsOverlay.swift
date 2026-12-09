@@ -8,6 +8,7 @@ final class LightsController {
     let engine = LightEngine(seed: UInt64(Date().timeIntervalSince1970 * 1000) | 1)
     let gauge = GaugeDriver()
     let stream = LightStreamServer()
+    let dmx = LightDMXServer()
     /// A meter's reading, 0...1 (`BoostMetric` raw value, or -1 for whatever the boost gauge reads). Set by the app.
     var reading: ((Int) -> Double)?
     /// The stream's state changed (Settings shows it).
@@ -64,7 +65,7 @@ final class LightsController {
     func apply() {
         watch()
         guard LightPrefs.enabled else {
-            teardown(); stream.stop(); stopSnow(); timer?.invalidate(); timer = nil; interval = 0
+            teardown(); stream.stop(); dmx.stop(); stopSnow(); timer?.invalidate(); timer = nil; interval = 0
             hang = 0; lit = 0
             return
         }
@@ -75,6 +76,7 @@ final class LightsController {
         if LightPrefs.source == .stream {
             stream.start(port: LightPrefs.streamPort, lan: LightPrefs.streamLAN, bigEndian: LightPrefs.streamBigEndian)
         } else { stream.stop(); streamFrame = nil }
+        if LightPrefs.source == .dmx { dmx.start(lan: LightPrefs.streamLAN) } else { dmx.stop() }
         rebuildIfNeeded()
         for d in displays { d.scene.invalidate() }
         applySnow()
@@ -306,6 +308,10 @@ final class LightsController {
                 scaleBrightness = false
             } else { source = .pattern }
         }
+        if source == .dmx {
+            // Art-Net or sACN; no packets for five seconds: back to the pattern until they resume
+            if dmx.live { dmx.fill(&frameLeds, first: LightPrefs.dmxUniverse, rgbw: LightPrefs.dmxRGBW); scaleBrightness = false } else { source = .pattern }
+        }
         if source == .gauge {
             gauge.feed(reading?(LightPrefs.gaugeMetric) ?? 0, dt: d)
             switch LightPrefs.gaugeMode {
@@ -334,8 +340,9 @@ final class LightsController {
     }
 
     private func reportStatus(_ now: Double) {
-        guard LightPrefs.source == .stream, now - statusAt > 1 else { return }
+        guard LightPrefs.source == .stream || LightPrefs.source == .dmx, now - statusAt > 1 else { return }
         statusAt = now
+        if LightPrefs.source == .dmx { let k = dmx.status; if k != statusKey { statusKey = k; onStatus?() }; return }
         let s = stream.snapshot
         let key = "\(s.listening)|\(s.clients)|\(s.error ?? "")|\(s.leds)|\(Int(s.fps))|\(s.looksSwapped)"
         if key != statusKey { statusKey = key; onStatus?() }
@@ -343,7 +350,8 @@ final class LightsController {
 
     /// One line for Settings.
     var streamStatus: String {
-        guard LightPrefs.enabled, LightPrefs.source == .stream else { return "Off. Choose the light stream under “Driven by” to listen." }
+        if LightPrefs.enabled, LightPrefs.source == .dmx { return dmx.status + " This string has \(bulbCount) bulbs (\(LightPrefs.dmxRGBW ? 128 : 170) to a universe)." }
+        guard LightPrefs.enabled, LightPrefs.source == .stream else { return "Off. Choose the light stream or DMX under “Driven by” to listen." }
         let s = stream.snapshot
         var out = s.listening ? "Listening on \(s.address)." : (s.error ?? "Starting…")
         if s.listening {
