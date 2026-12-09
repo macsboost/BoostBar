@@ -1222,7 +1222,6 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             #if !APPSTORE
             if ShakeDetector.hasSensor {
                 p.check("Tilting or swaying this MacBook moves them too", get: { LightPrefs.tilt }, set: { LightPrefs.tilt = $0; changed() })
-                p.check("They lean the wrong way when it tilts: turn it round", get: { LightPrefs.tiltFlip }, set: { LightPrefs.tiltFlip = $0; changed() })
             }
             #endif
             p.check("Hide the wires (only the bulbs poke in, flush with the edge)", get: { LightPrefs.flush }, set: { LightPrefs.flush = $0; changed() })

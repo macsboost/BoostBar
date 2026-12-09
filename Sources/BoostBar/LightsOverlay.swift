@@ -73,9 +73,8 @@ final class LightsController {
 
     /// The motion sensor's reading: gravity's sideways part and the Mac's sideways acceleration, both in g.
     func motion(gravityX: Double, shakeX: Double) {
-        let f = LightPrefs.tiltFlip ? -1.0 : 1.0
-        tiltNow = -asin(max(-1, min(1, gravityX))) * f
-        shakeSum += shakeX * f; shakeCount += 1
+        tiltNow = -asin(max(-1, min(1, gravityX)))
+        shakeSum += shakeX; shakeCount += 1
         if quiet >= 45, abs(shakeX) > 0.04 || abs(tiltNow - tiltUsed) > 0.03 { quiet = 0; retime(fast: true) }
     }
 
