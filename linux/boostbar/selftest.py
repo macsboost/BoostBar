@@ -5,7 +5,7 @@ import os
 import sys
 import time
 
-from . import alerts, corners, dbus_api, lights, monitors, prefs, updater, weather
+from . import alerts, corners, dbus_api, lights, logfile, monitors, prefs, radar, updater, weather
 
 
 def selftest():
@@ -84,6 +84,47 @@ def selftest():
     e = lights.LightsEngine()
     e.pattern, e.palette = 'steady', 'warm'
     expect(not e.moving, 'steady warm lights need no frames')
+
+    # radar: the four tiles around a place, and RainViewer's frame list
+    t = radar.tiles_for(33.7, -78.9)
+    expect([(a_[0], a_[1]) for a_ in t] == [(17, 25), (18, 25), (17, 26), (18, 26)] and all(-256 < a_[2] <= 0 or 0 < a_[2] < 256 for a_ in t),
+           'radar tiles around Myrtle Beach')
+    maps = {'host': 'https://h', 'radar': {'past': [{'time': 1000 + 600 * i, 'path': '/p%d' % i} for i in range(13)]}}
+    fl = radar.frame_list(maps)
+    expect(len(fl) == 6 and fl[-1] == ('https://h/p12', 0) and fl[0][1] == 50 and radar.frame_list({}) == [], 'radar frame list')
+    # forecast days and severe weather alerts
+    days = weather.parse_days({'time': ['2026-12-09', '2026-12-10'], 'weather_code': [3, 61], 'temperature_2m_max': [60.1, 55],
+                               'temperature_2m_min': [44, 40], 'precipitation_probability_max': [10, 80]})
+    expect(days == [('Today', 3, 60.1, 44, 10), ('Thu', 61, 55, 40, 80)] and weather.parse_days({}) == [], 'forecast days')
+    al = weather.parse_alerts({'features': [{'properties': {'event': 'Flood Watch', 'severity': 'Moderate'}},
+                                            {'properties': {'event': 'Tornado Warning', 'severity': 'Extreme'}},
+                                            {'properties': {'event': 'Flood Watch', 'severity': 'Moderate'}}]})
+    expect(al == ['Tornado Warning', 'Flood Watch'] and weather.parse_alerts(None) == [], 'severe weather alerts')
+    # the bar: order, styles and the gauge
+    from . import render
+    st = _Fake()
+    strip = render.Strip(st)
+    w_slim = strip.layout()
+    expect([k for k, _, _ in strip.pieces] == ['eyes', 'awake', 'network', 'disk', 'battery', 'cpu', 'gpu', 'memory', 'temperature', 'gauge', 'weather', 'lights'],
+           'bar order: %s' % [k for k, _, _ in strip.pieces])
+    st.prefs.update(order=['weather', 'cpu', 'eyes'] + [k for k in st.prefs['order'] if k not in ('weather', 'cpu', 'eyes')], memory_style='bar', stacked_labels=False)
+    w_bar = strip.layout()
+    expect([k for k, _, _ in strip.pieces][:4] == ['weather', 'cpu', 'eyes', 'awake'] and w_bar != w_slim, 'bar reorder and styles change the layout')
+    st.prefs['gauge_reads'] = 'memory'
+    expect(abs(strip.gauge_value() - st.memory.fraction) < 1e-9 and 0 <= render.Strip(_Fake()).gauge_value() <= 1, 'boost gauge value')
+    import tempfile
+    with tempfile.TemporaryDirectory() as d_:
+        old = prefs.Prefs(os.path.join(d_, 's.json'))
+        old.values['order'] = ['eyes', 'cpu', 'weather']        # saved before the gauge existed
+        old.save()
+        expect(prefs.Prefs(os.path.join(d_, 's.json'))['order'][-2:] == ['gauge', 'weather'] and len(prefs.Prefs(os.path.join(d_, 's.json'))['order']) == len(prefs.PIECES),
+               'an older saved order gains the new pieces')
+        lp = os.path.join(d_, 'log', 'boostbar.log')
+        logfile.log('x' * 100, lp)
+        with open(lp, 'a') as f:
+            f.write('y' * (logfile.LIMIT + 1))
+        logfile.log('after', lp)
+        expect(os.path.getsize(lp) < 200 and os.path.exists(os.path.join(d_, 'log', 'boostbar.old.log')), 'the log rotates at 1 MB')
 
     # the top bar's D-Bus payload: its keys and types, and it survives JSON both ways
     st = _Fake()
@@ -182,6 +223,27 @@ def snapshot(out):
         strip.draw(cr)
         surf.write_to_png(os.path.join(out, name))
     render.tray_icon(os.path.join(out, 'tray.png'), 0.31, 0.58, 0.4)
+    # the other styles: numbers, graphs, no stacked labels, sleepy eyes in a Santa hat, the gauge on memory
+    st2 = _Fake()
+    st2.prefs.update(network_style='text', cpu_style='slim', gpu_style='graph', memory_style='bar', gauge_reads='memory')
+    st2.eyes.mood, st2.eyes.hat = 'sleepy', True
+    st3 = _Fake()
+    st3.prefs.update(network_style='slim', stacked_labels=False, order=['weather', 'gauge', 'eyes', 'cpu', 'memory', 'network', 'disk', 'battery', 'gpu', 'temperature'])
+    st3.eyes.mood = 'stressed'
+    st3.keep_awake.on = False
+    surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, 900, 140)
+    cr = cairo.Context(surf)
+    cr.set_source_rgb(0.32, 0.45, 0.62)
+    cr.paint()
+    cr.scale(2, 2)
+    for i, s_ in enumerate((st2, st3)):
+        sp = render.Strip(s_)
+        sp.layout()
+        cr.save()
+        cr.translate(10, 6 + i * 34)
+        sp.draw(cr)
+        cr.restore()
+    surf.write_to_png(os.path.join(out, 'bar_styles.png'))
     # the holiday lights, each bulb kind, over a desktop-ish background
     for bulb, palette, pattern in (('c9', 'classic', 'steady'), ('mini', 'candy', 'chase'), ('globe', 'warm', 'flicker')):
         e = lights.LightsEngine()
@@ -264,11 +326,38 @@ def snapshot_ui(out):
     return 0
 
 
+def snapshot_radar(out):
+    """The real radar and forecast for Myrtle Beach, SC (needs the internet; CI looks at the picture)."""
+    import cairo
+    from . import render
+    os.makedirs(out, exist_ok=True)
+    r = radar.Radar()
+    r._work(33.70, -78.89, (33.7, -78.89))
+    print('radar: %d frames, borders %s, %s' % (len(r.frames), 'yes' if r.borders else 'no', r.problem or 'ok'))
+    surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, 540, 540)
+    cr = cairo.Context(surf)
+    cr.scale(2, 2)
+    cr.set_source_rgb(0.09, 0.10, 0.09)
+    cr.paint()
+    r.draw(cr, 12, 12, 246, len(r.frames) - 1)
+    surf.write_to_png(os.path.join(out, 'radar.png'))
+    w = weather.Weather({'weather_lat': 33.70, 'weather_lon': -78.89, 'fahrenheit': True})
+    w.refresh()
+    for _ in range(40):
+        if w.updated:
+            break
+        time.sleep(0.5)
+    print('weather: %s %s, days %s, alerts %s, %s' % (w.text, w.words, w.days, w.alerts, w.problem or 'ok'))
+    return 0 if r.frames and w.days else 1
+
+
 def run(argv):
     if '--selftest' in argv:
         return selftest()
     if '--snapshot' in argv:
         return snapshot(argv[argv.index('--snapshot') + 1])
+    if '--snapshot-radar' in argv:
+        return snapshot_radar(argv[argv.index('--snapshot-radar') + 1])
     if '--snapshot-ui' in argv:
         return snapshot_ui(argv[argv.index('--snapshot-ui') + 1])
     return None

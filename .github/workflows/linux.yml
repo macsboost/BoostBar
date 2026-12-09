@@ -50,6 +50,9 @@ jobs:
         run: |
           boostbar --snapshot snapshots
           xvfb-run -a -s "-screen 0 1600x900x24" boostbar --snapshot-ui snapshots
+          # the live radar and forecast (needs the weather services; a hiccup there doesn't fail the build)
+          boostbar --snapshot-radar snapshots || echo "::warning::the live radar or forecast couldn't be fetched"
+
 
       - name: Smoke test (starts on a virtual display, keeps running; idle cost on this runner)
         run: |

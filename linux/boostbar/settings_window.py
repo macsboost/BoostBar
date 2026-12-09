@@ -17,6 +17,7 @@ class SettingsWindow(Gtk.Window):
         self.set_icon_name('boostbar')
         nb = Gtk.Notebook()
         nb.append_page(self.page_bar(), Gtk.Label(label='Bar'))
+        nb.append_page(self.page_style(), Gtk.Label(label='Style'))
         nb.append_page(self.page_weather(), Gtk.Label(label='Weather'))
         nb.append_page(self.page_lights(), Gtk.Label(label='Lights'))
         nb.append_page(self.page_alerts(), Gtk.Label(label='Alerts'))
@@ -84,15 +85,11 @@ class SettingsWindow(Gtk.Window):
 
     def page_bar(self):
         b = self.box()
-        self.header(b, 'Show in the bar')
-        s = self.app.state
-        for key, text in (('eyes', 'Googly eyes'), ('network', 'Network graph (upload above, download below)'),
-                          ('disk', 'Disk lights (reading, writing)'), ('battery', 'Battery'), ('cpu', 'CPU'),
-                          ('gpu', 'GPU'), ('memory', 'Memory'), ('temperature', 'CPU temperature'), ('weather', 'Weather')):
-            c = self.check(b, text, 'show_' + key)
-            missing = {'battery': s.battery.percent is None, 'gpu': not s.gpu.available, 'temperature': s.thermal.cpu is None}.get(key)
-            if missing:
-                c.set_label(text + ' (not found on this computer)')
+        self.header(b, 'Show in the bar, left to right')
+        self.rows = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        b.pack_start(self.rows, False, False, 0)
+        self.fill_rows()
+        self.note(b, 'The arrows move a piece left or right in the bar.')
         self.header(b, 'Where BoostBar shows')
         self.check(b, 'Show the bar on the desktop', 'show_desktop_bar')
         row = Gtk.Box(spacing=8)
@@ -121,6 +118,57 @@ class SettingsWindow(Gtk.Window):
                   'AppIndicator extension adds a tray.')
         return b
 
+    def fill_rows(self):
+        """The pieces in their order, each with a tick box and arrows to move it."""
+        for c in self.rows.get_children():
+            self.rows.remove(c)
+        s = self.app.state
+        titles = dict(prefs_mod.PIECES)
+        order = list(self.p['order'])
+        for i, key in enumerate(order):
+            row = Gtk.Box(spacing=4)
+            text = titles[key]
+            if {'battery': s.battery.percent is None, 'gpu': not s.gpu.available, 'temperature': s.thermal.cpu is None}.get(key):
+                text += ' (not found on this computer)'
+            c = Gtk.CheckButton(label=text)
+            c.set_active(bool(self.p['show_' + key]))
+            c.connect('toggled', lambda w, k=key: self.p.__setitem__('show_' + k, w.get_active()))
+            row.pack_start(c, True, True, 0)
+            for arrow, step, tip in (('go-up-symbolic', -1, 'Move left in the bar'), ('go-down-symbolic', 1, 'Move right in the bar')):
+                bt = Gtk.Button.new_from_icon_name(arrow, Gtk.IconSize.MENU)
+                bt.set_relief(Gtk.ReliefStyle.NONE)
+                bt.set_tooltip_text(tip)
+                bt.set_sensitive(0 <= i + step < len(order))
+                bt.connect('clicked', lambda w, k=key, d=step: self.move_piece(k, d))
+                row.pack_start(bt, False, False, 0)
+            self.rows.pack_start(row, False, False, 0)
+        self.rows.show_all()
+
+    def move_piece(self, key, step):
+        order = list(self.p['order'])
+        i = order.index(key)
+        j = i + step
+        if 0 <= j < len(order):
+            order[i], order[j] = order[j], order[i]
+            self.p['order'] = order
+            self.fill_rows()
+
+    def page_style(self):
+        b = self.box()
+        self.header(b, 'How the pieces look')
+        self.combo(b, 'Network', [('graph', 'Graph'), ('slim', 'Slim bar (up above, down below)'), ('text', 'Numbers')], 'network_style')
+        self.combo(b, 'CPU', [('graph', 'Graph with a number'), ('slim', 'Slim bar')], 'cpu_style')
+        self.combo(b, 'GPU', [('graph', 'Graph with a number'), ('slim', 'Slim bar')], 'gpu_style')
+        self.combo(b, 'Memory', [('bar', 'Bar with a number'), ('slim', 'Slim bar')], 'memory_style')
+        self.combo(b, 'Boost gauge reads', prefs_mod.GAUGE_READS, 'gauge_reads')
+        self.check(b, 'Label the pieces with stacked text: NET, CPU, GPU, MEM', 'stacked_labels')
+        self.combo(b, 'Readings', [(1, 'Once a second'), (2, 'Twice a second'), (5, '5 times a second')], 'updates_per_second', cast=int)
+        self.note(b, 'Faster readings make livelier graphs and use a little more of the CPU.')
+        self.header(b, 'Googly eyes')
+        self.check(b, 'Moods: bloodshot when the CPU is busy, sleepy when nothing is happening', 'eye_moods')
+        self.combo(b, 'Santa hat', [('december', 'In December'), ('always', 'Always'), ('never', 'Never')], 'santa_hat')
+        return b
+
     def page_weather(self):
         b = self.box()
         self.header(b, 'Place')
@@ -135,8 +183,16 @@ class SettingsWindow(Gtk.Window):
         row.pack_start(self.place, True, True, 0)
         row.pack_start(go, False, False, 0)
         b.pack_start(row, False, False, 0)
-        self.place_note = self.note(b, 'BoostBar never looks up where this computer is: it uses the place you type. '
-                                       'Weather comes from Open-Meteo.')
+        here = Gtk.Button(label='Use My Location')
+        here.set_halign(Gtk.Align.START)
+        here.connect('clicked', lambda *_: self.use_location())
+        b.pack_start(here, False, False, 0)
+        self.place_note = self.note(b, 'BoostBar uses the place you type. It only asks the desktop where this computer '
+                                       'is when you click Use My Location, once, to the nearest city. Weather comes '
+                                       'from Open-Meteo; severe weather alerts (US only) from the National Weather Service.')
+        self.header(b, 'In the hover')
+        self.check(b, 'Show the radar loop (rain in the last hour, from RainViewer)', 'weather_radar')
+        self.note(b, 'The radar is fetched only when you point at the weather. State lines show in the US only.')
         self.header(b, 'Units')
         self.check(b, 'Fahrenheit and mph (off: Celsius and km/h)', 'fahrenheit')
         return b
@@ -159,6 +215,17 @@ class SettingsWindow(Gtk.Window):
                 msg = str(e) if isinstance(e, ValueError) else "The place couldn't be looked up (offline?)."
                 GLib.idle_add(self.place_note.set_text, msg)
         threading.Thread(target=work, daemon=True).start()
+
+    def use_location(self):
+        from .weather import locate
+        self.place_note.set_text('Asking the desktop where this computer is…')
+
+        def done(lat, lon, why):
+            if why:
+                self.place_note.set_text(why)
+            else:
+                self.place_found(lat, lon, 'My location (%.2f, %.2f)' % (lat, lon))
+        locate(done)
 
     def place_found(self, lat, lon, name):
         self.p['weather_place'] = name
@@ -278,12 +345,24 @@ class SettingsWindow(Gtk.Window):
                      'installed this one. BoostBar sends nothing about you anywhere.')
         self.header(b, 'About')
         row = Gtk.Box(spacing=8)
-        for text, fn in (('About BoostBar', self.app.about), ('GitHub', lambda: self._open('https://github.com/macsboost/BoostBar'))):
+        for text, fn in (('About BoostBar', self.app.about), ('GitHub', lambda: self._open('https://github.com/macsboost/BoostBar')),
+                         ('Licenses', self.licenses), ('Open Log Folder', self.log_folder)):
             bt = Gtk.Button(label=text)
             bt.connect('clicked', lambda w, f=fn: f())
             row.pack_start(bt, False, False, 0)
         b.pack_start(row, False, False, 0)
         return b
+
+    def licenses(self):
+        import os
+        local = '/usr/share/doc/boostbar/copyright'
+        self._open('file://' + local if os.path.exists(local) else 'https://github.com/macsboost/BoostBar/blob/main/LICENSE')
+
+    def log_folder(self):
+        import os
+        from . import logfile
+        os.makedirs(logfile.DIR, exist_ok=True)
+        self._open('file://' + logfile.DIR)
 
     def _open(self, url):
         from .app import open_url

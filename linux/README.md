@@ -51,13 +51,21 @@ Most Linux desktops don't let an app draw inside the top bar or the taskbar, so 
 window that floats above the others (on GNOME 46, the extension below puts it in the top bar instead). Drag the
 floating bar anywhere, click it for the menu, and point at a piece for its chart:
 
-- googly eyes that watch the pointer
-- network graph (upload above the line, download below)
+- googly eyes that watch the pointer, with moods (bloodshot when the CPU is busy, sleepy when nothing is
+  happening) and a Santa hat in December
+- network (a graph, a slim bar or numbers; upload above the line, download below)
 - disk lights (reading, writing)
 - battery (laptops)
-- CPU (user and system), GPU (AMD, or NVIDIA with `nvidia-smi`), memory
+- CPU (user and system), GPU (AMD, or NVIDIA with `nvidia-smi`) and memory, each as a graph or a slim bar
 - CPU temperature
-- weather from Open-Meteo, for a city or US ZIP code you type in Settings (BoostBar never looks up where you are)
+- the boost gauge: a needle for CPU, memory, network, GPU, temperature or battery, or just for show
+- weather from Open-Meteo, for a city or US ZIP code you type in Settings, or "Use My Location" (asked once, only
+  when you click it). Its hover has the next five days, severe weather alerts (US) and a radar loop of the last
+  hour's rain from RainViewer.
+
+Settings > Bar turns pieces on and off and moves them left or right; Settings > Style picks how each looks and how
+often the readings update. Problems are written to `~/.local/state/boostbar/boostbar.log` (Settings > General >
+Open Log Folder).
 
 The tray icon shows three little bars (CPU, memory, network) and, next to it, the readout you pick in Settings.
 

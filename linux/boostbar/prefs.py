@@ -47,6 +47,20 @@ DEFAULTS = {
     # keep awake and hot corners (corner -> action); the corners are set per desktop below
     'keep_display_awake': True,
     'corners': None,
+    # the order of the pieces, left to right (the cup and the lights switch keep their places at the ends)
+    'order': ['eyes', 'network', 'disk', 'battery', 'cpu', 'gpu', 'memory', 'temperature', 'gauge', 'weather'],
+    # how the pieces look
+    'show_gauge': True,
+    'gauge_reads': 'show',        # see GAUGE_READS
+    'stacked_labels': True,       # NET, CPU, MEM down the side of a piece
+    'network_style': 'graph',     # graph, slim, text
+    'cpu_style': 'graph',         # graph, slim
+    'gpu_style': 'slim',
+    'memory_style': 'slim',       # bar, slim
+    'updates_per_second': 1,      # 1, 2 or 5 readings a second
+    'eye_moods': True,
+    'santa_hat': 'december',      # december, always, never
+    'weather_radar': True,
     # the GNOME Shell extension has shown BoostBar in the top bar at least once
     'top_bar_seen': False,
 }
@@ -57,6 +71,13 @@ def default_corners():
     there keep awake goes to the bottom left."""
     d = (os.environ.get('XDG_CURRENT_DESKTOP') or '').lower()
     return {'bottom_left' if 'gnome' in d else 'top_left': 'keep_awake', 'top_right': 'screensaver'}
+
+PIECES = [('eyes', 'Googly eyes'), ('network', 'Network'), ('disk', 'Disk lights (reading, writing)'),
+          ('battery', 'Battery'), ('cpu', 'CPU'), ('gpu', 'GPU'), ('memory', 'Memory'),
+          ('temperature', 'CPU temperature'), ('gauge', 'Boost gauge'), ('weather', 'Weather')]
+GAUGE_READS = [('show', 'Just for show'), ('cpu', 'CPU'), ('memory', 'Memory'), ('network', 'Network (up or down)'),
+               ('download', 'Network download only'), ('gpu', 'GPU'), ('temperature', 'CPU temperature'),
+               ('battery', 'Battery')]
 
 TRAY_LABELS = [('none', 'Nothing (just the icon)'), ('cpu', 'CPU'), ('cpu_memory', 'CPU and memory'),
                ('network', 'Network'), ('temperature', 'Temperature'), ('weather', 'Weather')]
@@ -75,6 +96,12 @@ class Prefs:
                     self.values.update({k: v for k, v in stored.items() if k in DEFAULTS})
             except (OSError, ValueError):
                 pass
+        # an order saved before a piece existed: new pieces go before the weather
+        order = [k for k in self.values.get('order') or [] if k in dict(PIECES)]
+        for k, _ in PIECES:
+            if k not in order:
+                order.insert(max(0, len(order) - 1), k)
+        self.values['order'] = order
         if self.values.get('corners') is None:
             self.values['corners'] = default_corners()
         self.listeners = []

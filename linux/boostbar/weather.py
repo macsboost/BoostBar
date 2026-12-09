@@ -58,6 +58,77 @@ def geocode(place):
     return float(pick['latitude']), float(pick['longitude']), label
 
 
+def parse_days(daily):
+    """Open-Meteo's daily block -> [(day name, code, high, low, chance of rain)], today first ("Today")."""
+    out = []
+    for i, date in enumerate(daily.get('time') or []):
+        try:
+            name = 'Today' if i == 0 else time.strftime('%a', time.strptime(date, '%Y-%m-%d'))
+            pop = (daily.get('precipitation_probability_max') or [None] * 9)[i]
+            out.append((name, daily['weather_code'][i], daily['temperature_2m_max'][i], daily['temperature_2m_min'][i], pop))
+        except (ValueError, KeyError, IndexError, TypeError):
+            break
+    return out
+
+
+def parse_alerts(geojson):
+    """The National Weather Service's active alerts -> [event names], the most severe first, no repeats."""
+    rank = {'Extreme': 0, 'Severe': 1, 'Moderate': 2, 'Minor': 3}
+    rows = []
+    for f in (geojson or {}).get('features') or []:
+        p = f.get('properties') or {}
+        if p.get('event'):
+            rows.append((rank.get(p.get('severity'), 4), p['event']))
+    out = []
+    for _, e in sorted(rows):
+        if e not in out:
+            out.append(e)
+    return out
+
+
+def locate(done, timeout=20):
+    """Asks the desktop's location service (GeoClue) where this computer is, once, to city accuracy, and only when
+    the person clicks "Use My Location". Calls done(lat, lon, None) or done(None, None, why) on the main loop."""
+    from gi.repository import Gio, GLib
+    state = {'finished': False}
+
+    def finish(lat, lon, why):
+        if not state['finished']:
+            state['finished'] = True
+            done(lat, lon, why)
+        return False
+
+    try:
+        bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+        name = 'org.freedesktop.GeoClue2'
+        client = bus.call_sync(name, '/org/freedesktop/GeoClue2/Manager', name + '.Manager', 'GetClient', None,
+                               GLib.VariantType.new('(o)'), Gio.DBusCallFlags.NONE, 5000, None).unpack()[0]
+
+        def setp(prop, variant):
+            bus.call_sync(name, client, 'org.freedesktop.DBus.Properties', 'Set',
+                          GLib.Variant('(ssv)', (name + '.Client', prop, variant)), None, Gio.DBusCallFlags.NONE, 5000, None)
+        setp('DesktopId', GLib.Variant('s', 'com.macsboost.boostbar'))
+        setp('RequestedAccuracyLevel', GLib.Variant('u', 4))        # city
+
+        def updated(_c, _s, _p, _i, _n, params):
+            new = params.unpack()[1]
+            try:
+                props = bus.call_sync(name, new, 'org.freedesktop.DBus.Properties', 'GetAll',
+                                      GLib.Variant('(s)', (name + '.Location',)), GLib.VariantType.new('(a{sv})'),
+                                      Gio.DBusCallFlags.NONE, 5000, None).unpack()[0]
+                finish(float(props['Latitude']), float(props['Longitude']), None)
+            except Exception as e:
+                finish(None, None, str(e))
+            bus.call(name, client, name + '.Client', 'Stop', None, None, Gio.DBusCallFlags.NONE, 3000, None, None)
+
+        bus.signal_subscribe(name, name + '.Client', 'LocationUpdated', client, None, Gio.DBusSignalFlags.NONE, updated)
+        bus.call_sync(name, client, name + '.Client', 'Start', None, None, Gio.DBusCallFlags.NONE, 5000, None)
+        GLib.timeout_add_seconds(timeout, lambda: finish(None, None, "The location service didn't answer."))
+    except Exception:
+        GLib.idle_add(finish, None, None, "This desktop's location service isn't available, or location is turned off. "
+                                          "Type a place instead.")
+
+
 class Weather:
     def __init__(self, prefs, on_change=None):
         self.prefs = prefs
@@ -66,6 +137,8 @@ class Weather:
         self.code = None
         self.is_day = True
         self.wind = None
+        self.days = []            # the next days: (name, code, high, low, chance of rain %)
+        self.alerts = []          # severe weather alerts in force (US, from the National Weather Service)
         self.updated = 0.0
         self.problem = ''
         self._busy = False
@@ -102,12 +175,21 @@ class Weather:
             try:
                 q = {'latitude': '%.3f' % lat, 'longitude': '%.3f' % lon,
                      'current': 'temperature_2m,weather_code,is_day,wind_speed_10m',
+                     'daily': 'weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max',
+                     'forecast_days': 5, 'timezone': 'auto',
                      'temperature_unit': 'fahrenheit' if f else 'celsius',
                      'wind_speed_unit': 'mph' if f else 'kmh'}
-                d = _get('https://api.open-meteo.com/v1/forecast?' + urllib.parse.urlencode(q))['current']
+                full = _get('https://api.open-meteo.com/v1/forecast?' + urllib.parse.urlencode(q))
+                d = full['current']
                 self.temp, self.code = d.get('temperature_2m'), d.get('weather_code')
                 self.is_day, self.wind = bool(d.get('is_day', 1)), d.get('wind_speed_10m')
+                self.days = parse_days(full.get('daily') or {})
                 self.problem = ''
+                try:    # severe weather alerts: the US only; anywhere else this finds nothing
+                    a = _get('https://api.weather.gov/alerts/active?point=%.3f,%.3f' % (lat, lon))
+                    self.alerts = parse_alerts(a)
+                except Exception:
+                    self.alerts = []
             except Exception as e:  # offline, or the service is down: keep the last reading, try again later
                 self.problem = 'Weather could not be reached (%s). BoostBar tries again in a few minutes.' % e.__class__.__name__
             self.updated = time.time()

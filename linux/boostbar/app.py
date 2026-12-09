@@ -16,8 +16,10 @@ gi.require_version('Gtk', '3.0')
 gi.require_version('Gdk', '3.0')
 from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
 
-from . import alerts as alerts_mod, corners as corners_mod, dbus_api, lights as lights_mod, monitors, power, \
-    prefs as prefs_mod, render, updater  # noqa: E402
+from . import alerts as alerts_mod, corners as corners_mod, dbus_api, lights as lights_mod, logfile, monitors, \
+    power, prefs as prefs_mod, render, updater  # noqa: E402
+from .radar import Radar  # noqa: E402
+from . import weather as weather_mod  # noqa: E402
 from .weather import Weather  # noqa: E402
 
 AppIndicator = None
@@ -202,12 +204,43 @@ class Popup(Gtk.Window):
         self.set_size_request(self.W, self.H)
         self.connect('draw', self.on_draw)
         self._hide_id = None
+        self.radar = Radar(on_change=lambda: GLib.idle_add(self.queue_draw))
+        self.radar_frame = 0
+        self.radar_timer = None
+
+    def weather_extra(self):
+        """What the weather's hover shows under its lines: (forecast days, radar on)."""
+        w = self.app.state.weather
+        return (w.days if w.configured else []), bool(w.configured and self.app.prefs['weather_radar'])
+
+    def size_for(self, piece):
+        if piece != 'weather':
+            return 270, 158
+        days, radar = self.weather_extra()
+        n = len(self.content()[1])
+        return 270, 46 + n * 15 + (64 if days else 0) + (246 + 10 if radar else 0)
+
+    def _radar_tick(self):
+        if not self.get_visible() or self.piece != 'weather':
+            self.radar_timer = None
+            return False
+        self.radar_frame += 1
+        self.queue_draw()
+        return True
 
     def show_for(self, piece, bar):
         if self._hide_id:
             GLib.source_remove(self._hide_id)
             self._hide_id = None
         self.piece = piece
+        self.W, self.H = self.size_for(piece)
+        self.set_size_request(self.W, self.H)
+        self.resize(self.W, self.H)
+        if piece == 'weather' and self.weather_extra()[1]:
+            s = self.app.state
+            self.radar.want(s.prefs['weather_lat'], s.prefs['weather_lon'])
+            if not self.radar_timer:                      # the loop: two frames a second while the hover is up
+                self.radar_timer = GLib.timeout_add(500, self._radar_tick)
         bx, by = bar.get_position()
         bw, bh = bar.get_size()
         px = next((x for k, x, w in self.app.strip.pieces if k == piece), 0) * bar.scale
@@ -274,11 +307,15 @@ class Popup(Gtk.Window):
             w = s.weather
             if not w.configured:
                 return ('Weather', ['Type a city or US ZIP code in', 'Settings > Weather.'], (), (), None)
-            lines = [w.words] + (['Wind %d %s' % (round(w.wind), 'mph' if s.prefs['fahrenheit'] else 'km/h')] if w.wind is not None else [])
+            lines = ['⚠ ' + a for a in w.alerts[:3]]
+            lines += [w.words] + (['Wind %d %s' % (round(w.wind), 'mph' if s.prefs['fahrenheit'] else 'km/h')] if w.wind is not None else [])
             lines.append(s.prefs['weather_place'])
             if w.problem:
                 lines.append(w.problem[:60])
             return ('Weather  ' + w.text, lines, (), (), None)
+        if p == 'gauge':
+            what = dict(prefs_mod.GAUGE_READS).get(s.prefs['gauge_reads'], '')
+            return ('Boost gauge  %d%%' % round(self.app.strip.gauge_value() * 100), ['Reads: ' + what, 'Change it in Settings > Style.'], (), (), None)
         if p == 'awake':
             return ('Keep Awake  ' + s.keep_awake.describe(), ['This computer won\'t sleep' + (' or blank the screen' if s.keep_awake.display else ''),
                     'Turn it off in the menu.'], (), (), None)
@@ -307,8 +344,22 @@ class Popup(Gtk.Window):
         render.text(cr, title, 12, 22, 13, bold=True)
         y = 40
         for l in lines:
-            render.text(cr, l, 12, y, 10.5, color=(1, 1, 1, 0.8))
+            render.text(cr, l, 12, y, 10.5, color=(1.0, 0.75, 0.3, 1) if l.startswith('⚠') else (1, 1, 1, 0.8))
             y += 15
+        if self.piece == 'weather':
+            days, radar = self.weather_extra()
+            if days:                       # the next days: name, picture, high and low
+                col = (self.W - 24) / float(len(days))
+                for i, (name, code, hi, lo, pop) in enumerate(days):
+                    cx = 12 + col * i
+                    render.text(cr, name, cx, y + 6, 9, color=(1, 1, 1, 0.7), w=col, align='center')
+                    render.weather_icon(cr, cx + col / 2, y + 22, 9, weather_mod.describe(code)[1])
+                    render.text(cr, '%d° %d°' % (round(hi), round(lo)), cx, y + 46, 9, bold=True, w=col, align='center')
+                    if pop is not None and pop >= 30:
+                        render.text(cr, '%d%%' % pop, cx, y + 57, 8, color=(0.45, 0.75, 1.0, 1), w=col, align='center')
+                y += 64
+            if radar:
+                self.radar.draw(cr, 12, y, self.W - 24, self.radar_frame)
         if series and any(series):
             cr.save()
             cr.translate(12, max(y, 72))
@@ -360,7 +411,8 @@ class App(Gtk.Application):
         self.corners.update()
         Gdk.Screen.get_default().connect('monitors-changed', lambda *a: self.lights.rebuild())
         Gtk.Settings.get_default().connect('notify::gtk-enable-animations', lambda *a: self.lights.apply())
-        GLib.timeout_add_seconds(1, self.tick)
+        self.tick_source = None
+        self.schedule_tick()
         self.eyes_interval = 0
         self.eyes_still = 0
         self.last_pointer = None
@@ -449,6 +501,10 @@ class App(Gtk.Application):
 
     def on_pref(self, key):
         if key.startswith('show_') or key in ('bar_scale', 'lights_on'):
+            self.bar.relayout()
+        if key == 'updates_per_second':
+            self.schedule_tick()
+        if key in ('order', 'stacked_labels') or key.endswith('_style'):
             self.bar.relayout()
         if key == 'lights_bulb':
             self.lights.rebuild()
@@ -680,6 +736,13 @@ class App(Gtk.Application):
 
     # -- timers -------------------------------------------------------------------------------------------------
 
+    def schedule_tick(self):
+        """Readings 1, 2 or 5 times a second (Settings > Style)."""
+        if self.tick_source:
+            GLib.source_remove(self.tick_source)
+        n = max(1, min(5, int(self.prefs['updates_per_second'] or 1)))
+        self.tick_source = GLib.timeout_add(int(1000 / n), self.tick)
+
     def tick(self):
         before = self.strip.visible()
         self.state.sample()
@@ -691,6 +754,7 @@ class App(Gtk.Application):
             self.apply_bar()
         self.emit_readings()
         self.check_alerts()
+        self.update_mood()
         self.lights.retime()
         if self.strip.visible() != before:
             self.bar.relayout()
@@ -699,6 +763,19 @@ class App(Gtk.Application):
             self.update_readouts()
         self.redraw()
         return True
+
+    def update_mood(self):
+        """Once a tick: the eyes' mood and whether it's hat season."""
+        e, s, p = self.state.eyes, self.state, self.prefs
+        mood = 'normal'
+        if p['eye_moods']:
+            if s.cpu.total >= 0.85:
+                mood = 'stressed'
+            elif s.cpu.total < 0.10 and self.eyes_still > 140:      # the pointer hasn't moved for about 90 s
+                mood = 'sleepy'
+        hat = p['santa_hat'] == 'always' or (p['santa_hat'] == 'december' and time.localtime().tm_mon == 12)
+        if (mood, hat) != (e.mood, e.hat):
+            e.mood, e.hat = mood, hat
 
     def check_alerts(self):
         s, now = self.state, time.monotonic()
@@ -898,5 +975,6 @@ class App(Gtk.Application):
 
 
 def main():
+    logfile.install(updater.installed_version())
     app = App()
     return app.run(None)

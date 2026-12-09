@@ -74,12 +74,17 @@ def label(cr, s, x, y, h):
         cr.show_text(ch)
 
 
+LABEL_W = 6
+
+
 class Strip:
     """Lays the pieces out left to right and draws them. `pieces` is a list of (key, x, width) after layout()."""
 
-    WIDTHS = {'eyes': 34, 'awake': 14, 'network': 50, 'disk': 12, 'battery': 46, 'cpu': 40, 'gpu': 34, 'memory': 34,
-              'temperature': 38, 'weather': 52, 'lights': 16}
-    ORDER = ['eyes', 'awake', 'network', 'disk', 'battery', 'cpu', 'gpu', 'memory', 'temperature', 'weather', 'lights']
+    # widths without the stacked label; a style's own width is under "piece.style"
+    WIDTHS = {'eyes': 34, 'awake': 14, 'network': 44, 'network.slim': 8, 'network.text': 34, 'disk': 12, 'battery': 46,
+              'cpu': 34, 'cpu.slim': 7, 'gpu': 28, 'gpu.slim': 7, 'memory': 28, 'memory.slim': 7,
+              'temperature': 38, 'gauge': 30, 'weather': 52, 'lights': 16}
+    LABELS = {'network': 'NET', 'cpu': 'CPU', 'gpu': 'GPU', 'memory': 'MEM'}
     PAD = 5
     GAP = 6
 
@@ -88,11 +93,27 @@ class Strip:
         self.pieces = []
         self.width = 0
 
+    def style(self, k):
+        return self.s.prefs[k + '_style'] if k in self.LABELS else None
+
+    def labelled(self, k):
+        return k in self.LABELS and bool(self.s.prefs['stacked_labels'])
+
+    def piece_width(self, k):
+        st = self.style(k)
+        w = self.WIDTHS.get('%s.%s' % (k, st), self.WIDTHS[k])
+        return w + (LABEL_W if self.labelled(k) else 0)
+
     def visible(self):
         s, p = self.s, self.s.prefs
         out = []
-        for k in self.ORDER:
-            if k == 'awake':                       # a coffee cup while Keep Awake is on
+        order = list(p['order'] or [])
+        if 'eyes' in order:                         # the cup sits beside the eyes while Keep Awake is on
+            order.insert(order.index('eyes') + 1, 'awake')
+        else:
+            order.insert(0, 'awake')
+        for k in order + ['lights']:
+            if k == 'awake':
                 if s.keep_awake.on:
                     out.append(k)
                 continue
@@ -115,11 +136,18 @@ class Strip:
         x = self.PAD
         self.pieces = []
         for k in self.visible():
-            w = self.WIDTHS[k]
+            w = self.piece_width(k)
             self.pieces.append((k, x, w))
             x += w + self.GAP
         self.width = max(40, x - self.GAP + self.PAD)
         return self.width
+
+    def _lab(self, cr, k, x, y, h):
+        """Draws the piece's stacked label if they're on; returns where the piece's own drawing starts."""
+        if not self.labelled(k):
+            return x
+        label(cr, self.LABELS[k], x, y, h)
+        return x + LABEL_W
 
     def piece_at(self, x):
         for k, px, w in self.pieces:
@@ -222,14 +250,73 @@ class Strip:
             cr.arc(px - r * 0.13, py - r * 0.16, r * 0.12, 0, 2 * math.pi)
             cr.set_source_rgba(1, 1, 1, 0.9)
             cr.fill()
+            mood = e.mood
+            if mood == 'stressed' and not alarmed:      # a busy CPU: bloodshot
+                cr.set_source_rgba(0.9, 0.15, 0.15, 0.8)
+                cr.set_line_width(0.6)
+                for a in (2.6, 3.4, 5.9, 0.5):
+                    cr.move_to(cx + math.cos(a) * r * 0.76, cy + math.sin(a) * r * 0.95)
+                    cr.line_to(cx + math.cos(a + 0.25) * r * 0.5, cy + math.sin(a + 0.25) * r * 0.62)
+                cr.stroke()
+            elif mood == 'sleepy' and not alarmed:      # nothing happening: heavy lids
+                cr.save()
+                cr.translate(cx, cy)
+                cr.scale(0.8, 1)
+                cr.arc(0, 0, r + 0.4, math.pi, 2 * math.pi)
+                cr.restore()
+                cr.line_to(cx + r * 0.8, cy - r * 0.05)
+                cr.line_to(cx - r * 0.8, cy - r * 0.05)
+                cr.close_path()
+                cr.set_source_rgb(0.16, 0.18, 0.16)
+                cr.fill()
+                cr.set_source_rgba(0, 0, 0, 0.8)
+                cr.set_line_width(0.8)
+                cr.move_to(cx - r * 0.8, cy - r * 0.05)
+                cr.line_to(cx + r * 0.8, cy - r * 0.05)
+                cr.stroke()
+        if e.hat:                                        # a Santa hat on the left eye
+            hx, hy = x + r * 0.8, y
+            cr.set_source_rgb(0.85, 0.08, 0.10)
+            cr.move_to(hx - r * 0.75, hy + 3.2)
+            cr.curve_to(hx - r * 0.4, hy - 3.5, hx + r * 0.6, hy - 3.5, hx + r * 1.25, hy + 4.5)
+            cr.line_to(hx + r * 0.75, hy + 3.2)
+            cr.close_path()
+            cr.fill()
+            cr.set_source_rgb(1, 1, 1)
+            rounded(cr, hx - r * 0.85, hy + 2.2, r * 1.7, 2.6, 1.3)
+            cr.fill()
+            cr.arc(hx + r * 1.25, hy + 5.2, 1.9, 0, 2 * math.pi)
+            cr.fill()
 
     def draw_network(self, cr, x, y, w, h):
         n = self.s.network
-        label(cr, 'NET', x, y, h)
-        gx, gw = x + 6, w - 6
+        gx = self._lab(cr, 'network', x, y, h)
+        gw = x + w - gx
         mid = y + h / 2
-        hist = list(n.history)[-int(gw):]
         peak = n.peak or 1
+        st = self.style('network')
+        if st == 'text':
+            text(cr, '↑' + fmt_rate_short(n.up), gx, y + 8, 7.5, color=UP, bold=True)
+            text(cr, '↓' + fmt_rate_short(n.down), gx, y + h - 1, 7.5, color=DOWN, bold=True)
+            return
+        if st == 'slim':
+            # one bar: upload grows up from the middle line, download grows down
+            cr.set_source_rgba(1, 1, 1, 0.08)
+            cr.rectangle(gx, y, gw, h)
+            cr.fill()
+            hu = min(1, n.up / peak) * (h / 2 - 1)
+            hd = min(1, n.down / peak) * (h / 2 - 1)
+            cr.set_source_rgb(*UP)
+            cr.rectangle(gx, mid - 0.5 - hu, gw, hu)
+            cr.fill()
+            cr.set_source_rgb(*DOWN)
+            cr.rectangle(gx, mid + 0.5, gw, hd)
+            cr.fill()
+            cr.set_source_rgb(0, 0, 0)
+            cr.rectangle(gx, mid - 0.5, gw, 1)
+            cr.fill()
+            return
+        hist = list(n.history)[-int(gw):]
         for i, (up, down) in enumerate(hist):
             px = gx + gw - len(hist) + i + 0.5
             hu = min(1, up / peak) * (h / 2 - 1)
@@ -292,12 +379,23 @@ class Strip:
             cr.fill()
         text(cr, '%d%%' % p, x + bw + 3, y + h / 2 + 3.5, 8.5, w=w - bw - 3, align='right')
 
-    def _meter(self, cr, x, y, w, h, tag, frac, hist, color_of):
-        label(cr, tag, x, y, h)
-        gx, gw = x + 6, w - 6
+    def _meter(self, cr, x, y, w, h, k, frac, hist, color_of):
+        gx = self._lab(cr, k, x, y, h)
+        gw = x + w - gx
         cr.set_source_rgba(1, 1, 1, 0.08)
         cr.rectangle(gx, y, gw, h)
         cr.fill()
+        if self.style(k) == 'slim':             # one bar for right now, no history
+            vals = [list(hist)[-1]] if hist else []
+            for v in vals:
+                stack = 0.0
+                for part, col in color_of(v):
+                    ph = min(1.0, part) * h
+                    cr.set_source_rgb(*col)
+                    cr.rectangle(gx, y + h - stack - ph, gw, ph)
+                    cr.fill()
+                    stack += ph
+            return
         vals = list(hist)[-int(gw):]
         for i, v in enumerate(vals):
             px = gx + gw - len(vals) + i
@@ -312,16 +410,16 @@ class Strip:
 
     def draw_cpu(self, cr, x, y, w, h):
         c = self.s.cpu
-        self._meter(cr, x, y, w, h, 'CPU', c.total, c.history, lambda v: [(v[0], USER), (v[1], SYSTEM)])
+        self._meter(cr, x, y, w, h, 'cpu', c.total, c.history, lambda v: [(v[0], USER), (v[1], SYSTEM)])
 
     def draw_gpu(self, cr, x, y, w, h):
         g = self.s.gpu
-        self._meter(cr, x, y, w, h, 'GPU', g.utilization or 0, [v or 0 for v in g.history], lambda v: [(v, GPU)])
+        self._meter(cr, x, y, w, h, 'gpu', g.utilization or 0, [v or 0 for v in g.history], lambda v: [(v, GPU)])
 
     def draw_memory(self, cr, x, y, w, h):
         m = self.s.memory
-        label(cr, 'MEM', x, y, h)
-        gx, gw = x + 6, w - 6
+        gx = self._lab(cr, 'memory', x, y, h)
+        gw = x + w - gx
         f = m.fraction
         cr.set_source_rgba(1, 1, 1, 0.08)
         rounded(cr, gx, y, gw, h, 2)
@@ -329,7 +427,50 @@ class Strip:
         cr.set_source_rgb(*(level_color(f) if f >= 0.85 else MEMORY))
         rounded(cr, gx, y + h * (1 - f), gw, h * f, 2)
         cr.fill()
-        text(cr, '%d' % round(f * 100), gx, y + 9, 8, color=(1, 1, 1, 0.95), bold=True, w=gw - 1, align='right')
+        if self.style('memory') != 'slim':
+            text(cr, '%d' % round(f * 100), gx, y + 9, 8, color=(1, 1, 1, 0.95), bold=True, w=gw - 1, align='right')
+
+    def gauge_value(self):
+        """0..1 for the boost gauge's needle, by what Settings says it reads."""
+        s, what = self.s, self.s.prefs['gauge_reads']
+        n = s.network
+        if what == 'cpu':
+            return s.cpu.total
+        if what == 'memory':
+            return s.memory.fraction
+        if what == 'network':
+            return min(1.0, max(n.up, n.down) / (n.peak or 1))
+        if what == 'download':
+            return min(1.0, n.down / (n.peak or 1))
+        if what == 'gpu':
+            return s.gpu.utilization or 0.0
+        if what == 'temperature':
+            return 0.0 if s.thermal.cpu is None else max(0.0, min(1.0, (s.thermal.cpu - 30) / 70.0))
+        if what == 'battery':
+            return (s.battery.percent or 0) / 100.0
+        t = time.time()         # just for show: the needle wanders
+        return max(0.0, min(1.0, 0.5 + 0.3 * math.sin(t * 0.7) + 0.12 * math.sin(t * 1.9 + 1)))
+
+    def draw_gauge(self, cr, x, y, w, h):
+        v = self.gauge_value()
+        cx, cy, r = x + w / 2, y + h - 3, min(w / 2 - 1, h - 5)
+        a0, a1 = math.radians(200), math.radians(340)     # the arc, left to right over the top
+        cr.set_line_width(2.4)
+        for f0, f1, col in ((0.0, 0.6, (0.33, 0.86, 0.40)), (0.6, 0.85, (0.99, 0.80, 0.16)), (0.85, 1.0, (0.98, 0.26, 0.24))):
+            cr.set_source_rgb(*col)
+            cr.arc(cx, cy, r, a0 + (a1 - a0) * f0, a0 + (a1 - a0) * f1)
+            cr.stroke()
+        if self.s.prefs['stacked_labels']:
+            text(cr, 'BST', x, cy - r * 0.38, 5.6, color=DIM, bold=True, w=w, align='center')
+        a = a0 + (a1 - a0) * v
+        cr.set_source_rgb(1, 1, 1)
+        cr.set_line_width(1.5)
+        cr.set_line_cap(cairo.LINE_CAP_ROUND)
+        cr.move_to(cx, cy)
+        cr.line_to(cx + math.cos(a) * (r - 1.5), cy + math.sin(a) * (r - 1.5))
+        cr.stroke()
+        cr.arc(cx, cy, 2, 0, 2 * math.pi)
+        cr.fill()
 
     def draw_temperature(self, cr, x, y, w, h):
         t = self.s.thermal.cpu
@@ -493,6 +634,8 @@ class Eyes:
         self.next_blink = time.monotonic() + 4
         self.blink_until = 0
         self.alarm_until = 0.0
+        self.mood = 'normal'       # normal, stressed (busy CPU), sleepy (idle and the pointer still); set by the app
+        self.hat = False
 
     @property
     def alarmed(self):
