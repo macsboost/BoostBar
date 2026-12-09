@@ -1,0 +1,20 @@
+Architectures: amd64
+Codename: beta
+Components: main
+Date: Wed, 09 Dec 2026 22:28:00 +0000
+Description: BoostBar for Linux, beta channel
+Label: BoostBar (beta)
+Origin: BoostBar
+Suite: beta
+MD5Sum:
+ b60ddd03cf76e41be52e2a9c3ad9f510             1401 main/binary-amd64/Packages
+ 279007e4d25fc85ff1ea2f7cc0f68bfb              894 main/binary-amd64/Packages.gz
+SHA1:
+ 4bc096b81018e8921974c501732e1e1921b01eb9             1401 main/binary-amd64/Packages
+ 6f3bb0787202547e9e6f85000a903e98db785b0b              894 main/binary-amd64/Packages.gz
+SHA256:
+ 7c6e89457d529c859a9f9b073e53292a07e2ce16dcf584046566dbf31899fd53             1401 main/binary-amd64/Packages
+ 3aad07fe5b320d4d3431012fa95d514e6e87356f6c70af5fcec7a3cfb88a6241              894 main/binary-amd64/Packages.gz
+SHA512:
+ 6b2355bd02c3ac097bdb03b565dfdcb87e67c94be1ff8c3d95b3a757c19cddf1a44a1a88166a2a9eafe83c74b60b21ac3a535d29357214aa406abe5772d5e308             1401 main/binary-amd64/Packages
+ 28875b99e6e0e6a54bfb0d6bfb8edc367d303fe60dbc1e0f9fcc966769fae682483931bc902f2878760dfe48b414c00bd7d1ba6da6b20bb3653828a3780bb460              894 main/binary-amd64/Packages.gz
