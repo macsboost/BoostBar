@@ -1,0 +1,199 @@
+import AppKit
+
+/// `BoostBar --lights-selftest` checks the holiday lights without a menu bar: the patterns, the stream parser in both
+/// byte orders, the gauge driver and the layout. `--snapshot-lights <dir>` draws every bulb type in both styles.
+enum LightsSelfTest {
+    static func run() -> Never {
+        var fails = 0
+        func check(_ name: String, _ ok: Bool) { print(ok ? "PASS" : "FAIL", name); if !ok { fails += 1 } }
+
+        // the patterns: every bulb stays in range, and a seeded run prints a number to compare with the Windows build
+        for p in LightPattern.allCases {
+            let e = LightEngine(seed: 42)
+            e.resize(60); e.pattern = p
+            var ok = true, litSum = 0.0
+            for _ in 0..<240 {
+                e.step(1.0 / 12)
+                for l in e.leds { if !(l.b >= 0 && l.b <= 1.0001) || l.c.r < -0.01 || l.c.r > 255.01 || l.c.g > 255.01 || l.c.b > 255.01 { ok = false } }
+                litSum += Double(e.leds.filter { $0.b > 0.5 }.count)
+            }
+            print("CHECK pattern \(p.rawValue) \(e.checksum)")
+            check("pattern \(p.rawValue) stays in range", ok)
+            if p == .steady { check("steady lights every bulb", litSum == 60 * 240) }
+            if p == .chase { check("chase lights a third", abs(litSum / 240 - 20) < 0.01) }
+            if p == .alternate { check("blink lights half", abs(litSum / 240 - 30) < 0.01) }
+            if p == .twinkle { check("twinkle lights some, not all", litSum / 240 > 3 && litSum / 240 < 40) }
+        }
+        do {
+            let e = LightEngine(seed: 7); e.resize(30); e.pattern = .cycle
+            var seen = Set<LightPattern>()
+            for _ in 0..<Int(LightEngine.showSeconds * 7.5 * 12) { e.step(1.0 / 12); seen.insert(e.showing) }
+            check("the show visits all seven patterns", seen.count == LightEngine.order.count)
+        }
+        check("rainbow has a colour per bulb", { let e = LightEngine(); e.palette = .rainbow; e.resize(14); return e.colorAt(0) != e.colorAt(5) }())
+        check("RGBW white turns warm", LRGB(255, 255, 255).rgbw == LRGB(255, 255 * 0.77, 255 * 0.43) && LRGB(255, 0, 0).rgbw == LRGB(255, 0, 0))
+
+        // the stream
+        let frame = StreamFrame(channel: 0, seconds: 1_800_000_000, micros: 250_000, rgb: (0..<30).map { UInt8($0 * 8) })
+        for big in [false, true] {
+            let name = big ? "big-endian" : "little-endian"
+            var p = StreamParser(bigEndian: big)
+            let bytes = StreamParser.encode(frame, bigEndian: big)
+            check("\(name): a frame is 24 bytes and its colours", bytes.count == 24 + 30)
+            check("\(name): a frame parses", (try? p.feed(bytes)) == [frame])
+            var q = StreamParser(bigEndian: big)
+            let first = (try? q.feed(Array(bytes[0..<11]))) ?? [frame]
+            let rest = (try? q.feed(Array(bytes[11...]) + bytes)) ?? []
+            check("\(name): split across reads, then two at once", first.isEmpty && rest == [frame, frame])
+            var z = StreamParser(bigEndian: big)
+            let packed = StreamParser.encode(frame, bigEndian: big, compressed: true)
+            check("\(name): a compressed frame parses", packed.count != bytes.count && (try? z.feed(packed)) == [frame])
+            var wrong = StreamParser(bigEndian: !big)
+            var threw = false
+            do { _ = try wrong.feed(bytes) } catch { threw = true }
+            check("\(name): the other byte order is refused, and says so", threw && wrong.looksSwapped)
+        }
+        check("little-endian header starts 03 00", Array(StreamParser.encode(frame, bigEndian: false)[0..<2]) == [3, 0])
+        do {
+            var p = StreamParser(bigEndian: false)
+            var huge = StreamParser.encode(StreamFrame(channel: 0, seconds: 0, micros: 0, rgb: []), bigEndian: false)
+            huge[4] = 0x01; huge[5] = 0x20; huge[6] = 0x01      // 0x012001 LEDs
+            var threw = false
+            do { _ = try p.feed(huge) } catch { threw = true }
+            check("too many LEDs is refused", threw)
+            var g = StreamParser(bigEndian: false), junk = false
+            do { _ = try g.feed([71, 69, 84, 32, 47, 32]) } catch { junk = true }
+            check("anything else is refused", junk)
+        }
+        check("no timestamp shows now", StreamFrame(channel: 0, seconds: 0, micros: 0, rgb: []).due(now: 500) == 500)
+        check("a near timestamp is kept", abs(StreamFrame(channel: 0, seconds: 500, micros: 500_000, rgb: []).due(now: 500) - 500.5) < 1e-6)
+        check("a far timestamp shows now", StreamFrame(channel: 0, seconds: 9_000, micros: 0, rgb: []).due(now: 500) == 500)
+        do {
+            var leds = [LightEngine.Led](repeating: .init(), count: 4)
+            StreamFrame(channel: 0, seconds: 0, micros: 0, rgb: [255, 0, 0, 0, 0, 128]).fill(&leds, stretch: false)
+            check("one to one: red, half blue, then dark", leds[0].c == LRGB(255, 0, 0) && leds[0].b == 1 && abs(leds[1].b - 128.0 / 255) < 1e-9 && leds[2].b == 0 && leds[3].b == 0)
+            StreamFrame(channel: 0, seconds: 0, micros: 0, rgb: [255, 0, 0, 0, 0, 255]).fill(&leds, stretch: true)
+            check("stretched: two colours over four bulbs", leds[1].c == LRGB(255, 0, 0) && leds[2].c == LRGB(0, 0, 255) && leds[3].b == 1)
+        }
+
+        // the gauge
+        do {
+            let g = GaugeDriver()
+            for _ in 0..<30 { g.feed(1, dt: 1.0 / 30) }
+            let up = g.level
+            for _ in 0..<6 { g.feed(0, dt: 1.0 / 30) }
+            check("the gauge rises fast and falls slower", up > 0.99 && g.level > 0.5 && g.level < 0.7)
+            let h = GaugeDriver()
+            for _ in 0..<60 { h.feed(0.5, dt: 1.0 / 30) }
+            var leds = [LightEngine.Led](repeating: .init(), count: 40)
+            h.fill(&leds, mode: .bargraph)
+            check("bargraph lights half the string", abs(leds.filter { $0.b > 0.9 }.count - 20) <= 1)
+            h.fill(&leds, mode: .vu)
+            check("VU lights the middle", leds[20].b == 1 && leds[0].b < 0.1)
+        }
+
+        // the layout and the renderer
+        for retro in [false, true] { for t in BulbType.allCases {
+            var look = LightLook(); look.type = t; look.retro = retro
+            let top = LightScene.layout(w: 1470, top: 37, bottom: 900, look: look).bulbs.count
+            look.perimeter = true
+            let all = LightScene.layout(w: 1470, top: 37, bottom: 900, look: look).bulbs.count
+            check("\(retro ? "8-bit" : "realistic") \(t): bulbs along the top (\(top)), more around the screen (\(all))", top >= 5 && (t == .icicle || all > top))
+        } }
+        do {
+            let scene = LightScene(width: 800, height: 500, top: 24, bottom: 480, pixelScale: 2, look: LightLook())
+            let e = LightEngine(seed: 3); e.resize(scene.bulbs.count); e.pattern = .steady; e.step(0.1)
+            let first = scene.render(leds: e.leds, hang: 1, lit: 1, inten: 0.7, scaleBrightness: true)
+            let again = scene.render(leds: e.leds, hang: 1, lit: 1, inten: 0.7, scaleBrightness: true)
+            let inked = scene.strips[0].buf.contains { $0 != 0 }
+            check("a frame draws, and an unchanged one is skipped", first && !again && inked)
+            let gone = scene.render(leds: e.leds, hang: 0.0001, lit: 0, inten: 0.7, scaleBrightness: true)
+            check("reeled in, the string is nearly gone", gone && scene.strips[0].buf.filter { $0 != 0 }.count < 4000)
+        }
+        print(fails == 0 ? "lights self-test: all passed" : "lights self-test: \(fails) FAILED")
+        exit(fails == 0 ? 0 : 1)
+    }
+
+    // MARK: Pictures
+
+    private static func canvas(_ w: Int, _ h: Int) -> CGContext? {
+        let c = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
+                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        return c
+    }
+
+    private static func save(_ c: CGContext, _ dir: String, _ name: String) {
+        guard let img = c.makeImage(), let png = NSBitmapImageRep(cgImage: img).representation(using: .png, properties: [:]) else { return }
+        try? png.write(to: URL(fileURLWithPath: dir).appendingPathComponent(name + ".png"))
+        print("lights snapshot", name, img.width, "x", img.height)
+    }
+
+    /// A scene's strips pasted onto a picture `scale` pixels to the point, with the scene's top-left at (0, y) points.
+    private static func paste(_ scene: LightScene, into c: CGContext, y: Double, scale: Double, canvasH: Int) {
+        c.interpolationQuality = scene.look.retro ? .none : .high
+        for st in scene.strips {
+            guard let img = scene.image(st) else { continue }
+            let r = CGRect(x: st.x * scale, y: Double(canvasH) - (y + st.y + st.h) * scale, width: st.w * scale, height: st.h * scale)
+            c.draw(img, in: r)
+        }
+    }
+
+    static func snapshot(to dir: String) -> Never {
+        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        let S = 2.0, W = 760.0
+        func leds(_ n: Int, _ pattern: LightPattern, _ palette: LightPalette, steps: Int) -> LightEngine {
+            let e = LightEngine(seed: 11); e.resize(n); e.pattern = pattern; e.palette = palette
+            for _ in 0..<steps { e.step(1.0 / 12) }
+            return e
+        }
+        // every bulb type, realistic then 8-bit: lit on a dark desk and on a light one
+        for retro in [false, true] {
+            let rowH = 74.0, rows = BulbType.allCases.count * 2
+            guard let c = canvas(Int(W * S), Int(rowH * Double(rows) * S)) else { continue }
+            for (i, t) in BulbType.allCases.enumerated() {
+                for (j, light) in [false, true].enumerated() {
+                    let row = Double(i * 2 + j)
+                    c.setFillColor(light ? CGColor(red: 0.86, green: 0.88, blue: 0.9, alpha: 1) : CGColor(red: 0.07, green: 0.1, blue: 0.17, alpha: 1))
+                    c.fill(CGRect(x: 0, y: (Double(rows) - row - 1) * rowH * S, width: W * S, height: rowH * S))
+                    var look = LightLook(); look.type = t; look.retro = retro
+                    if j == 1 { look.glass = 0.4 }
+                    let scene = LightScene(width: W, height: 400, top: 0, bottom: 400, pixelScale: S, look: look)
+                    let e = leds(scene.bulbs.count, j == 0 ? .steady : .twinkle, .classic, steps: 40)
+                    scene.render(leds: e.leds, hang: 1, lit: 1, inten: 0.7, scaleBrightness: true)
+                    paste(scene, into: c, y: row * rowH, scale: S, canvasH: c.height)
+                }
+            }
+            save(c, dir, retro ? "lights_8bit" : "lights_realistic")
+        }
+        // around the screen, part-way through being reeled in, with snow caps; and the two switches
+        if let c = canvas(Int(W * S), Int(460 * S)) {
+            c.setFillColor(CGColor(red: 0.07, green: 0.1, blue: 0.17, alpha: 1)); c.fill(CGRect(x: 0, y: 0, width: W * S, height: 460 * S))
+            var look = LightLook(); look.perimeter = true
+            let a = LightScene(width: W, height: 220, top: 0, bottom: 220, pixelScale: S, look: look)
+            a.cap = 2
+            let e = leds(a.bulbs.count, .steady, .rainbow, steps: 4)
+            a.render(leds: e.leds, hang: 1, lit: 1, inten: 0.8, scaleBrightness: true)
+            paste(a, into: c, y: 0, scale: S, canvasH: c.height)
+            look.retro = true; look.type = .c7
+            let b = LightScene(width: W, height: 220, top: 0, bottom: 220, pixelScale: S, look: look)
+            let e2 = leds(b.bulbs.count, .chase, .candy, steps: 30)
+            b.render(leds: e2.leds, hang: 0.55, lit: 1, inten: 0.8, scaleBrightness: true)
+            paste(b, into: c, y: 235, scale: S, canvasH: c.height)
+            save(c, dir, "lights_perimeter_and_reel")
+        }
+        if let c = canvas(8 * 16 * 8, 26 * 8) {
+            let g = NSGraphicsContext(cgContext: c, flipped: false)
+            NSGraphicsContext.current = g
+            c.scaleBy(x: 8, y: 8)
+            for k in 0..<8 {
+                let dark = k >= 4
+                (dark ? NSColor(calibratedWhite: 0.14, alpha: 1) : NSColor(calibratedWhite: 0.9, alpha: 1)).setFill()
+                NSRect(x: CGFloat(k) * 16, y: 0, width: 16, height: 26).fill()
+                LightSwitchArt.draw(in: NSRect(x: CGFloat(k) * 16 + 2, y: 2, width: 12, height: 22), on: k % 2 == 0, decorator: k % 4 >= 2)
+            }
+            NSGraphicsContext.current = nil
+            save(c, dir, "lights_switches")
+        }
+        exit(0)
+    }
+}

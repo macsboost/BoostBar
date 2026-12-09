@@ -247,6 +247,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.pressedSlice = nil
         }
         graphView.onEyesClick = { [weak self] in self?.hideHover(); self?.eyesClicked() }
+        graphView.onLightsClick = { [weak self] in self?.hideHover(); self?.toggleLights() }
+        LightsController.shared.reading = { [weak self] m in self?.reading(BoostMetric(rawValue: m) ?? Prefs.boostMetric) ?? 0 }
+        LightsController.shared.onStatus = { NotificationCenter.default.post(name: .boostBarStateChanged, object: nil) }
         graphView.onDragBegan = { [weak self] in self?.hideHover() }
         graphView.onReorder = { [weak self] order in self?.setOrder(order) }
         if let button = statusItem.button {
@@ -396,6 +399,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         #endif
         corners.watched = watch
         weather.applySettings()
+        LightsController.shared.apply()
 
         if statusItem != nil { refreshStatus() }
     }
@@ -590,6 +594,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         graphView.pirate = Prefs.pirate
         graphView.lashes = Prefs.lashes
         graphView.santaMode = Prefs.santaHat
+        graphView.showLights = LightPrefs.enabled
+        graphView.lightsOn = LightPrefs.on
+        graphView.lightsDecorator = LightPrefs.switchStyle == 1
         graphView.ledSize = diskSettings.ledSize
         graphView.upColor = Prefs.upColor
         graphView.downColor = Prefs.downColor
@@ -1014,8 +1021,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     /// The extra boost gauge's reading, 0…1.
-    private func boostReading() -> Double {
-        switch Prefs.boostMetric {
+    private func boostReading() -> Double { reading(Prefs.boostMetric) }
+
+    /// Any of the meters as 0...1 (the boost gauge reads one of them; the holiday lights can follow any).
+    func reading(_ metric: BoostMetric) -> Double {
+        switch metric {
         case .memory: return memory.usedFraction
         case .network: return min(1, max(0, log10(max(net.currentUp + net.currentDown, 1000) / 1000) / 6))
         case .download: return min(1, max(0, log10(max(net.currentDown, 1000) / 1000) / 6))
@@ -1380,6 +1390,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .thermal: return Prefs.showThermal && thermal.available
         case .boost: return Prefs.showBoost
         case .weather: return Prefs.showWeather
+        case .lights: return LightPrefs.enabled
         }
     }
 
@@ -1497,6 +1508,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(item("Stay Awake With Lid Closed", #selector(toggleLidSleep), on: lidSleepDisabled, key: "l"))
 #endif
 
+        if LightPrefs.enabled {
+            menu.addItem(.separator())
+            menu.addItem(item("Holiday Lights", #selector(toggleLightsMenu), on: LightPrefs.on))
+        }
+
         menu.addItem(.separator())
         menu.addItem(item("Settings…", #selector(openSettings), on: false, key: ","))
 #if !APPSTORE
@@ -1612,6 +1628,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc func showAbout() { SupportWindow.shared.show() }
+
+    /// The wall switch in the bar: the lights on or off (or hung and taken down, as set).
+    func toggleLights() {
+        LightsController.shared.toggle()
+        refreshStatus()
+        NotificationCenter.default.post(name: .boostBarStateChanged, object: nil)
+    }
+    @objc private func toggleLightsMenu() { toggleLights() }
 
     /// MacsBoost's shopping pages, on macsboost.com: the Santa toy picks, and the everyday Amazon page. The Amazon
     /// links (with the Associates tag) live on those pages, not in the app: Amazon doesn't allow them in installed software.

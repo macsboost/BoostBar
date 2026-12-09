@@ -794,7 +794,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
         let symbols: [String: String] = [
             "General": "gearshape", "Menu Bar": "menubar.rectangle", "CPU & GPU": "gauge.with.needle", "System": "memorychip",
             "Network & Disks": "network", "Weather": "cloud.sun", "Alerts": "bell.badge", "Eyes": "eyes", "Screen Saver": "airplane",
-            Self.sleepTab: "moon.zzz",
+            Self.sleepTab: "moon.zzz", "Lights": "lightbulb",
         ]
         tabs.onSelect = { [weak self] in self?.fit(animated: true) }
         for p in panes {
@@ -1175,6 +1175,58 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
 
         #if !APPSTORE
         // Screen saver
+        list.append(Pane(title: "Lights", symbol: "lightbulb") { p in
+            let lights = LightsController.shared
+            func changed() { app.applySettings() }
+            p.header("Holiday Lights")
+            p.check("Hang holiday lights across the desktop (adds a light switch to the bar)", get: { LightPrefs.enabled }, set: { LightPrefs.enabled = $0; changed() })
+            p.note("Clicks pass straight through the lights. Click the switch in the bar to work them.")
+            p.popup("Switch", items: ["Toggle", "Decorator"], get: { LightPrefs.switchStyle }, set: { LightPrefs.switchStyle = $0; changed() })
+            p.popup("The switch", items: ["Turns the lights on and off", "Hangs the lights and takes them down"],
+                    get: { LightPrefs.switchMode }, set: { LightPrefs.switchMode = $0; changed() })
+            p.header("Bulbs")
+            p.popup("Bulbs", items: BulbType.allCases.map(\.title), get: { LightPrefs.type.rawValue }, set: { LightPrefs.type = BulbType(rawValue: $0) ?? .c9; changed() })
+            p.popup("Style", items: ["Realistic", "8-bit retro"], get: { LightPrefs.retro ? 1 : 0 }, set: { LightPrefs.retro = $0 == 1; changed() })
+            p.popup("Colors", items: LightPalette.allCases.map(\.title), get: { LightPalette.allCases.firstIndex(of: LightPrefs.palette) ?? 0 },
+                    set: { LightPrefs.palette = LightPalette.allCases[$0]; changed() })
+            p.check("RGBW bulbs (white comes from a warm-white emitter)", get: { LightPrefs.rgbw }, set: { LightPrefs.rgbw = $0; changed() })
+            p.slider("Glass", min: 0, max: 100, get: { LightPrefs.glass }, set: { LightPrefs.glass = $0; changed() },
+                     value: { String(format: "%.0f%%", $0) }, caption: "Lower lets the desktop show through the bulbs.")
+            p.slider("Glow", min: 0, max: 100, get: { LightPrefs.glow }, set: { LightPrefs.glow = $0; changed() }, value: { String(format: "%.0f%%", $0) })
+            p.slider("Bulb size", min: 60, max: 160, get: { LightPrefs.size }, set: { LightPrefs.size = $0; changed() }, value: { String(format: "%.0f%%", $0) })
+            p.slider("Spacing", min: 60, max: 200, get: { LightPrefs.spacing }, set: { LightPrefs.spacing = $0; changed() }, value: { String(format: "%.0f%%", $0) })
+            p.slider("Swag", min: 0, max: 30, get: { LightPrefs.swag }, set: { LightPrefs.swag = $0; changed() }, value: { String(format: "%.0f pt", $0) })
+            p.check("Run the lights around the whole screen", get: { LightPrefs.perimeter }, set: { LightPrefs.perimeter = $0; changed() })
+            p.header("What the Lights Show")
+            p.popup("Driven by", items: LightSource.allCases.map(\.title), get: { LightPrefs.source.rawValue },
+                    set: { LightPrefs.source = LightSource(rawValue: $0) ?? .pattern; changed() })
+            p.popup("Pattern", items: LightPattern.allCases.map(\.title), get: { LightPattern.allCases.firstIndex(of: LightPrefs.pattern) ?? 0 },
+                    set: { LightPrefs.pattern = LightPattern.allCases[$0]; changed() })
+            p.slider("Intensity", min: 10, max: 100, get: { LightPrefs.intensity }, set: { LightPrefs.intensity = $0; changed() }, value: { String(format: "%.0f%%", $0) })
+            p.slider("Speed", min: 10, max: 100, get: { LightPrefs.speed }, set: { LightPrefs.speed = $0; changed() }, value: { String(format: "%.0f%%", $0) })
+            p.popup("Gauge", items: ["Whatever the boost gauge reads"] + BoostMetric.allCases.map(\.title),
+                    get: { LightPrefs.gaugeMetric + 1 }, set: { LightPrefs.gaugeMetric = $0 - 1; changed() }, enabled: { LightPrefs.source == .gauge })
+            p.popup("Shown as", items: GaugeMode.allCases.map(\.title), get: { LightPrefs.gaugeMode.rawValue },
+                    set: { LightPrefs.gaugeMode = GaugeMode(rawValue: $0) ?? .bargraph; changed() }, enabled: { LightPrefs.source == .gauge })
+            p.header("Light Stream (Plummer-compatible)")
+            p.note("BoostBar listens the way a NightDriverStrip does, so NightDriverServer or any sender written for Dave Plummer's strips can drive the string. After five seconds without frames the pattern above takes over again.")
+            p.text("Port", placeholder: "49152", width: 90, get: { String(LightPrefs.streamPort) },
+                   set: { LightPrefs.streamPort = max(1, min(65535, Int($0.trimmingCharacters(in: .whitespaces)) ?? 49152)); changed() })
+            p.check("Accept senders on the local network (off: this computer only)", get: { LightPrefs.streamLAN }, set: { LightPrefs.streamLAN = $0; changed() })
+            p.check("Big-endian byte order (off: little-endian, what NightDriver senders use)", get: { LightPrefs.streamBigEndian },
+                    set: { LightPrefs.streamBigEndian = $0; changed() })
+            p.check("Stretch a stream with a different bulb count to fit the string", get: { LightPrefs.streamStretch }, set: { LightPrefs.streamStretch = $0; changed() })
+            p.label { lights.streamStatus }
+            p.header("Snow")
+            p.popup("Snow", items: ["Off", "Light", "Medium", "Heavy"], get: { LightPrefs.snow }, set: { LightPrefs.snow = $0; changed() })
+            p.check("The pointer stirs the snow (near flakes more than far ones)", get: { LightPrefs.snowWisps }, set: { LightPrefs.snowWisps = $0; changed() })
+            p.check("Snow piles up along the bottom of the screen", get: { LightPrefs.snowPiles }, set: { LightPrefs.snowPiles = $0; changed() })
+            p.header("Windows")
+            p.check("On every display", get: { LightPrefs.allDisplays }, set: { LightPrefs.allDisplays = $0; changed() })
+            p.check("Leave the lights out of screenshots and screen sharing", get: { LightPrefs.hideFromCapture }, set: { LightPrefs.hideFromCapture = $0; changed() })
+            p.check("Show over full-screen apps too", get: { LightPrefs.overFullScreen }, set: { LightPrefs.overFullScreen = $0; changed() })
+            p.note("Patterns after Dave Plummer's NightDriverStrip LED effects (Dave's Garage).")
+        })
         list.append(Pane(title: "Screen Saver", symbol: "airplane") { p in
             var current = BundledSaver.all[min(SettingsWindow.initialSaver, BundledSaver.all.count - 1)]
             var o: SaverOptions { SaverConfig.options(for: current.scene) }

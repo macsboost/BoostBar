@@ -1,0 +1,37 @@
+name: Holiday Lights Check
+
+# Builds the Mac app (debug, no signing), runs the holiday lights' self-test and draws every bulb type to PNGs.
+on:
+  workflow_dispatch:
+  push:
+    branches: [holiday-lights]
+    paths: ["Sources/**", "Package.swift", ".github/workflows/lights-check.yml"]
+
+concurrency:
+  group: lights-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: |
+          set -o pipefail
+          swift build -c release 2>&1 | tee build.log | tail -5 || { grep -E "error" build.log | sort -u | head -60; exit 1; }
+      - name: Self-test
+        run: |
+          BIN=$(swift build -c release --show-bin-path)/BoostBar
+          "$BIN" --lights-selftest | grep -v '^PASS' ; test ${PIPESTATUS[0]} -eq 0
+      - name: Pictures
+        run: |
+          BIN=$(swift build -c release --show-bin-path)/BoostBar
+          "$BIN" --snapshot-lights "$PWD/snaps"
+          "$BIN" --snapshot-settings "$PWD/settings" >/dev/null 2>&1 || true
+          cp settings/Lights.png snaps/settings_lights.png 2>/dev/null || ls settings | head -20
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lights-mac
+          path: snaps/*.png

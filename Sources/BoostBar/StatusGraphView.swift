@@ -8,8 +8,8 @@ final class StatusGraphView: NSView {
     enum Target: Equatable { case network(String?), battery, disk(String), cpu, gpu, memory, thermal, boost, alerts, weather }
 
     /// The reorderable pieces of the status item.
-    enum Segment: String, CaseIterable { case eyes, network, battery, disks, cpu, gpu, memory, thermal, boost, weather }
-    static let defaultOrder: [Segment] = [.eyes, .network, .battery, .cpu, .gpu, .memory, .disks, .weather, .boost, .thermal]
+    enum Segment: String, CaseIterable { case eyes, network, battery, disks, cpu, gpu, memory, thermal, boost, weather, lights }
+    static let defaultOrder: [Segment] = [.eyes, .network, .battery, .cpu, .gpu, .memory, .disks, .weather, .boost, .thermal, .lights]
 
     /// Left-to-right order of the segments (drag one to change it).
     var order: [Segment] = StatusGraphView.defaultOrder
@@ -139,12 +139,19 @@ final class StatusGraphView: NSView {
         case .thermal: return showThermal
         case .boost: return showBoost
         case .weather: return showWeather
+        case .lights: return showLights
         }
     }
     /// How many pieces are switched on (squeezed out or not).
     var enabledSegmentCount: Int { order.filter(shows).count }
     var onClick: (() -> Void)?
     var onEyesClick: (() -> Void)?
+    /// The holiday lights' wall switch (see LightSwitchArt): shown, its position, and toggle or decorator.
+    var showLights = false
+    var lightsOn = false
+    var lightsDecorator = false
+    private(set) var lightsRect = NSRect.zero
+    var onLightsClick: (() -> Void)?
     var onDragBegan: (() -> Void)?
     var onReorder: (([Segment]) -> Void)?
     private var dragging: Segment?
@@ -420,7 +427,7 @@ final class StatusGraphView: NSView {
 
     private var showsBattery: Bool { showBattery && battery != nil }
     private var showsDisks: Bool { showDisks && !leds.isEmpty }
-    private var showsAnything: Bool { showNetwork || showsBattery || showsDisks || showEyes || showCPU || showGPU || showMemory || showThermal || showBoost || showWeather }
+    private var showsAnything: Bool { showNetwork || showsBattery || showsDisks || showEyes || showCPU || showGPU || showMemory || showThermal || showBoost || showWeather || showLights }
 
     /// Segment rects in this view's coordinates.
     private(set) var networkRect = NSRect.zero
@@ -452,7 +459,7 @@ final class StatusGraphView: NSView {
     func layoutSegments(height h: CGFloat) -> CGFloat {
         laidOutHeight = h
         var x = Self.pad
-        alertRect = .zero; memoryRect = .zero; thermalRect = .zero; boostRect = .zero; weatherRect = .zero
+        alertRect = .zero; memoryRect = .zero; thermalRect = .zero; boostRect = .zero; weatherRect = .zero; lightsRect = .zero
         if alertBadge {
             alertRect = NSRect(x: x, y: 0, width: Self.badgeWidth, height: h)
             x += Self.badgeWidth + 1
@@ -563,6 +570,12 @@ final class StatusGraphView: NSView {
                     thermalRect = NSRect(x: x, y: 0, width: spark + ceil(tw) + 1, height: h)
                     x = thermalRect.maxX
                 }
+            case .lights:
+                if showLights {
+                    gap(5)
+                    lightsRect = NSRect(x: x, y: 0, width: LightSwitchArt.width, height: h)
+                    x = lightsRect.maxX
+                }
             case .weather:
                 if showWeather {
                     // the glyph has air of its own in its column, so less of a gap than the gauges need
@@ -654,6 +667,7 @@ final class StatusGraphView: NSView {
         case .thermal: return thermalRect
         case .boost: return boostRect
         case .weather: return weatherRect
+        case .lights: return lightsRect
         }
     }
 
@@ -699,7 +713,7 @@ final class StatusGraphView: NSView {
     }
 
     private func click(_ seg: Segment?) {
-        if seg == .eyes, let open = onEyesClick { open() } else { onClick?() }
+        if seg == .eyes, let open = onEyesClick { open() } else if seg == .lights, let flip = onLightsClick { flip() } else { onClick?() }
     }
 
     /// A mouse-down (or, on macOS 27, possibly an already finished click) on the status item, from the app's event
@@ -890,6 +904,7 @@ final class StatusGraphView: NSView {
         if showThermal, vis(thermalRect) { drawThermal(in: thermalRect, label: label, font: font) }
         if showBoost, vis(boostRect) { drawGauge(in: boostRect, value: boostLevel, plate: boostPlate, name: boostLabel) }
         if showWeather, vis(weatherRect) { drawWeather(in: weatherRect, label: label) }
+        if showLights, vis(lightsRect) { LightSwitchArt.draw(in: lightsRect, on: lightsOn, decorator: lightsDecorator) }
         if showNetwork, vis(networkRect) {
             if netRowRects.isEmpty {
                 if netSlim { drawNetworkBar(in: networkRect, up: up.last ?? 0, down: down.last ?? 0) }

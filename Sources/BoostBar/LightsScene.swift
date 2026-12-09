@@ -1,0 +1,470 @@
+import Foundation
+import CoreGraphics
+
+/// How the string looks (as opposed to what it is showing).
+struct LightLook: Equatable {
+    var type = BulbType.c9
+    var retro = false
+    /// 0...1: how solid the glass is.
+    var glass = 0.85
+    /// 0...1
+    var glow = 0.7
+    var rgbw = false
+    var size = 1.0
+    var spacing = 1.0
+    var swag = 14.0
+    var perimeter = false
+
+    static var current: LightLook {
+        LightLook(type: LightPrefs.type, retro: LightPrefs.retro, glass: LightPrefs.glass / 100, glow: LightPrefs.glow / 100,
+                  rgbw: LightPrefs.rgbw, size: LightPrefs.size / 100, spacing: LightPrefs.spacing / 100, swag: LightPrefs.swag,
+                  perimeter: LightPrefs.perimeter)
+    }
+}
+
+/// One display's string of lights, drawn in software into thin strips along the screen's edges.
+///
+/// Coordinates are the screen's own, in points, from its top-left corner with y running down. Each strip is a small
+/// premultiplied RGBA buffer; a window shows it (or, for a snapshot, it is pasted onto a picture). The realistic style
+/// draws at the display's pixel scale; the 8-bit style draws one buffer pixel per `retroPx` points and is shown with
+/// hard pixel edges, like the Santa picks page this is ported from.
+final class LightScene {
+    struct Bulb { var x: Double; var y: Double; var angle: Double }
+    struct Px { var dx: Int32; var dy: Int32; var cov: UInt8; var shade: UInt8; var core: UInt8; var spec: UInt8 }
+
+    final class Strip {
+        let x: Double, y: Double, w: Double, h: Double      // points, screen-local
+        let pw: Int, ph: Int
+        var buf: [UInt8]
+        var cache: [UInt8]?
+        init(x: Double, y: Double, w: Double, h: Double, scale: Double) {
+            self.x = x; self.y = y; self.w = w; self.h = h
+            pw = max(1, Int((w * scale).rounded(.up))); ph = max(1, Int((h * scale).rounded(.up)))
+            buf = [UInt8](repeating: 0, count: pw * ph * 4)
+        }
+    }
+
+    static let retroPx = 3.0
+    let look: LightLook
+    let width: Double, height: Double
+    /// Buffer pixels per point.
+    let scale: Double
+    private(set) var bulbs: [Bulb] = []
+    private(set) var wires: [[(x: Double, y: Double)]] = []
+    private(set) var strips: [Strip] = []
+    private var body: [[Px]] = []
+    private var socket: [[Px]] = []
+    private var kernel: [UInt8] = []
+    private var kr = 0
+    private var glowOff: [(x: Double, y: Double)] = []
+    private var lastSig = -1
+    private var lift = 0.0
+    /// Snow sitting on the sockets, 0...3 (drawn into the cached wire).
+    var cap = 0 { didSet { if cap != oldValue { for s in strips { s.cache = nil }; lastSig = -1 } } }
+
+    // MARK: Layout
+
+    struct Shape { var sw: Double; var sh: Double; var len: Double; var r: (Double) -> Double; var gap: Double; var glow: Double }
+
+    static func shape(_ t: BulbType) -> Shape {
+        func flame(_ R: Double) -> (Double) -> Double {
+            { s in s < 0.32 ? R * (max(0, 1 - pow(1 - s / 0.32, 2))).squareRoot() : R * pow(max(0, cos((s - 0.32) / 0.68 * .pi / 2)), 0.8) }
+        }
+        switch t {
+        case .c9: return Shape(sw: 5.6, sh: 5, len: 17, r: flame(5.4), gap: 34, glow: 1)
+        case .c7: return Shape(sw: 4.6, sh: 4, len: 12.5, r: flame(4.2), gap: 28, glow: 0.8)
+        case .mini, .icicle:
+            return Shape(sw: 3, sh: 3.5, len: 8.5, r: { s in s < 0.6 ? 1.9 : 1.9 * pow(max(0, 1 - (s - 0.6) / 0.4), 0.6) }, gap: t == .icicle ? 17 : 20, glow: 0.55)
+        case .led:
+            return Shape(sw: 3.6, sh: 2.5, len: 6.5, r: { s in s < 0.12 ? 3.0 : (s < 0.6 ? 2.4 : 2.4 * (max(0, 1 - pow((s - 0.6) / 0.4, 2))).squareRoot()) }, gap: 18, glow: 0.6)
+        case .globe: return Shape(sw: 5, sh: 4, len: 14, r: { s in 7 * (max(0, 1 - pow(2 * s - 1, 2))).squareRoot() }, gap: 44, glow: 1.15)
+        case .strip: return Shape(sw: 0, sh: 0, len: 4.4, r: { _ in 2.2 }, gap: 11, glow: 0.5)
+        }
+    }
+
+    /// Where the bulbs go on a screen `w` by `h` points whose usable area runs from `top` to `bottom`.
+    static func layout(w: Double, top: Double, bottom: Double, look: LightLook) -> (bulbs: [Bulb], wires: [[(x: Double, y: Double)]]) {
+        let sh = shape(look.type)
+        var gap = sh.gap * look.spacing * max(0.6, look.size)
+        if look.retro { gap = max(gap, (look.type == .strip ? 4 : (look.type == .mini || look.type == .icicle || look.type == .led ? 6 : 10)) * retroPx) }
+        let m = 6.0, y0 = top + 5
+        let topN = max(4, Int((w - 2 * m) / gap)), per = 7
+        var bulbs: [Bulb] = [], wires: [[(x: Double, y: Double)]] = []
+        func tilt(_ k: Int) -> Double {
+            guard !look.retro, look.type != .strip else { return 0 }
+            let h = sin(Double(k) * 12.9898) * 43758.5453
+            return (h - floor(h) - 0.5) * 0.44
+        }
+        if look.type == .icicle {
+            let drops = [3, 5, 2, 4, 6, 3, 4]
+            var main: [(x: Double, y: Double)] = []
+            for k in 0...topN {
+                let x = m + (w - 2 * m) * Double(k) / Double(topN), y = y0 + look.swag * 0.25 * sin(.pi * Double(k % per) / Double(per))
+                main.append((x, y))
+                let n = drops[k % drops.count]
+                var line: [(x: Double, y: Double)] = [(x, y)]
+                for j in 0..<n {
+                    let side = j % 2 == 0 ? -1.0 : 1.0
+                    let by = y + 7 + Double(j) * 11 * max(0.7, look.size)
+                    bulbs.append(Bulb(x: x + (look.retro ? 0 : side * 1.5), y: by, angle: look.retro ? 0 : side * -0.55))
+                    line.append((x, by))
+                }
+                wires.append(line)
+            }
+            wires.append(main)
+            return (bulbs, wires)
+        }
+        let swag = look.type == .strip ? 0 : look.swag
+        for k in 0...topN {
+            let x = m + (w - 2 * m) * Double(k) / Double(topN)
+            bulbs.append(Bulb(x: x, y: y0 + swag * sin(.pi * Double(k % per) / Double(per)), angle: tilt(k)))
+        }
+        if look.perimeter {
+            let sideN = max(3, Int((bottom - top - 2 * m) / gap)), H = bottom - top - 2 * m
+            for k in 1..<sideN { bulbs.append(Bulb(x: w - m - 3, y: top + m + H * Double(k) / Double(sideN), angle: .pi / 2 + tilt(k + 100))) }
+            for k in stride(from: topN, through: 0, by: -1) { bulbs.append(Bulb(x: m + (w - 2 * m) * Double(k) / Double(topN), y: bottom - m, angle: .pi + tilt(k + 200))) }
+            for k in stride(from: sideN - 1, through: 1, by: -1) { bulbs.append(Bulb(x: m + 3, y: top + m + H * Double(k) / Double(sideN), angle: 1.5 * .pi + tilt(k + 300))) }
+        }
+        var line = bulbs.map { (x: $0.x, y: $0.y) }
+        if look.perimeter, let f = line.first { line.append(f) }
+        wires.append(line)
+        return (bulbs, wires)
+    }
+
+    init(width: Double, height: Double, top: Double, bottom: Double, pixelScale: Double, look: LightLook) {
+        self.look = look; self.width = width; self.height = height
+        scale = look.retro ? 1 / Self.retroPx : pixelScale
+        let l = Self.layout(w: width, top: top, bottom: bottom, look: look)
+        bulbs = l.bulbs; wires = l.wires
+        let sh = Self.shape(look.type)
+        let glowR = (5 + 14 * look.glow) * look.size * sh.glow
+        let reach = max(glowR + (sh.sh + sh.len) * look.size * 0.6, (sh.sh + sh.len) * look.size) + 6
+        let lowest = (bulbs.prefix { $0.angle < 1 }.map(\.y).max() ?? top) - top
+        let topH = min(bottom - top, (look.perimeter ? max(lowest, look.swag + 5) : lowest) + reach + 4)
+        lift = topH + 20
+        strips.append(Strip(x: 0, y: top, w: width, h: topH, scale: scale))
+        if look.perimeter {
+            let side = 6 + reach + 6
+            let midY = top + topH, midH = max(1, bottom - top - topH - side)
+            strips.append(Strip(x: width - side, y: midY, w: side, h: midH, scale: scale))
+            strips.append(Strip(x: 0, y: bottom - side, w: width, h: side, scale: scale))
+            strips.append(Strip(x: 0, y: midY, w: side, h: midH, scale: scale))
+        }
+        if !look.retro {
+            buildSprites(sh)
+            kr = max(1, Int((glowR * scale).rounded(.up)))
+            let d = 2 * kr + 1
+            kernel = [UInt8](repeating: 0, count: d * d)
+            for y in 0..<d { for x in 0..<d {
+                let dist = (Double((x - kr) * (x - kr) + (y - kr) * (y - kr))).squareRoot() / Double(kr)
+                kernel[y * d + x] = UInt8(max(0, min(255, pow(max(0, 1 - dist), 2.2) * 255)))
+            } }
+        }
+    }
+
+    /// Each bulb's glass and socket as lists of pixels around its centre (it has its own tilt, so its own list).
+    private func buildSprites(_ sh: Shape) {
+        let S = scale, k = look.size
+        let maxR = (0...20).map { sh.r(Double($0) / 20) }.max() ?? 1
+        for b in bulbs {
+            let ca = cos(b.angle), sa = sin(b.angle)
+            let ext = Int((((sh.sh + sh.len) * k + 2) * S).rounded(.up))
+            var glass: [Px] = [], sock: [Px] = []
+            for py in -ext...ext { for px in -ext...ext {
+                var covB = 0, covS = 0
+                var shade = 0.0, core = 0.0, spec = 0.0
+                for sy in 0..<2 { for sx in 0..<2 {
+                    let dx = (Double(px) + 0.25 + 0.5 * Double(sx)) / S / k, dy = (Double(py) + 0.25 + 0.5 * Double(sy)) / S / k
+                    let u = dx * ca + dy * sa, v = -dx * sa + dy * ca
+                    if v >= 0, v < sh.sh, abs(u) <= sh.sw / 2 { covS += 1; shade += 0.85 - 0.5 * pow(2 * u / max(0.1, sh.sw), 2); continue }
+                    let s = (v - sh.sh) / sh.len
+                    guard s >= 0, s <= 1 else { continue }
+                    let rr = look.type == .strip ? 2.2 : sh.r(s)
+                    guard rr > 0.05, abs(u) <= rr else { continue }
+                    let x = u / max(rr, maxR * 0.45)
+                    covB += 1
+                    shade += 1 - 0.4 * x * x - 0.12 * s
+                    core += max(0, 1 - (x * x * 1.6 + pow((s - 0.45) * 1.7, 2)))
+                    spec += exp(-(pow((u / maxR + 0.4) / 0.2, 2) + pow((s - 0.27) / 0.13, 2)))
+                } }
+                if covB > 0 {
+                    let n = Double(covB)
+                    glass.append(Px(dx: Int32(px), dy: Int32(py), cov: UInt8(covB * 255 / 4), shade: UInt8(max(0, min(255, shade / n * 255))),
+                                    core: UInt8(max(0, min(255, core / n * 255))), spec: UInt8(max(0, min(255, spec / n * 255)))))
+                } else if covS > 0 {
+                    sock.append(Px(dx: Int32(px), dy: Int32(py), cov: UInt8(covS * 255 / 4), shade: UInt8(max(0, min(255, shade / Double(covS) * 255))), core: 0, spec: 0))
+                }
+            } }
+            body.append(glass); socket.append(sock)
+            let gv = (sh.sh + sh.len * 0.45) * k * S
+            glowOff.append((-sa * gv, ca * gv))
+        }
+    }
+
+    // MARK: Drawing into a strip
+
+    @inline(__always) private static func over(_ p: UnsafeMutablePointer<UInt8>, _ r: Double, _ g: Double, _ b: Double, _ a: Double) {
+        let ia = 1 - a
+        p[0] = UInt8(max(0, min(255, r * a + Double(p[0]) * ia)))
+        p[1] = UInt8(max(0, min(255, g * a + Double(p[1]) * ia)))
+        p[2] = UInt8(max(0, min(255, b * a + Double(p[2]) * ia)))
+        p[3] = UInt8(max(0, min(255, 255 * a + Double(p[3]) * ia)))
+    }
+
+    private func drawWire(_ st: Strip, _ p: UnsafeMutablePointer<UInt8>, _ pts: [(x: Double, y: Double)]) {
+        guard pts.count > 1 else { return }
+        let S = scale
+        if look.retro {
+            for i in 0..<(pts.count - 1) {
+                var x0 = Int(((pts[i].x - st.x) * S).rounded()), y0 = Int(((pts[i].y - st.y) * S).rounded())
+                let x1 = Int(((pts[i + 1].x - st.x) * S).rounded()), y1 = Int(((pts[i + 1].y - st.y) * S).rounded())
+                let dx = abs(x1 - x0), dy = -abs(y1 - y0), sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1
+                var e = dx + dy, guardN = 0
+                while guardN < 20000 {
+                    guardN += 1
+                    if x0 >= 0, y0 >= 0, x0 < st.pw, y0 < st.ph { let q = p + (y0 * st.pw + x0) * 4; q[0] = 14; q[1] = 44; q[2] = 20; q[3] = 255 }
+                    if x0 == x1 && y0 == y1 { break }
+                    let e2 = 2 * e
+                    if e2 >= dy { e += dy; x0 += sx }
+                    if e2 <= dx { e += dx; y0 += sy }
+                }
+            }
+            return
+        }
+        let half = 0.8 * S
+        for i in 0..<(pts.count - 1) {
+            let ax = (pts[i].x - st.x) * S, ay = (pts[i].y - st.y) * S, bx = (pts[i + 1].x - st.x) * S, by = (pts[i + 1].y - st.y) * S
+            let minX = max(0, Int(min(ax, bx) - half - 1)), maxX = min(st.pw - 1, Int(max(ax, bx) + half + 2))
+            let minY = max(0, Int(min(ay, by) - half - 1)), maxY = min(st.ph - 1, Int(max(ay, by) + half + 2))
+            guard minX <= maxX, minY <= maxY else { continue }
+            let vx = bx - ax, vy = by - ay, len2 = max(0.0001, vx * vx + vy * vy)
+            for y in minY...maxY { for x in minX...maxX {
+                let px = Double(x) + 0.5 - ax, py = Double(y) + 0.5 - ay
+                let t = max(0, min(1, (px * vx + py * vy) / len2))
+                let d = ((px - t * vx) * (px - t * vx) + (py - t * vy) * (py - t * vy)).squareRoot()
+                let c = max(0, min(1, half + 0.5 - d))
+                if c > 0 { Self.over(p + (y * st.pw + x) * 4, 20 * 0.9, 58 * 0.9, 30 * 0.9, c * 0.9) }
+            } }
+        }
+    }
+
+    // The 8-bit bulbs: rows from the wire outwards; s = socket, b = glass, h = highlight.
+    private static func retroMap(_ t: BulbType) -> (rows: [String], glowV: Int, glow: Double) {
+        switch t {
+        case .c9: return ([".sss.", ".sss.", ".bhb.", "bhbbb", "bbbbb", ".bbb.", "..b.."], 4, 1)
+        case .c7: return ([".sss.", ".bhb.", ".bbb.", ".bbb.", "..b.."], 2, 0.8)
+        case .mini, .icicle: return (["s", "h", "b", "b"], 2, 0.55)
+        case .led: return (["sss", "bhb", "bbb"], 1, 0.6)
+        case .globe: return ([".sss.", ".bbb.", "bhbbb", "bhbbb", "bbbbb", ".bbb."], 3, 1.15)
+        case .strip: return (["hb", "bb"], 0, 0.45)
+        }
+    }
+    private static let bayer: [Double] = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5].map { (Double($0) + 0.5) / 16 }
+    @inline(__always) private static func q(_ v: Double) -> Double { (max(0, min(255, v)) / 51).rounded() * 51 }
+
+    private func drawRetro(_ st: Strip, _ p: UnsafeMutablePointer<UInt8>, x: Double, y: Double, angle: Double, col: LRGB, br: Double, inten: Double, socketOnly: Bool, glassOnly: Bool) {
+        let map = Self.retroMap(look.type)
+        let cx = Int(((x - st.x) * scale).rounded()), cy = Int(((y - st.y) * scale).rounded())
+        let turn = ((Int((angle / (.pi / 2)).rounded()) % 4) + 4) % 4     // 0 down, 1 left, 2 up, 3 right
+        func o(_ u: Int, _ v: Int) -> (Int, Int) { turn == 0 ? (u, v) : (turn == 1 ? (-v, u) : (turn == 2 ? (-u, -v) : (v, -u))) }
+        if cx < -16 || cy < -16 || cx > st.pw + 16 || cy > st.ph + 16 { return }
+        if !socketOnly {
+            // glow: a dithered halo, wider and brighter with intensity
+            let R = (2 + 9 * look.glow) * br * map.glow
+            if R > 1 {
+                let g = o(0, map.glowV), gx = cx + g.0, gy = cy + g.1, ir = Int(R.rounded(.up))
+                for dy in -ir...ir { for dx in -ir...ir {
+                    let d2 = Double(dx * dx + dy * dy)
+                    if d2 > R * R { continue }
+                    let px = gx + dx, py = gy + dy
+                    if px < 0 || py < 0 || px >= st.pw || py >= st.ph { continue }
+                    let f = (1 - d2.squareRoot() / R) * br * (0.45 + 0.55 * inten)
+                    if f > Self.bayer[((py & 3) << 2) | (px & 3)] {
+                        let t = p + (py * st.pw + px) * 4
+                        t[0] = UInt8(min(255, Double(t[0]) + col.r * 0.55)); t[1] = UInt8(min(255, Double(t[1]) + col.g * 0.55)); t[2] = UInt8(min(255, Double(t[2]) + col.b * 0.55))
+                        t[3] = max(t[3], max(t[0], max(t[1], t[2])))
+                    }
+                } }
+            }
+        }
+        let lit = 0.18 + 0.82 * br, ga = look.glass
+        for (v, row) in map.rows.enumerated() {
+            let chars = Array(row)
+            for (ci, ch) in chars.enumerated() where ch != "." {
+                let d = o(ci - chars.count / 2, v), px = cx + d.0, py = cy + d.1
+                if px < 0 || py < 0 || px >= st.pw || py >= st.ph { continue }
+                let t = p + (py * st.pw + px) * 4
+                if ch == "s" {
+                    if glassOnly { continue }
+                    let snowy = cap > 0 && v == 0 && turn == 0
+                    t[0] = snowy ? 240 : 18; t[1] = snowy ? 246 : 58; t[2] = snowy ? 255 : 26; t[3] = 255
+                } else {
+                    if socketOnly { continue }
+                    let add = ch == "h" ? 120 * br : 0
+                    let emit = ga + (1 - ga) * br * 0.8, ia = 1 - ga
+                    t[0] = UInt8(min(255, Self.q(col.r * lit + add) * emit + Double(t[0]) * ia))
+                    t[1] = UInt8(min(255, Self.q(col.g * lit + add) * emit + Double(t[1]) * ia))
+                    t[2] = UInt8(min(255, Self.q(col.b * lit + add) * emit + Double(t[2]) * ia))
+                    t[3] = UInt8(min(255, 255 * ga + Double(t[3]) * ia))
+                    t[3] = max(t[3], max(t[0], max(t[1], t[2])))
+                }
+            }
+        }
+    }
+
+    private func drawSocket(_ st: Strip, _ p: UnsafeMutablePointer<UInt8>, _ i: Int, x: Double, y: Double) {
+        let cx = Int(((x - st.x) * scale).rounded()), cy = Int(((y - st.y) * scale).rounded())
+        let brass = look.type == .globe
+        var top = Int32.max
+        for s in socket[i] { top = min(top, s.dy) }
+        for s in socket[i] {
+            let px = cx + Int(s.dx), py = cy + Int(s.dy)
+            if px < 0 || py < 0 || px >= st.pw || py >= st.ph { continue }
+            let sh = Double(s.shade) / 255
+            let snowy = cap > 0 && abs(bulbs[i].angle) < 0.8 && Int(s.dy - top) < cap
+            if snowy { Self.over(p + (py * st.pw + px) * 4, 244, 248, 255, Double(s.cov) / 255) } else {
+                Self.over(p + (py * st.pw + px) * 4, (brass ? 150 : 30) * sh, (brass ? 120 : 82) * sh, (brass ? 60 : 40) * sh, Double(s.cov) / 255)
+            }
+        }
+    }
+
+    private func drawGlass(_ st: Strip, _ p: UnsafeMutablePointer<UInt8>, _ i: Int, x: Double, y: Double, col: LRGB, br: Double, inten: Double, glowPass: Bool) {
+        let cx = Int(((x - st.x) * scale).rounded()), cy = Int(((y - st.y) * scale).rounded())
+        let reach = kr + Int(glowOff[i].x.magnitude + glowOff[i].y.magnitude) + 4
+        if cx < -reach || cy < -reach || cx > st.pw + reach || cy > st.ph + reach { return }
+        if glowPass {
+            guard br > 0.02, look.glow > 0.01 else { return }
+            let gx = cx + Int(glowOff[i].x.rounded()), gy = cy + Int(glowOff[i].y.rounded()), d = 2 * kr + 1
+            let amp = br * (0.45 + 0.55 * inten) * (0.35 + 0.65 * look.glow)
+            let ar = Int(col.r * amp * 0.62), ag = Int(col.g * amp * 0.62), ab = Int(col.b * amp * 0.62)
+            let y0 = max(0, gy - kr), y1 = min(st.ph - 1, gy + kr), x0 = max(0, gx - kr), x1 = min(st.pw - 1, gx + kr)
+            if y0 <= y1, x0 <= x1 {
+                kernel.withUnsafeBufferPointer { kp in
+                    for yy in y0...y1 {
+                        var t = p + (yy * st.pw + x0) * 4
+                        var ki = (yy - gy + kr) * d + (x0 - gx + kr)
+                        for _ in x0...x1 {
+                            let k = Int(kp[ki])
+                            if k > 0 {
+                                let r = min(255, Int(t[0]) + (ar * k) >> 8), g = min(255, Int(t[1]) + (ag * k) >> 8), b = min(255, Int(t[2]) + (ab * k) >> 8)
+                                t[0] = UInt8(r); t[1] = UInt8(g); t[2] = UInt8(b)
+                                t[3] = UInt8(max(Int(t[3]), max(r, max(g, b))))
+                            }
+                            t += 4; ki += 1
+                        }
+                    }
+                }
+            }
+            return
+        }
+        let lit = 0.16 + 0.84 * br, ga = look.glass
+        let emit = ga + (1 - ga) * br * 0.85
+        for s in body[i] {
+            let px = cx + Int(s.dx), py = cy + Int(s.dy)
+            if px < 0 || py < 0 || px >= st.pw || py >= st.ph { continue }
+            let cov = Double(s.cov) / 255, sh = Double(s.shade) / 255, hot = Double(s.core) / 255 * br * 0.78, sp = Double(s.spec) / 255 * (55 + 120 * br)
+            var r = col.r * lit * sh, g = col.g * lit * sh, b = col.b * lit * sh
+            r += (255 - r) * hot + sp; g += (255 - g) * hot + sp; b += (255 - b) * hot + sp
+            let t = p + (py * st.pw + px) * 4
+            let a = cov * ga, ia = 1 - a, e = cov * emit
+            let nr = min(255, r * e + Double(t[0]) * ia), ng = min(255, g * e + Double(t[1]) * ia), nb = min(255, b * e + Double(t[2]) * ia)
+            t[0] = UInt8(nr); t[1] = UInt8(ng); t[2] = UInt8(nb)
+            t[3] = UInt8(min(255, max(255 * a + Double(t[3]) * ia, max(nr, max(ng, nb)))))
+        }
+    }
+
+    // MARK: A frame
+
+    /// Draws the string. `hang` 0...1 is how much of it is up (1 = all of it), `lit` 0...1 how far along the bulbs have
+    /// been switched on, `inten` the pattern's intensity. Returns false when nothing changed since the last frame.
+    @discardableResult
+    func render(leds: [LightEngine.Led], hang: Double, lit: Double, inten: Double, scaleBrightness: Bool) -> Bool {
+        let n = bulbs.count
+        guard n > 0 else { return false }
+        // where each bulb is, what colour and how bright
+        var pos = [(x: Double, y: Double, show: Bool)](repeating: (0, 0, true), count: n)
+        var col = [LRGB](repeating: LRGB(0, 0, 0), count: n), br = [Double](repeating: 0, count: n)
+        let moving = hang < 0.9999
+        let gone = 1 - max(0, min(1, hang))
+        for i in 0..<n {
+            let b = bulbs[i]
+            if !moving { pos[i] = (b.x, b.y, true) } else if look.type == .icicle {
+                pos[i] = (b.x, b.y - gone * lift, true)
+            } else {
+                // reeled in towards the first bulb: each one slides along the string, the loose end sagging behind
+                let s = Double(i) - gone * Double(n)
+                if s < 0 { pos[i] = (0, 0, false) } else {
+                    let j = min(n - 1, Int(s)), f = s - Double(j), nb = bulbs[min(n - 1, j + 1)]
+                    let tail = max(0, 1 - Double(n - 1 - i) / 8)
+                    let droop = 12 * look.size * tail * tail * sin(.pi / 2 * min(1, gone * 5))
+                    pos[i] = (bulbs[j].x + (nb.x - bulbs[j].x) * f, bulbs[j].y + (nb.y - bulbs[j].y) * f + droop, true)
+                }
+            }
+            if !leds.isEmpty, Double(i) < lit * Double(n) {
+                let l = leds[i % leds.count]
+                col[i] = look.rgbw ? l.c.rgbw : l.c
+                br[i] = max(0, min(1, l.b)) * (scaleBrightness ? 0.35 + 0.65 * inten : 1)
+            } else if !leds.isEmpty { col[i] = look.rgbw ? leds[i % leds.count].c.rgbw : leds[i % leds.count].c }
+        }
+        var sig = moving ? Int(hang * 100_000) : 7
+        for i in 0..<n {
+            sig = (sig &* 31 &+ Int(br[i] * 255) &* 65_537 &+ Int(col[i].r) &* 257 &+ Int(col[i].g) &* 17 &+ Int(col[i].b)) & 0x7FFF_FFFF_FFFF
+        }
+        if sig == lastSig { return false }
+        lastSig = sig
+
+        for st in strips {
+            let count = st.buf.count
+            if !moving {
+                if st.cache == nil {
+                    var c = [UInt8](repeating: 0, count: count)
+                    c.withUnsafeMutableBufferPointer { cp in
+                        let p = cp.baseAddress!
+                        for w in wires { drawWire(st, p, w) }
+                        for i in 0..<n {
+                            if look.retro { drawRetro(st, p, x: bulbs[i].x, y: bulbs[i].y, angle: bulbs[i].angle, col: col[i], br: 0, inten: inten, socketOnly: true, glassOnly: false) }
+                            else { drawSocket(st, p, i, x: bulbs[i].x, y: bulbs[i].y) }
+                        }
+                    }
+                    st.cache = c
+                }
+                st.buf = st.cache!
+            } else {
+                st.buf = [UInt8](repeating: 0, count: count)
+            }
+            st.buf.withUnsafeMutableBufferPointer { bp in
+                let p = bp.baseAddress!
+                if moving {
+                    if look.type == .icicle {
+                        for w in wires { drawWire(st, p, w.map { (x: $0.x, y: $0.y - gone * lift) }) }
+                    } else {
+                        drawWire(st, p, (0..<n).filter { pos[$0].show }.map { (x: pos[$0].x, y: pos[$0].y) })
+                    }
+                }
+                if !look.retro {
+                    for i in 0..<n where pos[i].show { drawGlass(st, p, i, x: pos[i].x, y: pos[i].y, col: col[i], br: br[i], inten: inten, glowPass: true) }
+                }
+                for i in 0..<n where pos[i].show {
+                    if look.retro {
+                        drawRetro(st, p, x: pos[i].x, y: pos[i].y, angle: bulbs[i].angle, col: col[i], br: br[i], inten: inten, socketOnly: false, glassOnly: !moving)
+                    } else {
+                        if moving { drawSocket(st, p, i, x: pos[i].x, y: pos[i].y) }
+                        drawGlass(st, p, i, x: pos[i].x, y: pos[i].y, col: col[i], br: br[i], inten: inten, glowPass: false)
+                    }
+                }
+            }
+        }
+        return true
+    }
+
+    /// Forget the last frame (the next `render` draws even if nothing changed).
+    func invalidate() { lastSig = -1 }
+
+    func image(_ st: Strip) -> CGImage? {
+        guard let provider = CGDataProvider(data: Data(st.buf) as CFData) else { return nil }
+        return CGImage(width: st.pw, height: st.ph, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: st.pw * 4,
+                       space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
+                       bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+                       provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
+    }
+}
