@@ -280,6 +280,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         #if !APPSTORE
         shake.onShake = { [weak self] on in self?.eyes.shaking = on }
+        shake.onMotion = { g, m in LightsController.shared.motion(gravityX: g[0], shakeX: m[0]) }
+        LightsController.shared.wantMotion = { [weak self] on in if on { self?.shake.start(for: "lights") } else { self?.shake.stop(for: "lights") } }
         #endif
         corners.onCorner = { [weak self] c, screen in self?.hotCorner(c, screen) }
         weather.onChange = { [weak self] in
@@ -397,7 +399,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         eyes.allowCrossEye = Prefs.allowCrossEye
         eyes.setRunning(Prefs.showEyes)
         #if !APPSTORE
-        if Prefs.showEyes { shake.start() } else { shake.stop() }
+        if Prefs.showEyes { shake.start(for: "eyes") } else { shake.stop(for: "eyes") }
         #endif
 
         var watch: Set<Corner> = [Prefs.cornerAwake]

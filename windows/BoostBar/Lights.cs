@@ -148,6 +148,8 @@ namespace BoostBar
         /// The screen-edge string hangs in front of everything. Off: it sits at the bottom of the window stack, so
         /// every window covers it.
         public static bool Foreground { get => Prefs.GetBool("lights.foreground", true); set => Prefs.SetBool("lights.foreground", value); }
+        /// The bulbs swing: each is a little pendulum that windows being dragged and the pointer push.
+        public static bool Physics { get => Prefs.GetBool("lights.physics", true); set => Prefs.SetBool("lights.physics", value); }
         /// Icicle lights drip: every moving pattern runs down all the drops, instead of along the string drop by drop.
         public static bool Drip { get => Prefs.GetBool("lights.drip", true); set => Prefs.SetBool("lights.drip", value); }
         public static bool SnowWisps { get => Prefs.GetBool("lights.snowWisps", true); set => Prefs.SetBool("lights.snowWisps", value); }

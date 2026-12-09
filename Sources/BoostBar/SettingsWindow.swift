@@ -1218,6 +1218,13 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             p.note("Foreground off hangs the screen's string on the desktop: windows cover it, and so do the desktop's icons and widgets.")
             p.check("Along the top of each app window too", get: { LightPrefs.onWindows }, set: { LightPrefs.onWindows = $0; changed() })
             p.label { lights.trackingStatus }
+            p.check("The bulbs swing (dragging a window, the pointer brushing past)", get: { LightPrefs.physics }, set: { LightPrefs.physics = $0; changed(); p.refresh() })
+            #if !APPSTORE
+            if ShakeDetector.hasSensor {
+                p.check("Tilting or swaying this MacBook moves them too", get: { LightPrefs.tilt }, set: { LightPrefs.tilt = $0; changed() })
+                p.check("They lean the wrong way when it tilts: turn it round", get: { LightPrefs.tiltFlip }, set: { LightPrefs.tiltFlip = $0; changed() })
+            }
+            #endif
             p.check("Hide the wires (only the bulbs poke in, flush with the edge)", get: { LightPrefs.flush }, set: { LightPrefs.flush = $0; changed() })
             p.button("Hang Your Own Strings…") { LightPrefs.enabled = true; changed(); LightStringEditor.shared.open() }
             p.button("Take Down My Strings") {

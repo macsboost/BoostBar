@@ -61,6 +61,68 @@ final class LightsController {
     // following a dragged window: which one, where it was last, and when a mouse button was last down
     private var dragID = 0
     private var dragRect = CGRect.zero
+    // swinging: how far the dragged window moved this step and how fast it was going, the pointer, and the Mac's motion
+    private var dragMoved = (x: 0.0, y: 0.0)
+    private var dragVel = (x: 0.0, y: 0.0)
+    private var pointerWas: NSPoint?
+    private var pointerVel = (x: 0.0, y: 0.0)
+    /// Switches the Mac's motion sensor on or off for the lights (set by the app; there may be no sensor).
+    var wantMotion: ((Bool) -> Void)?
+    private var motionOn = false
+    private var tiltNow = 0.0, tiltUsed = 0.0, shakeSum = 0.0, shakeCount = 0
+
+    /// The motion sensor's reading: gravity's sideways part and the Mac's sideways acceleration, both in g.
+    func motion(gravityX: Double, shakeX: Double) {
+        let f = LightPrefs.tiltFlip ? -1.0 : 1.0
+        tiltNow = -asin(max(-1, min(1, gravityX))) * f
+        shakeSum += shakeX * f; shakeCount += 1
+        if quiet >= 45, abs(shakeX) > 0.04 || abs(tiltNow - tiltUsed) > 0.03 { quiet = 0; retime(fast: true) }
+    }
+
+    private func syncMotion() {
+        let want = LightPrefs.enabled && LightPrefs.physics && LightPrefs.tilt && !paused && wantHung
+        guard want != motionOn else { return }
+        motionOn = want
+        wantMotion?(want)
+        if !want { tiltNow = 0; shakeSum = 0; shakeCount = 0 }
+    }
+
+    /// The pointer moved: if it is over a string that hangs still, wake up so it can nudge the bulbs.
+    private func pointerMoved() {
+        guard LightPrefs.enabled, LightPrefs.physics, !paused, quiet >= 45, hang > 0 else { return }
+        let m = NSEvent.mouseLocation
+        for d in displays where d.scene.canSwing {
+            let x = Double(m.x - d.screen.frame.minX), y = Double(d.screen.frame.maxY - m.y)
+            for st in d.scene.strips where x >= st.x && x <= st.x + st.w && y >= st.y && y <= st.y + st.h { quiet = 0; retime(fast: true); return }
+        }
+    }
+
+    /// Lets everything that pushes the bulbs act for `dt` seconds. True while any bulb is still moving.
+    private func swing(_ dt: Double) -> Bool {
+        let step = max(0.001, min(dt, 0.064))
+        // the dragged window's speed, and from its change the pull on its strings
+        let vx = dragMoved.x / step, vy = dragMoved.y / step
+        var push = LightScene.Push()
+        push.tag = dragID
+        push.ax = max(-30000, min(30000, (vx - dragVel.x) / step)); push.ay = max(-30000, min(30000, (vy - dragVel.y) / step))
+        dragVel = (vx, vy); dragMoved = (0, 0)
+        if abs(tiltNow - tiltUsed) > 0.012 { tiltUsed = tiltNow }
+        push.lean = motionOn ? max(-0.7, min(0.7, tiltUsed)) : 0
+        push.shake = motionOn && shakeCount > 0 ? max(-1.5, min(1.5, shakeSum / Double(shakeCount))) : 0
+        shakeSum = 0; shakeCount = 0
+        let m = NSEvent.mouseLocation
+        if let was = pointerWas, dt < 0.2 {
+            pointerVel = (Double(m.x - was.x) / step, Double(m.y - was.y) / step)
+        } else { pointerVel = (0, 0) }
+        pointerWas = m
+        var active = false
+        for d in displays where d.scene.canSwing {
+            push.px = Double(m.x - d.screen.frame.minX); push.py = Double(d.screen.frame.maxY - m.y)
+            push.pvx = pointerVel.x; push.pvy = -pointerVel.y
+            if d.scene.swingStep(step, push) { active = true }
+        }
+        return active
+    }
     private var wasDown = false
     private var lastDownAt = -10.0
     /// The app windows from the last full look, front first (window number and frame, y down from the first display's top).
@@ -88,6 +150,7 @@ final class LightsController {
     /// Bring everything in line with the settings (called at launch, on any change, and when the screens change).
     func apply() {
         watch()
+        syncMotion()
         guard LightPrefs.enabled else {
             teardown(); stream.stop(); dmx.stop(); openRGB.stop(); stopSnow(); timer?.invalidate(); timer = nil; interval = 0
             hang = 0; lit = 0
@@ -193,7 +256,9 @@ final class LightsController {
             for (i, d) in displays.enumerated() {
                 let sp = spans(for: d.screen, index: i)
                 guard sp != d.spans else { continue }
+                let old = d.scene
                 d.spans = sp; d.scene = makeScene(d.screen, look, sp)
+                d.scene.adoptSwing(from: old)
                 if d.host != nil { syncLayers(d) }
             }
         }
@@ -323,6 +388,7 @@ final class LightsController {
                 if r.size == dragRect.size {
                     let dx = Double(r.minX - dragRect.minX), dy = Double(r.minY - dragRect.minY), id = dragID
                     dragRect = r
+                    dragMoved.x += dx; dragMoved.y += dy
                     for d in displays where d.scene.translate(tag: id, dx: dx, dy: dy) {
                         d.spans = d.spans.map { var s = $0; if s.tag == id { s.x0 += dx; s.x1 += dx; s.y0 += dy; s.y1 += dy }; return s }
                         positionLayers(d)
@@ -353,6 +419,8 @@ final class LightsController {
         }
         // mouse-down anywhere (no permission needed for mouse events): a dragged window is followed from its first frame
         NSEvent.addGlobalMonitorForEvents(matching: .leftMouseDown) { [weak self] _ in self?.pressed() }
+        NSEvent.addGlobalMonitorForEvents(matching: .mouseMoved) { [weak self] _ in self?.pointerMoved() }
+        NSEvent.addLocalMonitorForEvents(matching: .mouseMoved) { [weak self] e in self?.pointerMoved(); return e }
         let dn = DistributedNotificationCenter.default()
         dn.addObserver(forName: Notification.Name("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in self?.sleeping = true; self?.updatePaused() }
         dn.addObserver(forName: Notification.Name("com.apple.screenIsUnlocked"), object: nil, queue: .main) { [weak self] _ in self?.sleeping = false; self?.updatePaused() }
@@ -373,7 +441,7 @@ final class LightsController {
     private var reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
     private var powerCheckedAt = 0.0, onBatteryCached = false
 
-    private func updatePaused() { setPaused(sleeping || covered) }
+    private func updatePaused() { setPaused(sleeping || covered); syncMotion() }
 
     /// A full-screen app covers every screen with lights (a game, a video) and the lights aren't set to show over it:
     /// nothing would be seen, so the timers stop until it goes away.
@@ -497,6 +565,7 @@ final class LightsController {
         // Reduce Motion: the pattern holds still (the stream, DMX and the gauge still show what they're sent)
         if source == .pattern { if !reduceMotion { engine.step(d) }; frameLeds = engine.leds }
 
+        if LightPrefs.physics, !reduceMotion { if swing(d) { moved = true } } else { for disp in displays { disp.scene.stillSwing() } }
         if LightPrefs.openRGB {
             openRGB.push(frameLeds, on: wantLit && hang > 0, scale: scaleBrightness ? 0.35 + 0.65 * engine.intensity : 1, address: LightPrefs.openRGBAddress)
         }

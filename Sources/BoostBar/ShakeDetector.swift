@@ -12,6 +12,13 @@ import IOKit.hid
 final class ShakeDetector {
     /// true when a shake starts, false when it has settled down.
     var onShake: ((Bool) -> Void)?
+    /// Every sample (about a hundred a second): gravity and what is left once it is taken away, x/y/z in g. For
+    /// whoever wants the Mac's lean and sway (the holiday lights).
+    var onMotion: ((_ gravity: [Double], _ motion: [Double]) -> Void)?
+    private var users = Set<String>()
+    /// The sensor runs while anyone who asked for it still wants it.
+    func start(for who: String) { users.insert(who); start() }
+    func stop(for who: String) { users.remove(who); if users.isEmpty { stop() } }
     private(set) var isRunning = false
     /// nil until we know; false if this Mac has no readable motion sensor.
     private(set) var available: Bool?
@@ -122,6 +129,7 @@ final class ShakeDetector {
         for i in 0..<3 { gravity[i] += (a[i] - gravity[i]) * 0.04 }
         let dyn = (0..<3).map { a[$0] - gravity[$0] }
         let mag = dyn.map(abs).max() ?? 0
+        onMotion?(gravity, dyn)
 
         for i in 0..<3 {
             let v = dyn[i]

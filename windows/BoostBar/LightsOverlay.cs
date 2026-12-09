@@ -673,6 +673,45 @@ namespace BoostBar
         System.Windows.Forms.Timer timer, snowTimer;
         DateTime last = DateTime.UtcNow, snowLast = DateTime.UtcNow, checkedAt, windowsAt, lastDownAt;
         IntPtr dragWindow; Native.RECT dragRect; bool wasDown;
+        // swinging: how far the dragged window moved this step and how fast it was going, and the pointer
+        double dragMovedX, dragMovedY, dragVelX, dragVelY, pointerVelX, pointerVelY; Point? pointerWas;
+
+        /// Lets everything that pushes the bulbs act for `dt` seconds. True while any bulb is still moving.
+        bool SwingAll(double dt)
+        {
+            var step = Math.Max(0.001, Math.Min(dt, 0.064));
+            // the dragged window's speed, and from its change the pull on its strings
+            double vx = dragMovedX / step, vy = dragMovedY / step;
+            var push = new LightScene.Push { Tag = dragWindow.ToInt64(), Pointer = true };
+            push.Ax = Math.Max(-30000, Math.Min(30000, (vx - dragVelX) / step)); push.Ay = Math.Max(-30000, Math.Min(30000, (vy - dragVelY) / step));
+            dragVelX = vx; dragVelY = vy; dragMovedX = 0; dragMovedY = 0;
+            var m = Cursor.Position;
+            var active = false;
+            foreach (var d in displays)
+            {
+                if (!d.Scene.CanSwing) continue;
+                var unit = Math.Max(0.1, d.Scale);
+                if (pointerWas.HasValue && dt < 0.2) { pointerVelX = (m.X - pointerWas.Value.X) / unit / step; pointerVelY = (m.Y - pointerWas.Value.Y) / unit / step; } else { pointerVelX = 0; pointerVelY = 0; }
+                push.Px = (m.X - d.Screen.Bounds.Left) / unit; push.Py = (m.Y - d.Screen.Bounds.Top) / unit; push.Pvx = pointerVelX; push.Pvy = pointerVelY;
+                if (d.Scene.SwingStep(step, push)) active = true;
+            }
+            pointerWas = m;
+            return active;
+        }
+
+        /// The pointer is over a string (so a string that hangs still should wake up for it).
+        bool PointerOverString()
+        {
+            var m = Cursor.Position;
+            foreach (var d in displays)
+            {
+                if (!d.Scene.CanSwing) continue;
+                var unit = Math.Max(0.1, d.Scale);
+                double x = (m.X - d.Screen.Bounds.Left) / unit, y = (m.Y - d.Screen.Bounds.Top) / unit;
+                foreach (var st in d.Scene.Strips) if (x >= st.X && x <= st.X + st.W && y >= st.Y && y <= st.Y + st.H) return true;
+            }
+            return false;
+        }
         /// How long the last full look at the window list took, in milliseconds.
         public double ScanMs;
         /// The snow the weather calls for right now, 0...3 (set by the app; 0 while the weather gauge is off).
@@ -802,7 +841,9 @@ namespace BoostBar
                     var d = displays[i];
                     var sp = SpansFor(d.Screen, i, scale); var k = string.Join(";", sp.Select(x => x.Key));
                     if (k == d.SpanKey) continue;
+                    var old = d.Scene;
                     d.Spans = sp; d.SpanKey = k; d.Scene = Make(d.Screen, scale, look, sp);
+                    d.Scene.AdoptSwing(old);
                     if (d.Shown) SyncWindows(d);
                 }
             }
@@ -876,10 +917,12 @@ namespace BoostBar
                 if (r.Width == dragRect.Width && r.Height == dragRect.Height)
                 {
                     var tag = dragWindow.ToInt64();
+                    var dragCounted = false;
                     foreach (var d in displays)
                     {
                         double dx = (r.Left - dragRect.Left) / d.Scale, dy = (r.Top - dragRect.Top) / d.Scale;
                         if (!d.Scene.Translate(tag, dx, dy)) continue;
+                        if (!dragCounted) { dragCounted = true; dragMovedX += dx; dragMovedY += dy; }
                         for (var i = 0; i < d.Spans.Length; i++) if (d.Spans[i].Tag == tag) { d.Spans[i].X0 += dx; d.Spans[i].X1 += dx; d.Spans[i].Y0 += dy; d.Spans[i].Y1 += dy; }
                         d.SpanKey = string.Join(";", d.Spans.Select(x => x.Key));
                         var unit = d.Scene.Look.Retro ? Math.Max(1, (int)Math.Round(LightScene.RetroPx * d.Scale)) / LightScene.RetroPx : d.Scale;
@@ -974,6 +1017,8 @@ namespace BoostBar
             // Reduce Motion: the pattern holds still (the stream, DMX and the gauge still show what they're sent)
             if (source == LightSource.Pattern) { if (!reduceMotion) Engine.Step(step); frameLeds = (Led[])Engine.Leds.Clone(); }
 
+            if (LightPrefs.Physics && !reduceMotion) { if (SwingAll(step) || (quiet >= 45 && PointerOverString())) moved = true; }
+            else foreach (var d in displays) d.Scene.StillSwing();
             if (LightPrefs.OpenRGB) OpenRGB.Push(frameLeds, WantLit && hang > 0, scaleBrightness ? 0.35 + 0.65 * Engine.Intensity : 1, LightPrefs.OpenRGBAddress);
             var changed = false;
             foreach (var d in displays)
@@ -994,7 +1039,8 @@ namespace BoostBar
             quiet = changed || moved ? 0 : quiet + 1;
             var dragging = LightPrefs.OnWindows && (nowT - lastDownAt).TotalSeconds < 0.5;
             // following windows, an idle string still checks the mouse button twenty times a second so a drag is caught at once
-            var want = dragging ? 16 : (quiet < 45 ? (onBattery ? 66 : 33) : (LightPrefs.OnWindows ? 50 : 500));
+            // (and with swinging bulbs, where the pointer is ten times a second, so brushing a still string wakes it)
+            var want = dragging ? 16 : (quiet < 45 ? (onBattery ? 66 : 33) : (LightPrefs.OnWindows ? 50 : (LightPrefs.Physics && !reduceMotion ? 100 : 500)));
             if (timer.Interval != want) timer.Interval = want;
             // the snow: 15 frames a second on battery or while the lights are steady, 30 otherwise
             if (snowTimer != null) { var sw = onBattery || quiet >= 45 ? 66 : 33; if (snowTimer.Interval != sw) snowTimer.Interval = sw; }
@@ -1348,6 +1394,32 @@ namespace BoostBar
                 Check("the weather's wind: a west wind carries the snow right, an east wind left, a north wind neither, and a gale is capped", LightPrefs.SnowDrift(5, 270) > 50 && LightPrefs.SnowDrift(5, 90) < -50 && Math.Abs(LightPrefs.SnowDrift(5, 0)) < 0.001 && LightPrefs.SnowDrift(40, 270) == 120);
                 Func<int, int> litRow = off => Enumerable.Range(0, 3).First(r => (LightScene.DripIndex(74, r, -1, 300) + off) % 3 == 0);
                 Check("icicles drip: a chase moves down a drop, a meteor's place does too, and the string wraps", litRow(0) == 2 && litRow(1) == 0 && litRow(2) == 1 && LightScene.DripIndex(74, 2, 1, 300) == 76 && LightScene.DripIndex(1, 3, -1, 10) == 8);
+                {
+                    // one bulb let go from the side: it swings through, loses height each swing, and comes to rest
+                    double th = 0.4, om = 0, peak = 0, lastTh = 0.4; var crossings = 0;
+                    for (var i = 0; i < (int)(6 / 0.004); i++)
+                    {
+                        LightScene.SwingAdvance(ref th, ref om, 9, 0.085, 0, 0, 0.004);
+                        if ((th > 0) != (lastTh > 0)) crossings++;
+                        lastTh = th;
+                        if (i > (int)(2 / 0.004)) peak = Math.Max(peak, Math.Abs(th));
+                    }
+                    double lean = 0, lv = 0;
+                    for (var i = 0; i < (int)(8 / 0.004); i++) LightScene.SwingAdvance(ref lean, ref lv, 9, 0.085, 0.3, 0, 0.004);
+                    Check("a bulb swings like a pendulum: back and forth, dying away, and it leans when down turns", crossings >= 8 && peak < 0.12 && Math.Abs(th) < 0.01 && Math.Abs(lean - 0.3) < 0.01);
+                    var lk = LightLook.Current; lk.Type = BulbType.C9; lk.Retro = false; lk.Flush = false; lk.Placement = 0;
+                    var sc = new LightScene(800, 500, 0, 500, 1, lk);
+                    var push = new LightScene.Push { Shake = 0.5 };
+                    var movedAny = false;
+                    for (var i = 0; i < 10; i++) if (sc.SwingStep(1.0 / 60, push)) movedAny = true;
+                    var far = sc.Swing.Max(sv => Math.Abs(sv));
+                    push.Shake = 0;
+                    var still = false;
+                    for (var i = 0; i < 60 * 20 && !still; i++) if (!sc.SwingStep(1.0 / 60, push)) still = true;
+                    var rk = lk; rk.Retro = true;
+                    var rigid = new LightScene(800, 500, 0, 500, 1, rk);
+                    Check("a shake sets the string swinging, it settles again, and the 8-bit bulbs stay rigid", movedAny && far > 0.02 && still && sc.Swing.All(sv => sv == 0) && !rigid.SwingStep(1.0 / 60, new LightScene.Push { Shake = 0.5 }));
+                }
                 var orgb = OpenRGBProto.Packet(2, OpenRGBProto.UpdateLEDs, OpenRGBProto.LedData(new byte[] { 255, 128, 0, 1, 2, 3 }));
                 Check("OpenRGB: a packet is ORGB, device, ID and size, low byte first", orgb.Take(16).SequenceEqual(new byte[] { 79, 82, 71, 66, 2, 0, 0, 0, 0x1A, 0x04, 0, 0, 14, 0, 0, 0 }));
                 Check("OpenRGB: LED data is its size, a count, then four bytes a colour", orgb.Skip(16).SequenceEqual(new byte[] { 14, 0, 0, 0, 2, 0, 255, 128, 0, 0, 1, 2, 3, 0 }));

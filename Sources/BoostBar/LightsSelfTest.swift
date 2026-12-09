@@ -199,6 +199,33 @@ enum LightsSelfTest {
             check("the screen's own string is told apart from the ones on windows (it can hang behind them)",
                   sc.strips.filter(\.edge).count == 4 && sc.strips.filter { !$0.edge }.count == 1)
         }
+        do {
+            // one bulb let go from the side: it swings through, loses height each swing, and comes to rest
+            var th = 0.4, om = 0.0, crossings = 0, peak = 0.0, last = th
+            for i in 0..<Int(6 / 0.004) {
+                LightScene.swingAdvance(theta: &th, omega: &om, pace: 9, damping: 0.085, rest: 0, drive: 0, dt: 0.004)
+                if (th > 0) != (last > 0) { crossings += 1 }
+                last = th
+                if i > Int(2 / 0.004) { peak = max(peak, abs(th)) }
+            }
+            var lean = 0.0, lv = 0.0
+            for _ in 0..<Int(8 / 0.004) { LightScene.swingAdvance(theta: &lean, omega: &lv, pace: 9, damping: 0.085, rest: 0.3, drive: 0, dt: 0.004) }
+            check("a bulb swings like a pendulum: back and forth, dying away, and it leans when down turns",
+                  crossings >= 8 && peak < 0.12 && abs(th) < 0.01 && abs(lean - 0.3) < 0.01)
+            var lk = LightLook.current; lk.type = .c9; lk.retro = false; lk.flush = false; lk.placement = 0
+            let sc = LightScene(width: 800, height: 500, top: 0, bottom: 500, pixelScale: 1, look: lk)
+            var push = LightScene.Push(); push.shake = 0.5
+            var moved = false
+            for _ in 0..<10 { if sc.swingStep(1.0 / 60, push) { moved = true } }
+            let far = sc.swing.map(abs).max() ?? 0
+            push.shake = 0
+            var still = false
+            for _ in 0..<(60 * 20) { if !sc.swingStep(1.0 / 60, push) { still = true; break } }
+            var rk = lk; rk.retro = true
+            let rigid = LightScene(width: 800, height: 500, top: 0, bottom: 500, pixelScale: 1, look: rk)
+            check("a shake sets the string swinging, it settles again, and the 8-bit bulbs stay rigid",
+                  moved && far > 0.02 && still && (sc.swing.map(abs).max() ?? 1) == 0 && !rigid.swingStep(1.0 / 60, LightScene.Push(shake: 0.5)))
+        }
         print(fails == 0 ? "lights self-test: all passed" : "lights self-test: \(fails) FAILED")
         exit(fails == 0 ? 0 : 1)
     }

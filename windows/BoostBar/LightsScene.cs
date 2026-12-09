@@ -42,6 +42,8 @@ namespace BoostBar
         public sealed class Strip
         {
             public double X, Y, W, H; public int Pw, Ph; public byte[] Buf; public byte[] Cache; public double[][] Holes;
+            /// The wire alone (the sockets are drawn each frame while the bulbs swing).
+            public byte[] WireCache;
             /// Part of the string round the screen's edge (not one on a window or one hung by hand).
             public bool Edge;
             public Strip(double x, double y, double w, double h, double scale)
@@ -74,9 +76,128 @@ namespace BoostBar
         byte[] kernel = new byte[0]; int kr;
         List<double> glowX = new List<double>(), glowY = new List<double>();
         long lastSig = -1; double lift;
+
+        // Swinging: each bulb is a little pendulum about its socket, with its own weight (so its own pace). Swing is
+        // how far it has turned from the way it hangs at rest.
+        public const double SwingQuantum = 0.035;
+        public double[] Swing = new double[0];
+        double[] swingV = new double[0], swingPace = new double[0], swingLink = new double[0];
+        long[] swingKey = new long[0], bulbTag = new long[0];
+        Shape shp;
+        Dictionary<int, int> known = new Dictionary<int, int>();
+        int[] cur = new int[0];
+        /// Rigid looks don't swing: the 8-bit style, the LED tape and bulbs set flush in the screen's edge.
+        public bool CanSwing => !Look.Retro && Look.Type != BulbType.Strip && !Look.Flush;
+
+        /// What pushes the bulbs this step: the pointer (this screen's points from its top-left corner, and its speed
+        /// in points a second), and a window being dragged, whose strings are carried along (points/s²). Lean and
+        /// Shake are a tilted or shaken computer, where it can tell (radians, and g).
+        public struct Push { public double Lean, Shake, Px, Py, Pvx, Pvy, Ax, Ay; public long Tag; public bool Pointer; }
+
+        /// One small step of a damped pendulum driven by `drive` (rad/s²), resting at `rest`.
+        public static void SwingAdvance(ref double theta, ref double omega, double pace, double damping, double rest, double drive, double dt)
+        {
+            omega += (-pace * pace * (theta - rest) - 2 * damping * pace * omega + drive) * dt;
+            theta += omega * dt;
+        }
+
+        void SetUpSwing(int edge)
+        {
+            var n = Bulbs.Length;
+            Swing = new double[n]; swingV = new double[n]; swingLink = new double[n]; swingKey = new long[n]; bulbTag = new long[n]; swingPace = new double[n];
+            double pace = Look.Type == BulbType.C9 ? 8.5 : Look.Type == BulbType.C7 ? 9.5 : Look.Type == BulbType.Globe ? 7.5 : Look.Type == BulbType.Led ? 13 : 12;
+            for (var i = 0; i < n; i++) { swingKey[i] = i; var h = Math.Sin(i * 78.233) * 43758.5453; swingPace[i] = pace * (0.88 + 0.24 * (h - Math.Floor(h))); }
+            if (Look.Type == BulbType.Icicle)
+            {
+                for (var i = 0; i < edge - 1; i++) if (i + 1 < dripRow.Length && dripRow[i + 1] == dripRow[i] + 1) swingLink[i] = 1;
+            }
+            else
+            {
+                // the top string hangs from a hook every seventh bulb: a swing passes a hook only weakly
+                var top = 0;
+                while (top < edge && Bulbs[top].Angle < 1) top++;
+                for (var i = 0; i < edge - 1; i++) swingLink[i] = i + 1 < top && (i % 7 == 0 || (i + 1) % 7 == 0) ? 0.3 : 1;
+            }
+            for (var pi = 0; pi < parts.Count; pi++)
+            {
+                var part = parts[pi];
+                for (var k = 0; k < part.Count; k++)
+                {
+                    var i = part.Start + k;
+                    swingKey[i] = (1L << 50) + ((part.Tag != 0 ? (part.Tag & 0xFFFFFFFFL) : 1000000000L + pi) << 12) + k;
+                    bulbTag[i] = part.Tag;
+                    if (k + 1 < part.Count) swingLink[i] = 1;
+                }
+            }
+        }
+
+        /// Moves the bulbs on by `dt` seconds. Returns false once every bulb hangs still.
+        public bool SwingStep(double dt, Push e)
+        {
+            var n = Swing.Length;
+            if (!CanSwing || n == 0 || n != Bulbs.Length) return false;
+            var span = Math.Min(dt, 0.064); var steps = Math.Max(1, (int)Math.Ceiling(span / 0.008)); var h = span / steps;
+            double lc = (shp.Sh + shp.Len * 0.55) * Look.Size, reach = Math.Max(9, shp.Len * Look.Size * 0.75);
+            var pointer = e.Pointer && e.Pvx * e.Pvx + e.Pvy * e.Pvy > 900;
+            var drive = new double[n];
+            for (var step = 0; step < steps; step++)
+            {
+                for (var i = 0; i < n; i++)
+                {
+                    double phi = Bulbs[i].Angle + Swing[i], c = Math.Cos(phi), sn = Math.Sin(phi), w = swingPace[i];
+                    var d = w * w * e.Shake * c * 0.9;
+                    if (e.Tag != 0 && bulbTag[i] == e.Tag) d += (e.Ax * c + e.Ay * sn) * w * w / 1600 * 0.6;
+                    if (i > 0 && swingLink[i - 1] > 0) d += 30 * swingLink[i - 1] * (Swing[i - 1] - Swing[i]);
+                    if (i + 1 < n && swingLink[i] > 0) d += 30 * swingLink[i] * (Swing[i + 1] - Swing[i]);
+                    drive[i] = d;
+                    if (pointer)
+                    {
+                        // the pointer brushing the glass carries it along
+                        double dx = e.Px - (Bulbs[i].X - sn * lc), dy = e.Py - (Bulbs[i].Y + c * lc), d2 = dx * dx + dy * dy;
+                        if (d2 < reach * reach)
+                        {
+                            var along = Math.Max(-22, Math.Min(22, (-e.Pvx * c - e.Pvy * sn) / lc));
+                            swingV[i] += (along - swingV[i]) * Math.Min(1, 10 * h) * (1 - Math.Sqrt(d2) / reach);
+                        }
+                    }
+                }
+                for (var i = 0; i < n; i++)
+                {
+                    SwingAdvance(ref Swing[i], ref swingV[i], swingPace[i], 0.085, e.Lean * Math.Cos(Bulbs[i].Angle), drive[i], h);
+                    if (Swing[i] > 1) { Swing[i] = 1; swingV[i] *= -0.3; } else if (Swing[i] < -1) { Swing[i] = -1; swingV[i] *= -0.3; }
+                }
+            }
+            var active = false;
+            for (var i = 0; i < n && !active; i++) active = Math.Abs(Swing[i] - e.Lean * Math.Cos(Bulbs[i].Angle)) > 0.004 || Math.Abs(swingV[i]) > 0.04;
+            if (!active) for (var i = 0; i < n; i++) { Swing[i] = e.Lean * Math.Cos(Bulbs[i].Angle); swingV[i] = 0; }
+            return active;
+        }
+
+        /// Every bulb back to hanging still (swinging was switched off).
+        public void StillSwing()
+        {
+            if (!Swing.Any(sv => sv != 0)) return;
+            Array.Clear(Swing, 0, Swing.Length); Array.Clear(swingV, 0, swingV.Length);
+            lastSig = -1;
+        }
+
+        /// Carries the swinging over from the scene this one replaces (a window moved; the bulbs are the same ones),
+        /// and its sprites if it looks the same.
+        public void AdoptSwing(LightScene old)
+        {
+            if (!CanSwing || !old.CanSwing || old.Swing.Length == 0 || Swing.Length != Bulbs.Length) return;
+            if (old.Look.Key == Look.Key && old.Scale == Scale)
+            {
+                known = old.known; body = old.body; socket = old.socket; glowX = old.glowX; glowY = old.glowY;
+                for (var i = 0; i < Bulbs.Length; i++) sprite[i] = SpriteFor(Bulbs[i].Angle);
+            }
+            var have = new Dictionary<long, int>();
+            for (var i = 0; i < old.swingKey.Length; i++) have[old.swingKey[i]] = i;
+            for (var i = 0; i < swingKey.Length; i++) if (have.TryGetValue(swingKey[i], out var j)) { Swing[i] = old.Swing[j]; swingV[i] = old.swingV[j]; }
+        }
         int cap;
         /// Snow sitting on the sockets, 0...3 (drawn into the cached wire).
-        public int Cap { get => cap; set { if (value != cap) { cap = value; foreach (var s in Strips) s.Cache = null; lastSig = -1; } } }
+        public int Cap { get => cap; set { if (value != cap) { cap = value; foreach (var s in Strips) { s.Cache = null; s.WireCache = null; } lastSig = -1; } } }
 
         static Shape ShapeOf(BulbType t)
         {
@@ -169,6 +290,7 @@ namespace BoostBar
                     for (var j = 0; j < IcicleDrops[k % IcicleDrops.Length] && db.Count < liftCount; j++) { db.Add(k * 37); dr.Add(j); }
                 dripBase = db.ToArray(); dripRow = dr.ToArray();
             }
+            var edgeCount = all.Count;
             var starts = Enumerable.Repeat(0, all.Count).ToList(); var lens = Enumerable.Repeat(all.Count, all.Count).ToList();
             var glowR = (5 + 14 * look.Glow) * look.Size * sh.Glow;
             var reach = Math.Max(glowR + (sh.Sh + sh.Len) * look.Size * 0.6, (sh.Sh + sh.Len) * look.Size) + 6;
@@ -220,6 +342,7 @@ namespace BoostBar
                 Strips.Add(new Strip(0, bottom - side, width, side, Scale) { Edge = true });
                 Strips.Add(new Strip(0, midY, side, midH, Scale) { Edge = true });
             }
+            SetUpSwing(edgeCount);
             if (!look.Retro)
             {
                 BuildSprites(sh);
@@ -240,16 +363,22 @@ namespace BoostBar
         /// Each bulb's glass and socket as lists of pixels around its centre (it has its own tilt, so its own list).
         void BuildSprites(Shape sh)
         {
+            shp = sh;
+            sprite = new int[Bulbs.Length];
+            for (var bi = 0; bi < Bulbs.Length; bi++) sprite[bi] = SpriteFor(Bulbs[bi].Angle);
+        }
+
+        /// The sprite for a bulb turned to `angle`, drawn the first time it is wanted.
+        int SpriteFor(double angle)
+        {
+            var key = (int)Math.Round(angle * 1000, MidpointRounding.AwayFromZero);
+            if (known.TryGetValue(key, out var have)) return have;
+            known[key] = body.Count;
+            var sh = shp;
             double S = Scale, k = Look.Size;
             var maxR = Enumerable.Range(0, 21).Max(i => sh.R(i / 20.0));
-            sprite = new int[Bulbs.Length];
-            var known = new Dictionary<int, int>();
-            for (var bi = 0; bi < Bulbs.Length; bi++)
             {
-                var key = (int)Math.Round(Bulbs[bi].Angle * 1000, MidpointRounding.AwayFromZero);
-                if (known.TryGetValue(key, out var have)) { sprite[bi] = have; continue; }
-                known[key] = body.Count; sprite[bi] = body.Count;
-                double ca = Math.Cos(Bulbs[bi].Angle), sa = Math.Sin(Bulbs[bi].Angle);
+                double ca = Math.Cos(angle), sa = Math.Sin(angle);
                 var ext = (int)Math.Ceiling(((sh.Sh + sh.Len) * k + 2) * S);
                 var glass = new List<Px>(); var sock = new List<Px>();
                 for (var py = -ext; py <= ext; py++)
@@ -279,6 +408,7 @@ namespace BoostBar
                 var gv = (sh.Sh + sh.Len * 0.45) * k * S;
                 glowX.Add(-sa * gv); glowY.Add(ca * gv);
             }
+            return body.Count - 1;
         }
 
         // ---- drawing into a strip (pixels are B, G, R, A, premultiplied)
@@ -413,8 +543,8 @@ namespace BoostBar
             var brass = Look.Type == BulbType.Globe;
             var top = int.MaxValue;
             if (Look.Flush) return;
-            foreach (var s in socket[sprite[i]]) top = Math.Min(top, s.Dy);
-            foreach (var s in socket[sprite[i]])
+            foreach (var s in socket[cur[i]]) top = Math.Min(top, s.Dy);
+            foreach (var s in socket[cur[i]])
             {
                 int px = cx + s.Dx, py = cy + s.Dy;
                 if (px < 0 || py < 0 || px >= st.Pw || py >= st.Ph) continue;
@@ -427,7 +557,7 @@ namespace BoostBar
         void DrawGlass(Strip st, byte* p, int i, double x, double y, LRGB col, double br, double inten, bool glowPass)
         {
             int cx = Rnd((x - st.X) * Scale), cy = Rnd((y - st.Y) * Scale);
-            double gox = glowX[sprite[i]], goy = glowY[sprite[i]];
+            double gox = glowX[cur[i]], goy = glowY[cur[i]];
             var reach = kr + (int)(Math.Abs(gox) + Math.Abs(goy)) + 4;
             if (cx < -reach || cy < -reach || cx > st.Pw + reach || cy > st.Ph + reach) return;
             if (glowPass)
@@ -454,7 +584,7 @@ namespace BoostBar
                 return;
             }
             double lit = 0.16 + 0.84 * br, ga = Look.Glass, emit = ga + (1 - ga) * br * 0.85;
-            foreach (var s in body[sprite[i]])
+            foreach (var s in body[cur[i]])
             {
                 int px = cx + s.Dx, py = cy + s.Dy;
                 if (px < 0 || py < 0 || px >= st.Pw || py >= st.Ph) continue;
@@ -504,14 +634,38 @@ namespace BoostBar
                     if (i < lit * n) br[i] = Math.Max(0, Math.Min(1, l.B)) * (scaleBrightness ? 0.35 + 0.65 * inten : 1);
                 }
             }
+            // a bulb that has swung is drawn with the sprite for where it points now
+            var swung = false;
+            var haveSprites = sprite != null && sprite.Length == n;
+            if (haveSprites && cur.Length != n) cur = (int[])sprite.Clone();
+            if (haveSprites && CanSwing && Swing.Length == n)
+                for (var i = 0; i < n; i++)
+                {
+                    var q = (int)Math.Round(Swing[i] / SwingQuantum, MidpointRounding.AwayFromZero);
+                    if (q != 0) { swung = true; cur[i] = SpriteFor(Bulbs[i].Angle + q * SwingQuantum); } else cur[i] = sprite[i];
+                }
             long sig = moving ? (long)(hang * 100000) : 7;
-            for (var i = 0; i < n; i++) sig = (sig * 31 + (long)(br[i] * 255) * 65537 + (long)col[i].R * 257 + (long)col[i].G * 17 + (long)col[i].B) & 0x7FFFFFFFFFFFL;
+            for (var i = 0; i < n; i++)
+            {
+                sig = (sig * 31 + (long)(br[i] * 255) * 65537 + (long)col[i].R * 257 + (long)col[i].G * 17 + (long)col[i].B) & 0x7FFFFFFFFFFFL;
+                if (swung) sig = (sig * 131 + cur[i]) & 0x7FFFFFFFFFFFL;
+            }
             if (sig == lastSig) return false;
             lastSig = sig;
 
             foreach (var st in Strips)
             {
-                if (!moving)
+                if (!moving && swung)
+                {
+                    if (st.WireCache == null)
+                    {
+                        var c = new byte[st.Buf.Length];
+                        fixed (byte* p = c) foreach (var w in Wires) DrawWire(st, p, w);
+                        st.WireCache = c;
+                    }
+                    Buffer.BlockCopy(st.WireCache, 0, st.Buf, 0, st.Buf.Length);
+                }
+                else if (!moving)
                 {
                     if (st.Cache == null)
                     {
@@ -543,6 +697,7 @@ namespace BoostBar
                             DrawWire(st, p, line.ToArray());
                         }
                     }
+                    if (!Look.Retro && swung && !moving) for (var i = 0; i < n; i++) DrawSocket(st, p, i, px[i], py[i]);
                     if (!Look.Retro) for (var i = 0; i < n; i++) if (show[i]) DrawGlass(st, p, i, px[i], py[i], col[i], br[i], inten, true);
                     for (var i = 0; i < n; i++)
                     {

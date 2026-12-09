@@ -48,6 +48,8 @@ final class LightScene {
         let pw: Int, ph: Int
         var buf: [UInt8]
         var cache: [UInt8]?
+        /// The wire alone (the sockets are drawn each frame while the bulbs swing).
+        var wireCache: [UInt8]?
         var holes: [[Double]] = []
         /// Part of the string round the screen's edge (not one on a window or one hung by hand).
         var edge = false
@@ -85,6 +87,127 @@ final class LightScene {
         count > 0 ? ((base + dir * row) % count + count) % count : 0
     }
     private var liftWires = 0
+
+    // Swinging: each bulb is a little pendulum about its socket, with its own weight (so its own pace). `swing` is how
+    // far it has turned from the way it hangs at rest.
+    static let swingQuantum = 0.035
+    private(set) var swing: [Double] = []
+    private var swingV: [Double] = []
+    private var swingKey: [Int] = []
+    private var swingPace: [Double] = []
+    /// How strongly bulb i tugs bulb i + 1 through the wire (0: they aren't on the same wire; less across a hook).
+    private var swingLink: [Double] = []
+    private var bulbTag: [Int] = []
+    private var shp = LightScene.shape(.c9)
+    private var known: [Int: Int] = [:]
+    /// The sprite each bulb is drawn with this frame (its resting one unless it has swung).
+    private var cur: [Int] = []
+    /// Rigid looks don't swing: the 8-bit style, the LED tape and bulbs set flush in the screen's edge.
+    var canSwing: Bool { !look.retro && look.type != .strip && !look.flush }
+
+    /// What pushes the bulbs this step.
+    struct Push {
+        /// How far "down" has turned (radians): the Mac is tilted.
+        var lean = 0.0
+        /// The Mac's sideways acceleration, in g.
+        var shake = 0.0
+        /// The pointer, in this screen's points from its top-left corner, and its speed in points a second.
+        var px = -1e9, py = -1e9, pvx = 0.0, pvy = 0.0
+        /// A window being dragged: the strings on it are carried along with this acceleration (points/s²).
+        var tag = 0, ax = 0.0, ay = 0.0
+    }
+
+    /// One small step of a damped pendulum driven by `drive` (rad/s²), resting at `rest`.
+    static func swingAdvance(theta: inout Double, omega: inout Double, pace: Double, damping: Double, rest: Double, drive: Double, dt: Double) {
+        omega += (-pace * pace * (theta - rest) - 2 * damping * pace * omega + drive) * dt
+        theta += omega * dt
+    }
+
+    private func setUpSwing(edge: Int) {
+        let n = bulbs.count
+        swing = [Double](repeating: 0, count: n); swingV = swing
+        swingKey = Array(0..<n); bulbTag = [Int](repeating: 0, count: n); swingLink = [Double](repeating: 0, count: n)
+        let pace: Double
+        switch look.type {
+        case .c9: pace = 8.5
+        case .c7: pace = 9.5
+        case .globe: pace = 7.5
+        case .led: pace = 13
+        default: pace = 12
+        }
+        swingPace = (0..<n).map { i in let h = sin(Double(i) * 78.233) * 43758.5453; return pace * (0.88 + 0.24 * (h - floor(h))) }
+        if look.type == .icicle {
+            for i in 0..<max(0, edge - 1) where i + 1 < dripRow.count && dripRow[i + 1] == dripRow[i] + 1 { swingLink[i] = 1 }
+        } else {
+            // the top string hangs from a hook every seventh bulb: a swing passes a hook only weakly
+            let top = bulbs.prefix(edge).prefix { $0.angle < 1 }.count
+            for i in 0..<max(0, edge - 1) { swingLink[i] = i + 1 < top && (i % 7 == 0 || (i + 1) % 7 == 0) ? 0.3 : 1 }
+        }
+        for (pi, part) in parts.enumerated() {
+            for k in 0..<part.count {
+                let i = part.start + k
+                swingKey[i] = (1 << 50) + ((part.tag != 0 ? part.tag : 1_000_000_000 + pi) << 12) + k
+                bulbTag[i] = part.tag
+                if k + 1 < part.count { swingLink[i] = 1 }
+            }
+        }
+    }
+
+    /// Moves the bulbs on by `dt` seconds. Returns false once every bulb hangs still.
+    func swingStep(_ dt: Double, _ e: Push) -> Bool {
+        let n = swing.count
+        guard canSwing, n > 0, n == bulbs.count else { return false }
+        let span = min(dt, 0.064), steps = max(1, Int((span / 0.008).rounded(.up))), h = span / Double(steps)
+        let lc = (shp.sh + shp.len * 0.55) * look.size, reach = max(9, shp.len * look.size * 0.75)
+        let pointer = e.px > -1e8 && e.pvx * e.pvx + e.pvy * e.pvy > 900
+        var drive = [Double](repeating: 0, count: n)
+        for _ in 0..<steps {
+            for i in 0..<n {
+                let phi = bulbs[i].angle + swing[i], c = cos(phi), s = sin(phi), w = swingPace[i]
+                var d = w * w * e.shake * c * 0.9
+                if e.tag != 0, bulbTag[i] == e.tag { d += (e.ax * c + e.ay * s) * w * w / 1600 * 0.6 }
+                if i > 0, swingLink[i - 1] > 0 { d += 30 * swingLink[i - 1] * (swing[i - 1] - swing[i]) }
+                if i + 1 < n, swingLink[i] > 0 { d += 30 * swingLink[i] * (swing[i + 1] - swing[i]) }
+                drive[i] = d
+                if pointer {
+                    // the pointer brushing the glass carries it along
+                    let dx = e.px - (bulbs[i].x - s * lc), dy = e.py - (bulbs[i].y + c * lc), d2 = dx * dx + dy * dy
+                    if d2 < reach * reach {
+                        let along = max(-22, min(22, (-e.pvx * c - e.pvy * s) / lc))
+                        swingV[i] += (along - swingV[i]) * min(1, 10 * h) * (1 - d2.squareRoot() / reach)
+                    }
+                }
+            }
+            for i in 0..<n {
+                Self.swingAdvance(theta: &swing[i], omega: &swingV[i], pace: swingPace[i], damping: 0.085, rest: e.lean * cos(bulbs[i].angle), drive: drive[i], dt: h)
+                if swing[i] > 1 { swing[i] = 1; swingV[i] *= -0.3 } else if swing[i] < -1 { swing[i] = -1; swingV[i] *= -0.3 }
+            }
+        }
+        var active = false
+        for i in 0..<n where abs(swing[i] - e.lean * cos(bulbs[i].angle)) > 0.004 || abs(swingV[i]) > 0.04 { active = true; break }
+        if !active { for i in 0..<n { swing[i] = e.lean * cos(bulbs[i].angle); swingV[i] = 0 } }
+        return active
+    }
+
+    /// Every bulb back to hanging still (swinging was switched off).
+    func stillSwing() {
+        guard swing.contains(where: { $0 != 0 }) else { return }
+        for i in swing.indices { swing[i] = 0; swingV[i] = 0 }
+        lastSig = -1
+    }
+
+    /// Carries the swinging over from the scene this one replaces (a window moved; the bulbs are the same ones), and
+    /// its sprites if it looks the same.
+    func adoptSwing(from old: LightScene) {
+        guard canSwing, old.canSwing, !old.swing.isEmpty, swing.count == bulbs.count else { return }
+        if old.look == look, old.scale == scale {
+            known = old.known; body = old.body; socket = old.socket; glowOff = old.glowOff
+            sprite = bulbs.map { spriteFor($0.angle) }
+        }
+        var have: [Int: Int] = [:]
+        for (i, k) in old.swingKey.enumerated() { have[k] = i }
+        for (i, k) in swingKey.enumerated() { if let j = have[k] { swing[i] = old.swing[j]; swingV[i] = old.swingV[j] } }
+    }
     /// Each extra string's pieces: its bulbs, its wire and its strip.
     private var parts: [(tag: Int, start: Int, count: Int, wire: Int, strip: Int?)] = []
     private var kernel: [UInt8] = []
@@ -93,7 +216,7 @@ final class LightScene {
     private var lastSig = -1
     private var lift = 0.0
     /// Snow sitting on the sockets, 0...3 (drawn into the cached wire).
-    var cap = 0 { didSet { if cap != oldValue { for s in strips { s.cache = nil }; lastSig = -1 } } }
+    var cap = 0 { didSet { if cap != oldValue { for s in strips { s.cache = nil; s.wireCache = nil }; lastSig = -1 } } }
 
     // MARK: Layout
 
@@ -228,6 +351,7 @@ final class LightScene {
             strips.append(Strip(x: 0, y: midY, w: side, h: midH, scale: scale))
             for s in strips.suffix(3) { s.edge = true }
         }
+        setUpSwing(edge: l.bulbs.count)
         if !look.retro {
             buildSprites(sh)
             kr = max(1, Int((glowR * scale).rounded(.up)))
@@ -242,14 +366,19 @@ final class LightScene {
 
     /// Each bulb's glass and socket as lists of pixels around its centre (it has its own tilt, so its own list).
     private func buildSprites(_ sh: Shape) {
-        let S = scale, k = look.size
+        shp = sh
+        for b in bulbs { sprite.append(spriteFor(b.angle)) }
+    }
+
+    /// The sprite for a bulb turned to `angle`, drawn the first time it is wanted.
+    private func spriteFor(_ angle: Double) -> Int {
+        let key = Int((angle * 1000).rounded())
+        if let have = known[key] { return have }
+        known[key] = body.count
+        let sh = shp, S = scale, k = look.size
         let maxR = (0...20).map { sh.r(Double($0) / 20) }.max() ?? 1
-        var known: [Int: Int] = [:]
-        for b in bulbs {
-            let key = Int((b.angle * 1000).rounded())
-            if let have = known[key] { sprite.append(have); continue }
-            known[key] = body.count; sprite.append(body.count)
-            let ca = cos(b.angle), sa = sin(b.angle)
+        do {
+            let ca = cos(angle), sa = sin(angle)
             let ext = Int((((sh.sh + sh.len) * k + 2) * S).rounded(.up))
             var glass: [Px] = [], sock: [Px] = []
             for py in -ext...ext { for px in -ext...ext {
@@ -281,6 +410,7 @@ final class LightScene {
             let gv = (sh.sh + sh.len * 0.45) * k * S
             glowOff.append((-sa * gv, ca * gv))
         }
+        return body.count - 1
     }
 
     // MARK: Drawing into a strip
@@ -405,8 +535,8 @@ final class LightScene {
         let cx = Int(((x - st.x) * scale).rounded()), cy = Int(((y - st.y) * scale).rounded())
         let brass = look.type == .globe
         var top = Int32.max
-        for s in socket[sprite[i]] { top = min(top, s.dy) }
-        for s in socket[sprite[i]] {
+        for s in socket[cur[i]] { top = min(top, s.dy) }
+        for s in socket[cur[i]] {
             let px = cx + Int(s.dx), py = cy + Int(s.dy)
             if px < 0 || py < 0 || px >= st.pw || py >= st.ph { continue }
             let sh = Double(s.shade) / 255
@@ -419,7 +549,7 @@ final class LightScene {
 
     private func drawGlass(_ st: Strip, _ p: UnsafeMutablePointer<UInt8>, _ i: Int, x: Double, y: Double, col: LRGB, br: Double, inten: Double, glowPass: Bool) {
         let cx = Int(((x - st.x) * scale).rounded()), cy = Int(((y - st.y) * scale).rounded())
-        let g = glowOff[sprite[i]]
+        let g = glowOff[cur[i]]
         let reach = kr + Int(g.x.magnitude + g.y.magnitude) + 4
         if cx < -reach || cy < -reach || cx > st.pw + reach || cy > st.ph + reach { return }
         if glowPass {
@@ -449,7 +579,7 @@ final class LightScene {
         }
         let lit = 0.16 + 0.84 * br, ga = look.glass
         let emit = ga + (1 - ga) * br * 0.85
-        for s in body[sprite[i]] {
+        for s in body[cur[i]] {
             let px = cx + Int(s.dx), py = cy + Int(s.dy)
             if px < 0 || py < 0 || px >= st.pw || py >= st.ph { continue }
             let cov = Double(s.cov) / 255, sh = Double(s.shade) / 255, hot = Double(s.core) / 255 * br * 0.78, sp = Double(s.spec) / 255 * (55 + 120 * br)
@@ -498,16 +628,33 @@ final class LightScene {
                 br[i] = max(0, min(1, l.b)) * (scaleBrightness ? 0.35 + 0.65 * inten : 1)
             } else if !leds.isEmpty { col[i] = look.rgbw ? leds[li].c.rgbw : leds[li].c }
         }
+        // a bulb that has swung is drawn with the sprite for where it points now
+        var swung = false
+        if cur.count != sprite.count { cur = sprite }
+        if canSwing, swing.count == n, sprite.count == n {
+            for i in 0..<n {
+                let q = Int((swing[i] / Self.swingQuantum).rounded())
+                if q != 0 { swung = true; cur[i] = spriteFor(bulbs[i].angle + Double(q) * Self.swingQuantum) } else { cur[i] = sprite[i] }
+            }
+        }
         var sig = moving ? Int(hang * 100_000) : 7
         for i in 0..<n {
             sig = (sig &* 31 &+ Int(br[i] * 255) &* 65_537 &+ Int(col[i].r) &* 257 &+ Int(col[i].g) &* 17 &+ Int(col[i].b)) & 0x7FFF_FFFF_FFFF
+            if swung { sig = (sig &* 131 &+ cur[i]) & 0x7FFF_FFFF_FFFF }
         }
         if sig == lastSig { return false }
         lastSig = sig
 
         for st in strips {
             let count = st.buf.count
-            if !moving {
+            if !moving, swung {
+                if st.wireCache == nil {
+                    var c = [UInt8](repeating: 0, count: count)
+                    c.withUnsafeMutableBufferPointer { cp in for w in wires { drawWire(st, cp.baseAddress!, w) } }
+                    st.wireCache = c
+                }
+                st.buf = st.wireCache!
+            } else if !moving {
                 if st.cache == nil {
                     var c = [UInt8](repeating: 0, count: count)
                     c.withUnsafeMutableBufferPointer { cp in
@@ -536,6 +683,7 @@ final class LightScene {
                     }
                 }
                 if !look.retro {
+                    if swung, !moving { for i in 0..<n { drawSocket(st, p, i, x: pos[i].x, y: pos[i].y) } }
                     for i in 0..<n where pos[i].show { drawGlass(st, p, i, x: pos[i].x, y: pos[i].y, col: col[i], br: br[i], inten: inten, glowPass: true) }
                 }
                 for i in 0..<n where pos[i].show {

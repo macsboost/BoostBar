@@ -207,6 +207,12 @@ enum LightPrefs {
     /// The screen-edge string hangs in front of everything. Off: it hangs on the desktop, behind windows (and, on the
     /// Mac, behind the desktop's icons and widgets).
     static var foreground: Bool { get { b("lights.foreground", true) } set { d.set(newValue, forKey: "lights.foreground") } }
+    /// The bulbs swing: each is a little pendulum that windows being dragged, the pointer and the Mac's own motion push.
+    static var physics: Bool { get { b("lights.physics", true) } set { d.set(newValue, forKey: "lights.physics") } }
+    /// The MacBook's motion sensor leans and sways the bulbs (where it has one).
+    static var tilt: Bool { get { b("lights.tilt", true) } set { d.set(newValue, forKey: "lights.tilt") } }
+    /// The sensor's left and right are the other way round on this Mac.
+    static var tiltFlip: Bool { get { b("lights.tiltFlip", false) } set { d.set(newValue, forKey: "lights.tiltFlip") } }
     /// Icicle lights drip: every moving pattern runs down all the drops, instead of along the string drop by drop.
     static var drip: Bool { get { b("lights.drip", true) } set { d.set(newValue, forKey: "lights.drip") } }
     static var snowWisps: Bool { get { b("lights.snowWisps", true) } set { d.set(newValue, forKey: "lights.snowWisps") } }

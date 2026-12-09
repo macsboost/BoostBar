@@ -321,6 +321,7 @@ namespace BoostBar
             p.Refreshers.Add(() => { fore.Checked = LightPrefs.Foreground; fore.Visible = LightPrefs.Edge != 0; });
             p.Note("Foreground off drops the screen's string to the bottom of the window stack, so every window covers it.", true);
             p.Check("Along the top of each app window too", () => LightPrefs.OnWindows, v => LightPrefs.OnWindows = v);
+            p.Check("The bulbs swing (dragging a window, the pointer brushing past)", () => LightPrefs.Physics, v => LightPrefs.Physics = v);
             p.Check("Hide the wires (only the bulbs poke in, flush with the edge)", () => LightPrefs.Flush, v => LightPrefs.Flush = v);
             p.Buttons(("Hang Your Own Strings…", () => { LightPrefs.Enabled = true; LightStringEditor.Open(); }), ("Take Down My Strings", () =>
             {
