@@ -29,9 +29,9 @@
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSLocationUsageDescription</key>
-    <string>BoostBar uses your location for the weather gauge, if you turn it on (kept to the nearest kilometre and sent only to the forecast source you choose), and to show your Wi‑Fi network name in the network chart, which macOS only shares with apps allowed to use Location Services.</string>
+    <string>Shows local weather and your Wi-Fi network name. Your location is rounded to about a kilometre and sent only to the weather service you pick.</string>
     <key>NSLocationWhenInUseUsageDescription</key>
-    <string>BoostBar uses your location for the weather gauge, if you turn it on (kept to the nearest kilometre and sent only to the forecast source you choose), and to show your Wi‑Fi network name in the network chart, which macOS only shares with apps allowed to use Location Services.</string>
+    <string>Shows local weather and your Wi-Fi network name. Your location is rounded to about a kilometre and sent only to the weather service you pick.</string>
     <key>NSLocalNetworkUsageDescription</key>
     <string>BoostBar reads a weather station on your network (Tempest, Ecowitt or Davis) when you choose one in Settings ▸ Weather.</string>
     <key>NSAppTransportSecurity</key>
