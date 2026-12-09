@@ -82,14 +82,30 @@ namespace BoostBar
         public static string GetString(string k, string def) => Raw(k) as string ?? def;
         public static void SetString(string k, string v) { Write(k, v ?? "", RegistryValueKind.String); Notify(); }
 
-        /// Fresh install: start with the googly eyes on and large, and medium disk LEDs.
+        /// Fresh install (BoostBar has never run on this PC): start set up the same way as a fresh Mac install,
+        /// wherever the feature exists on Windows. Existing installs keep whatever they had.
+        /// Not copied from the Mac: the split bar (Mac notch only) and reverse scrolling (off on both).
         public static void RegisterDefaults()
         {
             if (!Has("supportShownOnce") && !Has("showEyes"))
             {
-                Write("showEyes", 1, RegistryValueKind.DWord);
-                Write("eyeSize", 2, RegistryValueKind.DWord);
-                if (!Has("ledSize")) Write("ledSize", 1, RegistryValueKind.DWord);
+                const RegistryValueKind D = RegistryValueKind.DWord, S = RegistryValueKind.String;
+                Write("showEyes", 1, D);
+                Write("eyeSize", 2, D);                                  // large googly eyes
+                if (!Has("ledSize")) Write("ledSize", 1, D);             // medium disk LEDs
+                Write("networkDisplay", 1, D);                           // network: graph only
+                Write("cpuUpdatesPerSecond", 10.0.ToString("R", C), S);  // CPU: 10 readings a second
+                Write("cpuBackdrop", (-0.54).ToString("R", C), S);
+                Write("gpuStyle", 2, D);                                 // GPU and memory: slim single bars
+                Write("memoryStyle", 2, D);
+                Write("temperatureSparkline", 1, D);
+                Write("showBoostGauge", 1, D);                           // the extra boost gauge, just for show
+                Write("boostGaugeReads", (int)BoostMetric.Show, D);
+                Write("gaugeLabels", 1, D);
+                Write("showWeather", 1, D);                              // asks Windows for the location; falls back to a ZIP code quietly
+                Write("keepDisplayAwake", 1, D);
+                Write("hotCornerKeepAwake", (int)Corner.TopLeft, D);
+                Write("hotCornerScreenSaver", (int)Corner.TopRight, D);
             }
         }
 
