@@ -41,6 +41,13 @@ def selftest():
     expect(updater.pick_deb(assets, '1.3.150') == 'right', 'pick_deb takes boostbar_<version>_amd64.deb')
     expect(updater.pick_deb(assets[:4], '1.3.150') is None and updater.pick_deb(None, '1') is None,
            'pick_deb offers no stray .deb (the release page instead)')
+    expect(updater.pick_deb(assets + [{'name': 'boostbar_1.3.150_arm64.deb', 'browser_download_url': 'arm'}], '1.3.150', 'arm64') == 'arm',
+           'pick_deb by kind of PC')
+    for a_, b_, want in (('1.3.149~beta2', '1.3.149~beta1', True), ('1.3.149', '1.3.149~beta9', True), ('1.3.149~beta10', '1.3.149~beta9', True),
+                         ('1.3.149~beta1', '1.3.149', False), ('1.3.150~beta1', '1.3.149', True), ('1.3.149', '1.3.149', False)):
+        expect(updater.deb_newer(a_, b_) == want, 'deb_newer(%s, %s)' % (a_, b_))
+    pk = 'Package: boostbar\nVersion: 1.3.149~beta1\n\nPackage: other\nVersion: 9\n\nPackage: boostbar\nVersion: 1.3.149~beta3\n'
+    expect(updater.newest_in_packages(pk) == '1.3.149~beta3' and updater.newest_in_packages('') is None, 'newest_in_packages')
     expect(weather.describe(95) == ('Thunderstorm', 'storm') and weather.describe(None)[1] == 'cloud', 'weather codes')
 
     # alerts: CPU must stay busy for the minute; battery trips at once off power; a tripped one clears with room to spare

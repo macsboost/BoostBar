@@ -1,6 +1,7 @@
 # BoostBar for Linux (beta)
 
-The Linux edition of BoostBar, for Debian and Ubuntu on 64-bit Intel and AMD PCs (amd64). It's a beta: it runs, but
+The Linux edition of BoostBar, for Debian and Ubuntu on 64-bit Intel and AMD PCs (amd64) and ARM ones (arm64,
+which is also what an Ubuntu virtual machine on an Apple silicon Mac uses). It's a beta: it runs, but
 it's had far less use than the Mac and Windows apps.
 
 ## Install
@@ -22,7 +23,7 @@ too), add it once and apt installs BoostBar and keeps it up to date with the res
 ```sh
 sudo install -d -m 0755 /etc/apt/keyrings
 sudo curl -fsSL -o /etc/apt/keyrings/boostbar.gpg https://macsboost.github.io/BoostBar/apt/boostbar-archive-keyring.gpg
-echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/boostbar.gpg] https://macsboost.github.io/BoostBar/apt beta main" | sudo tee /etc/apt/sources.list.d/boostbar.list
+echo "deb [signed-by=/etc/apt/keyrings/boostbar.gpg] https://macsboost.github.io/BoostBar/apt beta main" | sudo tee /etc/apt/sources.list.d/boostbar.list
 sudo apt update
 sudo apt install boostbar
 ```
@@ -33,7 +34,10 @@ How the signing works, for whoever maintains it: apt doesn't check a signature o
 signature on the repository's `Release` file, which lists the checksum of the package list, which lists the
 checksum of every .deb. `linux/packaging/build-apt-repo.sh` builds the repository and signs that one file with a
 GPG key; the "Linux apt repository (beta)" workflow tests it on every change with a throwaway key, and publishes
-to the `gh-pages` branch only on a push to `linux` when the repository has the `APT_SIGNING_KEY` secret.
+to the `gh-pages` branch only on a push to `linux`, when the repository has the `APT_SIGNING_KEY` secret and the
+number in `linux/BETA` hasn't been published yet. To put out a new beta, raise that number and push.
+
+Installed this way, BoostBar's own update check reads the apt repository and tells you the apt command to run.
 
 Then open **BoostBar** from the app menu. Tested in CI on Debian 12, Ubuntu 22.04 and Ubuntu 24.04.
 

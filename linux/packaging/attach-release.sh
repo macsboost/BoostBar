@@ -20,8 +20,11 @@ while [[ $# -gt 0 ]]; do
 done
 R="$GITHUB_REPOSITORY"
 VERSION="$(tr -d '[:space:]' < VERSION)"
-DEB="build/linux/boostbar_${VERSION}_amd64.deb"
-FILES=("$DEB" "$DEB.sha256")
+FILES=()
+for a in amd64 arm64; do
+  DEB="build/linux/boostbar_${VERSION}_${a}.deb"
+  FILES+=("$DEB" "$DEB.sha256")
+done
 
 if [[ "${GITHUB_EVENT_NAME:-}" == "push" && "${GITHUB_REF_TYPE:-}" == "tag" && "${GITHUB_REF_NAME:-}" == v* ]]; then
   TAG="$GITHUB_REF_NAME"

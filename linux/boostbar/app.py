@@ -859,12 +859,12 @@ class App(Gtk.Application):
         return False
 
     def _updates_result(self, rel, err, user_initiated):
-        mine = updater.current_version()
+        mine = updater.installed_version()
         if err:
             if user_initiated:
                 self._message("Couldn't check for updates", err)
             return False
-        if not updater.is_newer(rel['version'], mine):
+        if not updater.deb_newer(rel['version'], mine):
             if user_initiated:
                 self._message("You're up to date", 'BoostBar %s is the newest version.' % mine)
             return False
@@ -872,15 +872,19 @@ class App(Gtk.Application):
             return False
         d = Gtk.MessageDialog(message_type=Gtk.MessageType.INFO, text='BoostBar %s is available' % rel['version'])
         notes = 'You have %s.' % mine + ('\n\n' + rel['notes'] if rel['notes'] else '')
-        if rel['has_deb']:
+        if rel.get('apt'):
+            notes += '\n\nBoostBar came from its apt repository, so apt updates it. In a terminal, run:\n\n' + updater.APT_COMMAND
+        elif rel['has_deb']:
             notes += '\n\nDownload the .deb, then open it (or run: sudo apt install ./boostbar_*.deb).'
         d.format_secondary_text(notes)
         d.add_button('Later', Gtk.ResponseType.CANCEL)
-        d.add_button('Download', Gtk.ResponseType.OK)
+        d.add_button('Copy Command' if rel.get('apt') else 'Download', Gtk.ResponseType.OK)
         d.set_default_response(Gtk.ResponseType.OK)
         r = d.run()
         d.destroy()
-        if r == Gtk.ResponseType.OK:
+        if r == Gtk.ResponseType.OK and rel.get('apt'):
+            Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text(updater.APT_COMMAND, -1)
+        elif r == Gtk.ResponseType.OK:
             open_url(rel['url'])
         else:
             self.declined = rel['version']

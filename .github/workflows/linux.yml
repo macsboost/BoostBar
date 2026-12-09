@@ -32,8 +32,10 @@ jobs:
           sudo apt-get install -y -q python3-gi python3-gi-cairo python3-cairo gir1.2-gtk-3.0 \
             gir1.2-ayatanaappindicator3-0.1 xvfb xcompmgr imagemagick lintian
 
-      - name: Build the .deb
-        run: linux/packaging/build-deb.sh
+      - name: Build the .deb (amd64, and the same files as arm64)
+        run: |
+          linux/packaging/build-deb.sh
+          BOOSTBAR_DEB_ARCH=arm64 linux/packaging/build-deb.sh
 
       - name: Lintian (packaging advice; doesn't fail the build)
         run: lintian --no-tag-display-limit build/linux/*.deb || true
@@ -109,8 +111,8 @@ jobs:
         with:
           name: BoostBar-Linux-deb
           path: |
-            build/linux/boostbar_*_amd64.deb
-            build/linux/boostbar_*_amd64.deb.sha256
+            build/linux/boostbar_*.deb
+            build/linux/boostbar_*.deb.sha256
 
       - uses: actions/upload-artifact@v4
         if: always()

@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# Builds build/linux/boostbar_<VERSION>_amd64.deb from linux/ (run from the repo root).
+# Builds build/linux/boostbar_<VERSION>_<arch>.deb from linux/ (run from the repo root). BoostBar is all Python, so
+# the amd64 and arm64 packages hold the same files; BOOSTBAR_DEB_ARCH picks which one to make (amd64 by default).
 set -euo pipefail
 VERSION="$(tr -d '[:space:]' < VERSION)"
 # The package's own version: VERSION, unless the apt beta channel gives it one that apt can order
 # (BOOSTBAR_DEB_VERSION=1.3.149~beta12 sorts before 1.3.149). The app still reports VERSION.
 DEBVER="${BOOSTBAR_DEB_VERSION:-$VERSION}"
+ARCH="${BOOSTBAR_DEB_ARCH:-amd64}"
 OUT=build/linux
 PKG="$OUT/pkg"
 rm -rf "$PKG"
@@ -12,6 +14,7 @@ mkdir -p "$PKG/DEBIAN" "$PKG/usr/bin" "$PKG/usr/lib/boostbar/boostbar" "$PKG/usr
 
 cp linux/boostbar/*.py "$PKG/usr/lib/boostbar/boostbar/"
 echo "$VERSION" > "$PKG/usr/lib/boostbar/boostbar/VERSION"
+echo "$DEBVER" > "$PKG/usr/lib/boostbar/boostbar/DEBVERSION"   # what apt calls this package (the updater compares it)
 cat > "$PKG/usr/bin/boostbar" <<'SH'
 #!/bin/sh
 PYTHONPATH=/usr/lib/boostbar${PYTHONPATH:+:$PYTHONPATH} exec python3 -m boostbar "$@"
@@ -47,8 +50,8 @@ CH
 find "$PKG" -type d -exec chmod 755 {} +
 find "$PKG/usr" -type f ! -path "*/usr/bin/*" -exec chmod 644 {} +
 SIZE="$(du -sk "$PKG/usr" | cut -f1)"
-sed -e "s/@VERSION@/$DEBVER/" -e "s/@SIZE@/$SIZE/" linux/packaging/control.in > "$PKG/DEBIAN/control"
-DEB="$OUT/boostbar_${DEBVER}_amd64.deb"
+sed -e "s/@VERSION@/$DEBVER/" -e "s/@ARCH@/$ARCH/" -e "s/@SIZE@/$SIZE/" linux/packaging/control.in > "$PKG/DEBIAN/control"
+DEB="$OUT/boostbar_${DEBVER}_${ARCH}.deb"
 dpkg-deb --root-owner-group -Zxz --build "$PKG" "$DEB" >/dev/null
 sha256sum "$DEB" | sed "s#  .*/#  #" > "$DEB.sha256"
 echo "$DEB"

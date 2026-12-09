@@ -19,13 +19,17 @@ SUITE=beta
 KEY="${APT_KEY_ID:-$(gpg --batch --list-secret-keys --with-colons | awk -F: '$1 == "fpr" { print $10; exit }')}"
 [[ -n "$KEY" ]] || { echo "no signing key in the gpg keyring" >&2; exit 1; }
 
-mkdir -p "$OUT/pool/main/b/boostbar" "$OUT/dists/$SUITE/main/binary-amd64"
-for d in "$@"; do cp -n "$d" "$OUT/pool/main/b/boostbar/"; done
+ARCHES="amd64 arm64"
+mkdir -p "$OUT/pool/main/b/boostbar"
+for d in "$@"; do [[ -e "$OUT/pool/main/b/boostbar/$(basename "$d")" ]] || cp "$d" "$OUT/pool/main/b/boostbar/"; done
 cd "$OUT"
 
-# the list of packages, with each one's size and checksums
-apt-ftparchive packages pool > "dists/$SUITE/main/binary-amd64/Packages"
-gzip -9nk -f "dists/$SUITE/main/binary-amd64/Packages"
+# the list of packages for each kind of PC, with each one's size and checksums
+for a in $ARCHES; do
+  mkdir -p "dists/$SUITE/main/binary-$a"
+  apt-ftparchive --arch "$a" packages pool > "dists/$SUITE/main/binary-$a/Packages"
+  gzip -9nk -f "dists/$SUITE/main/binary-$a/Packages"
+done
 
 # the Release file: checksums of the lists above (written outside dists/ first, so it doesn't list itself)
 rm -f "dists/$SUITE/Release" "dists/$SUITE/InRelease" "dists/$SUITE/Release.gpg"
@@ -34,7 +38,7 @@ apt-ftparchive \
   -o APT::FTPArchive::Release::Label="BoostBar (beta)" \
   -o APT::FTPArchive::Release::Suite="$SUITE" \
   -o APT::FTPArchive::Release::Codename="$SUITE" \
-  -o APT::FTPArchive::Release::Architectures="amd64" \
+  -o APT::FTPArchive::Release::Architectures="$ARCHES" \
   -o APT::FTPArchive::Release::Components="main" \
   -o APT::FTPArchive::Release::Description="BoostBar for Linux, beta channel" \
   release "dists/$SUITE" > Release.tmp
@@ -51,4 +55,4 @@ gpg --batch --yes --export "$KEY" > boostbar-archive-keyring.gpg
 gpg --batch --yes --armor --export "$KEY" > boostbar-archive-keyring.asc
 
 echo "apt repository in $OUT, signed by $KEY:"
-grep -E "^(Package|Version|Filename):" "dists/$SUITE/main/binary-amd64/Packages"
+grep -h -E "^(Version|Filename):" dists/$SUITE/main/binary-*/Packages
