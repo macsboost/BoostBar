@@ -547,8 +547,14 @@ namespace BoostBar
                 eyesIdleFrames = 0;
                 if (eyesTimer.Interval != FrameMs) eyesTimer.Interval = FrameMs;
             }
-            else if (++eyesIdleFrames > 60 && eyesTimer.Interval != 100)
-                eyesTimer.Interval = 100;   // still for a second: check 10×/s (enough to catch a blink or the pointer moving)
+            else
+            {
+                ++eyesIdleFrames;
+                // still for a second: check 10 times a second (enough to catch a blink or the pointer moving); still for
+                // five more: once a second, as on the Mac. The first move after that is caught within a second.
+                var want = eyesTimer.Interval == 100 && eyesIdleFrames > 60 + 50 ? 1000 : eyesIdleFrames > 60 && eyesTimer.Interval == FrameMs ? 100 : eyesTimer.Interval;
+                if (eyesTimer.Interval != want) eyesTimer.Interval = want;
+            }
         }
 
         // ---------------- mouse on the strip ----------------

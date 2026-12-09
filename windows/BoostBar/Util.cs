@@ -121,17 +121,31 @@ namespace BoostBar
     static class Theme
     {
         /// Is the taskbar light (dark text)? Windows draws the taskbar in the "system" theme, not the app theme.
+        /// Read from the registry once, then again only when Windows says a setting changed (not every second).
         public static bool TaskbarIsLight
         {
             get
             {
-                try
+                Watch();
+                if (taskbarLight == null)
                 {
-                    using (var k = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"))
-                        return k?.GetValue("SystemUsesLightTheme") is int v && v == 1;
+                    try
+                    {
+                        using (var k = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"))
+                            taskbarLight = k?.GetValue("SystemUsesLightTheme") is int v && v == 1;
+                    }
+                    catch { taskbarLight = false; }
                 }
-                catch { return false; }
+                return taskbarLight.Value;
             }
+        }
+        static bool? taskbarLight;
+        static bool watching;
+        static void Watch()
+        {
+            if (watching) return;
+            watching = true;
+            try { SystemEvents.UserPreferenceChanged += (s, e) => { taskbarLight = null; }; } catch { }
         }
 
         /// Are apps set to dark mode (Settings > Personalization > Colors > app mode)?
