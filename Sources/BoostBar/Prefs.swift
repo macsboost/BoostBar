@@ -118,9 +118,7 @@ enum Prefs {
             d.set(true, forKey: K.keepDisplayAwake)
             d.set(Corner.topLeft.rawValue, forKey: K.cornerAwake)
             d.set(Corner.topRight.rawValue, forKey: K.cornerSaver)
-            #if !APPSTORE
-            d.set(true, forKey: K.reverseScroll)
-            #endif
+            // Reverse scrolling stays off on a fresh install (it needs Accessibility and surprises people).
         }
         d.register(defaults: [
             K.reverseScroll: false,
