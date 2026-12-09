@@ -144,7 +144,9 @@ final class LightScene {
             for k in stride(from: topN, through: 0, by: -1) { bulbs.append(Bulb(x: m + (w - 2 * m) * Double(k) / Double(topN), y: look.flush ? bottom + inset : bottom - m, angle: .pi + tilt(k + 200))) }
             for k in stride(from: sideN - 1, through: 1, by: -1) { bulbs.append(Bulb(x: look.flush ? -inset : m + 3, y: top + m + H * Double(k) / Double(sideN), angle: 1.5 * .pi + tilt(k + 300))) }
         }
-        var line = bulbs.map { (x: $0.x, y: $0.y) }
+        // an LED strip is a flat tape: it runs through the middle of its LEDs
+        let mid = look.type == .strip && !look.retro ? sh.len / 2 * look.size : 0
+        var line = bulbs.map { (x: $0.x - sin($0.angle) * mid, y: $0.y + cos($0.angle) * mid) }
         if look.perimeter, let f = line.first { line.append(f) }
         wires.append(line)
         return (bulbs, wires)
@@ -175,14 +177,14 @@ final class LightScene {
             var line: [(x: Double, y: Double)] = []
             for k in 0...n {
                 let t = Double(k) / Double(n)
-                let x = sp.x0 + (sp.x1 - sp.x0) * t, y = sp.y0 + (sp.y1 - sp.y0) * t + (look.flush ? 0 : sp.sag * 4 * t * (1 - t))
+                let x = sp.x0 + (sp.x1 - sp.x0) * t, y = sp.y0 + (sp.y1 - sp.y0) * t + (look.flush || look.type == .strip ? 0 : sp.sag * 4 * t * (1 - t))
                 var tilt = 0.0
                 if !look.retro, look.type != .strip, !look.flush {
                     let h = sin(Double(k + si * 37) * 12.9898) * 43758.5453
                     tilt = ((h - floor(h) - 0.5) * 4).rounded() * 0.11
                 }
                 bulbs.append(Bulb(x: x, y: look.flush ? y - drop : y + 2, angle: tilt))
-                line.append((x, y + (look.flush ? 0 : 2)))
+                line.append((x, y + (look.flush ? 0 : 2) + (look.type == .strip && !look.retro ? sh.len / 2 * look.size : 0)))
             }
             wires.append(line)
             runStart.append(contentsOf: [Int](repeating: start, count: n + 1)); runLen.append(contentsOf: [Int](repeating: n + 1, count: n + 1))
@@ -287,7 +289,9 @@ final class LightScene {
             }
             return
         }
-        let half = 0.8 * S
+        // an LED strip's wire is the tape itself: wide, flat and dark
+        let tape = look.type == .strip
+        let half = (tape ? 2.9 * look.size : 0.8) * S
         for i in 0..<(pts.count - 1) {
             let ax = (pts[i].x - st.x) * S, ay = (pts[i].y - st.y) * S, bx = (pts[i + 1].x - st.x) * S, by = (pts[i + 1].y - st.y) * S
             let minX = max(0, Int(min(ax, bx) - half - 1)), maxX = min(st.pw - 1, Int(max(ax, bx) + half + 2))
@@ -299,7 +303,7 @@ final class LightScene {
                 let t = max(0, min(1, (px * vx + py * vy) / len2))
                 let d = ((px - t * vx) * (px - t * vx) + (py - t * vy) * (py - t * vy)).squareRoot()
                 let c = max(0, min(1, half + 0.5 - d))
-                if c > 0 { Self.over(p + (y * st.pw + x) * 4, 20 * 0.9, 58 * 0.9, 30 * 0.9, c * 0.9) }
+                if c > 0 { Self.over(p + (y * st.pw + x) * 4, tape ? 34 : 18, tape ? 36 : 52.2, tape ? 40 : 27, c * (tape ? 0.95 : 0.9)) }
             } }
         }
     }

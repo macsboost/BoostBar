@@ -249,6 +249,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         graphView.onEyesClick = { [weak self] in self?.hideHover(); self?.eyesClicked() }
         graphView.onLightsClick = { [weak self] in self?.hideHover(); self?.toggleLights() }
         LightsController.shared.reading = { [weak self] m in self?.reading(BoostMetric(rawValue: m) ?? Prefs.boostMetric) ?? 0 }
+        LightsController.shared.weatherSnow = { [weak self] in
+            guard Prefs.showWeather, let c = self?.weather.current else { return 0 }
+            return LightPrefs.snowFor(snowing: c.sky == .snow, sleet: c.sky == .sleet, rateMMH: c.rainRateMMH)
+        }
         LightsController.shared.onStatus = { NotificationCenter.default.post(name: .boostBarStateChanged, object: nil) }
         graphView.onDragBegan = { [weak self] in self?.hideHover() }
         graphView.onReorder = { [weak self] order in self?.setOrder(order) }

@@ -151,6 +151,15 @@ enum LightsSelfTest {
             ds.fill(&d4, first: 4, rgbw: true)
             check("DMX: four channels a bulb reads RGBW", d4[0].b == 1 && d4[1].c == LRGB(255, 0, 0))
         }
+        check("snow from the weather: none, light, medium, heavy, and light for sleet",
+              LightPrefs.snowFor(snowing: false, sleet: false, rateMMH: 5) == 0 && LightPrefs.snowFor(snowing: true, sleet: false, rateMMH: 0.2) == 1
+              && LightPrefs.snowFor(snowing: true, sleet: false, rateMMH: nil) == 2 && LightPrefs.snowFor(snowing: true, sleet: false, rateMMH: 4) == 3
+              && LightPrefs.snowFor(snowing: false, sleet: true, rateMMH: nil) == 1)
+        do {
+            var look = LightLook(); look.type = .strip; look.placement = 2
+            let s = LightScene(width: 800, height: 500, top: 24, bottom: 480, pixelScale: 2, look: look, spans: [LightScene.Span(x0: 100, y0: 200, x1: 600, y1: 200, sag: 40)])
+            check("an LED strip stays straight however much the string would droop", Set(s.bulbs.map(\.y)).count == 1)
+        }
         print(fails == 0 ? "lights self-test: all passed" : "lights self-test: \(fails) FAILED")
         exit(fails == 0 ? 0 : 1)
     }

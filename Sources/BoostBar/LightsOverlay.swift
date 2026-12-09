@@ -45,6 +45,12 @@ final class LightsController {
     private var snowing = 0.0
     private var statusKey = ""
     private var statusAt = 0.0
+    /// The snow the weather calls for right now, 0...3 (set by the app; nil or 0 while the weather gauge is off).
+    var weatherSnow: (() -> Int)?
+    private var weatherAt = 0.0
+    private var weatherLevel = -1
+    /// The snow to show: the chosen amount, or what the weather is doing.
+    var snowLevel: Int { LightPrefs.snow >= 4 ? max(0, min(3, weatherSnow?() ?? 0)) : LightPrefs.snow }
     private var windowsAt = 0.0
     // following a dragged window: which one, where it was last, and when a mouse button was last down
     private var dragID = 0
@@ -404,6 +410,12 @@ final class LightsController {
         let dt = min(0.6, max(0, now - last))
         last = now
         guard LightPrefs.enabled else { return }
+        // snow that follows the weather: look again every half minute
+        if LightPrefs.snow >= 4, now - weatherAt > 30 {
+            weatherAt = now
+            let l = snowLevel
+            if l != weatherLevel { weatherLevel = l; applySnow() }
+        }
 
         // the switch: off goes dark first and then (if it takes them down) reels the string in; on is the reverse
         let takes = LightPrefs.switchMode == 1
@@ -458,7 +470,7 @@ final class LightsController {
 
         var changed = false
         for disp in displays {
-            disp.scene.cap = LightPrefs.snowPiles && LightPrefs.snow > 0 ? min(3, Int(snowing / 40)) : 0
+            disp.scene.cap = LightPrefs.snowPiles && snowLevel > 0 ? min(3, Int(snowing / 40)) : 0
             guard disp.scene.render(leds: frameLeds, hang: hang, lit: lit, inten: engine.intensity, scaleBrightness: scaleBrightness) else { continue }
             changed = true
             CATransaction.begin(); CATransaction.setDisableActions(true)
@@ -518,7 +530,7 @@ final class LightsController {
     }
 
     private func applySnow() {
-        let level = LightPrefs.enabled && !reduceMotion ? LightPrefs.snow : 0     // no falling snow with Reduce Motion
+        let level = LightPrefs.enabled && !reduceMotion ? snowLevel : 0     // no falling snow with Reduce Motion
         let list = level > 0 ? screens() : []
         let key = list.map { "\($0.frame)\($0.visibleFrame)" }.joined()
         if level > 0, snow.map(\.key).joined() != key {
@@ -548,7 +560,7 @@ final class LightsController {
         let dt = min(0.1, max(0, now - snowLast))
         snowLast = now
         snowClock += dt
-        if LightPrefs.snow > 0 { snowing += dt }
+        if snowLevel > 0 { snowing += dt }
         let mouse = NSEvent.mouseLocation
         var alive = false
         for s in snow where s.step(dt: dt, t: snowClock, mouse: mouse, wisps: LightPrefs.snowWisps) { alive = true }

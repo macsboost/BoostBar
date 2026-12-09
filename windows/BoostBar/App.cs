@@ -193,6 +193,7 @@ namespace BoostBar
             strip.ShowWeather = Prefs.ShowWeather;
             strip.ShowLights = LightPrefs.Enabled; strip.LightsOn = LightPrefs.On; strip.LightsDecorator = LightPrefs.SwitchStyle == 1;
             LightsController.Shared.Reading = m => Reading(m < 0 ? Prefs.BoostMetric : (BoostMetric)m);
+            LightsController.Shared.WeatherSnow = () => { var c = Prefs.ShowWeather ? Weather.Current : null; return c == null ? 0 : LightPrefs.SnowFor(c.Sky == Sky.Snow, c.Sky == Sky.Sleet, c.RainRateMMH); };
             LightsController.Shared.Apply();
             Weather.ApplySettings();
             strip.EyeSize = Prefs.EyeSize;

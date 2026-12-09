@@ -111,7 +111,16 @@ namespace BoostBar
         public static int DmxUniverse { get => Prefs.GetInt("lights.dmxUniverse", -1); set => Prefs.SetInt("lights.dmxUniverse", value); }
         /// Four DMX channels a bulb (red, green, blue, white) instead of three.
         public static bool DmxRgbw { get => Prefs.GetBool("lights.dmxRgbw", false); set => Prefs.SetBool("lights.dmxRgbw", value); }
-        /// 0 = off, 1 = light, 2 = medium, 3 = heavy.
+        /// The snow the weather calls for, 0 (none) to 3 (heavy): by how fast it is coming down (water equivalent),
+        /// medium when the report gives no rate, and light for sleet.
+        public static int SnowFor(bool snowing, bool sleet, double? rateMMH)
+        {
+            if (sleet) return 1;
+            if (!snowing) return 0;
+            if (rateMMH == null || rateMMH.Value <= 0) return 2;
+            return rateMMH.Value >= 2.5 ? 3 : (rateMMH.Value >= 0.5 ? 2 : 1);
+        }
+        /// 0 = off, 1 = light, 2 = medium, 3 = heavy, 4 = whatever the weather is doing.
         public static int Snow { get => Prefs.GetInt("lights.snow", 0); set => Prefs.SetInt("lights.snow", value); }
         public static bool SnowWisps { get => Prefs.GetBool("lights.snowWisps", true); set => Prefs.SetBool("lights.snowWisps", value); }
         public static bool SnowPiles { get => Prefs.GetBool("lights.snowPiles", false); set => Prefs.SetBool("lights.snowPiles", value); }

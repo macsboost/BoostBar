@@ -533,6 +533,11 @@ namespace BoostBar
         IntPtr dragWindow; Native.RECT dragRect; bool wasDown;
         /// How long the last full look at the window list took, in milliseconds.
         public double ScanMs;
+        /// The snow the weather calls for right now, 0...3 (set by the app; 0 while the weather gauge is off).
+        public Func<int> WeatherSnow;
+        DateTime weatherAt; int weatherLevel = -1;
+        /// The snow to show: the chosen amount, or what the weather is doing.
+        public int SnowLevel => LightPrefs.Snow >= 4 ? Math.Max(0, Math.Min(3, WeatherSnow?.Invoke() ?? 0)) : LightPrefs.Snow;
         double acc, hang, lit, snowClock, snowing; int quiet; bool hidden, locked, watching;
         Led[] frameLeds = new Led[0];
         StreamFrame streamFrame;
@@ -743,6 +748,13 @@ namespace BoostBar
             var dt = Math.Min(0.6, Math.Max(0, (nowT - last).TotalSeconds));
             last = nowT;
             if (!LightPrefs.Enabled || locked) return;
+            // snow that follows the weather: look again every half minute
+            if (LightPrefs.Snow >= 4 && (nowT - weatherAt).TotalSeconds > 30)
+            {
+                weatherAt = nowT;
+                var l = SnowLevel;
+                if (l != weatherLevel) { weatherLevel = l; ApplySnow(); }
+            }
             if ((nowT - checkedAt).TotalSeconds > 1)
             {
                 checkedAt = nowT;
@@ -805,7 +817,7 @@ namespace BoostBar
             var changed = false;
             foreach (var d in displays)
             {
-                d.Scene.Cap = LightPrefs.SnowPiles && LightPrefs.Snow > 0 ? Math.Min(3, (int)(snowing / 40)) : 0;
+                d.Scene.Cap = LightPrefs.SnowPiles && SnowLevel > 0 ? Math.Min(3, (int)(snowing / 40)) : 0;
                 if (!d.Scene.Render(frameLeds, hang, lit, Engine.Intensity, scaleBrightness)) continue;
                 changed = true;
                 var k = d.Scene.Look.Retro ? Math.Max(1, (int)Math.Round(LightScene.RetroPx * d.Scale)) : 1;
@@ -851,7 +863,7 @@ namespace BoostBar
 
         void ApplySnow()
         {
-            var level = LightPrefs.Enabled && !reduceMotion ? LightPrefs.Snow : 0;   // no falling snow with Reduce Motion
+            var level = LightPrefs.Enabled && !reduceMotion ? SnowLevel : 0;   // no falling snow with Reduce Motion
             var list = level > 0 ? Screens() : new Screen[0];
             var key = string.Join(";", list.Select(s => s.Bounds + "" + s.WorkingArea));
             if (level > 0 && key != snowKey)
@@ -883,7 +895,7 @@ namespace BoostBar
             snowLast = now;
             if (locked || hidden) return;
             snowClock += dt;
-            if (LightPrefs.Snow > 0) snowing += dt;
+            if (SnowLevel > 0) snowing += dt;
             var alive = false;
             foreach (var s in snow) if (s.Step(dt, snowClock, Cursor.Position, LightPrefs.SnowWisps)) alive = true;
             if (!alive) StopSnow();      // switched off and the last drift has melted
@@ -1136,6 +1148,10 @@ namespace BoostBar
                 var str = new LightString { Display = 1, X0 = 0.25, Y0 = 0.5, X1 = 0.75, Y1 = 0.125 };
                 var back = LightString.Parse(str.Text);
                 Check("a hung string is saved and read back", back != null && back.Value.Display == 1 && back.Value.X1 == 0.75 && back.Value.Y1 == 0.125);
+                Check("snow from the weather: none, light, medium, heavy, and light for sleet", LightPrefs.SnowFor(false, false, 5) == 0 && LightPrefs.SnowFor(true, false, 0.2) == 1 && LightPrefs.SnowFor(true, false, null) == 2 && LightPrefs.SnowFor(true, false, 4) == 3 && LightPrefs.SnowFor(false, true, null) == 1);
+                var tapeLook = LightLook.Default; tapeLook.Type = BulbType.Strip; tapeLook.Placement = 2;
+                var tapeScene = new LightScene(800, 500, 24, 480, 2, tapeLook, new[] { new LightScene.Span { X0 = 100, Y0 = 200, X1 = 600, Y1 = 200, Sag = 40 } });
+                Check("an LED strip stays straight however much the string would droop", tapeScene.Bulbs.Select(b => b.Y).Distinct().Count() == 1);
                 var dmx = new byte[512]; dmx[0] = 255; dmx[4] = 128; dmx[509] = 9; dmx[510] = 77;
                 var art = DMXPacket.Parse(DMXPacket.ArtNet(3, dmx)); var sacn = DMXPacket.Parse(DMXPacket.Sacn(7, dmx));
                 Check("Art-Net: an ArtDmx packet parses", art != null && art.Universe == 3 && art.Data.SequenceEqual(dmx));

@@ -340,7 +340,8 @@ namespace BoostBar
             p.Check("Four channels a bulb (red, green, blue, white)", () => LightPrefs.DmxRgbw, v => LightPrefs.DmxRgbw = v);
             p.Note(LightsController.Shared.StreamStatus, true);
             p.Header("Snow");
-            p.Popup("Snow", new[] { "Off", "Light", "Medium", "Heavy" }, () => LightPrefs.Snow, i => LightPrefs.Snow = i);
+            p.Popup("Snow", new[] { "Off", "Light", "Medium", "Heavy", "Use the weather" }, () => Math.Min(4, LightPrefs.Snow), i => LightPrefs.Snow = i);
+            p.Note("Use the weather: it snows on the desktop when the weather gauge reports snow (light, medium or heavy by how fast it is falling; light for sleet), and stops when it stops. The weather gauge has to be on.", true);
             p.Check("The pointer stirs the snow (near flakes more than far ones)", () => LightPrefs.SnowWisps, v => LightPrefs.SnowWisps = v);
             p.Check("Snow piles up above the taskbar", () => LightPrefs.SnowPiles, v => LightPrefs.SnowPiles = v);
             p.Header("Windows");

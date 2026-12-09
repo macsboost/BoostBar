@@ -129,7 +129,9 @@ namespace BoostBar
             }
             if (wires != null)
             {
-                var line = bulbs.SelectMany(b => new[] { b.X, b.Y }).ToList();
+                // an LED strip is a flat tape: it runs through the middle of its LEDs
+                var mid = look.Type == BulbType.Strip && !look.Retro ? sh.Len / 2 * look.Size : 0;
+                var line = bulbs.SelectMany(b => new[] { b.X - Math.Sin(b.Angle) * mid, b.Y + Math.Cos(b.Angle) * mid }).ToList();
                 if (look.Perimeter && bulbs.Count > 0) { line.Add(bulbs[0].X); line.Add(bulbs[0].Y); }
                 wires.Add(line.ToArray());
             }
@@ -167,14 +169,14 @@ namespace BoostBar
                 for (var k = 0; k <= n; k++)
                 {
                     var t = (double)k / n;
-                    double x = sp.X0 + (sp.X1 - sp.X0) * t, y = sp.Y0 + (sp.Y1 - sp.Y0) * t + (look.Flush ? 0 : sp.Sag * 4 * t * (1 - t)), tilt = 0;
+                    double x = sp.X0 + (sp.X1 - sp.X0) * t, y = sp.Y0 + (sp.Y1 - sp.Y0) * t + (look.Flush || look.Type == BulbType.Strip ? 0 : sp.Sag * 4 * t * (1 - t)), tilt = 0;
                     if (!look.Retro && look.Type != BulbType.Strip && !look.Flush)
                     {
                         var h = Math.Sin((k + si * 37) * 12.9898) * 43758.5453;
                         tilt = Math.Round((h - Math.Floor(h) - 0.5) * 4, MidpointRounding.AwayFromZero) * 0.11;
                     }
                     all.Add(new Bulb { X = x, Y = look.Flush ? y - drop : y + 2, Angle = tilt });
-                    line.Add(x); line.Add(y + (look.Flush ? 0 : 2));
+                    line.Add(x); line.Add(y + (look.Flush ? 0 : 2) + (look.Type == BulbType.Strip && !look.Retro ? sh.Len / 2 * look.Size : 0));
                     starts.Add(start); lens.Add(n + 1);
                 }
                 Wires.Add(line.ToArray());
@@ -286,7 +288,9 @@ namespace BoostBar
                     }
                     continue;
                 }
-                var half = 0.8 * S;
+                // an LED strip's wire is the tape itself: wide, flat and dark
+                var tape = Look.Type == BulbType.Strip;
+                var half = (tape ? 2.9 * Look.Size : 0.8) * S;
                 double ax = (pts[i] - st.X) * S, ay = (pts[i + 1] + dy0 - st.Y) * S, bx = (pts[i + 2] - st.X) * S, by = (pts[i + 3] + dy0 - st.Y) * S;
                 int minX = Math.Max(0, (int)(Math.Min(ax, bx) - half - 1)), maxX = Math.Min(st.Pw - 1, (int)(Math.Max(ax, bx) + half + 2));
                 int minY = Math.Max(0, (int)(Math.Min(ay, by) - half - 1)), maxY = Math.Min(st.Ph - 1, (int)(Math.Max(ay, by) + half + 2));
@@ -298,7 +302,7 @@ namespace BoostBar
                         var t = Math.Max(0, Math.Min(1, (px * vx + py * vy) / len2));
                         var d = Math.Sqrt((px - t * vx) * (px - t * vx) + (py - t * vy) * (py - t * vy));
                         var c = Math.Max(0, Math.Min(1, half + 0.5 - d));
-                        if (c > 0) Over(p + (y * st.Pw + x) * 4, 18, 52.2, 27, c * 0.9);
+                        if (c > 0) Over(p + (y * st.Pw + x) * 4, tape ? 34 : 18, tape ? 36 : 52.2, tape ? 40 : 27, c * (tape ? 0.95 : 0.9));
                     }
             }
         }

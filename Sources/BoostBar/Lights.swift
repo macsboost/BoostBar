@@ -164,7 +164,15 @@ enum LightPrefs {
     static var dmxUniverse: Int { get { i("lights.dmxUniverse", -1) } set { d.set(newValue, forKey: "lights.dmxUniverse") } }
     /// Four DMX channels a bulb (red, green, blue, white) instead of three.
     static var dmxRGBW: Bool { get { b("lights.dmxRGBW", false) } set { d.set(newValue, forKey: "lights.dmxRGBW") } }
-    /// 0 = off, 1 = light, 2 = medium, 3 = heavy.
+    /// The snow the weather calls for, 0 (none) to 3 (heavy): by how fast it is coming down (water equivalent), medium
+    /// when the report gives no rate, and light for sleet.
+    static func snowFor(snowing: Bool, sleet: Bool, rateMMH: Double?) -> Int {
+        if sleet { return 1 }
+        guard snowing else { return 0 }
+        guard let r = rateMMH, r > 0 else { return 2 }
+        return r >= 2.5 ? 3 : (r >= 0.5 ? 2 : 1)
+    }
+    /// 0 = off, 1 = light, 2 = medium, 3 = heavy, 4 = whatever the weather is doing.
     static var snow: Int { get { i("lights.snow", 0) } set { d.set(newValue, forKey: "lights.snow") } }
     static var snowWisps: Bool { get { b("lights.snowWisps", true) } set { d.set(newValue, forKey: "lights.snowWisps") } }
     static var snowPiles: Bool { get { b("lights.snowPiles", false) } set { d.set(newValue, forKey: "lights.snowPiles") } }
