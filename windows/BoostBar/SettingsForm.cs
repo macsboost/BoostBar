@@ -329,14 +329,13 @@ namespace BoostBar
                     () => LightPrefs.GaugeMetric < 0 ? 0 : Math.Max(0, Array.IndexOf(metrics, (BoostMetric)LightPrefs.GaugeMetric)) + 1,
                     i => LightPrefs.GaugeMetric = i == 0 ? -1 : (int)metrics[i - 1]);
             p.Popup("Shown as", LightNames.GaugeModes, () => (int)LightPrefs.GaugeMode, i => LightPrefs.GaugeMode = (GaugeMode)i);
-            p.Header("Light Stream (Plummer-compatible)");
-            p.Note("BoostBar listens the way a NightDriverStrip does, so NightDriverServer or any sender written for Dave Plummer's strips can drive the string. After five seconds without frames the pattern above takes over again.");
+            p.Fold("Advanced: Light Stream and DMX");
+            p.Note("Light stream (Plummer-compatible): BoostBar listens the way a NightDriverStrip does, so NightDriverServer or any sender written for Dave Plummer's strips can drive the string. After five seconds without frames the pattern above takes over again.");
             p.Text("Port", "49152", () => LightPrefs.StreamPort.ToString(), v => LightPrefs.StreamPort = int.TryParse(v.Trim(), out var n) ? Math.Max(1, Math.Min(65535, n)) : 49152, 90);
             p.Check("Accept senders on the local network (off: this computer only)", () => LightPrefs.StreamLAN, v => LightPrefs.StreamLAN = v);
             p.Check("Big-endian byte order (off: little-endian, what NightDriver senders use)", () => LightPrefs.StreamBigEndian, v => LightPrefs.StreamBigEndian = v);
             p.Check("Stretch a stream with a different bulb count to fit the string", () => LightPrefs.StreamStretch, v => LightPrefs.StreamStretch = v);
-            p.Header("DMX over IP");
-            p.Note("Art-Net on UDP port 6454 and sACN (E1.31) on 5568. Three channels a bulb, red, green, blue, so 170 bulbs to a universe; the next universe carries on. Uses the local-network choice above.");
+            p.Note("DMX over IP: Art-Net on UDP port 6454 and sACN (E1.31) on 5568. Three channels a bulb, red, green, blue, so 170 bulbs to a universe; the next universe carries on. Uses the local-network choice above.");
             p.Text("First universe", "lowest heard", () => LightPrefs.DmxUniverse < 0 ? "" : LightPrefs.DmxUniverse.ToString(), v => LightPrefs.DmxUniverse = int.TryParse(v.Trim(), out var n) ? Math.Max(0, Math.Min(63999, n)) : -1, 110);
             p.Check("Four channels a bulb (red, green, blue, white)", () => LightPrefs.DmxRgbw, v => LightPrefs.DmxRgbw = v);
             p.Note(LightsController.Shared.StreamStatus, true);

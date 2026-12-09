@@ -1223,16 +1223,15 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
                     get: { LightPrefs.gaugeMetric + 1 }, set: { LightPrefs.gaugeMetric = $0 - 1; changed() }, enabled: { LightPrefs.source == .gauge })
             p.popup("Shown as", items: GaugeMode.allCases.map(\.title), get: { LightPrefs.gaugeMode.rawValue },
                     set: { LightPrefs.gaugeMode = GaugeMode(rawValue: $0) ?? .bargraph; changed() }, enabled: { LightPrefs.source == .gauge })
-            p.header("Light Stream (Plummer-compatible)")
-            p.note("BoostBar listens the way a NightDriverStrip does, so NightDriverServer or any sender written for Dave Plummer's strips can drive the string. After five seconds without frames the pattern above takes over again.")
+            p.fold("Advanced: Light Stream and DMX")
+            p.note("Light stream (Plummer-compatible): BoostBar listens the way a NightDriverStrip does, so NightDriverServer or any sender written for Dave Plummer's strips can drive the string. After five seconds without frames the pattern above takes over again.")
             p.text("Port", placeholder: "49152", width: 90, get: { String(LightPrefs.streamPort) },
                    set: { LightPrefs.streamPort = max(1, min(65535, Int($0.trimmingCharacters(in: .whitespaces)) ?? 49152)); changed() })
             p.check("Accept senders on the local network (off: this computer only)", get: { LightPrefs.streamLAN }, set: { LightPrefs.streamLAN = $0; changed() })
             p.check("Big-endian byte order (off: little-endian, what NightDriver senders use)", get: { LightPrefs.streamBigEndian },
                     set: { LightPrefs.streamBigEndian = $0; changed() })
             p.check("Stretch a stream with a different bulb count to fit the string", get: { LightPrefs.streamStretch }, set: { LightPrefs.streamStretch = $0; changed() })
-            p.header("DMX over IP")
-            p.note("Art-Net on UDP port 6454 and sACN (E1.31) on 5568. Three channels a bulb, red, green, blue, so 170 bulbs to a universe; the next universe carries on. Uses the local-network choice above.")
+            p.note("DMX over IP: Art-Net on UDP port 6454 and sACN (E1.31) on 5568. Three channels a bulb, red, green, blue, so 170 bulbs to a universe; the next universe carries on. Uses the local-network choice above.")
             p.text("First universe", placeholder: "lowest heard", width: 110, get: { LightPrefs.dmxUniverse < 0 ? "" : String(LightPrefs.dmxUniverse) },
                    set: { LightPrefs.dmxUniverse = Int($0.trimmingCharacters(in: .whitespaces)).map { max(0, min(63999, $0)) } ?? -1; changed() })
             p.check("Four channels a bulb (red, green, blue, white)", get: { LightPrefs.dmxRGBW }, set: { LightPrefs.dmxRGBW = $0; changed() })

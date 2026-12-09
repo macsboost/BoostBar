@@ -317,6 +317,8 @@ namespace BoostBar
                 default: glowV = 0; glow = 0.45; return new[] { "hb", "bb" };
             }
         }
+        /// The Santa page's dithered halo round each 8-bit bulb. Off: on a desktop it was too much, so the bulbs alone light up.
+        public static readonly bool RetroHalo = false;
         static readonly double[] Bayer = new[] { 0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5 }.Select(v => (v + 0.5) / 16).ToArray();
         static double Q(double v) => Math.Round(Math.Max(0, Math.Min(255, v)) / 51, MidpointRounding.AwayFromZero) * 51;
 
@@ -327,7 +329,7 @@ namespace BoostBar
             var turn = ((Rnd(angle / (Math.PI / 2)) % 4) + 4) % 4;     // 0 down, 1 left, 2 up, 3 right
             void O(int u, int v, out int ox, out int oy) { if (turn == 0) { ox = u; oy = v; } else if (turn == 1) { ox = -v; oy = u; } else if (turn == 2) { ox = -u; oy = -v; } else { ox = v; oy = -u; } }
             if (cx < -16 || cy < -16 || cx > st.Pw + 16 || cy > st.Ph + 16) return;
-            if (!socketOnly)
+            if (!socketOnly && RetroHalo)
             {
                 var R = (2 + 9 * Look.Glow) * br * glowK;
                 if (R > 1)

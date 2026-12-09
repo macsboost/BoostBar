@@ -594,7 +594,8 @@ final class SnowField {
         ground = Double(f.height - (screen.visibleFrame.minY - f.minY))
         window = LightsController.overlayWindow(f, below: 2, retro: false)
         root = window.contentView?.layer ?? CALayer()
-        root.isGeometryFlipped = true           // y runs down, like the lights
+        // the snow works with y running down, like the lights; the window's layer has y running up, so every point
+        // is turned over (h - y) where it is handed to a layer
         pile.fillColor = NSColor(calibratedRed: 0.96, green: 0.98, blue: 1, alpha: 0.96).cgColor
         pile.actions = ["path": NSNull()]
         root.addSublayer(pile)
@@ -709,7 +710,7 @@ final class SnowField {
                 dress(i)
             } else { flakes[i] = f }
             let x = retro ? (f.x / 3).rounded() * 3 : f.x, y = retro ? (f.y / 3).rounded() * 3 : f.y
-            layers[i].position = CGPoint(x: x, y: y)
+            layers[i].position = CGPoint(x: x, y: h - y)
         }
 
         // the drifts: they slump to a natural slope, the pointer brushes them away, and they melt once the snow stops
@@ -736,13 +737,13 @@ final class SnowField {
         if pileDirty, t - pileAt > 0.2 {
             pileAt = t; pileDirty = false
             let p = CGMutablePath()
-            p.move(to: CGPoint(x: 0, y: ground + 1))
+            p.move(to: CGPoint(x: 0, y: h - (ground + 1)))
             for (i, hgt) in heights.enumerated() {
-                let y = ground - (retro ? (hgt / 3).rounded() * 3 : hgt)
+                let y = h - (ground - (retro ? (hgt / 3).rounded() * 3 : hgt))
                 if retro { p.addLine(to: CGPoint(x: Double(i) * col, y: y)); p.addLine(to: CGPoint(x: Double(i + 1) * col, y: y)) }
                 else { p.addLine(to: CGPoint(x: (Double(i) + 0.5) * col, y: y)) }
             }
-            p.addLine(to: CGPoint(x: w, y: ground + 1))
+            p.addLine(to: CGPoint(x: w, y: h - (ground + 1)))
             p.closeSubpath()
             pile.path = p
         }

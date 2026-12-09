@@ -315,6 +315,8 @@ final class LightScene {
         case .strip: return (["hb", "bb"], 0, 0.45)
         }
     }
+    /// The Santa page's dithered halo round each 8-bit bulb. Off: on a desktop it was too much, so the bulbs alone light up.
+    static let retroHalo = false
     private static let bayer: [Double] = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5].map { (Double($0) + 0.5) / 16 }
     @inline(__always) private static func q(_ v: Double) -> Double { (max(0, min(255, v)) / 51).rounded() * 51 }
 
@@ -324,7 +326,7 @@ final class LightScene {
         let turn = ((Int((angle / (.pi / 2)).rounded()) % 4) + 4) % 4     // 0 down, 1 left, 2 up, 3 right
         func o(_ u: Int, _ v: Int) -> (Int, Int) { turn == 0 ? (u, v) : (turn == 1 ? (-v, u) : (turn == 2 ? (-u, -v) : (v, -u))) }
         if cx < -16 || cy < -16 || cx > st.pw + 16 || cy > st.ph + 16 { return }
-        if !socketOnly {
+        if !socketOnly, Self.retroHalo {
             // glow: a dithered halo, wider and brighter with intensity
             let R = (2 + 9 * look.glow) * br * map.glow
             if R > 1 {
