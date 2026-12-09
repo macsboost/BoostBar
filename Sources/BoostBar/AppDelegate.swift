@@ -325,6 +325,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard Prefs.reverseScroll else { return }
             PermissionGuide.shared.show()
         }
+        PermissionGuide.shared.onLater = { [weak self] in self?.scroll.stopWaiting() }   // no polling after Later
         scroll.onStateChange = {
             if ScrollReverser.hasPermission { PermissionGuide.shared.close() }
             NotificationCenter.default.post(name: .boostBarStateChanged, object: nil)
