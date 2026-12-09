@@ -146,6 +146,7 @@ class BarWindow(Gtk.Window):
     def on_motion(self, w, ev):
         if self.press and not self.dragging and abs(ev.x_root - self.press[0]) + abs(ev.y_root - self.press[1]) > 4:
             self.dragging = True
+            self.user_moved = True
             self.app.popup.hide_now()
             self.begin_move_drag(1, int(self.press[0]), int(self.press[1]), self.press[2])
             self.press = None
@@ -166,8 +167,8 @@ class BarWindow(Gtk.Window):
         return True
 
     def on_configure(self, w, ev):
-        # remember where it was put (X11 only: Wayland doesn't tell apps where their windows are)
-        if os.environ.get('XDG_SESSION_TYPE') != 'wayland':
+        # remember where it was dragged to (X11 only: Wayland doesn't tell apps where their windows are)
+        if getattr(self, 'user_moved', False) and os.environ.get('XDG_SESSION_TYPE') != 'wayland':
             GLib.timeout_add(600, self._save_pos)
         return False
 
