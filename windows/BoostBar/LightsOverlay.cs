@@ -63,6 +63,15 @@ namespace BoostBar
         public const uint WDA_EXCLUDEFROMCAPTURE = 0x11;
         public static int ClickThrough => Native.WS_EX_LAYERED | Native.WS_EX_TRANSPARENT | Native.WS_EX_TOOLWINDOW | Native.WS_EX_NOACTIVATE | Native.WS_EX_TOPMOST;
 
+        [DllImport("user32.dll")] static extern bool SystemParametersInfo(int action, int param, out bool value, int winIni);
+
+        /// Windows' "Animation effects" is off (Settings > Accessibility > Visual effects): the pattern holds still and
+        /// no snow falls.
+        public static bool ReduceMotion { get { try { return SystemParametersInfo(0x1042, 0, out var on, 0) && !on; } catch { return false; } } }
+
+        /// Running on battery: the lights and the snow step 15 times a second instead of 30.
+        public static bool OnBattery => SystemInformation.PowerStatus.PowerLineStatus == PowerLineStatus.Offline;
+
         /// Another program's window covers a whole screen (a game, a video): the lights stay out of its way.
         public static bool FullScreenAppInFront()
         {
@@ -739,8 +748,12 @@ namespace BoostBar
                 checkedAt = nowT;
                 var was = hidden;
                 hidden = !LightPrefs.OverFullScreen && LightsNative.FullScreenAppInFront();
-                if (hidden && !was) { HideWindows(); foreach (var s in snow) s.Hide(); }
-                if (!hidden && was) foreach (var s in snow) if (s.Level > 0) s.Show();
+                // covered by a full-screen app: nothing to draw, so check once a second and let the snow rest
+                if (hidden && !was) { HideWindows(); foreach (var s in snow) s.Hide(); snowTimer?.Stop(); timer.Interval = 1000; }
+                if (!hidden && was) { foreach (var s in snow) if (s.Level > 0) s.Show(); if (snow.Count > 0) { snowLast = DateTime.UtcNow; snowTimer?.Start(); } quiet = 0; }
+                onBattery = LightsNative.OnBattery;
+                var rm = LightsNative.ReduceMotion;
+                if (rm != reduceMotion) { reduceMotion = rm; ApplySnow(); }
             }
             if (hidden) return;
 
@@ -786,7 +799,8 @@ namespace BoostBar
                 else if (mode == GaugeMode.Speed) { Engine.Speed = 0.1 + 0.9 * gauge.Level; source = LightSource.Pattern; }
                 else { gauge.Fill(frameLeds, mode); scaleBrightness = false; }
             }
-            if (source == LightSource.Pattern) { Engine.Step(step); frameLeds = (Led[])Engine.Leds.Clone(); }
+            // Reduce Motion: the pattern holds still (the stream, DMX and the gauge still show what they're sent)
+            if (source == LightSource.Pattern) { if (!reduceMotion) Engine.Step(step); frameLeds = (Led[])Engine.Leds.Clone(); }
 
             var changed = false;
             foreach (var d in displays)
@@ -806,9 +820,13 @@ namespace BoostBar
             quiet = changed || moved ? 0 : quiet + 1;
             var dragging = LightPrefs.Placement == 2 && (nowT - lastDownAt).TotalSeconds < 0.5;
             // following windows, an idle string still checks the mouse button twenty times a second so a drag is caught at once
-            var want = dragging ? 16 : (quiet < 45 ? 33 : (LightPrefs.Placement == 2 ? 50 : 500));
+            var want = dragging ? 16 : (quiet < 45 ? (onBattery ? 66 : 33) : (LightPrefs.Placement == 2 ? 50 : 500));
             if (timer.Interval != want) timer.Interval = want;
+            // the snow: 15 frames a second on battery or while the lights are steady, 30 otherwise
+            if (snowTimer != null) { var sw = onBattery || quiet >= 45 ? 66 : 33; if (snowTimer.Interval != sw) snowTimer.Interval = sw; }
         }
+
+        bool onBattery, reduceMotion = LightsNative.ReduceMotion;
 
         /// One line for Settings.
         public string StreamStatus
@@ -833,7 +851,7 @@ namespace BoostBar
 
         void ApplySnow()
         {
-            var level = LightPrefs.Enabled ? LightPrefs.Snow : 0;
+            var level = LightPrefs.Enabled && !reduceMotion ? LightPrefs.Snow : 0;   // no falling snow with Reduce Motion
             var list = level > 0 ? Screens() : new Screen[0];
             var key = string.Join(";", list.Select(s => s.Bounds + "" + s.WorkingArea));
             if (level > 0 && key != snowKey)

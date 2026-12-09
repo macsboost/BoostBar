@@ -1,4 +1,5 @@
 import AppKit
+import IOKit.ps
 
 /// The holiday lights on the desktop: click-through windows along the screen's edges showing `LightScene`'s strips,
 /// the snow behind them, and the timer that runs both. Nothing here runs while the lights are switched off in Settings.
@@ -55,6 +56,7 @@ final class LightsController {
     /// How long the last full look at the window list took, and the last single-window look, in milliseconds.
     private(set) var scanMs = 0.0
     private(set) var quickScanMs = 0.0
+    private var coveredAt = 0.0
 
     /// How many bulbs the main display's string has (a stream sender is set to this).
     var bulbCount: Int { displays.first?.scene.bulbs.count ?? 0 }
@@ -313,16 +315,65 @@ final class LightsController {
         let nc = NotificationCenter.default, ws = NSWorkspace.shared.notificationCenter
         nc.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in self?.apply() }
         for n in [NSWorkspace.screensDidSleepNotification, NSWorkspace.sessionDidResignActiveNotification] {
-            ws.addObserver(forName: n, object: nil, queue: .main) { [weak self] _ in self?.setPaused(true) }
+            ws.addObserver(forName: n, object: nil, queue: .main) { [weak self] _ in self?.sleeping = true; self?.updatePaused() }
         }
         for n in [NSWorkspace.screensDidWakeNotification, NSWorkspace.sessionDidBecomeActiveNotification] {
-            ws.addObserver(forName: n, object: nil, queue: .main) { [weak self] _ in self?.setPaused(false) }
+            ws.addObserver(forName: n, object: nil, queue: .main) { [weak self] _ in self?.sleeping = false; self?.updatePaused() }
         }
         // mouse-down anywhere (no permission needed for mouse events): a dragged window is followed from its first frame
         NSEvent.addGlobalMonitorForEvents(matching: .leftMouseDown) { [weak self] _ in self?.pressed() }
         let dn = DistributedNotificationCenter.default()
-        dn.addObserver(forName: Notification.Name("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in self?.setPaused(true) }
-        dn.addObserver(forName: Notification.Name("com.apple.screenIsUnlocked"), object: nil, queue: .main) { [weak self] _ in self?.setPaused(false) }
+        dn.addObserver(forName: Notification.Name("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in self?.sleeping = true; self?.updatePaused() }
+        dn.addObserver(forName: Notification.Name("com.apple.screenIsUnlocked"), object: nil, queue: .main) { [weak self] _ in self?.sleeping = false; self?.updatePaused() }
+        // a full-screen app may now cover the screen: look again
+        for n in [NSWorkspace.activeSpaceDidChangeNotification, NSWorkspace.didActivateApplicationNotification] {
+            ws.addObserver(forName: n, object: nil, queue: .main) { [weak self] _ in
+                self?.checkCovered()
+            }
+        }
+        // Reduce Motion: the pattern holds still and no snow falls
+        ws.addObserver(forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            self?.applySnow()
+        }
+    }
+
+    private var sleeping = false, covered = false
+    private var reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    private var powerCheckedAt = 0.0, onBatteryCached = false
+
+    private func updatePaused() { setPaused(sleeping || covered) }
+
+    /// A full-screen app covers every screen with lights (a game, a video) and the lights aren't set to show over it:
+    /// nothing would be seen, so the timers stop until it goes away.
+    private func checkCovered() {
+        var now = false
+        if !LightPrefs.overFullScreen, let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] {
+            let me = ProcessInfo.processInfo.processIdentifier
+            let sizes = screens().map { $0.frame.size }
+            var coveredSizes = Set<String>()
+            for w in info where (w[kCGWindowLayer as String] as? Int) == 0 && (w[kCGWindowOwnerPID as String] as? Int32) != me {
+                guard let b = w[kCGWindowBounds as String] as? [String: CGFloat], let bw = b["Width"], let bh = b["Height"] else { continue }
+                if let s = sizes.first(where: { abs($0.width - bw) < 1 && abs($0.height - bh) < 1 }) { coveredSizes.insert("\(s)") }
+            }
+            now = !sizes.isEmpty && sizes.allSatisfy { coveredSizes.contains("\($0)") }
+        }
+        guard now != covered else { return }
+        covered = now
+        updatePaused()
+    }
+
+    /// On battery the lights and the snow step 15 times a second (checked every ten seconds).
+    private var onBattery: Bool {
+        let now = CACurrentMediaTime()
+        if now - powerCheckedAt > 10 {
+            powerCheckedAt = now
+            if let snap = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
+               let type = IOPSGetProvidingPowerSourceType(snap)?.takeUnretainedValue() {
+                onBatteryCached = (type as String) == kIOPMBatteryPowerKey
+            }
+        }
+        return onBatteryCached
     }
 
     private func setPaused(_ p: Bool) {
@@ -334,7 +385,7 @@ final class LightsController {
         }
     }
 
-    private var frameTime: Double { dragActive ? 1.0 / 60 : (ProcessInfo.processInfo.isLowPowerModeEnabled ? 1.0 / 15 : 1.0 / 30) }
+    private var frameTime: Double { dragActive ? 1.0 / 60 : (ProcessInfo.processInfo.isLowPowerModeEnabled || onBattery ? 1.0 / 15 : 1.0 / 30) }
 
     private func retime(fast: Bool) {
         guard !paused else { return }
@@ -369,6 +420,7 @@ final class LightsController {
             return
         }
         trackWindows(now)
+        if now - coveredAt > 2 { coveredAt = now; checkCovered(); if paused { return } }
         for d in displays { showWindows(d) }
 
         // the 8-bit style steps at about 12 frames a second, like an old animated GIF (the reel-in runs smoothly)
@@ -401,7 +453,8 @@ final class LightsController {
             default: gauge.fill(&frameLeds, mode: LightPrefs.gaugeMode); scaleBrightness = false
             }
         }
-        if source == .pattern { engine.step(d); frameLeds = engine.leds }
+        // Reduce Motion: the pattern holds still (the stream, DMX and the gauge still show what they're sent)
+        if source == .pattern { if !reduceMotion { engine.step(d) }; frameLeds = engine.leds }
 
         var changed = false
         for disp in displays {
@@ -417,6 +470,7 @@ final class LightsController {
         // a steady string draws once and then only checks in twice a second
         quiet = changed || moved ? 0 : quiet + 1
         retime(fast: quiet < 45 || dragActive)
+        retimeSnow()
         reportStatus(now)
     }
 
@@ -451,8 +505,20 @@ final class LightsController {
 
     // MARK: Snow
 
+    /// The snow steps 15 times a second on battery or while the lights are steady, 30 otherwise.
+    private func retimeSnow() {
+        guard let t = snowTimer else { return }
+        let want = onBattery || quiet >= 45 ? 1.0 / 15 : frameTime
+        guard abs(t.timeInterval - want) > 0.001 else { return }
+        t.invalidate()
+        let n = Timer(timeInterval: want, repeats: true) { [weak self] _ in self?.snowStep() }
+        n.tolerance = want * 0.2
+        RunLoop.main.add(n, forMode: .common)
+        snowTimer = n
+    }
+
     private func applySnow() {
-        let level = LightPrefs.enabled ? LightPrefs.snow : 0
+        let level = LightPrefs.enabled && !reduceMotion ? LightPrefs.snow : 0     // no falling snow with Reduce Motion
         let list = level > 0 ? screens() : []
         let key = list.map { "\($0.frame)\($0.visibleFrame)" }.joined()
         if level > 0, snow.map(\.key).joined() != key {
