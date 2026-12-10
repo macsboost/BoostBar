@@ -6,16 +6,16 @@ import WebKit
 /// "About BoostBar" + energydrinkware support page.
 /// In the menu any time, and shown once a few days after a fresh install.
 ///
-/// Online, the window shows the About page from biz-cord.com (same design, plus a big Shop at Amazon button). It
-/// opens straight away with the built-in page and swaps to the web page once that has loaded, so it never waits on
-/// the network; offline, or if the page doesn't load in a few seconds, the built-in page (no Amazon link) stays.
-/// The web page holds no Amazon link either: its button opens MacsBoost's page in the browser, where the Associates
-/// links live, because Amazon doesn't allow them in installed software. Every link opens in the browser.
+/// Online, the window shows the About page from biz-cord.com (same design). It opens straight away with the
+/// built-in page and swaps to the web page once that has loaded, so it never waits on the network; offline, or if
+/// the page doesn't load in a few seconds, the built-in page stays. Neither page has anything about Amazon, not even
+/// a button that leads there: Amazon doesn't allow that in installed software. The one big button on both is the
+/// energy drink tip (a card payment through Stripe). Every link opens in the browser.
 final class SupportWindow: NSObject, NSWindowDelegate {
     static let shared = SupportWindow()
 
     static let amount = "4.95"
-    /// The About page shown in this window when online (the in-app copy, with no Amazon link in it).
+    /// The About page shown in this window when online (the in-app copy, with nothing about Amazon in it).
     static let webAboutURL = "https://biz-cord.com/boostbar/app/about.html"
     /// Card payments via Stripe, hosted on biz-cord.com (that page decides which Stripe link to use).
     static let stripeURL = "https://biz-cord.com/boostbar/donate"
@@ -209,7 +209,11 @@ final class SupportWindow: NSObject, NSWindowDelegate {
         let width: CGFloat = 640
         let banner = Bundle.main.image(forResource: "SupportBanner")
         let bannerH: CGFloat = banner.map { width * $0.size.height / max($0.size.width, 1) } ?? 0
+        #if APPSTORE
         let bodyH: CGFloat = 344
+        #else
+        let bodyH: CGFloat = 364        // the energy drink button is two lines tall
+        #endif
         let size = NSSize(width: width, height: bannerH + bodyH)
 
         let w = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled, .closable],
@@ -273,14 +277,32 @@ final class SupportWindow: NSObject, NSWindowDelegate {
         content.addSubview(hint)
 
 #else
-        let card = NSButton(title: "Card  $\(Self.amount)", target: self, action: #selector(payStripe))
-        card.bezelStyle = .rounded
-        card.controlSize = .large
-        card.bezelColor = NSColor(srgbRed: 0.39, green: 0.36, blue: 1.0, alpha: 1)
-        card.contentTintColor = .white
-        card.font = .systemFont(ofSize: 14, weight: .semibold)
+        // the big glowing energy drink button, like the one on the web page
+        y -= 20
+        let card = NSButton(title: "", target: self, action: #selector(payStripe))
+        let green = NSColor(srgbRed: 0.45, green: 0.98, blue: 0.30, alpha: 1), ink = NSColor(srgbRed: 0.02, green: 0.13, blue: 0.04, alpha: 1)
+        card.isBordered = false
+        card.wantsLayer = true
+        card.layer?.cornerRadius = 16
+        card.layer?.backgroundColor = green.cgColor
+        card.layer?.borderColor = NSColor.white.withAlphaComponent(0.6).cgColor
+        card.layer?.borderWidth = 1
+        card.layer?.masksToBounds = false
+        card.layer?.shadowColor = green.cgColor
+        card.layer?.shadowOpacity = 0.75
+        card.layer?.shadowRadius = 10
+        card.layer?.shadowOffset = .zero
+        let para = NSMutableParagraphStyle()
+        para.alignment = .center
+        let words = NSMutableAttributedString(string: "⚡ Buy Mac an Energy Drink, Keep the Boost Coming!\n",
+                                              attributes: [.font: NSFont.systemFont(ofSize: 15.5, weight: .heavy), .foregroundColor: ink, .paragraphStyle: para])
+        words.append(NSAttributedString(string: "Stripe $\(Self.amount)",
+                                        attributes: [.font: NSFont.systemFont(ofSize: 13, weight: .bold), .foregroundColor: ink.withAlphaComponent(0.85), .paragraphStyle: para]))
+        card.attributedTitle = words
+        (card.cell as? NSButtonCell)?.wraps = true
+        card.setAccessibilityLabel("Buy Mac an Energy Drink, Keep the Boost Coming! Stripe $\(Self.amount)")
         card.toolTip = "Pay $\(Self.amount) by card (Stripe) on biz-cord.com"
-        card.frame = NSRect(x: (width - 200) / 2, y: y, width: 200, height: 40)
+        card.frame = NSRect(x: (width - 460) / 2, y: y, width: 460, height: 58)
         content.addSubview(card)
         var x: CGFloat = 0
 
