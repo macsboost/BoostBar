@@ -13,8 +13,12 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/macsboost/BoostBar/releases/latest/download/BoostBar.zip">Download for Mac</a> ·
-  <a href="https://github.com/macsboost/BoostBar/releases/latest/download/BoostBar-Setup.exe">Download for Windows</a> ·
+  <a href="#install">Install</a> ·
+  <a href="#boostbar-for-windows-">Windows</a> ·
+  <a href="#boostbar-for-linux-beta-">Linux beta</a> ·
+  <a href="#screen-savers">Screen savers</a> ·
+  <a href="#weather">Weather</a> ·
+  <a href="#holiday-lights-and-snow">Holiday lights</a> ·
   <a href="https://biz-cord.com/boostbar">Download page</a>
 </p>
 
@@ -25,7 +29,7 @@
 </p>
 
 <p align="center">
-  <b><a href="https://github.com/macsboost/BoostBar/releases/latest/download/BoostBar.zip">Download the latest BoostBar.zip</a></b> · free · macOS 13 or later · Apple silicon &amp; Intel · signed &amp; notarized by Apple<br>
+  <sub><b>BoostBar.zip</b> · macOS 13 or later · Apple silicon &amp; Intel · signed &amp; notarized by Apple</sub><br>
   <sub>Unzip, drag <b>BoostBar</b> to Applications, open it. It lives in your menu bar. <a href="https://github.com/macsboost/BoostBar/releases">All versions</a></sub>
 </p>
 
@@ -33,7 +37,7 @@
   <a href="https://github.com/macsboost/BoostBar/releases/latest/download/BoostBar-Setup.exe">
     <img src="https://img.shields.io/badge/⬇%20Download%20BoostBar-FREE%20for%20Windows-0078D4?style=for-the-badge&labelColor=0e0f0e" height="44" alt="Download BoostBar, free for Windows">
   </a><br>
-  <sub><b><a href="https://github.com/macsboost/BoostBar/releases/latest/download/BoostBar-Setup.exe">BoostBar-Setup.exe</a></b> · Windows 10 (1809+) and 11 · <a href="#boostbar-for-windows">details</a></sub><br>
+  <sub><b><a href="https://github.com/macsboost/BoostBar/releases/latest/download/BoostBar-Setup.exe">BoostBar-Setup.exe</a></b> · Windows 10 (1809+) and 11 · <a href="#boostbar-for-windows-">details</a></sub><br>
   <sub>Windows may say it protected your PC. Click More info, then Run anyway.</sub>
 </p>
 
@@ -41,19 +45,6 @@
   <img src="https://img.shields.io/github/v/release/macsboost/BoostBar?label=latest&color=74FB4C&labelColor=0e0f0e" alt="Latest version">
   <img src="https://img.shields.io/github/downloads/macsboost/BoostBar/total?color=56BE37&labelColor=0e0f0e" alt="Downloads">
 </p>
-
-<h2 align="center">How to install on macOS 27 (video)</h2>
-
-<p align="center">
-  These steps are for macOS 27.<br>
-  <a href="docs/boostbar-tutorial.mp4"><img src="docs/boostbar-tutorial-thumbnail.jpg" width="640" alt="How to install BoostBar and set up the Watercraft Racing screen saver on macOS 27"></a><br>
-  <sub><a href="docs/boostbar-tutorial.mp4">Watch the walkthrough (MP4)</a></sub>
-</p>
-
-1. Download **BoostBar.zip** from [Releases](https://github.com/macsboost/BoostBar/releases), unzip it, and drag BoostBar to Applications.
-2. The first time BoostBar runs it asks to download the screen savers: click **Download**. (Or later: **Settings…** ▸ **Screen Saver** ▸ **Download & Install**.)
-3. In **Settings ▸ Screen Saver**, pick **Watercraft Racing** and set its options.
-4. Click **Use in System Settings…**, then in Wallpaper click **Screen Saver…** and pick **BoostBar Watercraft Racing** under Other.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/macsboost/BoostBar/counter/odometer.svg" height="96" alt="Visitor counter">
@@ -73,25 +64,23 @@
 </p>
 <p align="center">
   <a href="#holiday-lights-and-snow"><img src="docs/media/holiday-lights.jpg" width="520" alt="BoostBar holiday lights strung across the desktop"></a>
-  <br><sub>🎄 New: <a href="#holiday-lights-and-snow">holiday lights and snow</a> for your desktop, on Mac and Windows</sub>
+  <br><sub>🎄 New: <a href="#holiday-lights-and-snow">holiday lights and snow</a> for your desktop, on Mac and Windows. The bulbs swing when you tilt your MacBook!</sub>
 </p>
 <p align="center">
   <img src="docs/media/menubar-hover.png" width="520" alt="Hovering the disk light opens a 60-second read/write chart for the drive">
   <br><sub>Hover any piece for its chart. Here, the disk light: the drive, free space, and the last minute of reads and writes</sub>
 </p>
 
-<h3 align="center">The Greatest Thing Since Flying Bread Screensaver Pack</h3>
-<table align="center">
-  <tr>
-    <td align="center"><a href="docs/media/flying-cars.mp4"><img src="docs/media/flying-cars.gif" width="280" alt="Flying Cars screen saver"></a><br><b>Flying Cars</b><br><sub>X1 SkyRacers, fans spinning</sub></td>
-    <td align="center"><a href="docs/media/starships.mp4"><img src="docs/media/starships.gif" width="280" alt="Starships screen saver"></a><br><b>Starships</b><br><sub>flaps beating like wings</sub></td>
-    <td align="center"><a href="docs/media/starlink.mp4"><img src="docs/media/starlink.gif" width="280" alt="Starlink screen saver"></a><br><b>Starlink</b><br><sub>V1.5, V2 &amp; V3, flapping, with laser links</sub></td>
-  </tr>
-</table>
+<p align="center">
+  <a href="#screen-savers"><b>The Greatest Thing Since Flying Bread Screensaver Pack</b></a><br>
+  <sub>Flying Cars · Starships · Starlink · Watercraft Racing: four screen savers, a separate free download from inside BoostBar</sub>
+</p>
 
 ---
 
-A small native macOS menu bar app from [MacsBoost](https://macsboost.com). It has no Dock icon, uses negligible CPU, and has been optimized for performance.
+A small native app from [MacsBoost](https://macsboost.com) that lives in the Mac menu bar, or on the [Windows taskbar](#boostbar-for-windows-). It has no Dock icon, uses negligible CPU, and has been optimized for performance.
+
+## What's in the bar
 
 ```
  ● ▕▔▔▔▔▔▔▔▔▔▔▏ ▲ 42 KB/s
@@ -99,55 +88,113 @@ A small native macOS menu bar app from [MacsBoost](https://macsboost.com). It ha
 ```
 
 - **Live bandwidth graph:** the last 30 seconds of traffic in one box. Upload grows up from the center line and download grows down, in MacsBoost green and lime by default (Settings ▸ Network & Disks ▸ Network Colors has white, red/blue and any color you like). The current rates sit beside the graph. You can switch between KB/s and Kb/s. **Display ▸ Slim bar** shows the network as one slim bar instead, like the other slim meters: a black line across the middle, upload growing up from it and download down, on a scale from 1 KB/s to 1 GB/s, one bar for all connections, or one for each when **Connections** is set to separate.
-- **One graph per connection:** with Ethernet and Wi‑Fi (or an iPhone hotspot, USB LAN adapter…) connected at once, each gets its own little graph with an icon, and hovering one shows that connection's 5-minute chart. Prefer one combined graph? Settings ▸ Network ▸ Graphs.
+- **One graph per connection:** with Ethernet and Wi‑Fi (or an iPhone hotspot, USB LAN adapter…) connected at once, each gets its own little graph with an icon, and hovering one shows that connection's 5-minute chart. Prefer one combined graph? Settings ▸ Network & Disks ▸ Graphs.
 - **Battery power readout:** shows how many watts are going into the battery (green **IN**) or out of it (orange **OUT**). Hover over it to see the estimated time until full or empty, plus what the power adapter is supplying on Apple Silicon Macs.
 - **Googly eyes:** a pair of eyes (or a single cyclops eye) that follow your mouse from the menu bar, with springy pupils and the occasional blink. Small, medium or large.
-- **Settings window** (⌘, from the menu) with tabs for General, Sleep, Network, Battery, CPU, Memory, Sensors, Disks, Eyes, Alerts, Screen Saver and Scrolling. Keep Awake stays in the menu for one-click access.
+- **Settings window** (⌘, from the menu) with tabs for General, Menu Bar, CPU & GPU, System, Network & Disks, Weather, Alerts, Eyes, Screen Saver, Sleep & Scrolling and Lights. Keep Awake stays in the menu for one-click access.
 - **Keep it visible beside the notch (Mac):** when the menu bar runs out of room, macOS hides whole items from the left, and a wide BoostBar disappears completely. **Settings ▸ Menu Bar ▸ Split the bar into two menu bar items** breaks it in two so the right-hand item stays when the whole bar wouldn't fit: that item holds every piece that fits between it and the notch, and the left one only the overflow (keep what matters most on the right). **Squeeze the bar to fit beside the notch** shrinks it when it is longer than the room there is: stacked labels first, then dials and charts become slim bars, then (in one piece) pieces are put away from the left, and grows it back when there is room. **Notch clearance** sets how much room both leave there (macOS 27 puts its expand button beside the notch when anything overflows). Both are off until you turn them on.
 - **Rearrange the pieces:** drag a piece left or right right in the menu bar. Settings ▸ Menu Bar ▸ Layout ▸ Reset Order puts it back. (On Windows a floating bar moves as a whole when dragged: hold Shift to rearrange its pieces.)
 - **Choose what's shown:** the network graph and the battery readout can each be turned on or off from the menu.
 - **Reverse mouse scrolling:** flips the wheel direction in every app. You can keep the trackpad's natural scrolling, or reverse it too, plus optional horizontal scrolling.
-- **Keep Mac awake:** one click (⌘K in the menu) keeps the Mac awake indefinitely, or pick 15 min to 8 h. You can keep the display on too. No admin rights needed. The googly eyes turn bloodshot while it's on.
+- **Keep Mac awake:** one click (⌘K in the menu) keeps the Mac awake indefinitely, or pick 15 min to 8 h. You can keep the display on too. No admin rights needed.
 - **Stay awake with the lid closed:** toggles `pmset -a disablesleep`. It needs admin rights, so macOS asks for your password. Or turn on **Lid Toggle Without Password**. That installs a sudoers rule for your user that allows only `pmset -a disablesleep 0|1`.
-- **Launch at login:** a checkbox in the menu that uses the native macOS login-item API.
-- **Self-updating:** checks GitHub Releases at launch, or when you pick **Check for Updates…**. It can download, swap, and relaunch in one click.
+- **Start at login:** Settings ▸ General ▸ Start BoostBar when I log in, using the native macOS login-item API.
+- **Self-updating:** see [Updates](#updates).
 
-The googly eyes go **bloodshot** while BoostBar is keeping your Mac awake, so you can tell at a glance. They clear up again when Keep Awake turns off (Settings ▸ Eyes ▸ Bloodshot while keeping the Mac awake). The eyes can also wear **eyelashes**, natural or fake, under Settings ▸ Eyes ▸ Looks, on Mac and Windows.
+## Install
 
-**In December it is Santa season.** The eyes wear a Santa hat: a white fur brim across the top of them (the eyes stay the size you picked) and the red tail hanging down beside them to a pom. Move the pointer over the pom and it is batted about, then swings until it settles (Settings ▸ Eyes ▸ Santa hat: Auto, On or Off). Click the eyes for MacsBoost's toy picks on macsboost.com; the rest of the year a click opens MacsBoost's Amazon picks, or the About window if you turn that off in Settings ▸ Eyes. In the screen savers the Watercraft Racing riders wear Santa hats over their helmets, with a pom that streams back at speed and floats in the air; Santa himself flies the Flying Cars; and Starman's roadster driver gets a hat too. Each saver's Santa option is Auto (December only) or On (all year), in Settings ▸ Screen Saver.
+On the Mac: download [BoostBar.zip](https://github.com/macsboost/BoostBar/releases/latest/download/BoostBar.zip), unzip it, drag **BoostBar** to Applications and open it. It needs macOS 13 Ventura or newer and runs natively on Apple silicon and Intel. Release builds are signed with a Developer ID and notarized by Apple. On Windows: see [BoostBar for Windows](#boostbar-for-windows-).
+
+Or from a terminal:
+
+```sh
+curl -L https://github.com/macsboost/BoostBar/releases/latest/download/BoostBar.zip -o /tmp/BoostBar.zip
+ditto -x -k /tmp/BoostBar.zip /Applications
+open /Applications/BoostBar.app
+```
+
+Keep the app in /Applications: starting at login and in-place updates need it there. Older versions are on the [Releases](https://github.com/macsboost/BoostBar/releases) page.
+
+### Video: install on macOS 27 and set up a screen saver
+
+<p align="center">
+  These steps are for macOS 27.<br>
+  <a href="docs/boostbar-tutorial.mp4"><img src="docs/boostbar-tutorial-thumbnail.jpg" width="640" alt="How to install BoostBar and set up the Watercraft Racing screen saver on macOS 27"></a><br>
+  <sub><a href="docs/boostbar-tutorial.mp4">Watch the walkthrough (MP4)</a></sub>
+</p>
+
+1. Install BoostBar as above and open it.
+2. When it asks to download the screen savers, click **Download**. (Or later: **Settings ▸ Screen Saver ▸ Download & Install**.)
+3. In **Settings ▸ Screen Saver**, pick **Watercraft Racing** and set its options.
+4. Click **Use in System Settings…**, then in Wallpaper click **Screen Saver…** and pick **BoostBar Watercraft Racing** under Other.
+
+### What a new install starts with
+
+The first time it runs, BoostBar shows one short welcome (what's in the bar, and where Settings is). It starts set up the way MacsBoost runs it: large googly eyes; the network as a graph only; the CPU spectrum analyzer at 10 readings a second; GPU and memory as slim bars; the disk lights, weather and an extra boost gauge (just for show, named inside the dial), in that order; the display kept awake; and hot corners top left (keep awake) and top right (screen saver). On the Mac the bar is also split in two around the notch. Reverse scrolling starts off. Weather asks for your location, or you can type a place. Windows starts the same way wherever it has the feature. Everything can be changed in Settings, and updating keeps the settings you already have.
+
+The screen savers start the same way (Mac and Windows): Flying Cars with 16 cars at 0.98× speed, angled 75° toward you, in the daytime sky with clouds; Starships with 15 ships at 0.97×, angled 40° away, with the roadster and close encounters; Starlink with 35 satellites in crossing lanes with laser links. Options you have already saved stay as they are.
+
+### Permissions
+
+- **Reverse scrolling** needs **System Settings ▸ Privacy & Security ▸ Accessibility ▸ BoostBar**. Whenever reverse scrolling is on but this permission is off (first run, after an update, or if it gets switched off), BoostBar shows a guide picture of exactly which switch to turn on, with a button that opens that settings page. The guide closes itself once the permission is on.
+  If scrolling stops reversing, toggle BoostBar off and on in that list, or remove it and add it again.
+- **Lid-closed sleep** asks for your admin password each time unless the password-free rule is installed.
+- **Weather** asks for **Location Services** the first time you turn it on (or type a place instead), and for **Local Network** access if you choose a weather station.
+
+## Notes
+
+- Lid-closed sleep uses `pmset disablesleep`, a system-wide setting that **stays on after you quit or restart** until you turn it off. Don't put a running Mac in a bag with it on.
+- Keep Awake uses an IOKit power assertion. It ends when you turn it off, when the timer runs out, or when BoostBar quits.
+- Mouse vs. trackpad is detected from the scroll event's "continuous" flag. A Magic Mouse counts as a trackpad, so turn on "Include Trackpad / Magic Mouse" if you use one.
+- Bandwidth counts physical interfaces (Wi-Fi, Ethernet, USB/Thunderbolt). It skips loopback and VPN tunnel interfaces so traffic isn't counted twice.
+- "Start BoostBar when I log in" starts BoostBar when you log in. If your Mac logs in automatically, it starts at boot.
 
 ## BoostBar for Windows 🪟
 
-The same strip, with the googly eyes, network graph, battery watts, CPU meter and disk lights, sits **on the Windows taskbar**, just left of the clock and tray icons. It follows the taskbar's light or dark theme, hovering any piece opens its chart, left-click opens the menu (click the eyes for About), and you can drag a piece along the taskbar to reorder it. Prefer it elsewhere? **Settings ▸ Taskbar ▸ Show BoostBar ▸ As a floating bar** gives a bar you can drag anywhere (hold Shift while dragging to rearrange its pieces instead). There's also a tray icon with the same menu.
+The same strip, with the googly eyes, network graph, battery watts, CPU meter and disk lights, sits **on the Windows taskbar**, just left of the clock and tray icons. It follows the taskbar's light or dark theme, hovering any piece opens its chart, left-click opens the menu (click the eyes for About), and you can drag a piece along the taskbar to reorder it. Prefer it elsewhere? **Settings ▸ Taskbar ▸ Show BoostBar ▸ As a floating bar** gives a bar you can drag anywhere (hold Shift while dragging to rearrange its pieces instead). There's also a tray icon with the same menu. With more than one display, BoostBar sits on the main taskbar only.
 
-- **Install:** download [BoostBar-Setup.exe](https://github.com/macsboost/BoostBar/releases/latest/download/BoostBar-Setup.exe) and run it. It installs just for you in `%LOCALAPPDATA%\Programs\BoostBar` with no admin prompt, and can start BoostBar when you sign in. The installer isn't code-signed, so Windows SmartScreen may say it "protected your PC": click **More info ▸ Run anyway**.
+- **Install:** download [BoostBar-Setup.exe](https://github.com/macsboost/BoostBar/releases/latest/download/BoostBar-Setup.exe) and run it. It installs just for you in `%LOCALAPPDATA%\Programs\BoostBar` with no admin prompt, and can start BoostBar when you sign in. A first install starts set up like the Mac's (see [What a new install starts with](#what-a-new-install-starts-with)). The installer isn't code-signed, so Windows SmartScreen may say it "protected your PC": click **More info ▸ Run anyway**.
 - **Keep Awake** keeps the PC (and optionally the display) awake, indefinitely or for 15 min to 8 h.
 - **Stay awake with the lid closed** (laptops) sets the power plan's lid action to *Do nothing*, plugged in and on battery, and puts your old setting back when you turn it off. Like on the Mac it stays on after quitting until you turn it off.
 - **Reverse mouse scrolling** in every app, with no permission needed. (Touchpads keep their own setting in Windows Settings.)
-- **Hot corners** for Keep Awake, Sleep now and the screen saver.
-- **Screen savers:** Flying Cars, Starships, Starlink and Watercraft Racing come in the **Greatest Thing Since Flying Bread Screensaver Pack**, a separate download. The installer asks whether you want it and waits for your answer; nothing is downloaded unless you click Yes. You can add or remove it later in Settings ▸ Screen Saver. In **Settings ▸ Screen Saver** pick one, set its options, **Preview** it, and click **Use as My Screen Saver**: Windows lets apps set it directly. They need the Microsoft Edge WebView2 Runtime, which is built into Windows 11 and nearly every Windows 10 PC.
-- **Updates:** BoostBar checks this page at startup. The download is checked against the SHA-256 checksum published with each release before it installs (silently, if you turn on automatic updates).
+- **[Hot corners](#hot-corners)** for Keep Awake, Sleep now and the screen saver.
+- **Screen savers:** the same four as on the Mac. The installer asks whether you want the pack and waits for your answer. In **Settings ▸ Screen Saver** pick one, set its options, **Preview** it, and click **Use as My Screen Saver**: Windows lets apps set it directly. They need the Microsoft Edge WebView2 Runtime, which is built into Windows 11 and nearly every Windows 10 PC. More under [Screen savers](#screen-savers).
+- **Updates:** checked against the SHA-256 checksum published with each release before they install. See [Updates](#updates).
 - Settings live in `HKEY_CURRENT_USER\Software\MacsBoost\BoostBar`. Not on Windows: the dizzy (shake) eyes, which need the MacBook's motion sensor.
 - **Eye emotions** work on Windows too (Settings ▸ Eyes ▸ Emotions). There the eyes sweat after the CPU has run flat out for a minute, rather than by temperature.
 - **Temperature and fan** (Settings ▸ System ▸ Show temperature): the hottest reading Windows shares without admin rights (the PC's own thermal zone, usually at or near the CPU, or the graphics card), with the graphics card's fan speed or temperature underneath. CPU and case fan speeds aren't readable without a driver, and a PC that shares no temperature at all keeps the readout hidden.
 - **Weather** (Settings ▸ Weather): the same tile, priority ladder, hover panel, radar loop and weather stations as the Mac. See Weather below. Two differences: a typed place is looked up with Open-Meteo's place search (Windows has no geocoder of its own for apps), and the radar is drawn over state and county lines from the Iowa Environmental Mesonet rather than a map picture.
 
-Build it yourself on Windows with the .NET SDK, Python 3 and Inno Setup 6: `pwsh windows/build.ps1` → `build/win/out/BoostBar-Setup.exe`. Source is in [`windows/`](windows); GitHub Actions builds it and attaches the installer to each release.
+Build it yourself on Windows with the .NET SDK, Python 3 and Inno Setup 6: `pwsh windows/build.ps1` → `build/win/out/BoostBar-Setup.exe`. Source is in [`windows/`](windows); GitHub Actions builds it and adds the installer to each release.
 
-## The Greatest Thing Since Flying Bread Screensaver Pack
+## BoostBar for Linux (beta) 🐧
+
+There is a beta for **Debian and Ubuntu**, on Intel and AMD PCs (amd64) and ARM ones (arm64). It is a beta: it runs, but it has had far less use than the Mac and Windows apps. It installs with apt from BoostBar's own signed package repository, and apt keeps it up to date with the rest of the system:
+
+```sh
+sudo install -d -m 0755 /etc/apt/keyrings
+sudo curl -fsSL -o /etc/apt/keyrings/boostbar.gpg https://macsboost.github.io/BoostBar/apt/boostbar-archive-keyring.gpg
+echo "deb [signed-by=/etc/apt/keyrings/boostbar.gpg] https://macsboost.github.io/BoostBar/apt beta main" | sudo tee /etc/apt/sources.list.d/boostbar.list
+sudo apt update
+sudo apt install boostbar
+```
+
+Then open **BoostBar** from the app menu. The bar floats in a small window you can drag anywhere, and on GNOME 46 an extension can put it in the top bar instead. It has the googly eyes, network, disk lights, battery, CPU, GPU and memory meters, temperature, weather with radar, holiday lights, alerts, hot corners and Keep Awake. Not there yet: the screen saver pack, snow, and the lights over app windows or driven from a light stream or DMX. The source and the full notes are on the [`linux` branch](https://github.com/macsboost/BoostBar/tree/linux/linux).
+
+## Screen savers
 
 The four screen savers, Flying Cars, Starships, Starlink and Watercraft Racing, are their own download, so BoostBar itself stays small. On a Mac, BoostBar asks the first time it runs ("Screensavers not detected. Do you want to download them?"); on Windows the installer asks and waits for your answer (nothing is downloaded unless you click Yes). Either way, **Settings ▸ Screen Saver** has **Download & Install** and **Remove Screensavers from This Mac / PC**, which takes all four (and their options) off the computer in one click. An installed pack updates itself along with BoostBar. Downloads are checked before they're installed: on the Mac every saver must be signed by MacsBoost, on Windows the pack must match its published SHA-256 checksum.
 
-## Flying Cars screen saver ✈️
+### Flying Cars screen saver ✈️
 
 <p align="center">
   <img src="docs/media/flying-cars.gif" width="720" alt="BoostBar Flying Cars screen saver: X1 SkyRacers in MacsBoost, Yonder and XXONE liveries flying across the screen">
   <br><sub><a href="docs/media/flying-cars.mp4">Watch in full quality (MP4)</a></sub>
 </p>
 
-The pack starts with **BoostBar Flying Cars**, a screen saver in the spirit of the classic Flying Bread. X1 SkyRacers fly across the screen in a loose flock with their rotors and thruster fans spinning, painted in MacsBoost, Yonder 01 and XXONE 51 liveries. Open **Settings ▸ Screen Saver** to preview it, install it or start it now. To pick liveries, number of cars, speed and stars, go to System Settings ▸ Screen Saver ▸ BoostBar Flying Cars ▸ Options. (Direct download only.) Tick **Clouds** for a blue daytime sky with puffy clouds drifting by at different depths, some behind the cars and some in front, in the spirit of the old After Dark screen savers.
+**BoostBar Flying Cars** is a screen saver in the spirit of the classic Flying Bread. X1 SkyRacers fly across the screen in a loose flock with their rotors and thruster fans spinning, painted in MacsBoost, Yonder 01 and XXONE 51 liveries. Open **Settings ▸ Screen Saver** to preview it, install it or start it now. To pick liveries, number of cars, speed and stars, go to System Settings ▸ Screen Saver ▸ BoostBar Flying Cars ▸ Options. (Direct download only.) Tick **Clouds** for a blue daytime sky with puffy clouds drifting by at different depths, some behind the cars and some in front, in the spirit of the old After Dark screen savers.
 
-## Screen saver options
+### Options for all of them
 
 Set them in **BoostBar ▸ Settings ▸ Screen Saver**: pick the screen saver at the top, then how many fly, **Speed** across the screen, **Flap speed** (fan speed for the flying cars), **Angle** (how far they're rolled toward you), **Z-axis angle** (Flying Cars and Starships: 0° is the classic sideways flight; turn it up to fly them toward you, down to fly them away), **Stunts** on/off (barrel rolls, veers, climbs and dives), stars, plus liveries (Flying Cars), V2/V3 (Starlink) and **Oxidation** (Starships). **Install & Show in System Settings** copies the screen saver into your Screen Savers folder and opens System Settings ▸ Wallpaper; click it under **Other** (at the end) to use it: macOS doesn't let apps choose the screen saver for you.
 
@@ -158,16 +205,16 @@ Set them in **BoostBar ▸ Settings ▸ Screen Saver**: pick the screen saver at
   </tr>
 </table>
 
-## Starships screen saver 🚀
+### Starships screen saver 🚀
 
 <p align="center">
   <img src="docs/media/starships.gif" width="720" alt="BoostBar Starships screen saver: Starships gliding across the screen, flaps beating like wings">
   <br><sub><a href="docs/media/starships.mp4">Watch in full quality (MP4)</a></sub>
 </p>
 
-**BoostBar Starships** is the second screen saver: a fleet of Starships glides across the screen Flying Bread style, all four flaps beating like the bread's wings, with the Raptors glowing. They barrel-roll, climb, dive and bump off each other just like the flying cars. An **Oxidation** slider in its Options takes the heat shield from fresh black tiles to a full post-re-entry look on the belly: frosty white streaks swept back from the nose, scorched dark tiles in the middle and rust-orange toward the rear. The model is Ship 42 from the X1 SkyRacer sim's Starbase world, built from code. Preview and install it in **Settings ▸ Screen Saver**, and set how many fly, how fast, and stars in its Options. (Direct download only. Not affiliated with SpaceX.) Tick **Roadster with Starman** to send a red open-top roadster through with them: a spacesuited driver at the wheel, one arm on the door, wheels spinning as it tumbles slowly along, or tick **Stabilized** to have it fly level with the ships (an original model, `tools/roadster_glb.py`). Tick **Close encounter** (off by default) and every few minutes one ship flaps by right in front of you, about as long as the screen is wide.
+**BoostBar Starships**: a fleet of Starships glides across the screen Flying Bread style, all four flaps beating like the bread's wings, with the Raptors glowing. They barrel-roll, climb, dive and bump off each other just like the flying cars. An **Oxidation** slider in its Options takes the heat shield from fresh black tiles to a full post-re-entry look on the belly: frosty white streaks swept back from the nose, scorched dark tiles in the middle and rust-orange toward the rear. The model is Ship 42 from the X1 SkyRacer sim's Starbase world, built from code. Preview and install it in **Settings ▸ Screen Saver**, and set how many fly, how fast, and stars in its Options. (Direct download only. Not affiliated with SpaceX.) Tick **Roadster with Starman** to send a red open-top roadster through with them: a spacesuited driver at the wheel, one arm on the door, wheels spinning as it tumbles slowly along, or tick **Stabilized** to have it fly level with the ships (an original model, `tools/roadster_glb.py`). Tick **Close encounter** (off by default) and every few minutes one ship flaps by right in front of you, about as long as the screen is wide.
 
-## Starlink screen saver 🛰
+### Starlink screen saver 🛰
 
 <p align="center">
   <img src="docs/media/starlink.gif" width="720" alt="BoostBar Starlink screen saver: Starlink V2 and V3 satellites flapping their solar wings like birds">
@@ -176,7 +223,7 @@ Set them in **BoostBar ▸ Settings ▸ Screen Saver**: pick the screen saver at
 
 **BoostBar Starlink** sends Starlink V2 and V3 satellites across the screen Flying Bread style. The bus is the loaf; the long solar wings are chains of hinged modules that bend between panels, so each wingbeat rolls out from the body to the tips like a bird's: a quick downstroke, a slower upstroke, the body lifting a little on each beat. Pick **V1.5** (which creeps along in straight lines like an inchworm), **V2, V3** and/or **V3 deploying** in its Options. The deploying ones arrive with their arrays fan-folded in a stack on the bus, unfold them straight up, lay them out flat, then start flapping. Turn on **Crossing orbits** to send them along two sets of lanes that cross in an X, each leg at its own altitude, and **Laser links** for red, shimmering inter-satellite lasers that hop between neighbours, on screen and off, making each new link before breaking an old one. The models are original V2 and V3 satellites made for BoostBar (`tools/starlink_glb.py`). (Direct download only. Not affiliated with SpaceX.)
 
-## Watercraft Racing screen saver 🏁
+### Watercraft Racing screen saver 🏁
 
 <p align="center">
   <img src="docs/media/jet-racers.jpg" width="720" alt="BoostBar Watercraft Racing screen saver: watercraft #8 and #16 racing past the beach">
@@ -196,26 +243,35 @@ Its options, in **BoostBar ▸ Settings ▸ Screen Saver** (and in the saver's o
 - **Camera** and **Follow:** leave it to the director, or hold one camera, on the race leader or on one racer.
 - **Leaderboard** and **Camera captions** on or off.
 
-## CPU spectrum analyzer and boost gauge
+## The meters
 
-Between the battery readout and the disk light sits a **CPU spectrum analyzer**: every core gets its own slim bar, bouncing like an equalizer on a dark plate, coloured green through yellow and orange to red. On Apple silicon you can watch the efficiency and performance cores trade the load. **Peak hold** leaves a thin cap at the top of each core's last surge (1.5 s by default, up to 10 s) before it falls. Prefer a dial? **Settings ▸ CPU ▸ Style ▸ Boost gauge** swaps in a tiny half-round gauge for all cores together: a crescent that thickens toward full boost, lit up to the needle, like the gauge on the [X1 SkyRacer sim](https://x1racing.com/sim)'s loading screen. The plate behind it is the shared gauge backdrop (see Backdrop below). The colours adjust for a light or dark menu bar, hovering shows a 5-minute chart, and **Update rate** sets how often it reads the CPU, from once a second to 60 times a second on a logarithmic slider, and the damping follows it automatically.
+### CPU spectrum analyzer and boost gauge
 
+Between the battery readout and the disk light sits a **CPU spectrum analyzer**: every core gets its own slim bar, bouncing like an equalizer on a dark plate, coloured green through yellow and orange to red. On Apple silicon you can watch the efficiency and performance cores trade the load. **Peak hold** leaves a thin cap at the top of each core's last surge (1.5 s by default, up to 10 s) before it falls. Prefer a dial? **Settings ▸ CPU & GPU ▸ Style ▸ Boost gauge** swaps in a tiny half-round gauge for all cores together: a crescent that thickens toward full boost, lit up to the needle, like the gauge on the [X1 SkyRacer sim](https://x1racing.com/sim)'s loading screen. The plate behind it is the shared gauge backdrop (see Backdrop below). The colours adjust for a light or dark menu bar, hovering shows a 5-minute chart, and **Update rate** sets how often it reads the CPU, from once a second to 60 times a second on a logarithmic slider, and the damping follows it automatically.
 
-## GPU meter
+### GPU meter
 
 Next to the CPU meter sits its twin for the **GPU**: an amber chart of the last 30 seconds of GPU load on the same plate, with a slim teal strip on its right edge that fills with the memory the GPU has in use. On Apple silicon that's the GPU's share of the Mac's unified memory, on a Mac with a graphics card it's the card's VRAM. Hover over it for a 5-minute chart of load and memory, with the GPU's name and its peak. It is exactly as wide as the CPU's spectrum analyzer, with the memory strip one bar's gap from the chart. Prefer a dial? **Style ▸ Boost gauge** gives the GPU the same half-round gauge as the CPU's. It reads the graphics driver's own figures once a second and needs no permission. Turn it off in **Settings ▸ CPU ▸ GPU Meter**, and move it in General ▸ Menu Bar Layout.
 
-**Backdrop.** Every gauge and chart (the network graph, the CPU, GPU and memory meters and the extra boost gauge) sits on the same rounded plate, set once in **Settings ▸ Menu Bar ▸ Gauge Backdrop** (Taskbar ▸ Gauge Backdrop on Windows): a **Backdrop** slider (dark ← off → light) and a **Backdrop tint** to colour it. Whatever tint you pick is deepened on the dark side and paled on the light side, so the meters stay readable. (Before 1.3.121 each meter had its own; they now all follow the one that was the CPU meter's.)
-
-## Memory meter
-
-Beside the GPU meter sits a **memory meter**: the share of memory in use over the last 30 seconds, coloured by memory pressure (green, yellow, then red, like Activity Monitor's pressure graph), with a purple strip for swap. **Settings ▸ Memory ▸ Style** swaps it for the boost gauge or one slim bar, on its own green plate (or the CPU's). Hover over it for memory in use and swap over time, with app, wired, compressed and cached memory, the pressure level and the apps using the most. On Windows it reads Task Manager's figures: load (green, yellow from 75%, red from 90%) and the commit charge.
-
 Windows has the **GPU meter** too (Settings ▸ CPU & GPU ▸ GPU Meter): the last 30 seconds of GPU load (the busiest engine, as in Task Manager), with a strip for GPU memory in use, as a boost gauge, or as one slim bar. The CPU, GPU and memory meters all have that single-bar style, and each bar can take a color of your own in place of the automatic green-to-red. It reads Windows' own GPU performance counters (Windows 10 1709 or later), no admin rights needed.
 
-## Temperature and fans
+### Memory meter
+
+Beside the GPU meter sits a **memory meter**: the share of memory in use over the last 30 seconds, coloured by memory pressure (green, yellow, then red, like Activity Monitor's pressure graph), with a purple strip for swap. **Settings ▸ System ▸ Memory ▸ Style** swaps it for the boost gauge or one slim bar, on its own green plate (or the CPU's). Hover over it for memory in use and swap over time, with app, wired, compressed and cached memory, the pressure level and the apps using the most. On Windows it reads Task Manager's figures: load (green, yellow from 75%, red from 90%) and the commit charge.
+
+### Temperature and fans
 
 **Settings ▸ System ▸ Show temperature** adds a two-line readout: the hottest CPU sensor on top (amber past 70 °C, red toward 100 °C), and the fan speed (or the GPU's temperature) underneath, with an optional 30-second sparkline. Hover over it for CPU and GPU temperatures over time, the hottest sensor, each fan's speed and range, and macOS's own thermal state. BoostBar reads the same sensors as Activity Monitor-style tools, with no admin rights: the die and cluster sensors on Apple silicon, the SMC on Intel, and the fans on both. When the CPU reaches the **Running hot** temperature the eyes sweat, and 5 degrees past it they go bloodshot. The App Store edition can't reach these sensors from Apple's sandbox, and Windows doesn't share them without admin rights, so there the eyes go by macOS's thermal state or a minute of flat-out CPU instead.
+
+### Boost gauge for anything
+
+**Settings ▸ Menu Bar ▸ Extra Boost Gauge** (Taskbar ▸ Extra Boost Gauge on Windows) adds one more half-round gauge that reads whatever you pick: memory in use, network speed (1 KB/s to 1 GB/s) or network download only, battery watts in or out, CPU temperature or fan speed (Mac), CPU or GPU load, or **Just for show**, a MacsBoost needle that idles with a little wobble and revs with everything the computer is doing. Hover over it for that reading's graph.
+
+**Backdrop.** Every gauge and chart (the network graph, the CPU, GPU and memory meters and the extra boost gauge) sits on the same rounded plate, set once in **Settings ▸ Menu Bar ▸ Gauge Backdrop** (Taskbar ▸ Gauge Backdrop on Windows): a **Backdrop** slider (dark ← off → light) and a **Backdrop tint** to colour it. Whatever tint you pick is deepened on the dark side and paled on the light side, so the meters stay readable. (Before 1.3.121 each meter had its own; they now all follow the one that was the CPU meter's.)
+
+### Longer hover graphs and CSV export
+
+**Settings ▸ Menu Bar ▸ Hover Graphs ▸ Reach back** (Taskbar ▸ Hover Graphs on Windows) sets how far back the hover charts go: 5 minutes, 15 minutes or an hour. The CPU and memory charts also list the apps using the most (turn that off there too). BoostBar keeps the last hour of readings in memory (CPU, GPU, memory, swap, network, battery and temperatures, one a second), and **Export the Last Hour as CSV…** saves them for a spreadsheet. Nothing is written to disk unless you export it.
 
 ## Weather
 
@@ -250,11 +306,17 @@ macOS asks once to let BoostBar find devices on your local network. `BoostBar --
   <br><sub>New in 1.3.148, on Mac and Windows: C9, C7, mini, globe, icicle and LED strip, as BoostBar draws them</sub>
 </p>
 
+<p align="center">
+  <a href="docs/media/holiday-lights-tilt.mp4"><img src="docs/media/holiday-lights-tilt.gif" width="300" alt="Tilting a MacBook makes the holiday light bulbs along the top of the screen lean and sway, then swing back and settle"></a>
+  <br><sub>LEDs with physics that respond to the angle of your MacBook! They also respond to window movement and being brushed by the cursor. · <a href="docs/media/holiday-lights-tilt.mp4">Watch in full quality (MP4)</a></sub>
+</p>
+
 **Settings ▸ Lights** hangs holiday lights across the desktop and adds a wall switch to the bar. Clicks pass straight through the bulbs. In December the lights come on by themselves (there is a tick box to stop that).
 
 - **Bulbs:** C9, C7, mini, LED, globe, icicle or a straight LED strip, each drawn realistic or 8-bit. Warm-white (RGBW) bulbs, see-through glass, glow, size, spacing, droop and an overall transparency slider.
 - **Patterns and colors:** Show, twinkle, chase, meteor, scroll, stars, flicker, alternate or steady, in a dozen palettes.
 - **Where they hang:** along the top of the screen or all the way around it, over the top of each app window (windows in front cover the bulbs behind, and the string follows a window as you drag it), or on strings you drag anywhere yourself. Hidden-wire mode leaves just the bulbs poking in from the edges.
+- **Physics:** the bulbs swing. Tilt or sway your MacBook and they lean with it, then swing back and settle. Drag a window and its string swings along, and bulbs brushed by the pointer get knocked about. (The tilt needs a MacBook with Apple silicon, direct download only; windows and the pointer work on Mac and Windows.)
 - **The switch:** a toggle or a decorator-style rocker on the bar. It turns the lights on and off, or reels the string in and hangs it back up.
 - **Snow:** light to heavy, or let the weather gauge decide: it snows on your desktop when it snows outside, and the real wind blows the flakes sideways. The pointer stirs the falling snow and sheds little eddies, near flakes more than far ones, and snow can pile up in drifts.
 - **Gauge mode:** any BoostBar reading can drive the string as a bargraph.
@@ -284,27 +346,21 @@ Settings shows this computer's address and port for senders. The stream and DMX 
 
 **Settings ▸ Alerts** watches for the things worth a heads-up: the CPU staying above 90% for a minute, memory pressure turning critical, the Mac running hot, the battery dropping to 15% on battery power, the startup disk down to 10% free, and (off by default) a network spike. Every threshold is adjustable. When one trips, the eyes react (angry, alarmed, sweating, sad or startled), a small red badge sits at the left end of BoostBar until it clears (hover over it, or open the menu, to see what tripped), and you can have macOS or Windows show a notification too, at most once every 15 minutes per alert.
 
-## Boost gauge for anything
-
-**Settings ▸ Menu Bar ▸ Extra Boost Gauge** (Taskbar ▸ Extra Boost Gauge on Windows) adds one more half-round gauge that reads whatever you pick: memory in use, network speed (1 KB/s to 1 GB/s) or network download only, battery watts in or out, CPU temperature or fan speed (Mac), CPU or GPU load, or **Just for show**, a MacsBoost needle that idles with a little wobble and revs with everything the computer is doing. Hover over it for that reading's graph.
-
-## Longer hover graphs and CSV export
-
-**Settings ▸ Menu Bar ▸ Hover Graphs ▸ Reach back** (Taskbar ▸ Hover Graphs on Windows) sets how far back the hover charts go: 5 minutes, 15 minutes or an hour. The CPU and memory charts also list the apps using the most (turn that off there too). BoostBar keeps the last hour of readings in memory (CPU, GPU, memory, swap, network, battery and temperatures, one a second), and **Export the Last Hour as CSV…** saves them for a spreadsheet. Nothing is written to disk unless you export it.
-
-## Updates
-
-BoostBar checks GitHub for a newer release when it starts, and you can check any time from the menu. Turn on **Settings ▸ General ▸ Install updates automatically** (or tick "Install future updates automatically" on the update prompt) and new versions are downloaded, verified as Apple-notarized and signed by MacsBoost, swapped in and relaunched with no prompt.
-
-## Spin the eyes
-
-Circle the pointer right over the googly eyes in the menu bar two and a half times and the pupils hop onto an internal wheel: it spins on a vertical axis, so the pupils slide out of one eye and into the other, and it turns as fast (and the same way) as you're circling. Stop, and the wheel keeps coasting for a few seconds before the pupils snap back to following the pointer.
+## The googly eyes
 
 **Emotions.** The eyes react to what the Mac is doing: **sleepy** lids that droop the longer it sits idle, **alarmed** pinprick pupils when the CPU pegs or the battery hits 10%, **angry** when the CPU stays in the red, a **sweat** drop when it runs hot, **happy** arcs when you plug in the charger or a big download finishes, **sad** with no network, a **suspicious** squint at a lingering pointer, a one-eyed **skeptical** squint when you whip the pointer across the screen (the eye on the pointer's side, harder the faster you go), **startled** by a new drive, a **bored** eye-roll now and then, and **heart and dollar eyes** for a tip. Each one has its own checkbox in **Settings ▸ Eyes ▸ Emotions**: hover over a name there to see the eyes do it.
 
 <p align="center"><img src="docs/media/eye-emotions.png" width="720" alt="The eye emotions: plain, sleepy, alarmed, angry, sweating, happy, sad; suspicious, skeptical one-eye squint, startled, bored, hearts, dollar signs"></p>
 
-## Dizzy eyes
+The googly eyes go **bloodshot** while BoostBar is keeping your Mac awake, so you can tell at a glance. They clear up again when Keep Awake turns off (Settings ▸ Eyes ▸ Bloodshot while keeping the Mac awake). The eyes can also wear **eyelashes**, natural or fake, under Settings ▸ Eyes ▸ Looks, on Mac and Windows.
+
+**In December it is Santa season.** The eyes wear a Santa hat: a white fur brim across the top of them (the eyes stay the size you picked) and the red tail hanging down beside them to a pom. Move the pointer over the pom and it is batted about, then swings until it settles (Settings ▸ Eyes ▸ Santa hat: Auto, On or Off). Click the eyes for MacsBoost's toy picks on macsboost.com; the rest of the year a click opens MacsBoost's Amazon picks, or the About window if you turn that off in Settings ▸ Eyes. In the screen savers the Watercraft Racing riders wear Santa hats over their helmets, with a pom that streams back at speed and floats in the air; Santa himself flies the Flying Cars; and Starman's roadster driver gets a hat too. Each saver's Santa option is Auto (December only) or On (all year), in Settings ▸ Screen Saver.
+
+### Spin the eyes
+
+Circle the pointer right over the googly eyes in the menu bar two and a half times and the pupils hop onto an internal wheel: it spins on a vertical axis, so the pupils slide out of one eye and into the other, and it turns as fast (and the same way) as you're circling. Stop, and the wheel keeps coasting for a few seconds before the pupils snap back to following the pointer.
+
+### Dizzy eyes
 
 On MacBooks with Apple silicon, give the Mac a few firm shakes: the googly eyes squeeze shut while it's shaking, then pop open with their pupils spinning. Bumps, carrying it around and car rides don't trigger it. BoostBar reads the MacBook's built-in motion sensor (the undocumented IMU behind the Sensor Processing Unit) whenever the eyes are shown; there's no setting to turn on. Direct download only.
 
@@ -312,40 +368,9 @@ On MacBooks with Apple silicon, give the Mac a few firm shakes: the googly eyes 
 
 In **Settings ▸ Sleep & Scrolling ▸ Hot Corners**, choose a screen corner to toggle **Keep Awake**, one to **Sleep now** and one to **start the screen saver**. Rest the pointer in the corner for a moment, and a small badge confirms the action.
 
-## Install
+## Updates
 
-Requires macOS 13 Ventura or newer. Runs natively on Apple Silicon and Intel.
-
-```sh
-curl -L https://github.com/macsboost/BoostBar/releases/latest/download/BoostBar.zip -o /tmp/BoostBar.zip
-ditto -x -k /tmp/BoostBar.zip /Applications
-open /Applications/BoostBar.app
-```
-
-You can also download `BoostBar.zip` from [Releases](https://github.com/macsboost/BoostBar/releases) and drag the app into **/Applications**. Release builds are signed with a Developer ID and notarized by Apple.
-
-Keep the app in /Applications. Launch at login and in-place updates need it there.
-
-### What a new install starts with (Mac)
-
-A first install starts set up the way MacsBoost runs it: large googly eyes; the network as a graph only; the CPU spectrum analyzer at 10 readings a second; GPU and memory as slim bars; the disk lights, weather and an extra boost gauge (just for show, named inside the dial), in that order; the bar split in two around the notch; the display kept awake; hot corners top left (keep awake) and top right (screen saver); and reverse scrolling on (direct download only), which asks for the Accessibility permission on first run. Weather asks for your location, or you can type a place. Everything can be changed in Settings, and updating keeps the settings you already have.
-
-The screen savers start the same way (Mac and Windows): Flying Cars with 16 cars at 0.98× speed, angled 75° toward you, in the daytime sky with clouds; Starships with 15 ships at 0.97×, angled 40° away, with the roadster and close encounters; Starlink with 35 satellites in crossing lanes with laser links. Options you have already saved stay as they are.
-
-### Permissions
-
-- **Reverse scrolling** needs **System Settings ▸ Privacy & Security ▸ Accessibility ▸ BoostBar**. Whenever reverse scrolling is on but this permission is off (first run, after an update, or if it gets switched off), BoostBar shows a guide picture of exactly which switch to turn on, with a button that opens that settings page. The guide closes itself once the permission is on.
-  If scrolling stops reversing, toggle BoostBar off and on in that list, or remove it and add it again.
-- **Lid-closed sleep** asks for your admin password each time unless the password-free rule is installed.
-- **Weather** asks for **Location Services** the first time you turn it on (or type a place instead), and for **Local Network** access if you choose a weather station.
-
-## Notes
-
-- Lid-closed sleep uses `pmset disablesleep`, a system-wide setting that **stays on after you quit or restart** until you turn it off. Don't put a running Mac in a bag with it on.
-- Keep Awake uses an IOKit power assertion. It ends when you turn it off, when the timer runs out, or when BoostBar quits.
-- Mouse vs. trackpad is detected from the scroll event's "continuous" flag. A Magic Mouse counts as a trackpad, so turn on "Include Trackpad / Magic Mouse" if you use one.
-- Bandwidth counts physical interfaces (Wi-Fi, Ethernet, USB/Thunderbolt). It skips loopback and VPN tunnel interfaces so traffic isn't counted twice.
-- "Launch at Login" starts BoostBar when you log in. If your Mac logs in automatically, it starts at boot.
+BoostBar checks GitHub for a newer release when it starts and once a day while it runs, and you can check any time from the menu (**Check for Updates…**). The update prompt shows a short note of what's new, and one click downloads it, swaps it in and relaunches. Turn on **Settings ▸ General ▸ Install updates automatically** (or tick "Install future updates automatically" on the update prompt) and new versions are downloaded, verified as Apple-notarized and signed by MacsBoost, swapped in and relaunched with no prompt. On Windows the download is checked against the SHA-256 checksum published with each release, and installs silently if you turn on automatic updates.
 
 ## Build from source
 
@@ -357,7 +382,7 @@ UNIVERSAL=1 ./scripts/build-app.sh   # arm64 + x86_64, needs full Xcode
 
 ## Releasing
 
-Bump `VERSION` (e.g. `1.3.148`) and push to `main`. GitHub Actions builds a universal `BoostBar.zip` and publishes release `v1.3.148`. Running copies of the app pick it up the next time they check. Pushing a `v*` tag works too.
+Bump `VERSION` (e.g. `1.3.151`) and push to `main`. GitHub Actions builds the Mac zip, the Windows installer and both screen saver packs and puts them on a **draft** release `v1.3.151`. Nothing reaches users until the draft is published: run **Actions ▸ Publish Release** with the version (it checks the draft has all six files and that the checksums match, then publishes it), or publish it by hand on the Releases page. Running copies pick it up the next time they check.
 
 ## Code signing & notarization (CI)
 
@@ -388,8 +413,8 @@ Thanks to Dave Plummer for the HDD LED inspiration. Check out [TMOG (Task Manage
 
 ### Install count
 
-BoostBar sends one anonymous message to biz-cord.com per version per Mac. It contains a random ID, the app version, the macOS version and the CPU type, with no personal info. Turn it off with **Share Anonymous Install Count** in the menu. The server side is described in [docs/biz-cord-endpoints.md](docs/biz-cord-endpoints.md).
+BoostBar sends one anonymous message to biz-cord.com per version per computer. It contains a random ID, the app version, the macOS version and the CPU type, with no personal info. Turn it off in **Settings ▸ General ▸ Share anonymous install count**. The server side is described in [docs/biz-cord-endpoints.md](docs/biz-cord-endpoints.md).
 
 ## License
 
-MIT
+BoostBar is MIT licensed: see [LICENSE](LICENSE). The Watercraft Racing screen saver ([Saver/watercraft](Saver/watercraft)) is the exception: it is under the PolyForm Noncommercial License 1.0.0. Other people's code that ships with BoostBar is listed in [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt), also under **About ▸ Licenses**.
