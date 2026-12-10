@@ -900,6 +900,15 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             p.check("Squeeze the bar to fit beside the notch", get: { Prefs.fitBar },
                     set: { Prefs.fitBar = $0; app.applySettings(); p.refresh() })
             p.note("Before anything spills over to the left of the notch, the bar slims down: first the stacked labels go, then dials and charts become slim bars. It grows back when there is room, such as on an external display.", indent: true)
+            p.check("Label the pieces with stacked text: NET, BAT, CPU, HDD", get: { Prefs.verticalLabels },
+                    set: { Prefs.verticalLabels = $0; app.applySettings() })
+            p.check("Name the boost gauges inside the dial: CPU, GPU, MEM", get: { Prefs.gaugeLabels },
+                    set: { Prefs.gaugeLabels = $0; app.applySettings() })
+            p.fold("Gauge Backdrop")
+            p.backdrop(level: { Prefs.cpuBackdrop }, setLevel: { Prefs.cpuBackdrop = $0 }, tintKey: Prefs.K.cpuBackdropTint,
+                       changed: { app.applySettings() })
+            p.note("The plate behind every gauge and chart (CPU, GPU, memory, the extra gauge and the network graph) so they stand out on a busy menu bar. One setting serves them all.")
+            p.fold("Notch Clearance")
             p.slider("Notch clearance", min: 0, max: 120, get: { Prefs.notchClearance }, set: { Prefs.notchClearance = $0.rounded(); app.notchClearanceChanged() },
                      value: { String(format: "%.0f pt", $0) })
             p.note("Space kept between the notch and the bar: macOS 27 puts its » button there when anything overflows. If macOS puts the whole bar away anyway, BoostBar keeps a little more clear by itself; changing this starts that over.", indent: true)
@@ -910,16 +919,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
                 copyLog?.title = "Copied. Paste It into a Message"
                 DispatchQueue.main.asyncAfter(deadline: .now() + 3) { copyLog?.title = "Copy Bar Log" }
             }
-            p.note("Records where the bar sits and every change it makes while either option above is on. If the bar misbehaves, press this afterwards and paste the result to whoever is helping.", indent: true)
-            p.divider()
-            p.check("Label the pieces with stacked text: NET, BAT, CPU, HDD", get: { Prefs.verticalLabels },
-                    set: { Prefs.verticalLabels = $0; app.applySettings() })
-            p.check("Name the boost gauges inside the dial: CPU, GPU, MEM", get: { Prefs.gaugeLabels },
-                    set: { Prefs.gaugeLabels = $0; app.applySettings() })
-            p.fold("Gauge Backdrop")
-            p.backdrop(level: { Prefs.cpuBackdrop }, setLevel: { Prefs.cpuBackdrop = $0 }, tintKey: Prefs.K.cpuBackdropTint,
-                       changed: { app.applySettings() })
-            p.note("The plate behind every gauge and chart (CPU, GPU, memory, the extra gauge and the network graph) so they stand out on a busy menu bar. One setting serves them all.")
+            p.note("Records where the bar sits and every change it makes. If the bar misbehaves, press this afterwards and paste the result to whoever is helping.", indent: true)
             p.header("Extra Boost Gauge")
             p.check("Show an extra boost gauge", get: { Prefs.showBoost }, set: { Prefs.showBoost = $0; app.applySettings() })
             let metrics = BoostMetric.offered
