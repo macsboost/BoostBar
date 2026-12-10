@@ -1,13 +1,22 @@
 import AppKit
+#if !APPSTORE
+import WebKit
+#endif
 
 /// "About BoostBar" + energydrinkware support page.
 /// In the menu any time, and shown once a few days after a fresh install.
+///
+/// Online, the window shows the About page from biz-cord.com (same design, plus a big Shop at Amazon button). It
+/// opens straight away with the built-in page and swaps to the web page once that has loaded, so it never waits on
+/// the network; offline, or if the page doesn't load in a few seconds, the built-in page (no Amazon link) stays.
+/// The web page holds no Amazon link either: its button opens MacsBoost's page in the browser, where the Associates
+/// links live, because Amazon doesn't allow them in installed software. Every link opens in the browser.
 final class SupportWindow: NSObject, NSWindowDelegate {
     static let shared = SupportWindow()
 
     static let amount = "4.95"
-    static let payEmail = "mac@supermac.net"
-    static let venmoUser = "john-mcalpine-16"
+    /// The About page shown in this window when online (the in-app copy, with no Amazon link in it).
+    static let webAboutURL = "https://biz-cord.com/boostbar/app/about.html"
     /// Card payments via Stripe, hosted on biz-cord.com (that page decides which Stripe link to use).
     static let stripeURL = "https://biz-cord.com/boostbar/donate"
 
@@ -31,6 +40,14 @@ final class SupportWindow: NSObject, NSWindowDelegate {
     static let tmogURL = "https://tmog.org"
 
     private var window: NSWindow?
+    /// The built-in page, kept so the window can go back to it when the Mac is offline.
+    private var builtIn: NSView?
+    private var builtInHeight: CGFloat = 0
+#if !APPSTORE
+    private var web: WKWebView?
+    private var webShown = false
+    private var webGiveUp: Timer?
+#endif
 
     private var onClose: (() -> Void)?
 
@@ -56,9 +73,34 @@ final class SupportWindow: NSObject, NSWindowDelegate {
     func show() {
         let w = window ?? makeWindow()
         window = w
+#if !APPSTORE
+        if Online.up { loadWebPage() } else if webShown { showBuiltIn() }
+#endif
         NSApp.activate(ignoringOtherApps: true)
         if !w.isVisible { w.center() }
         w.makeKeyAndOrderFront(nil)
+    }
+
+    /// Layout check (`--snapshot-settings`): render the built-in About page to about.png.
+    func snapshot(to dir: String) {
+        let w = makeWindow()
+        guard let v = w.contentView else { return }
+        v.wantsLayer = true
+        w.setFrameOrigin(NSPoint(x: -4000, y: -4000)); w.orderFrontRegardless()
+        v.layoutSubtreeIfNeeded(); v.displayIfNeeded()
+        CATransaction.flush()
+        let size = v.bounds.size, scale: CGFloat = 2
+        guard let layer = v.layer, let ctx = CGContext(data: nil, width: Int(size.width * scale), height: Int(size.height * scale), bitsPerComponent: 8,
+                                                       bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                                       bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return }
+        ctx.scaleBy(x: scale, y: scale)
+        ctx.setFillColor(NSColor.windowBackgroundColor.cgColor); ctx.fill(CGRect(origin: .zero, size: size))
+        layer.render(in: ctx)
+        w.orderOut(nil)
+        if let img = ctx.makeImage(), let png = NSBitmapImageRep(cgImage: img).representation(using: .png, properties: [:]) {
+            try? png.write(to: URL(fileURLWithPath: dir).appendingPathComponent("about.png"))
+            print("about snapshot", Int(size.width), "x", Int(size.height))
+        }
     }
 
     // MARK: Payment / link actions
@@ -68,31 +110,6 @@ final class SupportWindow: NSObject, NSWindowDelegate {
     }
 
 #if !APPSTORE
-    @objc private func payPayPal() {
-        NotificationCenter.default.post(name: .boostBarTipClicked, object: nil)
-        var c = URLComponents(string: "https://www.paypal.com/cgi-bin/webscr")!
-        c.queryItems = [
-            .init(name: "cmd", value: "_xclick"),
-            .init(name: "business", value: Self.payEmail),
-            .init(name: "item_name", value: "BoostBar energy drink"),
-            .init(name: "amount", value: Self.amount),
-            .init(name: "currency_code", value: "USD"),
-            .init(name: "no_shipping", value: "1"),
-        ]
-        if let u = c.url { NSWorkspace.shared.open(u) }
-    }
-
-    @objc private func payVenmo() {
-        NotificationCenter.default.post(name: .boostBarTipClicked, object: nil)
-        var c = URLComponents(string: "https://venmo.com/\(Self.venmoUser)")!
-        c.queryItems = [
-            .init(name: "txn", value: "pay"),
-            .init(name: "amount", value: Self.amount),
-            .init(name: "note", value: "BoostBar energy drink ⚡"),
-        ]
-        if let u = c.url { NSWorkspace.shared.open(u) }
-    }
-
     @objc private func payStripe() {
         NotificationCenter.default.post(name: .boostBarTipClicked, object: nil)
         var c = URLComponents(string: Self.stripeURL)!
@@ -129,6 +146,62 @@ final class SupportWindow: NSObject, NSWindowDelegate {
     }
 
     @objc private func closeWindow() { window?.close() }
+
+#if !APPSTORE
+    // MARK: The web About page
+
+    private func loadWebPage() {
+        guard !webShown, web == nil, var c = URLComponents(string: Self.webAboutURL) else { return }
+        c.queryItems = [.init(name: "v", value: Updater.currentVersion), .init(name: "platform", value: "mac")]
+        guard let url = c.url, let w = window else { return }
+        let v = WKWebView(frame: NSRect(origin: .zero, size: w.contentLayoutRect.size), configuration: WKWebViewConfiguration())
+        v.navigationDelegate = self
+        v.uiDelegate = self
+        v.allowsBackForwardNavigationGestures = false
+        v.setValue(false, forKey: "drawsBackground")      // no white flash before the page paints
+        web = v
+        v.load(URLRequest(url: url, cachePolicy: .useProtocolCachePolicy, timeoutInterval: 6))
+        webGiveUp?.invalidate()
+        webGiveUp = Timer.scheduledTimer(withTimeInterval: 6, repeats: false) { [weak self] _ in self?.dropWebPage() }
+    }
+
+    static func isAboutPage(_ url: URL) -> Bool {
+        url.scheme == "https" && (url.host == "biz-cord.com" || url.host == "www.biz-cord.com") && url.path.hasPrefix("/boostbar/app/about")
+    }
+
+    private func dropWebPage() {
+        webGiveUp?.invalidate(); webGiveUp = nil
+        guard !webShown else { return }
+        web?.stopLoading(); web?.navigationDelegate = nil; web?.uiDelegate = nil
+        web = nil
+    }
+
+    /// The page has loaded: swap it in, sized to the page (within the screen), keeping the window's top edge put.
+    private func showWebPage(height: CGFloat) {
+        guard let w = window, let v = web else { return }
+        webGiveUp?.invalidate(); webGiveUp = nil
+        webShown = true
+        let maxH = (w.screen ?? NSScreen.main).map { $0.visibleFrame.height - 60 } ?? 800
+        resize(w, toContentHeight: min(max(height, 300), maxH))
+        v.alphaValue = 0
+        w.contentView = v
+        NSAnimationContext.runAnimationGroup { $0.duration = 0.25; v.animator().alphaValue = 1 }
+    }
+
+    private func showBuiltIn() {
+        guard let w = window, let b = builtIn else { return }
+        webShown = false
+        web?.navigationDelegate = nil; web?.uiDelegate = nil; web = nil
+        w.contentView = b
+        resize(w, toContentHeight: builtInHeight)
+    }
+
+    private func resize(_ w: NSWindow, toContentHeight h: CGFloat) {
+        var f = w.frameRect(forContentRect: NSRect(x: 0, y: 0, width: w.contentLayoutRect.width, height: h))
+        f.origin = NSPoint(x: w.frame.minX, y: w.frame.maxY - f.height)
+        w.setFrame(f, display: true, animate: w.isVisible)
+    }
+#endif
 
     // MARK: Layout
 
@@ -200,28 +273,16 @@ final class SupportWindow: NSObject, NSWindowDelegate {
         content.addSubview(hint)
 
 #else
-        let pays: [(String, Selector, NSColor, String)] = [
-            ("PayPal  $\(Self.amount)", #selector(payPayPal), NSColor(srgbRed: 0, green: 0.44, blue: 0.73, alpha: 1),
-             "Pay $\(Self.amount) to \(Self.payEmail) with PayPal"),
-            ("Venmo  $\(Self.amount)", #selector(payVenmo), NSColor(srgbRed: 0.0, green: 0.55, blue: 1.0, alpha: 1),
-             "Pay $\(Self.amount) to @\(Self.venmoUser) on Venmo"),
-            ("Card  $\(Self.amount)", #selector(payStripe), NSColor(srgbRed: 0.39, green: 0.36, blue: 1.0, alpha: 1),
-             "Pay $\(Self.amount) by card (Stripe) on biz-cord.com"),
-        ]
-        let bw: CGFloat = 140, gap: CGFloat = 12
-        var x = (width - (bw * CGFloat(pays.count) + gap * CGFloat(pays.count - 1))) / 2
-        for (label, sel, color, tip) in pays {
-            let b = NSButton(title: label, target: self, action: sel)
-            b.bezelStyle = .rounded
-            b.controlSize = .large
-            b.bezelColor = color
-            b.contentTintColor = .white
-            b.font = .systemFont(ofSize: 14, weight: .semibold)
-            b.toolTip = tip
-            b.frame = NSRect(x: x, y: y, width: bw, height: 40)
-            content.addSubview(b)
-            x += bw + gap
-        }
+        let card = NSButton(title: "Card  $\(Self.amount)", target: self, action: #selector(payStripe))
+        card.bezelStyle = .rounded
+        card.controlSize = .large
+        card.bezelColor = NSColor(srgbRed: 0.39, green: 0.36, blue: 1.0, alpha: 1)
+        card.contentTintColor = .white
+        card.font = .systemFont(ofSize: 14, weight: .semibold)
+        card.toolTip = "Pay $\(Self.amount) by card (Stripe) on biz-cord.com"
+        card.frame = NSRect(x: (width - 200) / 2, y: y, width: 200, height: 40)
+        content.addSubview(card)
+        var x: CGFloat = 0
 
         y -= 26
         let hint = NSTextField(labelWithString: "Card payments are processed by Stripe on biz-cord.com.")
@@ -342,6 +403,47 @@ final class SupportWindow: NSObject, NSWindowDelegate {
         content.addSubview(close)
 
         w.contentView = content
+        builtIn = content
+        builtInHeight = size.height
         return w
     }
 }
+
+#if !APPSTORE
+extension SupportWindow: WKNavigationDelegate, WKUIDelegate {
+    /// Only the About page itself loads in the window. Every link the page offers opens in the browser.
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        guard let url = action.request.url else { return decisionHandler(.cancel) }
+        // the page itself (the host may drop the ".html" with a redirect)
+        if action.navigationType == .other, action.targetFrame?.isMainFrame == true, Self.isAboutPage(url) { return decisionHandler(.allow) }
+        if action.targetFrame?.isMainFrame == false { return decisionHandler(.allow) }       // nothing on the page uses frames
+        decisionHandler(.cancel)
+        if ["https", "http", "mailto"].contains(url.scheme ?? "") { NSWorkspace.shared.open(url) }
+    }
+
+    /// target="_blank" links: to the browser, never a new web view.
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for action: WKNavigationAction,
+                 windowFeatures: WKWindowFeatures) -> WKWebView? {
+        if let url = action.request.url, ["https", "http", "mailto"].contains(url.scheme ?? "") { NSWorkspace.shared.open(url) }
+        return nil
+    }
+
+    /// Anything but a 200 (a captive portal, a missing page) counts as no page: the built-in one stays.
+    func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse, decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+        let ok = (response.response as? HTTPURLResponse)?.statusCode == 200 && response.response.url.map(Self.isAboutPage) == true
+        decisionHandler(ok ? .allow : .cancel)
+        if !ok, webView === web { dropWebPage() }
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard webView === web, !webShown else { return }
+        webView.evaluateJavaScript("document.documentElement.scrollHeight") { [weak self] h, _ in
+            guard webView === self?.web else { return }
+            self?.showWebPage(height: CGFloat((h as? NSNumber)?.doubleValue ?? 700))
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { if webView === web { dropWebPage() } }
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { if webView === web { dropWebPage() } }
+}
+#endif

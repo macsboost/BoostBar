@@ -85,6 +85,16 @@ jobs:
       - name: Self-test (updater version comparison and notes)
         run: dist/BoostBar.app/Contents/MacOS/BoostBar --selftest
 
+      - name: About window snapshot (layout check, printed into the log)
+        continue-on-error: true
+        run: |
+          mkdir -p "$RUNNER_TEMP/snap"
+          dist/BoostBar.app/Contents/MacOS/BoostBar --snapshot-settings "$RUNNER_TEMP/snap" | grep -i about || true
+          if [ -f "$RUNNER_TEMP/snap/about.png" ]; then
+            sips -s format jpeg -s formatOptions 80 "$RUNNER_TEMP/snap/about.png" --out "$RUNNER_TEMP/snap/about.jpg" >/dev/null
+            echo "IMG_BEGIN about_mac.jpg"; base64 -i "$RUNNER_TEMP/snap/about.jpg" | fold -w 4000; echo "IMG_END"
+          fi
+
       - name: Launch smoke test (BoostBar starts and keeps running; idle cost on this runner)
         run: |
           dist/BoostBar.app/Contents/MacOS/BoostBar > "$RUNNER_TEMP/boostbar.out" 2>&1 &

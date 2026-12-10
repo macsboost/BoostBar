@@ -69,6 +69,7 @@ Type: files; Name: "{app}\BoostBarJetRacers.scr"
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{localappdata}\BoostBar\WebView2"
+Type: filesandordirs; Name: "{localappdata}\BoostBar\WebView2-About"
 ; the screensaver pack, unpacked next to BoostBar.exe
 Type: files; Name: "{app}\*.scr"
 Type: files; Name: "{app}\BoostBarSaver.exe*"

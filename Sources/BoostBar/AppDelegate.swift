@@ -218,9 +218,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         watchScreenSleep()
         Motion.watch()
+        Online.watch()
         Prefs.registerDefaults()
         if let i = CommandLine.arguments.firstIndex(of: "--snapshot-settings"), i + 1 < CommandLine.arguments.count {
             settingsWindow.snapshot(to: CommandLine.arguments[i + 1])   // layout check: render every Settings tab, then quit
+            SupportWindow.shared.snapshot(to: CommandLine.arguments[i + 1])
             exit(0)
         }
         #if !APPSTORE
@@ -1689,17 +1691,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     @objc private func toggleLightsMenu() { toggleLights() }
 
-    /// MacsBoost's shopping pages, on macsboost.com: the Santa toy picks, and the everyday Amazon page. The Amazon
-    /// links (with the Associates tag) live on those pages, not in the app: Amazon doesn't allow them in installed software.
-    static let santaShopPage = URL(string: "https://macsboost.com/santa/?ref=boostbar")!
-    static let shopPage = URL(string: "https://macsboost.com/amazon/?ref=boostbar")!
+    /// The Santa toy picks on biz-cord.com, opened in the browser. The Amazon links (with the Associates tag) live on
+    /// that page, not in the app: Amazon doesn't allow them in installed software.
+    static let santaShopPage = URL(string: "https://biz-cord.com/boostbar/santa.html?ref=boostbar")!
 
-    /// Clicking the eyes: in Santa season (the hat is on) the toy picks; otherwise the Amazon page, unless that is
-    /// turned off in Settings ▸ Eyes, when it is the About window as before.
+    /// Clicking the eyes: the toy picks while they wear the Santa hat (and the Mac is online); otherwise About.
     func eyesClicked() {
-        if StatusGraphView.santaWanted(Prefs.santaHat) { NSWorkspace.shared.open(Self.santaShopPage) }
-        else if Prefs.eyesShop { NSWorkspace.shared.open(Self.shopPage) }
-        else { showAbout() }
+        #if !APPSTORE
+        if StatusGraphView.santaWanted(Prefs.santaHat), Online.up { NSWorkspace.shared.open(Self.santaShopPage); return }
+        #endif
+        showAbout()
     }
 
     func toggleInstallPing() {

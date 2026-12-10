@@ -1,14 +1,24 @@
 using System;
 using System.Drawing;
+using System.IO;
 using System.Windows.Forms;
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.WinForms;
 
 namespace BoostBar
 {
     /// "About BoostBar" + the energydrinkware tip page.
+    ///
+    /// Online, the window shows the About page from biz-cord.com (same design, plus a big Shop at Amazon button). It
+    /// opens straight away with the built-in page and swaps to the web page once that has loaded, so it never waits on
+    /// the network; offline, without the WebView2 runtime, or if the page doesn't load in a few seconds, the built-in
+    /// page (no Amazon link) stays. The web page holds no Amazon link either: its button opens MacsBoost's page in the
+    /// browser, where the Associates links live, because Amazon doesn't allow them in installed software. Every link
+    /// opens in the browser.
     class AboutForm : Form
     {
         static AboutForm shared;
-        const string Amount = "4.95", PayEmail = "mac@supermac.net", VenmoUser = "john-mcalpine-16", StripeUrl = "https://biz-cord.com/boostbar/donate";
+        const string Amount = "4.95", WebAbout = "https://biz-cord.com/boostbar/app/about.html", StripeUrl = "https://biz-cord.com/boostbar/donate";
         static readonly (string Title, string Url)[] Sites =
         {
             ("macsboost.com", "https://macsboost.com"), ("ssi-d.com", "https://ssi-d.com"), ("x1racing.com", "https://x1racing.com"),
@@ -41,6 +51,7 @@ namespace BoostBar
             if (shared == null || shared.IsDisposed) shared = new AboutForm();
             shared.Show();
             shared.Activate();
+            shared.TryWebPage();
         }
 
         static string Esc(string s) => Uri.EscapeDataString(s);
@@ -100,11 +111,6 @@ namespace BoostBar
                 b.Click += (s, e) => { act(); App.Shared?.Tipped(); };
                 pays.Controls.Add(b);
             }
-            Pay("PayPal  $" + Amount, Color.FromArgb(0, 112, 186), "Pay $" + Amount + " to " + PayEmail + " with PayPal", () =>
-                Shell.Open("https://www.paypal.com/cgi-bin/webscr?cmd=_xclick&business=" + Esc(PayEmail) + "&item_name=" + Esc("BoostBar energy drink") +
-                           "&amount=" + Amount + "&currency_code=USD&no_shipping=1"));
-            Pay("Venmo  $" + Amount, Color.FromArgb(0, 140, 255), "Pay $" + Amount + " to @" + VenmoUser + " on Venmo", () =>
-                Shell.Open("https://venmo.com/" + VenmoUser + "?txn=pay&amount=" + Amount + "&note=" + Esc("BoostBar energy drink ⚡")));
             Pay("Card  $" + Amount, Color.FromArgb(99, 91, 255), "Pay $" + Amount + " by card (Stripe) on biz-cord.com", () =>
                 Shell.Open(StripeUrl + "?amount=" + Amount + "&app=BoostBar&version=" + Esc(Updater.CurrentVersion) + "&platform=windows"));
             Add(pays, 0, 8);
@@ -163,6 +169,86 @@ namespace BoostBar
                 if (c is LinkLabel l) { l.LinkColor = Color.FromArgb(30, 125, 20); l.ActiveLinkColor = Color.FromArgb(10, 80, 10); }
                 Lighten(c);
             }
+        }
+
+        // ---- the web About page ----
+
+        WebView2 web;
+        bool webShown, webLoading;
+        Timer webGiveUp;
+
+        static bool IsAboutPage(string uri) =>
+            Uri.TryCreate(uri, UriKind.Absolute, out var u) && u.Scheme == "https" && (u.Host == "biz-cord.com" || u.Host == "www.biz-cord.com")
+            && u.AbsolutePath.StartsWith("/boostbar/app/about", StringComparison.Ordinal);
+
+        static void OpenOutside(string uri)
+        {
+            if (Uri.TryCreate(uri, UriKind.Absolute, out var u) && (u.Scheme == "https" || u.Scheme == "http" || u.Scheme == "mailto")) Shell.Open(u.AbsoluteUri);
+        }
+
+        async void TryWebPage()
+        {
+            bool online;
+            try { online = System.Net.NetworkInformation.NetworkInterface.GetIsNetworkAvailable(); } catch { online = false; }
+            if (!online) { if (webShown) ShowBuiltIn(); return; }
+            if (webShown || webLoading) return;
+            webLoading = true;
+            try
+            {
+                web = new WebView2 { Dock = DockStyle.Fill, Visible = false, DefaultBackgroundColor = BackColor };
+                Controls.Add(web);
+                // its own data folder: the screen savers' WebView2 runs with other options, and two can't share one
+                var data = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "BoostBar", "WebView2-About");
+                await web.EnsureCoreWebView2Async(await CoreWebView2Environment.CreateAsync(null, data));
+                if (web == null) return;
+                var core = web.CoreWebView2;
+                core.Settings.AreDevToolsEnabled = false;
+                core.Settings.AreDefaultContextMenusEnabled = false;
+                core.Settings.IsStatusBarEnabled = false;
+                core.Settings.IsZoomControlEnabled = false;
+                // only the About page itself loads here; every link it offers opens in the browser
+                core.NewWindowRequested += (s, e) => { e.Handled = true; OpenOutside(e.Uri); };
+                core.NavigationStarting += (s, e) => { if (!IsAboutPage(e.Uri)) { e.Cancel = true; if (e.IsUserInitiated) OpenOutside(e.Uri); } };
+                core.NavigationCompleted += async (s, e) =>
+                {
+                    // anything but a 200 (a captive portal, a missing page) counts as no page
+                    if (web == null || webShown) return;
+                    if (!e.IsSuccess || e.HttpStatusCode != 200 || !IsAboutPage(core.Source)) { DropWebPage(); return; }
+                    var h = await core.ExecuteScriptAsync("document.documentElement.scrollHeight");
+                    ShowWebPage(double.TryParse(h, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var px) ? px : 700);
+                };
+                webGiveUp = new Timer { Interval = 6000 };
+                webGiveUp.Tick += (s, e) => { webGiveUp.Stop(); if (!webShown) DropWebPage(); };
+                webGiveUp.Start();
+                core.Navigate(WebAbout + "?v=" + Esc(Updater.CurrentVersion) + "&platform=windows");
+            }
+            catch { DropWebPage(); }     // no WebView2 runtime, or it failed to start: the built-in page stays
+        }
+
+        void DropWebPage()
+        {
+            webGiveUp?.Stop(); webGiveUp?.Dispose(); webGiveUp = null;
+            webLoading = false;
+            if (web != null) { Controls.Remove(web); web.Dispose(); web = null; }
+        }
+
+        /// The page has loaded: put it over the built-in one, the window sized to the page (within the screen), top edge kept.
+        void ShowWebPage(double cssHeight)
+        {
+            if (web == null) return;
+            webGiveUp?.Stop();
+            webShown = true; webLoading = false;
+            var h = (int)Math.Round(Math.Max(300, cssHeight) * DeviceDpi / 96.0);
+            ClientSize = new Size(ClientSize.Width, Math.Min(h, Screen.FromControl(this).WorkingArea.Height - 60));
+            web.Visible = true;
+            web.BringToFront();
+        }
+
+        void ShowBuiltIn()
+        {
+            webShown = false;
+            DropWebPage();
+            FitToContent();
         }
 
         PictureBox banner;
