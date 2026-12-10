@@ -280,6 +280,12 @@ enum Prefs {
     static var gaugeLabels: Bool { get { d.bool(forKey: "gaugeLabels") } set { d.set(newValue, forKey: "gaugeLabels") } }
     /// Mac: each piece is its own menu bar item, so macOS hides only the ones that don't fit beside the notch.
     static var splitBar: Bool { get { d.bool(forKey: "splitBar") } set { d.set(newValue, forKey: "splitBar") } }
+    /// Mac: a split bar's left half is kept in BoostBar's own window just left of the notch, so macOS 27's overflow
+    /// can't fold it away (on by default; needs Accessibility to keep clear of the front app's menus).
+    static var pinLeftHalf: Bool {
+        get { d.object(forKey: "pinLeftHalf") == nil ? true : d.bool(forKey: "pinLeftHalf") }
+        set { d.set(newValue, forKey: "pinLeftHalf") }
+    }
     /// Mac: squeeze the bar (labels, then slim bars, then pieces from the left) when it doesn't fit beside the notch.
     static var fitBar: Bool { get { d.bool(forKey: "fitBar") } set { d.set(newValue, forKey: "fitBar") } }
     /// Mac: points kept clear between the bar and the notch (macOS 27 puts its expand button there when anything overflows).

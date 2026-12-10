@@ -50,6 +50,9 @@ final class StatusGraphView: NSView {
     /// How wide the bar may be and still show: the room from its right edge to the notch, less what is kept clear.
     /// A split bar's right-hand item is held to it. Nil when it isn't known yet; infinite on a display without a notch.
     var splitBudget: CGFloat?
+    /// Lay a split bar out as one item anyway: its halves were seen sitting side by side right of the notch, where the
+    /// gap macOS puts between two items would show between them.
+    var joinWhole = false
 
     /// The strip cut in two for a split bar, left to right. The break falls between two pieces, as far left as the
     /// room beside the notch allows, so the right-hand half (the one macOS keeps) holds all it can and the left
@@ -58,6 +61,8 @@ final class StatusGraphView: NSView {
     func slots(totalWidth: CGFloat) -> [(id: String, spans: [Span])] {
         guard let first = extents.first, let last = extents.last else { return [("right", [(0, totalWidth)])] }
         let lead: [Span] = leadEnd > Self.pad ? [(Self.pad, leadEnd - 1)] : []
+        // the two halves were seen side by side right of the notch, so the whole bar fits there as one item
+        if joinWhole { return [("right", lead + [(first.minX, last.maxX)])] }
         guard extents.count > 1 else { return [("right", lead + [(first.minX, last.maxX)])] }
         let leadWidth = lead.first.map { $0.maxX - $0.minX } ?? 0
         var cut = 1
