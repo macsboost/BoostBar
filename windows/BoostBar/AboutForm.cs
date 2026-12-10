@@ -89,12 +89,12 @@ namespace BoostBar
             };
 
             Add(Lbl("BoostBar " + Updater.CurrentVersion + " is energydrinkware ⚡", Color.FromArgb(116, 251, 76), new Font("Segoe UI Semibold", 14f)));
-            Add(Lbl("It's free. Shop Amazon through MacsBoost and the boost keeps coming, at no extra cost to you.\nBy Mac McAlpine · MacsBoost"), 0, 8);
+            Add(Lbl("It's free. Shop Amazon through MacsBoost to keep the boost coming.\nBy Mac McAlpine · MacsBoost"), 0, 8);
 
             // the big glowing Amazon button (twice the size of the old pay buttons), with the card tip beside it.
             // MacsBoost's Amazon page on macsboost.com carries the Associates links: Amazon doesn't allow them inside installed software.
             var pays = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false };
-            var shop = new GlowButton("Shop at Amazon", "Same Amazon prices · keeps the boost coming", new Size(300, 72)) { BackColor = BackColor, Margin = Padding.Empty };
+            var shop = new GlowButton("Shop at Amazon", "Same prices · keeps the boost coming", new Size(300, 72)) { BackColor = BackColor, Margin = Padding.Empty };
             new ToolTip().SetToolTip(shop, "Opens MacsBoost's Amazon page on macsboost.com");
             shop.Click += (s, e) => Shell.Open(App.ShopPage);
             pays.Controls.Add(shop);
@@ -109,7 +109,7 @@ namespace BoostBar
             };
             pays.Controls.Add(card);
             Add(pays, 0, 4);
-            Add(Lbl("As an Amazon Associate, MacsBoost earns from qualifying purchases. Card tips go through Stripe on biz-cord.com.",
+            Add(Lbl("As an Amazon Associate, MacsBoost earns from qualifying purchases. Cards go through Stripe.",
                      Color.FromArgb(170, 170, 170), new Font("Segoe UI", 8.5f)), 0, 14);
 
             Add(Lbl("More from MacsBoost", null, new Font("Segoe UI Semibold", 10.5f)), 0, 4);

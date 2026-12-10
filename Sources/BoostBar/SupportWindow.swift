@@ -170,7 +170,7 @@ final class SupportWindow: NSObject, NSWindowDelegate {
         #if APPSTORE
         let blurbText = "It's free. If you like it, buy Mac an energy drink: it keeps the boost coming.\nBy Mac McAlpine · MacsBoost"
         #else
-        let blurbText = "It's free. Shop Amazon through MacsBoost and the boost keeps coming, at no extra cost to you.\nBy Mac McAlpine · MacsBoost"
+        let blurbText = "It's free. Shop Amazon through MacsBoost to keep the boost coming.\nBy Mac McAlpine · MacsBoost"
         #endif
         let blurb = NSTextField(wrappingLabelWithString: blurbText)
         blurb.alignment = .center
@@ -206,7 +206,7 @@ final class SupportWindow: NSObject, NSWindowDelegate {
 #else
         // the big glowing Amazon button (twice the size of the old pay buttons), with the card tip beside it
         y -= 32
-        let shop = GlowButton(title: "🛒  Shop at Amazon", subtitle: "Same Amazon prices · keeps the boost coming ⚡",
+        let shop = GlowButton(title: "🛒  Shop at Amazon", subtitle: "Same prices · keeps the boost coming ⚡",
                               target: self, action: #selector(shopAmazon))
         shop.toolTip = "Opens MacsBoost's Amazon page on macsboost.com"
         let shopW: CGFloat = 300, cardW: CGFloat = 140, gap: CGFloat = 16
@@ -225,7 +225,7 @@ final class SupportWindow: NSObject, NSWindowDelegate {
         content.addSubview(card)
 
         y -= 30
-        let hint = NSTextField(labelWithString: "As an Amazon Associate, MacsBoost earns from qualifying purchases. Card tips go through Stripe on biz-cord.com.")
+        let hint = NSTextField(labelWithString: "As an Amazon Associate, MacsBoost earns from qualifying purchases. Cards go through Stripe.")
         hint.font = .systemFont(ofSize: 11)
         hint.textColor = .tertiaryLabelColor
         hint.alignment = .center

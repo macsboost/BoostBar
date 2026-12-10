@@ -34,8 +34,9 @@ final class GlowButton: NSButton {
         root.shadowOpacity = 0.75
 
         face.colors = Self.warm
-        face.startPoint = CGPoint(x: 0.5, y: 1)
-        face.endPoint = CGPoint(x: 0.5, y: 0)
+        // NSButton is flipped, so y 0 is the top: light at the top, deep orange at the bottom
+        face.startPoint = CGPoint(x: 0.5, y: 0)
+        face.endPoint = CGPoint(x: 0.5, y: 1)
         face.cornerRadius = 16
         face.masksToBounds = true
         face.borderWidth = 1
@@ -78,9 +79,10 @@ final class GlowButton: NSButton {
         face.frame = bounds
         shine.frame = CGRect(x: -bounds.width * 0.6, y: 0, width: bounds.width * 0.45, height: bounds.height)
         CATransaction.commit()
-        let h = bounds.height
-        titleLabel.frame = NSRect(x: 8, y: h * 0.40, width: bounds.width - 16, height: 30)
-        subtitleLabel.frame = NSRect(x: 8, y: h * 0.40 - 20, width: bounds.width - 16, height: 16)
+        // flipped: the title above, the subtitle under it, the pair centred
+        let top = (bounds.height - 30 - 18) / 2
+        titleLabel.frame = NSRect(x: 8, y: top, width: bounds.width - 16, height: 30)
+        subtitleLabel.frame = NSRect(x: 8, y: top + 30, width: bounds.width - 16, height: 18)
     }
 
     override func viewDidMoveToWindow() {
