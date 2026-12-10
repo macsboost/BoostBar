@@ -279,13 +279,18 @@ enum Prefs {
     /// Name each boost gauge inside its dial (CPU, GPU, MEM…).
     static var gaugeLabels: Bool { get { d.bool(forKey: "gaugeLabels") } set { d.set(newValue, forKey: "gaugeLabels") } }
     /// Mac: each piece is its own menu bar item, so macOS hides only the ones that don't fit beside the notch.
-    static var splitBar: Bool { get { d.bool(forKey: "splitBar") } set { d.set(newValue, forKey: "splitBar") } }
+    /// Always on since 1.3.154: the bar is one item while it fits right of the notch, and what doesn't fit, or what was
+    /// dragged there, sits left of the notch. (The stored switch is no longer read.)
+    static var splitBar: Bool { get { true } set { d.set(newValue, forKey: "splitBar") } }
+    /// Mac: the pieces dragged to the left of the notch, which stay there.
+    static var leftPieces: Set<StatusGraphView.Segment> {
+        get { Set((d.stringArray(forKey: "barLeftPieces") ?? []).compactMap(StatusGraphView.Segment.init(rawValue:))) }
+        set { d.set(newValue.map(\.rawValue).sorted(), forKey: "barLeftPieces") }
+    }
     /// Mac: a split bar's left half is kept in BoostBar's own window just left of the notch, so macOS 27's overflow
     /// can't fold it away (on by default; needs Accessibility to keep clear of the front app's menus).
-    static var pinLeftHalf: Bool {
-        get { d.object(forKey: "pinLeftHalf") == nil ? true : d.bool(forKey: "pinLeftHalf") }
-        set { d.set(newValue, forKey: "pinLeftHalf") }
-    }
+    /// Always on since 1.3.154 (the stored switch is no longer read).
+    static var pinLeftHalf: Bool { get { true } set { d.set(newValue, forKey: "pinLeftHalf") } }
     /// Mac: squeeze the bar (labels, then slim bars, then pieces from the left) when it doesn't fit beside the notch.
     static var fitBar: Bool { get { d.bool(forKey: "fitBar") } set { d.set(newValue, forKey: "fitBar") } }
     /// Mac: points kept clear between the bar and the notch (macOS 27 puts its expand button there when anything overflows).
