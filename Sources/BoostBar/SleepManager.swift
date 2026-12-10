@@ -6,7 +6,12 @@ import IOKit.pwr_mgt
 final class SleepManager {
     private var systemAssertion: IOPMAssertionID = 0
     private var displayAssertion: IOPMAssertionID = 0
+    private var lidAssertion: IOPMAssertionID = 0
+    private var networkAssertion: IOPMAssertionID = 0
     private var expiryTimer: Timer?
+
+    /// Lay the assertions down again (a setting changed while Keep Awake is on).
+    func reapply() { if isPreventing { applyAssertions() } }
 
     private(set) var isPreventing = false
     private(set) var until: Date?
@@ -57,9 +62,22 @@ final class SleepManager {
                 displayAssertion = did
             }
         }
+        // Keep Wi-Fi going with the lid closed: on the power adapter, this assertion keeps the Mac itself awake when
+        // the lid shuts (what `caffeinate -s` does; on battery macOS sleeps on lid close regardless, unless "Stay
+        // awake with the lid closed" is on), and the second keeps the network up while it is.
+        if Prefs.keepWifiLidClosed {
+            var lid: IOPMAssertionID = 0
+            if IOPMAssertionCreateWithName(kIOPMAssertionTypePreventSystemSleep as CFString, IOPMAssertionLevel(kIOPMAssertionLevelOn),
+                                           "BoostBar: Keep Awake (lid closed, on power)" as CFString, &lid) == kIOReturnSuccess { lidAssertion = lid }
+            var net: IOPMAssertionID = 0
+            if IOPMAssertionCreateWithName("NetworkClientActive" as CFString, IOPMAssertionLevel(kIOPMAssertionLevelOn),
+                                           "BoostBar: Keep Wi-Fi connected" as CFString, &net) == kIOReturnSuccess { networkAssertion = net }
+        }
     }
 
     private func releaseAssertions() {
+        if lidAssertion != 0 { IOPMAssertionRelease(lidAssertion); lidAssertion = 0 }
+        if networkAssertion != 0 { IOPMAssertionRelease(networkAssertion); networkAssertion = 0 }
         if systemAssertion != 0 { IOPMAssertionRelease(systemAssertion); systemAssertion = 0 }
         if displayAssertion != 0 { IOPMAssertionRelease(displayAssertion); displayAssertion = 0 }
     }
