@@ -15,6 +15,7 @@
 <p align="center">
   <a href="#install">Install</a> ·
   <a href="#boostbar-for-windows-">Windows</a> ·
+  <a href="#boostbar-for-linux-beta-">Linux beta</a> ·
   <a href="#screen-savers">Screen savers</a> ·
   <a href="#weather">Weather</a> ·
   <a href="#holiday-lights-and-snow">Holiday lights</a> ·
@@ -165,6 +166,20 @@ The same strip, with the googly eyes, network graph, battery watts, CPU meter an
 - **Weather** (Settings ▸ Weather): the same tile, priority ladder, hover panel, radar loop and weather stations as the Mac. See Weather below. Two differences: a typed place is looked up with Open-Meteo's place search (Windows has no geocoder of its own for apps), and the radar is drawn over state and county lines from the Iowa Environmental Mesonet rather than a map picture.
 
 Build it yourself on Windows with the .NET SDK, Python 3 and Inno Setup 6: `pwsh windows/build.ps1` → `build/win/out/BoostBar-Setup.exe`. Source is in [`windows/`](windows); GitHub Actions builds it and adds the installer to each release.
+
+## BoostBar for Linux (beta) 🐧
+
+There is a beta for **Debian and Ubuntu**, on Intel and AMD PCs (amd64) and ARM ones (arm64). It is a beta: it runs, but it has had far less use than the Mac and Windows apps. It installs with apt from BoostBar's own signed package repository, and apt keeps it up to date with the rest of the system:
+
+```sh
+sudo install -d -m 0755 /etc/apt/keyrings
+sudo curl -fsSL -o /etc/apt/keyrings/boostbar.gpg https://macsboost.github.io/BoostBar/apt/boostbar-archive-keyring.gpg
+echo "deb [signed-by=/etc/apt/keyrings/boostbar.gpg] https://macsboost.github.io/BoostBar/apt beta main" | sudo tee /etc/apt/sources.list.d/boostbar.list
+sudo apt update
+sudo apt install boostbar
+```
+
+Then open **BoostBar** from the app menu. The bar floats in a small window you can drag anywhere, and on GNOME 46 an extension can put it in the top bar instead. It has the googly eyes, network, disk lights, battery, CPU, GPU and memory meters, temperature, weather with radar, holiday lights, alerts, hot corners and Keep Awake. Not there yet: the screen saver pack, snow, and the lights over app windows or driven from a light stream or DMX. The source and the full notes are on the [`linux` branch](https://github.com/macsboost/BoostBar/tree/linux/linux).
 
 ## Screen savers
 
