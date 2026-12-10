@@ -64,7 +64,7 @@
 </p>
 <p align="center">
   <a href="#holiday-lights-and-snow"><img src="docs/media/holiday-lights.jpg" width="520" alt="BoostBar holiday lights strung across the desktop"></a>
-  <br><sub>🎄 New: <a href="#holiday-lights-and-snow">holiday lights and snow</a> for your desktop, on Mac and Windows</sub>
+  <br><sub>🎄 New: <a href="#holiday-lights-and-snow">holiday lights and snow</a> for your desktop, on Mac and Windows. The bulbs swing when you tilt your MacBook!</sub>
 </p>
 <p align="center">
   <img src="docs/media/menubar-hover.png" width="520" alt="Hovering the disk light opens a 60-second read/write chart for the drive">
@@ -306,11 +306,17 @@ macOS asks once to let BoostBar find devices on your local network. `BoostBar --
   <br><sub>New in 1.3.148, on Mac and Windows: C9, C7, mini, globe, icicle and LED strip, as BoostBar draws them</sub>
 </p>
 
+<p align="center">
+  <a href="docs/media/holiday-lights-tilt.mp4"><img src="docs/media/holiday-lights-tilt.gif" width="300" alt="Tilting a MacBook makes the holiday light bulbs along the top of the screen lean and sway, then swing back and settle"></a>
+  <br><sub>LEDs with physics that respond to the angle of your MacBook! They also respond to window movement and being brushed by the cursor. · <a href="docs/media/holiday-lights-tilt.mp4">Watch in full quality (MP4)</a></sub>
+</p>
+
 **Settings ▸ Lights** hangs holiday lights across the desktop and adds a wall switch to the bar. Clicks pass straight through the bulbs. In December the lights come on by themselves (there is a tick box to stop that).
 
 - **Bulbs:** C9, C7, mini, LED, globe, icicle or a straight LED strip, each drawn realistic or 8-bit. Warm-white (RGBW) bulbs, see-through glass, glow, size, spacing, droop and an overall transparency slider.
 - **Patterns and colors:** Show, twinkle, chase, meteor, scroll, stars, flicker, alternate or steady, in a dozen palettes.
 - **Where they hang:** along the top of the screen or all the way around it, over the top of each app window (windows in front cover the bulbs behind, and the string follows a window as you drag it), or on strings you drag anywhere yourself. Hidden-wire mode leaves just the bulbs poking in from the edges.
+- **Physics:** the bulbs swing. Tilt or sway your MacBook and they lean with it, then swing back and settle. Drag a window and its string swings along, and bulbs brushed by the pointer get knocked about. (The tilt needs a MacBook with Apple silicon, direct download only; windows and the pointer work on Mac and Windows.)
 - **The switch:** a toggle or a decorator-style rocker on the bar. It turns the lights on and off, or reels the string in and hangs it back up.
 - **Snow:** light to heavy, or let the weather gauge decide: it snows on your desktop when it snows outside, and the real wind blows the flakes sideways. The pointer stirs the falling snow and sheds little eddies, near flakes more than far ones, and snow can pile up in drifts.
 - **Gauge mode:** any BoostBar reading can drive the string as a bargraph.
