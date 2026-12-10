@@ -616,6 +616,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
                     v.verticalLabels = k == 1
                     v.up = (0..<30).map { 2000 + 9000 * abs(sin(Double($0) * 0.4)) }; v.down = (0..<30).map { 40000 * abs(cos(Double($0) * 0.3)) }
                     v.upText = "12 KB/s"; v.downText = "340 KB/s"
+                    v.noInternet = k != 0; if k == 2 { v.netDisplay = 3 }      // the no-internet glow, on the graph and on the slim bar
                     let w = v.layoutSegments(height: 22)
                     v.frame = NSRect(x: 0, y: 0, width: w, height: 22)
                     guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(w) * 4, pixelsHigh: 88, bitsPerSample: 8, samplesPerPixel: 4,
@@ -1004,6 +1005,8 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
                     get: { Prefs.netUnit == .mega ? 1 : 0 }, set: { Prefs.netUnit = $0 == 1 ? .mega : .auto; app.applySettings() },
                     enabled: { Prefs.netDisplay == 0 || Prefs.netDisplay == 2 })   // the numbers' unit: nothing to set without numbers
             p.check("Show bits per second (Kb/s, Mb/s) instead of bytes", get: { Prefs.useBits }, set: { Prefs.useBits = $0; app.applySettings() })
+            p.check("Glow red when there's no internet", get: { Prefs.netInternetGlow }, set: { Prefs.netInternetGlow = $0; app.applySettings() })
+            p.note("A red glow around the network graph or bar while the internet can't be reached. BoostBar asks biz-cord.com for a few hundred bytes when the network changes and every 5 minutes after that (every minute while it's failing).", indent: true)
             p.popup("Connections", items: ["Combined (all connections together)", "Separate (one each for LAN, Wi‑Fi, …)"],
                     get: { Prefs.netSplit ? 1 : 0 }, set: { Prefs.netSplit = $0 == 1; app.applySettings() })
             p.label { app.networkSummary() }

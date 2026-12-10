@@ -229,6 +229,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         watchScreenSleep()
         Motion.watch()
         Online.watch()
+        InternetCheck.shared.onChange = { [weak self] in
+            BarLog.shared.event(InternetCheck.shared.noInternet ? "no internet" : "internet back")
+            self?.refreshStatus()
+        }
         Prefs.registerDefaults()
         if let i = CommandLine.arguments.firstIndex(of: "--snapshot-settings"), i + 1 < CommandLine.arguments.count {
             settingsWindow.snapshot(to: CommandLine.arguments[i + 1])   // layout check: render every Settings tab, then quit
@@ -685,6 +689,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         graphView.upColor = Prefs.upColor
         graphView.downColor = Prefs.downColor
         graphView.battery = battery
+        InternetCheck.shared.setEnabled(Prefs.netInternetGlow && Prefs.showNetwork)
+        graphView.noInternet = Prefs.netInternetGlow && InternetCheck.shared.noInternet
         graphView.up = net.upHistory
         graphView.down = net.downHistory
         graphView.upText = NetworkMonitor.format(net.currentUp, bits: bits, unit: Prefs.netUnit)
