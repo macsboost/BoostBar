@@ -1681,7 +1681,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NotificationCenter.default.post(name: .boostBarStateChanged, object: nil)
     }
 
-    @objc func showAbout() { SupportWindow.shared.show() }
+    /// About, from the menu or Settings: the About window, and (online) MacsBoost's About page on biz-cord.com in the
+    /// browser, where the Shop at Amazon links live. The window shown by itself a few days after install doesn't open it.
+    @objc func showAbout() {
+        SupportWindow.shared.show()
+        #if !APPSTORE
+        if Online.up { NSWorkspace.shared.open(Self.aboutShopPage) }
+        #endif
+    }
 
     /// The wall switch in the bar: the lights on or off (or hung and taken down, as set).
     func toggleLights() {
@@ -1691,16 +1698,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     @objc private func toggleLightsMenu() { toggleLights() }
 
-    /// The Santa toy picks on biz-cord.com, opened in the browser. The Amazon links (with the Associates tag) live on
-    /// that page, not in the app: Amazon doesn't allow them in installed software.
+    /// MacsBoost's pages on biz-cord.com, opened in the browser: the About page with Shop at Amazon, and the Santa toy
+    /// picks. The Amazon links (with the Associates tag) live on those pages, not in the app: Amazon doesn't allow them
+    /// in installed software.
+    static let aboutShopPage = URL(string: "https://biz-cord.com/boostbar/about.html?ref=boostbar")!
     static let santaShopPage = URL(string: "https://biz-cord.com/boostbar/santa.html?ref=boostbar")!
 
-    /// Clicking the eyes: the toy picks while they wear the Santa hat (and the Mac is online); otherwise About.
+    /// Clicking the eyes: online, the browser opens MacsBoost's page (the Santa toy picks while they wear the Santa hat,
+    /// the About page the rest of the year); offline, the About window.
     func eyesClicked() {
         #if !APPSTORE
-        if StatusGraphView.santaWanted(Prefs.santaHat), Online.up { NSWorkspace.shared.open(Self.santaShopPage); return }
+        if Online.up {
+            NSWorkspace.shared.open(StatusGraphView.santaWanted(Prefs.santaHat) ? Self.santaShopPage : Self.aboutShopPage)
+            return
+        }
         #endif
-        showAbout()
+        SupportWindow.shared.show()
     }
 
     func toggleInstallPing() {
