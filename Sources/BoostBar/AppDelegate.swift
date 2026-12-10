@@ -829,7 +829,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             hidePinned("the menu bar is hidden (full screen or auto-hide)"); return
         }
         let w = BarSliceView.length(for: spans)
-        let frame = NSRect(x: (start - 8 - w).rounded(), y: rf.minY, width: w, height: rf.height)
+        // level with the right-hand item's button, not its window: on macOS 27 the window is the full height of the
+        // menu bar and the button sits inside it, so matching the window put the left pieces a few points low
+        let band = right.button.map { rw.convertToScreen($0.convert($0.bounds, to: nil)) } ?? rf
+        let frame = NSRect(x: (start - 8 - w).rounded(), y: band.minY, width: w, height: band.height)
         if let menus = BarFit.frontMenusEnd(), menus > frame.minX - 6 {
             hidePinned("the front app's menus reach it (they end at \(Int(menus)), it starts at \(Int(frame.minX)))"); return
         }
