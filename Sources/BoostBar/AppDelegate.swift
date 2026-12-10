@@ -197,6 +197,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var learnedMargin: CGFloat = CGFloat(UserDefaults.standard.double(forKey: "barLearnedMargin"))
     private var hiddenSeen = 0
     private var marginChangedAt = Date.distantPast
+    /// No joining the halves again until then (joined once and macOS put the bar away).
+    private var joinBlockedUntil = Date.distantPast
+    #if !APPSTORE
+    /// The left half in BoostBar's own window beside the notch (Settings ▸ Menu Bar ▸ Keep the left half beside the
+    /// notch), the spans it shows, and why it was last hidden (logged once per change).
+    private var pinned: PinnedHalfWindow?
+    private var pinnedSpans: [StatusGraphView.Span]?
+    private var pinnedState = ""
+    private var pinnedTimer: Timer?
+    #endif
 
     private lazy var settingsWindow = SettingsWindow(app: self)
 
@@ -315,6 +325,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self.graphView.trackMouse(from: e)
                 return nil
             }
+            #if !APPSTORE
+            // the pinned left half: the same click-or-drag (a click's menu opens under the right-hand item)
+            if let pw = self.pinned, w === pw, let p = pw.slice.masterPoint(pw.slice.convert(e.locationInWindow, from: nil)) {
+                self.pressedSlice = self.slices["right"]?.item
+                self.graphView.trackMouse(at: p)
+                return nil
+            }
+            #endif
             // one of the split bar's two items: the same click-or-drag, on the strip they both show
             if let hit = self.slices.values.first(where: { $0.item.isVisible && $0.item.button?.window === w }),
                let p = hit.view.masterPoint(hit.view.convert(e.locationInWindow, from: nil)) {
@@ -673,10 +691,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if !Prefs.fitBar { graphView.compact = 0 }
         let width = graphView.layoutSegments(height: h)
         let split = Prefs.splitBar
+        if !split || pinEligible { graphView.joinWhole = false }
         // the room beside the notch is measured by the fit check (see runFitCheck), not on every tick
         if split || Prefs.fitBar { if graphView.splitBudget == nil { updateBudget() } } else { graphView.splitBudget = nil }
         let slots = split ? graphView.slots(totalWidth: width) : []
-        let layoutKey = "\(split)|\(graphView.compact)|\(slots.map { "\($0.id):\($0.spans)" }.joined(separator: ","))|\(width)|\(graphView.networkRect)|\(graphView.batteryRect)|\(graphView.diskRect)|\(graphView.eyesRect)|\(graphView.cpuRect)|\(graphView.gpuRect)|\(graphView.memoryRect)|\(graphView.thermalRect)|\(graphView.boostRect)|\(graphView.weatherRect)|\(graphView.alertRect)|\(Prefs.netUnit.rawValue)"
+        let layoutKey = "\(split)|\(graphView.compact)|\(slots.map { "\($0.id):\($0.spans)" }.joined(separator: ","))|\(width)|\(graphView.networkRect)|\(graphView.batteryRect)|\(graphView.diskRect)|\(graphView.eyesRect)|\(graphView.cpuRect)|\(graphView.gpuRect)|\(graphView.memoryRect)|\(graphView.thermalRect)|\(graphView.boostRect)|\(graphView.weatherRect)|\(graphView.alertRect)|\(Prefs.netUnit.rawValue)|pin=\(pinEligible)|join=\(graphView.joinWhole)"
         if layoutKey != lastLayoutKey {
             lastLayoutKey = layoutKey
             if split { showSplit(slots, width: width, height: h) } else { showSingle(width: width) }
@@ -705,20 +724,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             graphView.onDragMoved = { [weak self] in self?.refreshStatus() }      // pieces can move between the two items
             graphView.toScreen = { [weak self] r in
                 guard let self else { return nil }
-                for s in self.slices.values where s.item.isVisible { if let out = s.view.screenRect(forMaster: r) { return out } }
+                for v in self.liveSliceViews { if let out = v.screenRect(forMaster: r) { return out } }
                 return nil
             }
             graphView.onInvalidate = { [weak self] r in
                 guard let self else { return }
-                for s in self.slices.values where s.item.isVisible {
+                for v in self.liveSliceViews {
                     // a module's rect goes through as a rect, so only that module is repainted
-                    if let r { s.view.setNeedsDisplay(forMaster: r) } else { s.view.needsDisplay = true }
+                    if let r { v.setNeedsDisplay(forMaster: r) } else { v.needsDisplay = true }
                 }
             }
         }
         graphView.frame = NSRect(x: 0, y: 0, width: width, height: height)
+        // with the left half pinned beside the notch, it isn't a menu bar item at all
+        let pin = pinEligible
+        let asItems = slots.filter { !(pin && $0.id == "left") }
         // new items appear to the left of the ones already there, so make the missing ones from the right end first
-        for slot in slots.reversed() where slices[slot.id] == nil {
+        for slot in asItems.reversed() where slices[slot.id] == nil {
             let item = NSStatusBar.system.statusItem(withLength: BarSliceView.length(for: slot.spans))
             item.autosaveName = "BoostBar-\(slot.id)"
             let view = BarSliceView(frame: item.button?.bounds ?? .zero)
@@ -733,14 +755,120 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             slices[slot.id] = (item, view)
         }
-        let showing = Set(slots.map { $0.id })
+        let showing = Set(asItems.map { $0.id })
         for (id, s) in slices where !showing.contains(id) && s.item.isVisible { s.item.isVisible = false }
-        for slot in slots {
+        for slot in asItems {
             guard let s = slices[slot.id] else { continue }
             s.view.spans = slot.spans
             s.item.length = BarSliceView.length(for: slot.spans)
             if !s.item.isVisible { s.item.isVisible = true }
         }
+        #if !APPSTORE
+        pinnedSpans = pin ? slots.first { $0.id == "left" }?.spans : nil
+        syncPinned()
+        #endif
+    }
+
+    /// The views now showing the split bar: its visible menu bar items, and the pinned left half when it is up.
+    private var liveSliceViews: [BarSliceView] {
+        var views = slices.values.filter { $0.item.isVisible }.map { $0.view }
+        #if !APPSTORE
+        if let p = pinned, p.isVisible { views.append(p.slice) }
+        #endif
+        return views
+    }
+
+    /// Keep the left half beside the notch: asked for, split, and Accessibility allowed (to keep clear of the front
+    /// app's menus). Without Accessibility the left half stays a menu bar item, as before.
+    private var pinEligible: Bool {
+        #if APPSTORE
+        return false
+        #else
+        return Prefs.splitBar && Prefs.pinLeftHalf && Self.axAllowed
+        #endif
+    }
+
+    /// Whether Accessibility is allowed, asked of the system at most every 5 seconds (the bar asks on every redraw).
+    static var axAllowed: Bool {
+        if Date().timeIntervalSince(axCheckedAt) > 5 { axCached = AXIsProcessTrusted(); axCheckedAt = Date() }
+        return axCached
+    }
+    private static var axCached = false
+    private static var axCheckedAt = Date.distantPast
+
+    #if !APPSTORE
+    /// Puts the pinned left half just left of the notch, level with the right-hand item, or takes it away (full
+    /// screen, the menu bar hidden, the right-hand item put away, or the front app's menus reaching it).
+    private func syncPinned() {
+        guard let spans = pinnedSpans, splitActive else { hidePinned("not split, or everything fits right of the notch"); return }
+        guard let right = slices["right"]?.item, right.isVisible, let rw = right.button?.window,
+              let (screen, end) = BarFit.notchEdge(for: [rw]), let start = BarFit.notchStart(on: screen) else {
+            hidePinned("no right-hand item on a display with a notch"); return
+        }
+        let rf = rw.frame
+        guard rf.minX >= end - 1 else { hidePinned("the right-hand item is put away"); return }
+        guard rf.minY < screen.frame.maxY - 2, rf.maxY > screen.frame.maxY - 60, rw.occlusionState.contains(.visible) else {
+            hidePinned("the menu bar is hidden (full screen or auto-hide)"); return
+        }
+        let w = BarSliceView.length(for: spans)
+        let frame = NSRect(x: (start - 8 - w).rounded(), y: rf.minY, width: w, height: rf.height)
+        if let menus = BarFit.frontMenusEnd(), menus > frame.minX - 6 {
+            hidePinned("the front app's menus reach it (they end at \(Int(menus)), it starts at \(Int(frame.minX)))"); return
+        }
+        let p = pinned ?? makePinned()
+        p.slice.master = graphView
+        p.slice.spans = spans
+        if let a = right.button?.effectiveAppearance, p.appearance?.name != a.name { p.appearance = a }
+        if p.frame != frame { p.setFrame(frame, display: true) }
+        if !p.isVisible { p.orderFrontRegardless() }
+        let state = "pinned left half shown at \(Int(frame.minX))..\(Int(frame.maxX)), notch starts at \(Int(start))"
+        if state != pinnedState { pinnedState = state; BarLog.shared.event(state) }
+        if pinnedTimer == nil {
+            // the front app's menus can grow while it stays in front (another window, another document)
+            let t = Timer(timeInterval: 2, repeats: true) { [weak self] _ in self?.syncPinned() }
+            t.tolerance = 0.5
+            RunLoop.main.add(t, forMode: .common)
+            pinnedTimer = t
+        }
+    }
+
+    private func hidePinned(_ why: String) {
+        pinnedTimer?.invalidate(); pinnedTimer = nil
+        guard let p = pinned, p.isVisible else { return }
+        p.orderOut(nil)
+        let state = "pinned left half hidden: \(why)"
+        if state != pinnedState { pinnedState = state; BarLog.shared.event(state) }
+    }
+
+    private func makePinned() -> PinnedHalfWindow {
+        let p = PinnedHalfWindow()
+        p.onRightClick = { [weak self] in self?.openMenu(on: self?.slices["right"]?.item) }
+        pinned = p
+        return p
+    }
+    #endif
+
+    /// The halves were seen side by side right of the notch (so the gap macOS keeps between two items showed between
+    /// them): lay the bar out as one item. Undone when the room shrinks, and if macOS then puts the bar away, not
+    /// tried again for ten minutes.
+    private func updateJoin() {
+        if graphView.joinWhole {
+            if !splitActive || pinEligible { graphView.joinWhole = false; return }
+            if let room = barRoom, room.isFinite, barLength(compact: graphView.compact) + itemPad > room - 4 {
+                graphView.joinWhole = false
+                BarLog.shared.event("halves apart again: the room beside the notch is down to \(Int(room))")
+                refreshStatus()
+            }
+            return
+        }
+        guard splitActive, !pinEligible, Date() > joinBlockedUntil,
+              let l = slices["left"]?.item, l.isVisible, let lw = l.button?.window,
+              let r = slices["right"]?.item, r.isVisible, let rw = r.button?.window,
+              let (_, end) = BarFit.notchEdge(for: [rw]),
+              lw.frame.minX >= end - 1, abs(lw.frame.maxX - rw.frame.minX) <= 2 else { return }
+        graphView.joinWhole = true
+        BarLog.shared.event("halves joined: both sat right of the notch (\(Int(lw.frame.minX))..\(Int(rw.frame.maxX)), notch ends \(Int(end)))")
+        refreshStatus()
     }
 
     /// How much room the bar has: from its own right edge (which stays put, since items grow leftwards) to the
@@ -780,7 +908,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let room = (right - edge).rounded()
         // a point or two of jitter is ignored so nothing hops
         if let was = barRoom, was.isFinite, abs(was - room) < 3 { roomCandidate = nil; return }
-        guard let seen = roomCandidate, abs(seen.room - room) < 1, Date().timeIntervalSince(seen.at) >= 0.8 else {
+        // Less room is believed quickly (the bar must give way before macOS puts it away); more room only once it has
+        // held for 4 seconds, since another app's icon changing width for a moment shouldn't reshuffle the bar.
+        let hold: TimeInterval = (barRoom.map { $0.isFinite && room > $0 } ?? false) ? 4 : 0.8
+        guard let seen = roomCandidate, abs(seen.room - room) < 1, Date().timeIntervalSince(seen.at) >= hold else {
             if roomCandidate.map({ abs($0.room - room) >= 1 }) ?? true { roomCandidate = (room, Date()) }
             return
         }
@@ -815,6 +946,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if splitActive {
             parts.append("LEFT{\(describe(slices["left"]?.item))}")
             parts.append("RIGHT{\(describe(slices["right"]?.item))}")
+            parts.append("join=\(graphView.joinWhole ? 1 : 0)")
+            #if !APPSTORE
+            if let p = pinned, p.isVisible { parts.append(String(format: "PIN{x=%.0f..%.0f y=%.0f}", p.frame.minX, p.frame.maxX, p.frame.minY)) }
+            else { parts.append("PIN{\(pinEligible ? "off" : Prefs.pinLeftHalf && Prefs.splitBar ? "needs-ax" : "not-used")}") }
+            #endif
         } else {
             parts.append("BAR{\(describe(statusItem))}")
         }
@@ -845,6 +981,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func showSingle(width: CGFloat) {
+        #if !APPSTORE
+        pinnedSpans = nil
+        hidePinned("the bar is in one piece")
+        #endif
         if splitActive {
             splitActive = false
             for s in slices.values { s.item.isVisible = false }
@@ -899,11 +1039,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// A point on screen, on the strip, through whichever of the split bar's two items is under it.
     private func stripPoint(fromScreen pt: NSPoint) -> NSPoint? {
-        for s in slices.values where s.item.isVisible {
-            guard let w = s.view.window else { continue }
-            let local = s.view.convert(w.convertPoint(fromScreen: pt), from: nil)
-            guard s.view.bounds.insetBy(dx: 0, dy: -4).contains(local) else { continue }
-            if let p = s.view.masterPoint(local) { return p }
+        for v in liveSliceViews {
+            guard let w = v.window else { continue }
+            let local = v.convert(w.convertPoint(fromScreen: pt), from: nil)
+            guard v.bounds.insetBy(dx: 0, dy: -4).contains(local) else { continue }
+            if let p = v.masterPoint(local) { return p }
         }
         return nil
     }
@@ -930,7 +1070,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func setFitWatching(_ on: Bool) {
         if !on {
             fitTimer?.invalidate(); fitTimer = nil
-            fitObservers.forEach { NotificationCenter.default.removeObserver($0) }
+            fitObservers.forEach { NotificationCenter.default.removeObserver($0); NSWorkspace.shared.notificationCenter.removeObserver($0) }
             fitObservers = []
             return
         }
@@ -942,12 +1082,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             for name in [NSWindow.didMoveNotification, NSWindow.didResizeNotification, NSWindow.didChangeOcclusionStateNotification] {
                 fitObservers.append(nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] n in
-                    if ours(n) { self?.scheduleFitCheck(soon: true) }
+                    guard ours(n) else { return }
+                    self?.scheduleFitCheck(soon: true)
+                    #if !APPSTORE
+                    self?.syncPinned()      // follow the menu bar as it hides and shows, without waiting
+                    #endif
                 })
             }
             fitObservers.append(nc.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
                 self?.scheduleFitCheck(soon: true)
             })
+            #if !APPSTORE
+            // another app in front brings its own menus: check they don't reach the pinned half (again a moment
+            // later, once that app has put its menus up)
+            let wnc = NSWorkspace.shared.notificationCenter
+            for name in [NSWorkspace.didActivateApplicationNotification, NSWorkspace.activeSpaceDidChangeNotification] {
+                fitObservers.append(wnc.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                    self?.syncPinned()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { self?.syncPinned() }
+                })
+            }
+            #endif
         }
         if fitTimer == nil { scheduleFitCheck(soon: true) }
     }
@@ -968,13 +1123,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var fitState: String {
         let frames = ([statusItem] + slices.values.map { $0.item }).filter { $0.isVisible }
             .compactMap { $0.button?.window?.frame }.map { "\(Int($0.minX))..\(Int($0.maxX)),\(Int($0.minY))" }.sorted()
-        return "\(barRoom ?? -1)|\(graphView.splitBudget ?? -1)|\(graphView.compact)|\(learnedMargin)|\(itemPad)|" + frames.joined(separator: " ")
+        var pin = ""
+        #if !APPSTORE
+        if let p = pinned, p.isVisible { pin = "pin \(Int(p.frame.minX))..\(Int(p.frame.maxX)),\(Int(p.frame.minY))|" }
+        #endif
+        return "\(barRoom ?? -1)|\(graphView.splitBudget ?? -1)|\(graphView.compact)|\(learnedMargin)|\(itemPad)|\(graphView.joinWhole)|" + pin + frames.joined(separator: " ")
     }
 
     private func runFitCheck() {
         fitTimer = nil
         guard Prefs.fitBar || Prefs.splitBar else { return }
         checkFit()
+        updateJoin()
+        #if !APPSTORE
+        syncPinned()
+        #endif
         let state = fitState
         let was = fitInterval
         // still settling (a reading waiting to be confirmed, or the bar seen put away once): keep looking closely
@@ -1028,6 +1191,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let shift = right.minX >= screen.frame.minX + 1 ? 0 : screen.frame.minX     // local or global coordinates (see BarFit)
         guard w.frame.maxX <= left.maxX + shift + 1 else { hiddenSeen = 0; return }
         hiddenSeen += 1
+        if graphView.joinWhole, hiddenSeen >= 2 {
+            hiddenSeen = 0
+            graphView.joinWhole = false
+            joinBlockedUntil = Date().addingTimeInterval(600)
+            BarLog.shared.event("joined bar put away by macOS: halves apart again, not joining for 10 minutes")
+            refreshStatus()
+            return
+        }
         guard hiddenSeen >= 2, Date().timeIntervalSince(marginChangedAt) > 4, learnedMargin < 64 else { return }
         hiddenSeen = 0
         marginChangedAt = Date()

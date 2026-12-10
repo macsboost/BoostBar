@@ -890,6 +890,16 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             p.check("Split the bar into two menu bar items", get: { Prefs.splitBar },
                     set: { Prefs.splitBar = $0; app.applySettings(); p.refresh() })
             p.note("When the menu bar runs out of room beside the notch, macOS hides whole items, starting from the left. As one item, BoostBar disappears completely; in two, the right-hand item stays, so keep what matters most on the right. The right-hand item holds every piece that fits between it and the notch and the left one only the overflow (when everything fits there is just one item); the alert badge and keep-awake dot ride on the right. On macOS 27 the overflow sits behind the menu bar's own expand button. Drag a piece along either item to rearrange them, as with the one-piece bar.", indent: true)
+            #if !APPSTORE
+            p.check("Keep the left half beside the notch", indent: true, get: { Prefs.pinLeftHalf },
+                    set: { Prefs.pinLeftHalf = $0; app.applySettings(); p.refresh() }, enabled: { Prefs.splitBar })
+            p.note("macOS 27 folds the left half away behind its expand button after a moment. With this on, BoostBar keeps it just left of the notch itself, so it stays put. It steps aside in full screen, while the menu bar is hidden, and when the front app's menus reach it. It needs the Accessibility permission to see how far those menus reach; until that is allowed, the left half is an ordinary menu bar item.", indent: true)
+            p.label(indent: true) {
+                guard Prefs.splitBar, Prefs.pinLeftHalf else { return "" }
+                return AppDelegate.axAllowed ? "✓ Accessibility permission granted" : "Needs Accessibility permission (Privacy & Security ▸ Accessibility)"
+            }
+            p.button("Show Me Where to Turn It On…", indent: true) { PermissionGuide.shared.show() }
+            #endif
             p.check("Squeeze the bar to fit beside the notch", get: { Prefs.fitBar },
                     set: { Prefs.fitBar = $0; app.applySettings(); p.refresh() })
             p.note("When the bar is longer than the room beside the notch, it shrinks until it fits: first the stacked labels go, then dials and charts become slim bars, then (in one piece) pieces are put away from the left. It grows back when there is room, such as on an external display.", indent: true)

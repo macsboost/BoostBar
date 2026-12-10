@@ -104,6 +104,80 @@ enum BarFit {
     }
 }
 
+extension BarFit {
+    /// Where the notch starts on a display (screen x); nil if it has no notch.
+    static func notchStart(on screen: NSScreen) -> CGFloat? {
+        guard let left = screen.auxiliaryTopLeftArea, let right = screen.auxiliaryTopRightArea else { return nil }
+        return right.minX >= screen.frame.minX + 1 ? left.maxX : left.maxX + screen.frame.minX
+    }
+
+    /// Where the front app's menus end along the menu bar (screen x), read through Accessibility. Nil when that
+    /// isn't allowed or the app doesn't answer within a fifth of a second.
+    static func frontMenusEnd() -> CGFloat? {
+        guard AXIsProcessTrusted(), let app = NSWorkspace.shared.frontmostApplication else { return nil }
+        let ax = AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(ax, 0.2)
+        var bar: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(ax, kAXMenuBarAttribute as CFString, &bar) == .success, let bar,
+              CFGetTypeID(bar) == AXUIElementGetTypeID() else { return nil }
+        var kids: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(bar as! AXUIElement, kAXChildrenAttribute as CFString, &kids) == .success,
+              let items = kids as? [AXUIElement] else { return nil }
+        var end: CGFloat = 0
+        for el in items {
+            var p: CFTypeRef?, s: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(el, kAXPositionAttribute as CFString, &p) == .success,
+                  AXUIElementCopyAttributeValue(el, kAXSizeAttribute as CFString, &s) == .success,
+                  let p, let s, CFGetTypeID(p) == AXValueGetTypeID(), CFGetTypeID(s) == AXValueGetTypeID() else { continue }
+            var pt = CGPoint.zero, sz = CGSize.zero
+            AXValueGetValue(p as! AXValue, .cgPoint, &pt)
+            AXValueGetValue(s as! AXValue, .cgSize, &sz)
+            if sz.width > 0 { end = max(end, pt.x + sz.width) }
+        }
+        return end > 0 ? end : nil
+    }
+}
+
+/// The split bar's left half, kept in BoostBar's own small window just left of the notch rather than as a menu bar
+/// item, so macOS 27's overflow can't fold it away. It sits above the menu bar, follows the right-hand item up and
+/// down (the menu bar hiding itself, full screen), and steps aside when the front app's menus reach it.
+final class PinnedHalfWindow: NSPanel {
+    let slice = BarSliceView(frame: .zero)
+    /// A right-click on it (the menu opens under the right-hand item).
+    var onRightClick: (() -> Void)?
+
+    init() {
+        super.init(contentRect: NSRect(x: 0, y: 0, width: 10, height: 24), styleMask: [.borderless, .nonactivatingPanel],
+                   backing: .buffered, defer: true)
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = false
+        level = .statusBar
+        collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
+        isReleasedWhenClosed = false
+        hidesOnDeactivate = false
+        isMovable = false
+        let host = PinnedHalfHost(frame: contentRect(forFrameRect: frame))
+        host.window_ = self
+        slice.frame = host.bounds
+        slice.autoresizingMask = [.width, .height]
+        host.addSubview(slice)
+        contentView = host
+        setAccessibilityLabel("BoostBar left half")
+    }
+
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+}
+
+/// Takes the clicks for the pinned half (its slice view only draws). Left presses are caught by the app's own event
+/// monitor first, like the menu bar items'; right presses open the menu.
+private final class PinnedHalfHost: NSView {
+    weak var window_: PinnedHalfWindow?
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func rightMouseDown(with event: NSEvent) { window_?.onRightClick?() }
+}
+
 /// A running record of how the bar is sitting in the menu bar and why, for working out fitting problems on a Mac
 /// that isn't to hand. Kept in memory and in a small file; Settings copies it to the clipboard. A line is written
 /// only when something in it has changed.
