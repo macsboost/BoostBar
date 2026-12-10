@@ -659,15 +659,13 @@ namespace BoostBar
             p.Popup("Lashes", new[] { "None", "Natural", "Fake" }, () => Prefs.Lashes, i => Prefs.Lashes = i);
             p.Popup("Santa hat", new[] { "Auto (in December)", "On", "Off" }, () => Prefs.SantaHat, i => Prefs.SantaHat = i);
             p.Note("A fur brim across the top of the eyes and a pom hanging beside them. Move the pointer over the pom to bat it about.", small: true);
-            p.Check("Amazon picks all year (a click on the eyes opens MacsBoost's Amazon page)", () => Prefs.EyesShop, v => Prefs.EyesShop = v);
-            p.Note("On by default. While the eyes wear the Santa hat a click opens the Santa toy picks either way; with this off, a click opens the About window the rest of the year. Both pages are on macsboost.com.", small: true);
             p.Header("Emotions");
             p.CheckGrid(Emotions.All.Select(e => (Emotions.Title(e), Emotions.When(e),
                 (Func<bool>)(() => !Prefs.EmotionsOff.Contains(e)),
                 (Action<bool>)(v => { var off = Prefs.EmotionsOff; if (v) off.Remove(e); else off.Add(e); Prefs.EmotionsOff = off; }))).ToArray(),
                 enabled: () => Prefs.ShowEyes, hover: (i, on) => App.Shared?.PreviewEmotion(Emotions.All[i], on));   // hover a name to see the eyes do it
             p.Note("Sleepy when idle, alarmed or angry when the CPU is slammed, sweating after a minute flat out, happy on the charger, sad with no network, suspicious of a lingering pointer, a one-eye skeptical squint when you whip the pointer around, startled by a new drive, bored now and then, and hearts for a tip. Hover over a name to see the eyes do it (and when it shows).", small: true);
-            p.Note("Click the eyes to open MacsBoost's Amazon picks on macsboost.com (the toy picks while they wear the Santa hat), or the About window with that turned off. Circle the pointer over them two and a half times to spin them. A tribute to the classic desktop toys that kept an eye on your cursor.", small: true);
+            p.Note("Click the eyes to open About (the Santa toy picks in your browser while they wear the Santa hat). Circle the pointer over them two and a half times to spin them. A tribute to the classic desktop toys that kept an eye on your cursor.", small: true);
         }
 
         void BuildSaver(Pane p)

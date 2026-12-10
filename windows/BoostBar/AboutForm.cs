@@ -1,14 +1,24 @@
 using System;
 using System.Drawing;
+using System.IO;
 using System.Windows.Forms;
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.WinForms;
 
 namespace BoostBar
 {
     /// "About BoostBar" + the energydrinkware tip page.
+    ///
+    /// Online, the window shows the About page from biz-cord.com (same design, plus a big Shop at Amazon button). It
+    /// opens straight away with the built-in page and swaps to the web page once that has loaded, so it never waits on
+    /// the network; offline, without the WebView2 runtime, or if the page doesn't load in a few seconds, the built-in
+    /// page (no Amazon link) stays. The web page holds no Amazon link either: its button opens MacsBoost's page in the
+    /// browser, where the Associates links live, because Amazon doesn't allow them in installed software. Every link
+    /// opens in the browser.
     class AboutForm : Form
     {
         static AboutForm shared;
-        const string Amount = "4.95", StripeUrl = "https://biz-cord.com/boostbar/donate";
+        const string Amount = "4.95", WebAbout = "https://biz-cord.com/boostbar/app/about.html", StripeUrl = "https://biz-cord.com/boostbar/donate";
         static readonly (string Title, string Url)[] Sites =
         {
             ("macsboost.com", "https://macsboost.com"), ("ssi-d.com", "https://ssi-d.com"), ("x1racing.com", "https://x1racing.com"),
@@ -41,6 +51,7 @@ namespace BoostBar
             if (shared == null || shared.IsDisposed) shared = new AboutForm();
             shared.Show();
             shared.Activate();
+            shared.TryWebPage();
         }
 
         static string Esc(string s) => Uri.EscapeDataString(s);
@@ -89,27 +100,21 @@ namespace BoostBar
             };
 
             Add(Lbl("BoostBar " + Updater.CurrentVersion + " is energydrinkware ⚡", Color.FromArgb(116, 251, 76), new Font("Segoe UI Semibold", 14f)));
-            Add(Lbl("It's free. Shop Amazon through MacsBoost to keep the boost coming.\nBy Mac McAlpine · MacsBoost"), 0, 8);
+            Add(Lbl("It's free. If you like it, buy Mac an energy drink: $" + Amount + " keeps the boost coming.\nBy Mac McAlpine · MacsBoost"), 0, 12);
 
-            // the big glowing Amazon button (twice the size of the old pay buttons), with the card tip beside it.
-            // MacsBoost's Amazon page on macsboost.com carries the Associates links: Amazon doesn't allow them inside installed software.
             var pays = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false };
-            var shop = new GlowButton("Shop at Amazon", "Same prices · keeps the boost coming", new Size(300, 72)) { BackColor = BackColor, Margin = Padding.Empty };
-            new ToolTip().SetToolTip(shop, "Opens MacsBoost's Amazon page on macsboost.com");
-            shop.Click += (s, e) => Shell.Open(App.ShopPage);
-            pays.Controls.Add(shop);
-            var card = new Button { Text = "Card  $" + Amount, BackColor = Color.FromArgb(99, 91, 255), ForeColor = Color.White, FlatStyle = FlatStyle.Flat,
-                Width = 150, Height = 40, Font = new Font("Segoe UI Semibold", 10f), Margin = new Padding(4, (shop.Height - 40) / 2, 0, 0) };
-            card.FlatAppearance.BorderSize = 0;
-            new ToolTip().SetToolTip(card, "Buy Mac a $" + Amount + " energy drink by card (Stripe) on biz-cord.com");
-            card.Click += (s, e) =>
+            void Pay(string text, Color c, string tip, Action act)
             {
-                Shell.Open(StripeUrl + "?amount=" + Amount + "&app=BoostBar&version=" + Esc(Updater.CurrentVersion) + "&platform=windows");
-                App.Shared?.Tipped();
-            };
-            pays.Controls.Add(card);
-            Add(pays, 0, 4);
-            Add(Lbl("As an Amazon Associate, MacsBoost earns from qualifying purchases. Cards go through Stripe.",
+                var b = new Button { Text = text, BackColor = c, ForeColor = Color.White, FlatStyle = FlatStyle.Flat, Width = 150, Height = 40, Margin = new Padding(5, 0, 5, 0), Font = new Font("Segoe UI Semibold", 10f) };
+                b.FlatAppearance.BorderSize = 0;
+                new ToolTip().SetToolTip(b, tip);
+                b.Click += (s, e) => { act(); App.Shared?.Tipped(); };
+                pays.Controls.Add(b);
+            }
+            Pay("Card  $" + Amount, Color.FromArgb(99, 91, 255), "Pay $" + Amount + " by card (Stripe) on biz-cord.com", () =>
+                Shell.Open(StripeUrl + "?amount=" + Amount + "&app=BoostBar&version=" + Esc(Updater.CurrentVersion) + "&platform=windows"));
+            Add(pays, 0, 8);
+            Add(Lbl("Card payments are processed by Stripe on biz-cord.com.",
                      Color.FromArgb(170, 170, 170), new Font("Segoe UI", 8.5f)), 0, 14);
 
             Add(Lbl("More from MacsBoost", null, new Font("Segoe UI Semibold", 10.5f)), 0, 4);
@@ -150,8 +155,7 @@ namespace BoostBar
 
         readonly bool dark = Theme.AppsUseDark;
 
-        /// Light mode: the dark page's colours swapped for light ones (the pay buttons keep their own colours, and the
-        /// Amazon button's glow takes the light background).
+        /// Light mode: the dark page's colours swapped for light ones (the pay buttons keep their own colours).
         void Lighten(Control root)
         {
             if (root == this) { BackColor = SystemColors.Window; ForeColor = SystemColors.WindowText; }
@@ -165,6 +169,86 @@ namespace BoostBar
                 if (c is LinkLabel l) { l.LinkColor = Color.FromArgb(30, 125, 20); l.ActiveLinkColor = Color.FromArgb(10, 80, 10); }
                 Lighten(c);
             }
+        }
+
+        // ---- the web About page ----
+
+        WebView2 web;
+        bool webShown, webLoading;
+        Timer webGiveUp;
+
+        static bool IsAboutPage(string uri) =>
+            Uri.TryCreate(uri, UriKind.Absolute, out var u) && u.Scheme == "https" && (u.Host == "biz-cord.com" || u.Host == "www.biz-cord.com")
+            && u.AbsolutePath.StartsWith("/boostbar/app/about", StringComparison.Ordinal);
+
+        static void OpenOutside(string uri)
+        {
+            if (Uri.TryCreate(uri, UriKind.Absolute, out var u) && (u.Scheme == "https" || u.Scheme == "http" || u.Scheme == "mailto")) Shell.Open(u.AbsoluteUri);
+        }
+
+        async void TryWebPage()
+        {
+            bool online;
+            try { online = System.Net.NetworkInformation.NetworkInterface.GetIsNetworkAvailable(); } catch { online = false; }
+            if (!online) { if (webShown) ShowBuiltIn(); return; }
+            if (webShown || webLoading) return;
+            webLoading = true;
+            try
+            {
+                web = new WebView2 { Dock = DockStyle.Fill, Visible = false, DefaultBackgroundColor = BackColor };
+                Controls.Add(web);
+                // its own data folder: the screen savers' WebView2 runs with other options, and two can't share one
+                var data = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "BoostBar", "WebView2-About");
+                await web.EnsureCoreWebView2Async(await CoreWebView2Environment.CreateAsync(null, data));
+                if (web == null) return;
+                var core = web.CoreWebView2;
+                core.Settings.AreDevToolsEnabled = false;
+                core.Settings.AreDefaultContextMenusEnabled = false;
+                core.Settings.IsStatusBarEnabled = false;
+                core.Settings.IsZoomControlEnabled = false;
+                // only the About page itself loads here; every link it offers opens in the browser
+                core.NewWindowRequested += (s, e) => { e.Handled = true; OpenOutside(e.Uri); };
+                core.NavigationStarting += (s, e) => { if (!IsAboutPage(e.Uri)) { e.Cancel = true; if (e.IsUserInitiated) OpenOutside(e.Uri); } };
+                core.NavigationCompleted += async (s, e) =>
+                {
+                    // anything but a 200 (a captive portal, a missing page) counts as no page
+                    if (web == null || webShown) return;
+                    if (!e.IsSuccess || e.HttpStatusCode != 200 || !IsAboutPage(core.Source)) { DropWebPage(); return; }
+                    var h = await core.ExecuteScriptAsync("document.documentElement.scrollHeight");
+                    ShowWebPage(double.TryParse(h, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var px) ? px : 700);
+                };
+                webGiveUp = new Timer { Interval = 6000 };
+                webGiveUp.Tick += (s, e) => { webGiveUp.Stop(); if (!webShown) DropWebPage(); };
+                webGiveUp.Start();
+                core.Navigate(WebAbout + "?v=" + Esc(Updater.CurrentVersion) + "&platform=windows");
+            }
+            catch { DropWebPage(); }     // no WebView2 runtime, or it failed to start: the built-in page stays
+        }
+
+        void DropWebPage()
+        {
+            webGiveUp?.Stop(); webGiveUp?.Dispose(); webGiveUp = null;
+            webLoading = false;
+            if (web != null) { Controls.Remove(web); web.Dispose(); web = null; }
+        }
+
+        /// The page has loaded: put it over the built-in one, the window sized to the page (within the screen), top edge kept.
+        void ShowWebPage(double cssHeight)
+        {
+            if (web == null) return;
+            webGiveUp?.Stop();
+            webShown = true; webLoading = false;
+            var h = (int)Math.Round(Math.Max(300, cssHeight) * DeviceDpi / 96.0);
+            ClientSize = new Size(ClientSize.Width, Math.Min(h, Screen.FromControl(this).WorkingArea.Height - 60));
+            web.Visible = true;
+            web.BringToFront();
+        }
+
+        void ShowBuiltIn()
+        {
+            webShown = false;
+            DropWebPage();
+            FitToContent();
         }
 
         PictureBox banner;

@@ -523,16 +523,16 @@ namespace BoostBar
             Toast.FlashNear("⚡  Maximum Boost! Thanks", b, !window.TaskbarOnTop && (window.Embedded || b.Y > Screen.FromRectangle(b).Bounds.Height / 2));
         }
 
-        /// MacsBoost's shopping pages, on macsboost.com: the Santa toy picks, and the everyday Amazon page. The Amazon
-        /// links (with the Associates tag) live on those pages, not in the app: Amazon doesn't allow them in installed software.
-        public const string SantaShopPage = "https://macsboost.com/santa/?ref=boostbar", ShopPage = "https://macsboost.com/amazon/?ref=boostbar";
+        /// The Santa toy picks on biz-cord.com, opened in the browser. The Amazon links (with the Associates tag) live on
+        /// that page, not in the app: Amazon doesn't allow them in installed software.
+        public const string SantaShopPage = "https://biz-cord.com/boostbar/santa.html?ref=boostbar";
 
-        /// Clicking the eyes: in Santa season (the hat is on) the toy picks; otherwise the Amazon page, unless that is
-        /// turned off in Settings ▸ Eyes, when it is the About window as before.
+        /// Clicking the eyes: the toy picks while they wear the Santa hat (and the PC is online); otherwise About.
         void EyesClicked()
         {
-            if (StripRenderer.SantaWanted(Prefs.SantaHat)) Shell.Open(SantaShopPage);
-            else if (Prefs.EyesShop) Shell.Open(ShopPage);
+            bool online;
+            try { online = System.Net.NetworkInformation.NetworkInterface.GetIsNetworkAvailable(); } catch { online = false; }
+            if (StripRenderer.SantaWanted(Prefs.SantaHat) && online) Shell.Open(SantaShopPage);
             else AboutForm.ShowShared();
         }
 

@@ -23,6 +23,8 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
+    <!-- for the About window's web page; keep the same version as BoostBarSaver, which unpacks these DLLs into the same folder -->
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.2651.64" />
     <Reference Include="System.Windows.Forms" />
     <Reference Include="System.Drawing" />
     <Reference Include="System.Web.Extensions" />
