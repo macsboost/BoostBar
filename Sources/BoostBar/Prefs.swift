@@ -192,6 +192,8 @@ enum Prefs {
     static func set(_ v: Bool, _ k: String) { d.set(v, forKey: k) }
 
     static var useBits: Bool { get { bool(K.useBits) } set { set(newValue, K.useBits) } }
+    /// A red glow around the network meter when there's no internet (off unless turned on).
+    static var netInternetGlow: Bool { get { d.bool(forKey: "netInternetGlow") } set { d.set(newValue, forKey: "netInternetGlow") } }
     static var netUnit: NetworkMonitor.Unit {
         get { NetworkMonitor.Unit(rawValue: d.integer(forKey: K.netUnit)) ?? .auto }
         set { d.set(newValue.rawValue, forKey: K.netUnit) }
