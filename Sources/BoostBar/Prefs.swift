@@ -192,6 +192,8 @@ enum Prefs {
     static func set(_ v: Bool, _ k: String) { d.set(v, forKey: k) }
 
     static var useBits: Bool { get { bool(K.useBits) } set { set(newValue, K.useBits) } }
+    /// A red glow around the network meter when there's no internet (off unless turned on).
+    static var netInternetGlow: Bool { get { d.bool(forKey: "netInternetGlow") } set { d.set(newValue, forKey: "netInternetGlow") } }
     static var netUnit: NetworkMonitor.Unit {
         get { NetworkMonitor.Unit(rawValue: d.integer(forKey: K.netUnit)) ?? .auto }
         set { d.set(newValue.rawValue, forKey: K.netUnit) }
@@ -295,7 +297,9 @@ enum Prefs {
     static var fitBar: Bool { get { d.bool(forKey: "fitBar") } set { d.set(newValue, forKey: "fitBar") } }
     /// Mac: points kept clear between the bar and the notch (macOS 27 puts its expand button there when anything overflows).
     static var notchClearance: Double {
-        get { d.object(forKey: "notchClearance") == nil ? 45 : d.double(forKey: "notchClearance") }
+        // 20 unless the slider was moved (it was 45 while the left half was a menu bar item whose overflow brought up
+        // macOS 27's expand button; BoostBar now holds the left pieces itself)
+        get { d.object(forKey: "notchClearance") == nil ? 20 : d.double(forKey: "notchClearance") }
         set { d.set(newValue, forKey: "notchClearance") }
     }
     static var verticalLabels: Bool { get { bool(K.verticalLabels) } set { set(newValue, K.verticalLabels) } }

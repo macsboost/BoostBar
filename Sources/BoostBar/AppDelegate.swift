@@ -194,7 +194,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var itemPad: CGFloat = 16
     /// Extra room kept clear of the notch, learned each time macOS put the whole bar away anyway (reset when the
     /// clearance is changed in Settings).
-    private var learnedMargin: CGFloat = CGFloat(UserDefaults.standard.double(forKey: "barLearnedMargin"))
+    private var learnedMargin: CGFloat = min(24, CGFloat(UserDefaults.standard.double(forKey: "barLearnedMargin")))
     private var hiddenSeen = 0
     private var marginChangedAt = Date.distantPast
     /// No joining the halves again until then (joined once and macOS put the bar away).
@@ -229,6 +229,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         watchScreenSleep()
         Motion.watch()
         Online.watch()
+        InternetCheck.shared.onChange = { [weak self] in
+            BarLog.shared.event(InternetCheck.shared.noInternet ? "no internet" : "internet back")
+            self?.refreshStatus()
+        }
         Prefs.registerDefaults()
         if let i = CommandLine.arguments.firstIndex(of: "--snapshot-settings"), i + 1 < CommandLine.arguments.count {
             settingsWindow.snapshot(to: CommandLine.arguments[i + 1])   // layout check: render every Settings tab, then quit
@@ -685,6 +689,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         graphView.upColor = Prefs.upColor
         graphView.downColor = Prefs.downColor
         graphView.battery = battery
+        InternetCheck.shared.setEnabled(Prefs.netInternetGlow && Prefs.showNetwork)
+        graphView.noInternet = Prefs.netInternetGlow && InternetCheck.shared.noInternet
         graphView.up = net.upHistory
         graphView.down = net.downHistory
         graphView.upText = NetworkMonitor.format(net.currentUp, bits: bits, unit: Prefs.netUnit)
@@ -823,7 +829,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             hidePinned("the menu bar is hidden (full screen or auto-hide)"); return
         }
         let w = BarSliceView.length(for: spans)
-        let frame = NSRect(x: (start - 8 - w).rounded(), y: rf.minY, width: w, height: rf.height)
+        // level with the right-hand item's button, not its window: on macOS 27 the window is the full height of the
+        // menu bar and the button sits inside it, so matching the window put the left pieces a few points low
+        let band = right.button.map { rw.convertToScreen($0.convert($0.bounds, to: nil)) } ?? rf
+        let frame = NSRect(x: (start - 8 - w).rounded(), y: band.minY, width: w, height: band.height)
         if let menus = BarFit.frontMenusEnd(), menus > frame.minX - 6 {
             hidePinned("the front app's menus reach it (they end at \(Int(menus)), it starts at \(Int(frame.minX)))"); return
         }
@@ -1195,7 +1204,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// macOS put the bar's right-hand item (or the one-piece bar) away behind its » button: it now sits to the left of
     /// the notch even with the menu bar collapsed. The room it measured wasn't enough after all, so keep 8 more points
-    /// clear and lay the bar out again (up to 64 extra; seen twice running, at least 4 seconds after the last change).
+    /// clear and lay the bar out again (up to 24 extra; seen twice running, at least 4 seconds after the last change).
     private func checkHidden() {
         guard let item = splitActive ? slices["right"]?.item : statusItem, item.isVisible, let w = item.button?.window,
               let screen = w.screen, let right = screen.auxiliaryTopRightArea, let left = screen.auxiliaryTopLeftArea,
@@ -1211,7 +1220,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             refreshStatus()
             return
         }
-        guard hiddenSeen >= 2, Date().timeIntervalSince(marginChangedAt) > 4, learnedMargin < 64 else { return }
+        guard hiddenSeen >= 2, Date().timeIntervalSince(marginChangedAt) > 4, learnedMargin < 24 else { return }
         hiddenSeen = 0
         marginChangedAt = Date()
         learnedMargin += 8

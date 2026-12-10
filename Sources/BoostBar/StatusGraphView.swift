@@ -85,7 +85,9 @@ final class StatusGraphView: NSView {
             // badge), so a bar that only just fits would otherwise pass a piece back and forth between the two items,
             // and every pass makes macOS lay the menu bar out again. Giving a piece up is immediate; taking one back
             // waits until there are 12 points to spare.
-            if cutKnown, let prev = cutSeg == nil ? 0 : extents.firstIndex(where: { $0.seg == cutSeg }), prev > chosen {
+            // (Not during a drag or straight after one: the remembered break is a piece, and once pieces have been
+            // reordered it no longer marks the same place, which left a piece dropped first on the right stuck on the left.)
+            if cutKnown, dragging == nil, let prev = cutSeg == nil ? 0 : extents.firstIndex(where: { $0.seg == cutSeg }), prev > chosen {
                 chosen = (chosen...prev).first(where: { rightLength($0) + Self.cutSlack <= budget }) ?? prev
             }
             // pieces dragged to the left of the notch stay there; the last piece always stays on the right
@@ -826,6 +828,7 @@ final class StatusGraphView: NSView {
         if s.dragged {
             NSCursor.pop()
             dragging = nil
+            cutKnown = false
             // tidy the left set: it is the leading pieces up to the last one placed there
             let visible = order.filter { !rect(of: $0).isEmpty }
             if let last = visible.lastIndex(where: { leftSet.contains($0) }) {
@@ -1712,6 +1715,28 @@ final class StatusGraphView: NSView {
         return ink
     }
 
+    /// No internet (Settings ▸ Network & Disks ▸ Glow red…): the network meter gets a red frame with a glow.
+    var noInternet = false { didSet { if noInternet != oldValue { needsDisplay = true; onInvalidate?(nil) } } }
+
+    /// The red frame and glow around a network graph, bar or numbers. It stays within the meter's own box (the frame
+    /// on the graph's edge, the glow in the 3 points above and below and 2 at the sides), so nothing moves.
+    private func drawNoInternet(around g: NSRect) {
+        guard noInternet else { return }
+        NSGraphicsContext.saveGraphicsState()
+        NSBezierPath(rect: g.insetBy(dx: -2, dy: -3)).addClip()
+        let red = barIsLight ? NSColor(srgbRed: 0.86, green: 0.05, blue: 0.08, alpha: 1) : NSColor(srgbRed: 1, green: 0.23, blue: 0.19, alpha: 1)
+        let glow = NSShadow()
+        glow.shadowColor = red
+        glow.shadowBlurRadius = 3
+        glow.shadowOffset = .zero
+        glow.set()
+        red.setStroke()
+        let frame = NSBezierPath(roundedRect: g.insetBy(dx: 0.5, dy: 0.5), xRadius: 1.5, yRadius: 1.5)
+        frame.lineWidth = 1
+        frame.stroke(); frame.stroke()      // twice: a fuller glow
+        NSGraphicsContext.restoreGraphicsState()
+    }
+
     private func drawNetwork(in r: NSRect, up: [Double], down: [Double], upText: String, downText: String,
                              label: NSColor, font: NSFont) {
         // the numbers sit on the bar itself; the graph sits on its plate, the same one the CPU and GPU charts use
@@ -1745,6 +1770,9 @@ final class StatusGraphView: NSView {
             }
             plateInk.withAlphaComponent(0.35).setFill()
             NSBezierPath(rect: NSRect(x: g.minX, y: mid - 0.5, width: g.width, height: 1)).fill()
+            drawNoInternet(around: g)
+        } else {
+            drawNoInternet(around: NSRect(x: r.minX, y: 3, width: r.width, height: r.height - 6))      // numbers only
         }
         guard netShowsText else { return }
 
@@ -1780,6 +1808,7 @@ final class StatusGraphView: NSView {
         }
         NSColor.black.setFill()
         NSBezierPath(rect: NSRect(x: g.minX, y: mid - 0.5, width: g.width, height: 1)).fill()
+        drawNoInternet(around: g)
     }
 
     private func drawBattery(_ b: BatteryReading, in r: NSRect, label: NSColor, font: NSFont) {

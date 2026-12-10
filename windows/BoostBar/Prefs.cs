@@ -117,6 +117,8 @@ namespace BoostBar
         public static bool ShowNetwork { get => GetBool("showNetwork", true); set => SetBool("showNetwork", value); }
         /// What the taskbar shows for the network: 0 = graph and numbers, 1 = graph only, 2 = numbers only.
         /// 0 graph and numbers, 1 graph only, 2 numbers only, 3 a slim bar (upload up, download down from a middle line).
+        /// A red glow around the network meter when there's no internet (off unless turned on).
+        public static bool NetInternetGlow { get => GetBool("netInternetGlow", false); set => SetBool("netInternetGlow", value); }
         public static int NetDisplay { get => Math.Min(3, Math.Max(0, GetInt("networkDisplay", 0))); set => SetInt("networkDisplay", value); }
         public static bool NetSplit { get => GetBool("networkGraphPerConnection", true); set => SetBool("networkGraphPerConnection", value); }
         public static bool UseBits { get => GetBool("useBits", false); set => SetBool("useBits", value); }

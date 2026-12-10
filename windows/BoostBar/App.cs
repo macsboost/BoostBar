@@ -240,6 +240,8 @@ namespace BoostBar
             var bits = Prefs.UseBits; var unit = Prefs.NetUnit;
             Battery = BatteryMonitor.HasBattery ? BatteryMonitor.Read() : null;
             strip.Battery = Battery;
+            InternetCheck.Tick(Prefs.NetInternetGlow && Prefs.ShowNetwork);
+            strip.NoInternet = Prefs.NetInternetGlow && InternetCheck.NoInternet;
             strip.Up = Net.Up.Values; strip.Down = Net.Down.Values;
             strip.UpText = Fmt.Rate(Net.CurrentUp, bits, unit);
             strip.DownText = Fmt.Rate(Net.CurrentDown, bits, unit);

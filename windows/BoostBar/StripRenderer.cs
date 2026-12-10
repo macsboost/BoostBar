@@ -101,6 +101,8 @@ namespace BoostBar
         /// Network display: 0 = graph and numbers, 1 = graph only, 2 = numbers only.
         public int NetDisplay;
         public bool LightBar;
+        /// No internet (Settings ▸ Network ▸ Glow red…): the network meter gets a red frame with a glow.
+        public bool NoInternet;
         public Segment? Dragging;
 
         // layout
@@ -578,12 +580,29 @@ namespace BoostBar
             g.FillPolygon(b, pts);
         }
 
+        /// The red frame and glow around a network graph, bar or numbers. It stays within the meter's own box (the frame
+        /// on the graph's edge, the glow in the 3 points above and below and 2 at the sides), so nothing moves.
+        void DrawNoInternet(Graphics g, RectangleF gr)
+        {
+            if (!NoInternet) return;
+            var red = LightBar ? Color.FromArgb(219, 13, 20) : Color.FromArgb(255, 59, 48);
+            var state = g.Save();
+            g.SetClip(RectangleF.Inflate(gr, 2, 3), CombineMode.Intersect);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            // the glow: wider, fainter strokes under the frame
+            foreach (var (w, a) in new[] { (6f, 0.16), (4f, 0.28), (2.4f, 0.45) })
+                using (var p = new Pen(A(red, a), w) { LineJoin = LineJoin.Round }) g.DrawRectangle(p, gr.X + 0.5f, gr.Y + 0.5f, gr.Width - 1, gr.Height - 1);
+            using (var p = new Pen(red, 1f)) g.DrawRectangle(p, gr.X + 0.5f, gr.Y + 0.5f, gr.Width - 1, gr.Height - 1);
+            g.Restore(state);
+        }
+
         void DrawNetwork(Graphics g, RectangleF r, double[] up, double[] down, string upText, string downText, Color ink)
         {
             var upC = TraceColor(UpColor); var downC = TraceColor(DownColor);
             var gr = new RectangleF(r.X, 3, GraphWidth, BandHeight - 6);
             var mid = gr.Y + gr.Height / 2;
-            if (NetShowsGraph) DrawNetworkGraph(g, gr, up, down, PlateTrace(UpColor), PlateTrace(DownColor), MeterInk);
+            if (NetShowsGraph) { DrawNetworkGraph(g, gr, up, down, PlateTrace(UpColor), PlateTrace(DownColor), MeterInk); DrawNoInternet(g, gr); }
+            else DrawNoInternet(g, new RectangleF(r.X, 3, r.Width, BandHeight - 6));      // numbers only
             if (!NetShowsText) return;
 
             var tx = NetShowsGraph ? gr.Right + 4 : r.X;
@@ -817,6 +836,7 @@ namespace BoostBar
             if (ld > 0)
                 using (var b = new SolidBrush(PlateTrace(DownColor))) g.FillRectangle(b, gr.X, mid + 0.5f, gr.Width, Math.Max(1, half * ld));
             using (var b = new SolidBrush(Color.Black)) g.FillRectangle(b, gr.X, mid - 0.5f, gr.Width, 1);
+            DrawNoInternet(g, gr);
         }
 
         void DrawSingleBar(Graphics g, RectangleF r, double value, Color? color)

@@ -469,6 +469,8 @@ namespace BoostBar
             p.Popup("Smallest unit", new[] { "KB/s and up", "MB/s and up" }, () => Prefs.NetUnit == Fmt.NetUnit.Mega ? 1 : 0, i => Prefs.NetUnit = i == 1 ? Fmt.NetUnit.Mega : Fmt.NetUnit.Auto);
             p.Popup("Connections", new[] { "Separate (one each for LAN, Wi-Fi, …)", "Combined (all connections together)" }, () => Prefs.NetSplit ? 0 : 1, i => Prefs.NetSplit = i == 0);
             p.Check("Show bits per second (Kb/s, Mb/s) instead of bytes", () => Prefs.UseBits, v => Prefs.UseBits = v);
+            p.Check("Glow red when there's no internet", () => Prefs.NetInternetGlow, v => Prefs.NetInternetGlow = v);
+            p.Note("A red glow around the network graph or bar while the internet can't be reached. BoostBar asks biz-cord.com for a few hundred bytes when the network changes and every 5 minutes after that (every minute while it's failing).", small: true);
             p.Dynamic(() => App.Shared?.NetworkSummary() ?? "");
             p.Note("Hover over the readout for a chart: upload above, download below, with the totals sent and received. With separate connections, each one has its own chart.");
             p.Fold("Network Colors");
