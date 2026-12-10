@@ -87,6 +87,9 @@ final class LightScene {
         count > 0 ? ((base + dir * row) % count + count) % count : 0
     }
     private var liftWires = 0
+    /// The screen's own string comes first: this many bulbs and wires. A strip draws only its own kind (the screen's
+    /// string, or the strings on windows and the ones hung by hand), because the two can sit on different layers.
+    private var edgeBulbs = 0, edgeWires = 0
 
     // Swinging: each bulb is a little pendulum about its socket, with its own weight (so its own pace). `swing` is how
     // far it has turned from the way it hangs at rest.
@@ -385,6 +388,7 @@ final class LightScene {
             for s in strips.suffix(3) { s.edge = true }
         }
         setUpSwing(edge: l.bulbs.count)
+        edgeBulbs = l.bulbs.count; edgeWires = l.wires.count
         if !look.retro {
             buildSprites(sh)
             kr = max(1, Int((glowR * scale).rounded(.up)))
@@ -695,12 +699,15 @@ final class LightScene {
 
         for st in strips {
             let count = st.buf.count
+            let eb = edgeBulbs, ew = edgeWires, isEdge = st.edge
+            func mine(_ i: Int) -> Bool { (i < eb) == isEdge }
+            func myWire(_ i: Int) -> Bool { (i < ew) == isEdge }
             if !moving, swung {
                 if st.wireCache == nil {
                     var c = [UInt8](repeating: 0, count: count)
                     // (an icicle's drops are left out: their cords bend, so they are drawn each frame)
                     let skip = look.type == .icicle ? max(0, liftWires - 1) : 0
-                    c.withUnsafeMutableBufferPointer { cp in for (wi, w) in wires.enumerated() where wi >= skip { drawWire(st, cp.baseAddress!, w) } }
+                    c.withUnsafeMutableBufferPointer { cp in for (wi, w) in wires.enumerated() where wi >= skip && myWire(wi) { drawWire(st, cp.baseAddress!, w) } }
                     st.wireCache = c
                 }
                 st.buf = st.wireCache!
@@ -709,8 +716,8 @@ final class LightScene {
                     var c = [UInt8](repeating: 0, count: count)
                     c.withUnsafeMutableBufferPointer { cp in
                         let p = cp.baseAddress!
-                        for w in wires { drawWire(st, p, w) }
-                        for i in 0..<n {
+                        for (wi, w) in wires.enumerated() where myWire(wi) { drawWire(st, p, w) }
+                        for i in 0..<n where mine(i) {
                             if look.retro { drawRetro(st, p, x: bulbs[i].x, y: bulbs[i].y, angle: bulbs[i].angle, col: col[i], br: 0, inten: inten, socketOnly: true, glassOnly: false) }
                             else { drawSocket(st, p, i, x: bulbs[i].x, y: bulbs[i].y) }
                         }
@@ -724,25 +731,25 @@ final class LightScene {
             st.buf.withUnsafeMutableBufferPointer { bp in
                 let p = bp.baseAddress!
                 if moving {
-                    for (wi, w) in wires.prefix(liftWires).enumerated() {
+                    for (wi, w) in wires.prefix(liftWires).enumerated() where myWire(wi) {
                         let line = drops != nil && wi < drops!.count ? drops![wi] : w
                         drawWire(st, p, line.map { (x: $0.x, y: $0.y - gone * lift) })
                     }
                     var i = liftCount
                     while i < n {
                         let end = runStart[i] + runLen[i]
-                        drawWire(st, p, (i..<end).filter { pos[$0].show }.map { (x: pos[$0].x, y: pos[$0].y) })
+                        if mine(i) { drawWire(st, p, (i..<end).filter { pos[$0].show }.map { (x: pos[$0].x, y: pos[$0].y) }) }
                         i = end
                     }
                 }
                 if !look.retro {
                     if swung, !moving {
-                        if look.type == .icicle { for line in drops ?? Array(wires.prefix(max(0, liftWires - 1))) { drawWire(st, p, line) } }
-                        for i in 0..<n { drawSocket(st, p, i, x: pos[i].x, y: pos[i].y) }
+                        if look.type == .icicle, isEdge { for line in drops ?? Array(wires.prefix(max(0, liftWires - 1))) { drawWire(st, p, line) } }
+                        for i in 0..<n where mine(i) { drawSocket(st, p, i, x: pos[i].x, y: pos[i].y) }
                     }
-                    for i in 0..<n where pos[i].show { drawGlass(st, p, i, x: pos[i].x, y: pos[i].y, col: col[i], br: br[i], inten: inten, glowPass: true) }
+                    for i in 0..<n where pos[i].show && mine(i) { drawGlass(st, p, i, x: pos[i].x, y: pos[i].y, col: col[i], br: br[i], inten: inten, glowPass: true) }
                 }
-                for i in 0..<n where pos[i].show {
+                for i in 0..<n where pos[i].show && mine(i) {
                     if look.retro {
                         drawRetro(st, p, x: pos[i].x, y: pos[i].y, angle: bulbs[i].angle, col: col[i], br: br[i], inten: inten, socketOnly: false, glassOnly: !moving)
                     } else {

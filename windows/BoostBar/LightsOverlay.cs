@@ -1433,6 +1433,20 @@ namespace BoostBar
                     var iredrawn = ice.Render(ie.Leds, 1, 1, 0.7, true);
                     Check("icicle drops hang with gravity: a lean turns every stretch of cord, and the picture follows", leaning && iredrawn && !ice.Strips[0].Buf.SequenceEqual(straight));
                 }
+                {
+                    // a string on a window that sits under the screen's string: the window's strip (always in front) must
+                    // not carry the screen's bulbs, or they would show over the window when the screen's string hangs behind
+                    Func<bool, byte[]> windowStrip = withEdge =>
+                    {
+                        var wk = LightLook.Default; wk.Type = BulbType.C9; wk.Placement = withEdge ? 0 : 2;
+                        var ws = new LightScene(800, 500, 0, 500, 1, wk, new[] { new LightScene.Span { X0 = 100, Y0 = 12, X1 = 700, Y1 = 12, Tag = 7 } });
+                        var wleds = new Led[ws.Bulbs.Length];
+                        for (var q9 = 0; q9 < wleds.Length; q9++) { wleds[q9].C = new LRGB(255, 255, 255); wleds[q9].B = 1; }
+                        ws.Render(wleds, 1, 1, 0.7, false);
+                        return ws.Strips.First(x => !x.Edge).Buf.ToArray();
+                    };
+                    Check("a window's strip carries only the window's string, never the screen's bulbs that hang across it", windowStrip(false).SequenceEqual(windowStrip(true)));
+                }
                 var orgb = OpenRGBProto.Packet(2, OpenRGBProto.UpdateLEDs, OpenRGBProto.LedData(new byte[] { 255, 128, 0, 1, 2, 3 }));
                 Check("OpenRGB: a packet is ORGB, device, ID and size, low byte first", orgb.Take(16).SequenceEqual(new byte[] { 79, 82, 71, 66, 2, 0, 0, 0, 0x1A, 0x04, 0, 0, 14, 0, 0, 0 }));
                 Check("OpenRGB: LED data is its size, a count, then four bytes a colour", orgb.Skip(16).SequenceEqual(new byte[] { 14, 0, 0, 0, 2, 0, 255, 128, 0, 0, 1, 2, 3, 0 }));
