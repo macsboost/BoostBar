@@ -9,12 +9,11 @@ namespace BoostBar
 {
     /// "About BoostBar" + the energydrinkware tip page.
     ///
-    /// Online, the window shows the About page from biz-cord.com (same design, plus a big Shop at Amazon button). It
-    /// opens straight away with the built-in page and swaps to the web page once that has loaded, so it never waits on
-    /// the network; offline, without the WebView2 runtime, or if the page doesn't load in a few seconds, the built-in
-    /// page (no Amazon link) stays. The web page holds no Amazon link either: its button opens MacsBoost's page in the
-    /// browser, where the Associates links live, because Amazon doesn't allow them in installed software. Every link
-    /// opens in the browser.
+    /// Online, the window shows the About page from biz-cord.com (same design). It opens straight away with the
+    /// built-in page and swaps to the web page once that has loaded, so it never waits on the network; offline, without
+    /// the WebView2 runtime, or if the page doesn't load in a few seconds, the built-in page stays. Neither page has
+    /// anything about Amazon, not even a button that leads there: Amazon doesn't allow that in installed software. The
+    /// one big button on both is the energy drink tip (a card payment through Stripe). Every link opens in the browser.
     class AboutForm : Form
     {
         static AboutForm shared;
@@ -105,13 +104,13 @@ namespace BoostBar
             var pays = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false };
             void Pay(string text, Color c, string tip, Action act)
             {
-                var b = new Button { Text = text, BackColor = c, ForeColor = Color.White, FlatStyle = FlatStyle.Flat, Width = 150, Height = 40, Margin = new Padding(5, 0, 5, 0), Font = new Font("Segoe UI Semibold", 10f) };
+                var b = new Button { Text = text, BackColor = c, ForeColor = Color.FromArgb(6, 33, 10), FlatStyle = FlatStyle.Flat, Width = 420, Height = 58, Margin = new Padding(5, 0, 5, 0), Font = new Font("Segoe UI Semibold", 10f) };
                 b.FlatAppearance.BorderSize = 0;
                 new ToolTip().SetToolTip(b, tip);
                 b.Click += (s, e) => { act(); App.Shared?.Tipped(); };
                 pays.Controls.Add(b);
             }
-            Pay("Card  $" + Amount, Color.FromArgb(99, 91, 255), "Pay $" + Amount + " by card (Stripe) on biz-cord.com", () =>
+            Pay("⚡ Buy Mac an Energy Drink, Keep the Boost Coming!\nStripe $" + Amount, Color.FromArgb(116, 251, 76), "Pay $" + Amount + " by card (Stripe) on biz-cord.com", () =>
                 Shell.Open(StripeUrl + "?amount=" + Amount + "&app=BoostBar&version=" + Esc(Updater.CurrentVersion) + "&platform=windows"));
             Add(pays, 0, 8);
             Add(Lbl("Card payments are processed by Stripe on biz-cord.com.",
