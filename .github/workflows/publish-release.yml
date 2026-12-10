@@ -1,0 +1,92 @@
+name: Publish Release
+
+# Publishes the draft release for one version, after checking it. Releases are made as drafts by build.yml and
+# windows.yml (scripts/release-draft.sh); this is the step that makes one public, and it only runs when someone
+# starts it by hand with the version (Actions > Publish Release > Run workflow).
+#
+# It never creates, deletes or re-uploads a release or a file, and never touches any version but the one given.
+# "Checks only" runs every check and stops before publishing.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "The version to publish, like 1.3.150"
+        required: true
+        type: string
+      checks_only:
+        description: "Checks only (don't publish)"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency: publish-release
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Check the draft, then publish it
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION_INPUT: ${{ inputs.version }}
+          CHECKS_ONLY: ${{ inputs.checks_only }}
+        run: |
+          set -euo pipefail
+          R="$GITHUB_REPOSITORY"
+          V="$VERSION_INPUT"
+          fail() { echo "::error::$1"; echo "**Not published:** $1" >> "$GITHUB_STEP_SUMMARY"; exit 1; }
+          [[ "$V" =~ ^[0-9]+(\.[0-9]+){1,3}$ ]] || fail "\"$V\" isn't a version like 1.3.150."
+          TAG="v$V"
+
+          # 1. a DRAFT release for this version (found by listing: `gh release view` can't see drafts)
+          ROWS="$(gh api "repos/$R/releases?per_page=100" --paginate --jq ".[] | select(.tag_name == \"$TAG\") | \"\(.id) \(.draft)\"")"
+          [[ -n "$ROWS" ]] || fail "There is no release for $TAG."
+          [[ "$(wc -l <<<"$ROWS")" == 1 ]] || fail "There is more than one release for $TAG; sort that out by hand."
+          ID="${ROWS%% *}"
+          [[ "${ROWS##* }" == "true" ]] || fail "The release for $TAG is already published (it isn't a draft)."
+          echo "1. Draft release for $TAG found (id $ID)"
+
+          # 2. VERSION on main is this version
+          ON_MAIN="$(tr -d '[:space:]' < VERSION)"
+          [[ "$ON_MAIN" == "$V" ]] || fail "VERSION on main is $ON_MAIN, not $V."
+          echo "2. VERSION on main is $V"
+
+          # 3. all six files are on it, and the two checksums match their downloads
+          WANT=(BoostBar.zip BoostBar-Screensavers-macOS.saverpack BoostBar-Setup.exe BoostBar-Setup.exe.sha256
+                BoostBar-Screensavers-Windows.saverpack BoostBar-Screensavers-Windows.saverpack.sha256)
+          ASSETS="$(gh api "repos/$R/releases/$ID/assets?per_page=100" --jq '.[] | "\(.id) \(.name) \(.size)"')"
+          for name in "${WANT[@]}"; do
+            grep -q " $name " <<<"$ASSETS" || fail "$name is missing from the $TAG draft."
+          done
+          mkdir -p "$RUNNER_TEMP/assets"
+          fetch() {   # a draft's files download through the API, by asset id
+            local id; id="$(awk -v n="$1" '$2 == n { print $1 }' <<<"$ASSETS")"
+            gh api -H "Accept: application/octet-stream" "repos/$R/releases/assets/$id" > "$RUNNER_TEMP/assets/$1"
+          }
+          for name in BoostBar-Setup.exe BoostBar-Screensavers-Windows.saverpack; do
+            fetch "$name"; fetch "$name.sha256"
+            said="$(tr -d '\r' < "$RUNNER_TEMP/assets/$name.sha256" | awk '{ print tolower($1); exit }')"
+            is="$(sha256sum "$RUNNER_TEMP/assets/$name" | awk '{ print $1 }')"
+            [[ "$said" == "$is" ]] || fail "$name doesn't match its .sha256 (file $is, checksum file says $said)."
+            echo "   $name matches its checksum ($is)"
+          done
+          echo "3. All six files are on the draft and both checksums match"
+
+          LIST="$(awk '{ printf "- %s (%s bytes)\n", $2, $3 }' <<<"$ASSETS")"
+          if [[ "$CHECKS_ONLY" == "true" ]]; then
+            echo "Checks only: everything passed. Nothing was published."
+            { echo "### $TAG: checks passed, nothing published"; echo; echo "$LIST"; } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          # publish this one release and mark it Latest; nothing else is changed
+          URL="$(gh api -X PATCH "repos/$R/releases/$ID" -F draft=false -f make_latest=true --jq '.html_url')"
+          echo "Published $TAG: $URL"
+          { echo "### Published $TAG"; echo; echo "$URL"; echo; echo "$LIST"; } >> "$GITHUB_STEP_SUMMARY"
