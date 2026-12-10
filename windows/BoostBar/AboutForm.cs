@@ -8,7 +8,7 @@ namespace BoostBar
     class AboutForm : Form
     {
         static AboutForm shared;
-        const string Amount = "4.95", PayEmail = "mac@supermac.net", VenmoUser = "john-mcalpine-16", StripeUrl = "https://biz-cord.com/boostbar/donate";
+        const string Amount = "4.95", StripeUrl = "https://biz-cord.com/boostbar/donate";
         static readonly (string Title, string Url)[] Sites =
         {
             ("macsboost.com", "https://macsboost.com"), ("ssi-d.com", "https://ssi-d.com"), ("x1racing.com", "https://x1racing.com"),
@@ -89,26 +89,27 @@ namespace BoostBar
             };
 
             Add(Lbl("BoostBar " + Updater.CurrentVersion + " is energydrinkware ⚡", Color.FromArgb(116, 251, 76), new Font("Segoe UI Semibold", 14f)));
-            Add(Lbl("It's free. If you like it, buy Mac an energy drink: $" + Amount + " keeps the boost coming.\nBy Mac McAlpine · MacsBoost"), 0, 12);
+            Add(Lbl("It's free. Shop Amazon through MacsBoost and the boost keeps coming, at no extra cost to you.\nBy Mac McAlpine · MacsBoost"), 0, 8);
 
+            // the big glowing Amazon button (twice the size of the old pay buttons), with the card tip beside it.
+            // MacsBoost's Amazon page on macsboost.com carries the Associates links: Amazon doesn't allow them inside installed software.
             var pays = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false };
-            void Pay(string text, Color c, string tip, Action act)
+            var shop = new GlowButton("Shop at Amazon", "Same Amazon prices · keeps the boost coming", new Size(300, 72)) { BackColor = BackColor, Margin = Padding.Empty };
+            new ToolTip().SetToolTip(shop, "Opens MacsBoost's Amazon page on macsboost.com");
+            shop.Click += (s, e) => Shell.Open(App.ShopPage);
+            pays.Controls.Add(shop);
+            var card = new Button { Text = "Card  $" + Amount, BackColor = Color.FromArgb(99, 91, 255), ForeColor = Color.White, FlatStyle = FlatStyle.Flat,
+                Width = 150, Height = 40, Font = new Font("Segoe UI Semibold", 10f), Margin = new Padding(4, (shop.Height - 40) / 2, 0, 0) };
+            card.FlatAppearance.BorderSize = 0;
+            new ToolTip().SetToolTip(card, "Buy Mac a $" + Amount + " energy drink by card (Stripe) on biz-cord.com");
+            card.Click += (s, e) =>
             {
-                var b = new Button { Text = text, BackColor = c, ForeColor = Color.White, FlatStyle = FlatStyle.Flat, Width = 150, Height = 40, Margin = new Padding(5, 0, 5, 0), Font = new Font("Segoe UI Semibold", 10f) };
-                b.FlatAppearance.BorderSize = 0;
-                new ToolTip().SetToolTip(b, tip);
-                b.Click += (s, e) => { act(); App.Shared?.Tipped(); };
-                pays.Controls.Add(b);
-            }
-            Pay("PayPal  $" + Amount, Color.FromArgb(0, 112, 186), "Pay $" + Amount + " to " + PayEmail + " with PayPal", () =>
-                Shell.Open("https://www.paypal.com/cgi-bin/webscr?cmd=_xclick&business=" + Esc(PayEmail) + "&item_name=" + Esc("BoostBar energy drink") +
-                           "&amount=" + Amount + "&currency_code=USD&no_shipping=1"));
-            Pay("Venmo  $" + Amount, Color.FromArgb(0, 140, 255), "Pay $" + Amount + " to @" + VenmoUser + " on Venmo", () =>
-                Shell.Open("https://venmo.com/" + VenmoUser + "?txn=pay&amount=" + Amount + "&note=" + Esc("BoostBar energy drink ⚡")));
-            Pay("Card  $" + Amount, Color.FromArgb(99, 91, 255), "Pay $" + Amount + " by card (Stripe) on biz-cord.com", () =>
-                Shell.Open(StripeUrl + "?amount=" + Amount + "&app=BoostBar&version=" + Esc(Updater.CurrentVersion) + "&platform=windows"));
-            Add(pays, 0, 8);
-            Add(Lbl("Card payments are processed by Stripe on biz-cord.com.",
+                Shell.Open(StripeUrl + "?amount=" + Amount + "&app=BoostBar&version=" + Esc(Updater.CurrentVersion) + "&platform=windows");
+                App.Shared?.Tipped();
+            };
+            pays.Controls.Add(card);
+            Add(pays, 0, 4);
+            Add(Lbl("As an Amazon Associate, MacsBoost earns from qualifying purchases. Card tips go through Stripe on biz-cord.com.",
                      Color.FromArgb(170, 170, 170), new Font("Segoe UI", 8.5f)), 0, 14);
 
             Add(Lbl("More from MacsBoost", null, new Font("Segoe UI Semibold", 10.5f)), 0, 4);
@@ -149,7 +150,8 @@ namespace BoostBar
 
         readonly bool dark = Theme.AppsUseDark;
 
-        /// Light mode: the dark page's colours swapped for light ones (the pay buttons keep their own colours).
+        /// Light mode: the dark page's colours swapped for light ones (the pay buttons keep their own colours, and the
+        /// Amazon button's glow takes the light background).
         void Lighten(Control root)
         {
             if (root == this) { BackColor = SystemColors.Window; ForeColor = SystemColors.WindowText; }

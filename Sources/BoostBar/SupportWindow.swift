@@ -6,8 +6,6 @@ final class SupportWindow: NSObject, NSWindowDelegate {
     static let shared = SupportWindow()
 
     static let amount = "4.95"
-    static let payEmail = "mac@supermac.net"
-    static let venmoUser = "john-mcalpine-16"
     /// Card payments via Stripe, hosted on biz-cord.com (that page decides which Stripe link to use).
     static let stripeURL = "https://biz-cord.com/boostbar/donate"
 
@@ -61,6 +59,29 @@ final class SupportWindow: NSObject, NSWindowDelegate {
         w.makeKeyAndOrderFront(nil)
     }
 
+    /// Layout check (`--snapshot-settings`): render the About window to about.png. Drawn from its layers, so the
+    /// glowing Amazon button shows.
+    func snapshot(to dir: String) {
+        let w = makeWindow()
+        guard let v = w.contentView else { return }
+        v.wantsLayer = true
+        w.setFrameOrigin(NSPoint(x: -4000, y: -4000)); w.orderFrontRegardless()
+        v.layoutSubtreeIfNeeded(); v.displayIfNeeded()
+        CATransaction.flush()
+        let size = v.bounds.size, scale: CGFloat = 2
+        guard let layer = v.layer, let ctx = CGContext(data: nil, width: Int(size.width * scale), height: Int(size.height * scale), bitsPerComponent: 8,
+                                                       bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                                       bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return }
+        ctx.scaleBy(x: scale, y: scale)
+        ctx.setFillColor(NSColor.windowBackgroundColor.cgColor); ctx.fill(CGRect(origin: .zero, size: size))
+        layer.render(in: ctx)
+        w.orderOut(nil)
+        if let img = ctx.makeImage(), let png = NSBitmapImageRep(cgImage: img).representation(using: .png, properties: [:]) {
+            try? png.write(to: URL(fileURLWithPath: dir).appendingPathComponent("about.png"))
+            print("about snapshot", Int(size.width), "x", Int(size.height))
+        }
+    }
+
     // MARK: Payment / link actions
 
     private static func open(_ s: String) {
@@ -68,30 +89,9 @@ final class SupportWindow: NSObject, NSWindowDelegate {
     }
 
 #if !APPSTORE
-    @objc private func payPayPal() {
-        NotificationCenter.default.post(name: .boostBarTipClicked, object: nil)
-        var c = URLComponents(string: "https://www.paypal.com/cgi-bin/webscr")!
-        c.queryItems = [
-            .init(name: "cmd", value: "_xclick"),
-            .init(name: "business", value: Self.payEmail),
-            .init(name: "item_name", value: "BoostBar energy drink"),
-            .init(name: "amount", value: Self.amount),
-            .init(name: "currency_code", value: "USD"),
-            .init(name: "no_shipping", value: "1"),
-        ]
-        if let u = c.url { NSWorkspace.shared.open(u) }
-    }
-
-    @objc private func payVenmo() {
-        NotificationCenter.default.post(name: .boostBarTipClicked, object: nil)
-        var c = URLComponents(string: "https://venmo.com/\(Self.venmoUser)")!
-        c.queryItems = [
-            .init(name: "txn", value: "pay"),
-            .init(name: "amount", value: Self.amount),
-            .init(name: "note", value: "BoostBar energy drink ⚡"),
-        ]
-        if let u = c.url { NSWorkspace.shared.open(u) }
-    }
+    /// MacsBoost's Amazon page on macsboost.com. The links there carry MacsBoost's Amazon Associates tag; Amazon
+    /// doesn't allow those links inside installed software, so the app opens the page and the page has the links.
+    @objc private func shopAmazon() { NSWorkspace.shared.open(AppDelegate.shopPage) }
 
     @objc private func payStripe() {
         NotificationCenter.default.post(name: .boostBarTipClicked, object: nil)
@@ -136,7 +136,11 @@ final class SupportWindow: NSObject, NSWindowDelegate {
         let width: CGFloat = 640
         let banner = Bundle.main.image(forResource: "SupportBanner")
         let bannerH: CGFloat = banner.map { width * $0.size.height / max($0.size.width, 1) } ?? 0
+        #if APPSTORE
         let bodyH: CGFloat = 344
+        #else
+        let bodyH: CGFloat = 384
+        #endif
         let size = NSSize(width: width, height: bannerH + bodyH)
 
         let w = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled, .closable],
@@ -166,7 +170,7 @@ final class SupportWindow: NSObject, NSWindowDelegate {
         #if APPSTORE
         let blurbText = "It's free. If you like it, buy Mac an energy drink: it keeps the boost coming.\nBy Mac McAlpine · MacsBoost"
         #else
-        let blurbText = "It's free. If you like it, buy Mac an energy drink: $\(Self.amount) keeps the boost coming.\nBy Mac McAlpine · MacsBoost"
+        let blurbText = "It's free. Shop Amazon through MacsBoost and the boost keeps coming, at no extra cost to you.\nBy Mac McAlpine · MacsBoost"
         #endif
         let blurb = NSTextField(wrappingLabelWithString: blurbText)
         blurb.alignment = .center
@@ -200,31 +204,28 @@ final class SupportWindow: NSObject, NSWindowDelegate {
         content.addSubview(hint)
 
 #else
-        let pays: [(String, Selector, NSColor, String)] = [
-            ("PayPal  $\(Self.amount)", #selector(payPayPal), NSColor(srgbRed: 0, green: 0.44, blue: 0.73, alpha: 1),
-             "Pay $\(Self.amount) to \(Self.payEmail) with PayPal"),
-            ("Venmo  $\(Self.amount)", #selector(payVenmo), NSColor(srgbRed: 0.0, green: 0.55, blue: 1.0, alpha: 1),
-             "Pay $\(Self.amount) to @\(Self.venmoUser) on Venmo"),
-            ("Card  $\(Self.amount)", #selector(payStripe), NSColor(srgbRed: 0.39, green: 0.36, blue: 1.0, alpha: 1),
-             "Pay $\(Self.amount) by card (Stripe) on biz-cord.com"),
-        ]
-        let bw: CGFloat = 140, gap: CGFloat = 12
-        var x = (width - (bw * CGFloat(pays.count) + gap * CGFloat(pays.count - 1))) / 2
-        for (label, sel, color, tip) in pays {
-            let b = NSButton(title: label, target: self, action: sel)
-            b.bezelStyle = .rounded
-            b.controlSize = .large
-            b.bezelColor = color
-            b.contentTintColor = .white
-            b.font = .systemFont(ofSize: 14, weight: .semibold)
-            b.toolTip = tip
-            b.frame = NSRect(x: x, y: y, width: bw, height: 40)
-            content.addSubview(b)
-            x += bw + gap
-        }
+        // the big glowing Amazon button (twice the size of the old pay buttons), with the card tip beside it
+        y -= 32
+        let shop = GlowButton(title: "🛒  Shop at Amazon", subtitle: "Same Amazon prices · keeps the boost coming ⚡",
+                              target: self, action: #selector(shopAmazon))
+        shop.toolTip = "Opens MacsBoost's Amazon page on macsboost.com"
+        let shopW: CGFloat = 300, cardW: CGFloat = 140, gap: CGFloat = 16
+        var x = (width - shopW - gap - cardW) / 2
+        shop.frame = NSRect(x: x, y: y, width: shopW, height: 72)
+        content.addSubview(shop)
+        x += shopW + gap
+        let card = NSButton(title: "Card  $\(Self.amount)", target: self, action: #selector(payStripe))
+        card.bezelStyle = .rounded
+        card.controlSize = .large
+        card.bezelColor = NSColor(srgbRed: 0.39, green: 0.36, blue: 1.0, alpha: 1)
+        card.contentTintColor = .white
+        card.font = .systemFont(ofSize: 14, weight: .semibold)
+        card.toolTip = "Buy Mac a $\(Self.amount) energy drink by card (Stripe) on biz-cord.com"
+        card.frame = NSRect(x: x, y: y + 16, width: cardW, height: 40)
+        content.addSubview(card)
 
-        y -= 26
-        let hint = NSTextField(labelWithString: "Card payments are processed by Stripe on biz-cord.com.")
+        y -= 30
+        let hint = NSTextField(labelWithString: "As an Amazon Associate, MacsBoost earns from qualifying purchases. Card tips go through Stripe on biz-cord.com.")
         hint.font = .systemFont(ofSize: 11)
         hint.textColor = .tertiaryLabelColor
         hint.alignment = .center
