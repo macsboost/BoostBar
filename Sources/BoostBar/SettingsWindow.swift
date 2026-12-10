@@ -888,7 +888,15 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             p.note("To rearrange the pieces, drag one left or right along the menu bar itself. Each piece is switched on in its own tab.")
             p.button("Reset Order") { app.resetOrder() }
             p.divider()
-            p.header("Around the Notch")
+            p.check("Label the pieces with stacked text: NET, BAT, CPU, HDD", get: { Prefs.verticalLabels },
+                    set: { Prefs.verticalLabels = $0; app.applySettings() })
+            p.check("Name the boost gauges inside the dial: CPU, GPU, MEM", get: { Prefs.gaugeLabels },
+                    set: { Prefs.gaugeLabels = $0; app.applySettings() })
+            p.fold("Gauge Backdrop")
+            p.backdrop(level: { Prefs.cpuBackdrop }, setLevel: { Prefs.cpuBackdrop = $0 }, tintKey: Prefs.K.cpuBackdropTint,
+                       changed: { app.applySettings() })
+            p.note("The plate behind every gauge and chart (CPU, GPU, memory, the extra gauge and the network graph) so they stand out on a busy menu bar. One setting serves them all.")
+            p.fold("Around the Notch")
             p.note("On a MacBook with a notch, the bar sits right of the notch in one piece while it fits. Drag a piece to the left of the notch and it stays there; drag it back to the right and it stays there, when there is room. If the right side gets too crowded, pieces spill over to the left by themselves, from the left end of the bar, and come back when there is room. The last piece always stays on the right. Reset Order puts everything back on the right.")
             #if !APPSTORE
             p.note("To keep the pieces left of the notch in view, BoostBar holds them there itself (macOS 27 would fold them away behind its expand button). They step aside in full screen, while the menu bar is hidden, and when the front app's menus reach them. This needs the Accessibility permission, to see how far those menus reach; until it is allowed, macOS decides when the left pieces show.")
@@ -900,15 +908,6 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             p.check("Squeeze the bar to fit beside the notch", get: { Prefs.fitBar },
                     set: { Prefs.fitBar = $0; app.applySettings(); p.refresh() })
             p.note("Before anything spills over to the left of the notch, the bar slims down: first the stacked labels go, then dials and charts become slim bars. It grows back when there is room, such as on an external display.", indent: true)
-            p.check("Label the pieces with stacked text: NET, BAT, CPU, HDD", get: { Prefs.verticalLabels },
-                    set: { Prefs.verticalLabels = $0; app.applySettings() })
-            p.check("Name the boost gauges inside the dial: CPU, GPU, MEM", get: { Prefs.gaugeLabels },
-                    set: { Prefs.gaugeLabels = $0; app.applySettings() })
-            p.fold("Gauge Backdrop")
-            p.backdrop(level: { Prefs.cpuBackdrop }, setLevel: { Prefs.cpuBackdrop = $0 }, tintKey: Prefs.K.cpuBackdropTint,
-                       changed: { app.applySettings() })
-            p.note("The plate behind every gauge and chart (CPU, GPU, memory, the extra gauge and the network graph) so they stand out on a busy menu bar. One setting serves them all.")
-            p.fold("Notch Clearance")
             p.slider("Notch clearance", min: 0, max: 120, get: { Prefs.notchClearance }, set: { Prefs.notchClearance = $0.rounded(); app.notchClearanceChanged() },
                      value: { String(format: "%.0f pt", $0) })
             p.note("Space kept between the notch and the bar: macOS 27 puts its » button there when anything overflows. If macOS puts the whole bar away anyway, BoostBar keeps a little more clear by itself; changing this starts that over.", indent: true)
