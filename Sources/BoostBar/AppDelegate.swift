@@ -278,6 +278,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         LightsController.shared.onStatus = { NotificationCenter.default.post(name: .boostBarStateChanged, object: nil) }
         graphView.onDragBegan = { [weak self] in self?.hideHover() }
         graphView.onReorder = { [weak self] order in self?.setOrder(order) }
+        graphView.onLeftSetChanged = { set in
+            Prefs.leftPieces = set
+            BarLog.shared.event("kept left of the notch: " + (set.isEmpty ? "nothing" : set.map(\.rawValue).sorted().joined(separator: "+")))
+        }
+        // a drag's side of the notch: the pointer against the middle of the notch on the bar's display
+        graphView.dragSide = { [weak self] in
+            guard let self, let w = self.anchorButton?.window, let (screen, end) = BarFit.notchEdge(for: [w]),
+                  let start = BarFit.notchStart(on: screen) else { return nil }
+            let m = NSEvent.mouseLocation
+            guard m.x >= screen.frame.minX, m.x <= screen.frame.maxX else { return nil }
+            return m.x < (start + end) / 2
+        }
         if let button = statusItem.button {
             button.target = self
             button.action = #selector(statusButtonDown(_:))
@@ -596,7 +608,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let bits = Prefs.useBits
         battery = BatteryMonitor.hasBattery ? BatteryMonitor.read() : nil
 
-        if !graphView.isDragging { graphView.order = Prefs.segmentOrder }  // don't yank a piece mid-drag
+        if !graphView.isDragging { graphView.order = Prefs.segmentOrder; graphView.leftSet = Prefs.leftPieces }  // don't yank a piece mid-drag
         graphView.showNetwork = Prefs.showNetwork
         graphView.showBattery = Prefs.showBattery
         graphView.showDisks = diskSettings.showDisks
@@ -695,7 +707,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // the room beside the notch is measured by the fit check (see runFitCheck), not on every tick
         if split || Prefs.fitBar { if graphView.splitBudget == nil { updateBudget() } } else { graphView.splitBudget = nil }
         let slots = split ? graphView.slots(totalWidth: width) : []
-        let layoutKey = "\(split)|\(graphView.compact)|\(slots.map { "\($0.id):\($0.spans)" }.joined(separator: ","))|\(width)|\(graphView.networkRect)|\(graphView.batteryRect)|\(graphView.diskRect)|\(graphView.eyesRect)|\(graphView.cpuRect)|\(graphView.gpuRect)|\(graphView.memoryRect)|\(graphView.thermalRect)|\(graphView.boostRect)|\(graphView.weatherRect)|\(graphView.alertRect)|\(Prefs.netUnit.rawValue)|pin=\(pinEligible)|join=\(graphView.joinWhole)"
+        let layoutKey = "\(split)|\(graphView.compact)|\(slots.map { "\($0.id):\($0.spans)" }.joined(separator: ","))|\(width)|\(graphView.networkRect)|\(graphView.batteryRect)|\(graphView.diskRect)|\(graphView.eyesRect)|\(graphView.cpuRect)|\(graphView.gpuRect)|\(graphView.memoryRect)|\(graphView.thermalRect)|\(graphView.boostRect)|\(graphView.weatherRect)|\(graphView.alertRect)|\(Prefs.netUnit.rawValue)|pin=\(pinEligible)|join=\(graphView.joinWhole)|left=\(graphView.leftSet.map(\.rawValue).sorted())"
         if layoutKey != lastLayoutKey {
             lastLayoutKey = layoutKey
             if split { showSplit(slots, width: width, height: h) } else { showSingle(width: width) }
@@ -1583,6 +1595,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func resetOrder() {
+        Prefs.leftPieces = []
+        graphView.leftSet = []
         resetSplitPositions()
         setOrder(StatusGraphView.defaultOrder)
     }

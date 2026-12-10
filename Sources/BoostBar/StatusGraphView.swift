@@ -50,6 +50,14 @@ final class StatusGraphView: NSView {
     /// How wide the bar may be and still show: the room from its right edge to the notch, less what is kept clear.
     /// A split bar's right-hand item is held to it. Nil when it isn't known yet; infinite on a display without a notch.
     var splitBudget: CGFloat?
+    /// The pieces the user dragged to the left of the notch: they stay in the left half whatever room there is. Kept
+    /// as the leading pieces of the order (a piece ahead of one of these sits left too).
+    var leftSet: Set<Segment> = []
+    /// During a drag: is the pointer left of the notch (true), right of it (false), or is there no notch (nil)?
+    var dragSide: (() -> Bool?)?
+    /// The left set changed (during a drag, and tidied when it ends).
+    var onLeftSetChanged: ((Set<Segment>) -> Void)?
+
     /// Lay a split bar out as one item anyway: its halves were seen sitting side by side right of the notch, where the
     /// gap macOS puts between two items would show between them.
     var joinWhole = false
@@ -79,6 +87,10 @@ final class StatusGraphView: NSView {
             // waits until there are 12 points to spare.
             if cutKnown, let prev = cutSeg == nil ? 0 : extents.firstIndex(where: { $0.seg == cutSeg }), prev > chosen {
                 chosen = (chosen...prev).first(where: { rightLength($0) + Self.cutSlack <= budget }) ?? prev
+            }
+            // pieces dragged to the left of the notch stay there; the last piece always stays on the right
+            if budget.isFinite, let lastLeft = extents.lastIndex(where: { leftSet.contains($0.seg) }) {
+                chosen = max(chosen, min(lastLeft + 1, extents.count - 1))
             }
             cutKnown = true
             cutSeg = chosen == 0 ? nil : extents[chosen].seg
@@ -771,15 +783,36 @@ final class StatusGraphView: NSView {
             // have their middle to the left of the pointer.
             let visible = order.filter { !rect(of: $0).isEmpty }
             let others = visible.filter { $0 != seg }
-            let index = others.filter { rect(of: $0).midX < p.x }.count
+            var index = others.filter { rect(of: $0).midX < p.x }.count
+            // Which side of the notch the pointer is on decides which half the piece belongs to, and it stays there
+            // after the drop. Over neither half's own area (left of the notch with nothing there yet, or the gap
+            // beside it), the piece goes to the boundary: last on the left, or first on the right.
+            var sideChanged = false
+            if let left = dragSide?() {
+                let wasLeft = leftSet.contains(seg)
+                if left != wasLeft {
+                    if left { leftSet.insert(seg) } else { leftSet.remove(seg) }
+                    sideChanged = true
+                    onLeftSetChanged?(leftSet)
+                }
+                if mapped == nil, left || sideChanged {
+                    index = (others.lastIndex { leftSet.contains($0) } ?? -1) + 1
+                }
+            }
             var newVisible = others
             newVisible.insert(seg, at: index)
             let hidden = order.filter { !visible.contains($0) }
             let newOrder = newVisible + hidden
-            if newOrder != order {
+            if newOrder != order || sideChanged {
                 order = newOrder
                 layoutSegments(height: bounds.height)
                 onDragMoved?()
+                if sideChanged {
+                    // the piece jumped across the notch: measure the rest of the drag from where it landed
+                    s.start.x = rect(of: seg).midX
+                    s.mouse = NSEvent.mouseLocation
+                    press = s
+                }
             }
             display()   // the status button may be running its own tracking loop, which holds back normal redraws
             if window == nil { needsDisplay = true }      // split: repaint through the two items
@@ -793,6 +826,12 @@ final class StatusGraphView: NSView {
         if s.dragged {
             NSCursor.pop()
             dragging = nil
+            // tidy the left set: it is the leading pieces up to the last one placed there
+            let visible = order.filter { !rect(of: $0).isEmpty }
+            if let last = visible.lastIndex(where: { leftSet.contains($0) }) {
+                let tidy = leftSet.union(visible.prefix(last + 1))
+                if tidy != leftSet { leftSet = tidy; onLeftSetChanged?(leftSet) }
+            }
             display()
             if window == nil { needsDisplay = true }
             onReorder?(order)
