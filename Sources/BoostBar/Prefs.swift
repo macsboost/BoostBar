@@ -297,7 +297,9 @@ enum Prefs {
     static var fitBar: Bool { get { d.bool(forKey: "fitBar") } set { d.set(newValue, forKey: "fitBar") } }
     /// Mac: points kept clear between the bar and the notch (macOS 27 puts its expand button there when anything overflows).
     static var notchClearance: Double {
-        get { d.object(forKey: "notchClearance") == nil ? 45 : d.double(forKey: "notchClearance") }
+        // 20 unless the slider was moved (it was 45 while the left half was a menu bar item whose overflow brought up
+        // macOS 27's expand button; BoostBar now holds the left pieces itself)
+        get { d.object(forKey: "notchClearance") == nil ? 20 : d.double(forKey: "notchClearance") }
         set { d.set(newValue, forKey: "notchClearance") }
     }
     static var verticalLabels: Bool { get { bool(K.verticalLabels) } set { set(newValue, K.verticalLabels) } }

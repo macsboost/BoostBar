@@ -85,7 +85,9 @@ final class StatusGraphView: NSView {
             // badge), so a bar that only just fits would otherwise pass a piece back and forth between the two items,
             // and every pass makes macOS lay the menu bar out again. Giving a piece up is immediate; taking one back
             // waits until there are 12 points to spare.
-            if cutKnown, let prev = cutSeg == nil ? 0 : extents.firstIndex(where: { $0.seg == cutSeg }), prev > chosen {
+            // (Not during a drag or straight after one: the remembered break is a piece, and once pieces have been
+            // reordered it no longer marks the same place, which left a piece dropped first on the right stuck on the left.)
+            if cutKnown, dragging == nil, let prev = cutSeg == nil ? 0 : extents.firstIndex(where: { $0.seg == cutSeg }), prev > chosen {
                 chosen = (chosen...prev).first(where: { rightLength($0) + Self.cutSlack <= budget }) ?? prev
             }
             // pieces dragged to the left of the notch stay there; the last piece always stays on the right
@@ -826,6 +828,7 @@ final class StatusGraphView: NSView {
         if s.dragged {
             NSCursor.pop()
             dragging = nil
+            cutKnown = false
             // tidy the left set: it is the leading pieces up to the last one placed there
             let visible = order.filter { !rect(of: $0).isEmpty }
             if let last = visible.lastIndex(where: { leftSet.contains($0) }) {
