@@ -126,6 +126,11 @@ final class LightsController {
     private var lastDownAt = -10.0
     /// The app windows from the last full look, front first (window number and frame, y down from the first display's top).
     private static var lastWindows: [(id: Int, rect: CGRect)] = []
+    /// When each window was first seen, so short-lived ones (tooltips, hover previews, the button that pops up over selected text) get no string.
+    private static var firstSeen: [Int: CFTimeInterval] = [:]
+    /// Whether each process is an ordinary app with a Dock icon. Helpers that float bits of interface over other apps are not.
+    private static var regularApp: [pid_t: Bool] = [:]
+    private static let settle: CFTimeInterval = 0.8
     /// How long the last full look at the window list took, and the last single-window look, in milliseconds.
     private(set) var scanMs = 0.0
     private(set) var quickScanMs = 0.0
@@ -206,11 +211,27 @@ final class LightsController {
         var out: [LightScene.Span] = []
         var seen: [(id: Int, rect: CGRect)] = []
         defer { lastWindows = seen }
+        let now = CACurrentMediaTime(), me = ProcessInfo.processInfo.processIdentifier
+        let ids = Set(list.compactMap { $0[kCGWindowNumber as String] as? Int })
+        firstSeen = firstSeen.filter { ids.contains($0.key) }
+        let pids = Set(list.compactMap { $0[kCGWindowOwnerPID as String] as? pid_t })
+        regularApp = regularApp.filter { pids.contains($0.key) }
         for w in list {
             guard (w[kCGWindowLayer as String] as? Int) == 0,
                   (w[kCGWindowAlpha as String] as? Double ?? 1) > 0.05, let b = w[kCGWindowBounds as String] as? [String: Any],
-                  let r = CGRect(dictionaryRepresentation: b as CFDictionary), r.width > 120, r.height > 60 else { continue }
+                  let r = CGRect(dictionaryRepresentation: b as CFDictionary), r.width > 160, r.height > 100 else { continue }
             let id = w[kCGWindowNumber as String] as? Int ?? 0
+            // only ordinary app windows (and BoostBar's own Settings and About) that have stayed up a moment
+            let pid = w[kCGWindowOwnerPID as String] as? pid_t ?? 0
+            if pid != me {
+                let regular = regularApp[pid] ?? {
+                    let v = NSRunningApplication(processIdentifier: pid)?.activationPolicy == .regular
+                    regularApp[pid] = v; return v
+                }()
+                guard regular else { continue }
+            }
+            let born = firstSeen[id] ?? { firstSeen[id] = now; return now }()
+            guard now - born >= settle else { continue }
             defer { front.append(r) }
             guard front.count < 24 else { break }
             seen.append((id, r))
