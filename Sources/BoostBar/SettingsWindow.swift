@@ -1239,7 +1239,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             p.note("Drag across the screen to hang a string anywhere, then drag its ends to move them. Your strings show alongside the choice above.")
             p.header("What the Lights Show")
             p.popup("Driven by", items: LightSource.allCases.map(\.title), get: { LightPrefs.source.rawValue },
-                    set: { LightPrefs.source = LightSource(rawValue: $0) ?? .pattern; changed() })
+                    set: { LightPrefs.source = LightSource(rawValue: $0) ?? .pattern; changed(); p.refresh() })
             p.popup("Pattern", items: LightPattern.allCases.map(\.title), get: { LightPattern.allCases.firstIndex(of: LightPrefs.pattern) ?? 0 },
                     set: { LightPrefs.pattern = LightPattern.allCases[$0]; changed() })
             p.slider("Intensity", min: 10, max: 100, get: { LightPrefs.intensity }, set: { LightPrefs.intensity = $0; changed() }, value: { String(format: "%.0f%%", $0) })
