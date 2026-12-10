@@ -207,6 +207,12 @@ enum LightPrefs {
     /// The screen-edge string hangs in front of everything. Off: it hangs on the desktop, behind windows (and, on the
     /// Mac, behind the desktop's icons and widgets).
     static var foreground: Bool { get { b("lights.foreground", true) } set { d.set(newValue, forKey: "lights.foreground") } }
+    /// Where the screen-edge string hangs: 0 = foreground (over everything), 1 = mid (behind app windows, in front
+    /// of the desktop's icons and widgets), 2 = background (on the desktop itself, behind those too).
+    static var layer: Int {
+        get { max(0, min(2, d.object(forKey: "lights.layer") as? Int ?? (foreground ? 0 : 2))) }
+        set { d.set(newValue, forKey: "lights.layer") }
+    }
     /// The bulbs swing: each is a little pendulum that windows being dragged, the pointer and the Mac's own motion push.
     static var physics: Bool { get { b("lights.physics", true) } set { d.set(newValue, forKey: "lights.physics") } }
     /// The MacBook's motion sensor leans and sways the bulbs (where it has one).

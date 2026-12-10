@@ -24,6 +24,8 @@ final class LightsController {
         var host: NSWindow?
         /// A second one down on the desktop, behind every window, for the screen-edge string when it isn't in the foreground.
         var back: NSWindow?
+        /// The app windows over the screen-edge string, which hide it there when it hangs behind them.
+        var edgeHoles: [[Double]] = []
         var layers: [CALayer] = []
         init(screen: NSScreen, scene: LightScene, spans: [LightScene.Span]) { self.screen = screen; self.scene = scene; self.spans = spans }
     }
@@ -238,10 +240,42 @@ final class LightsController {
         return out
     }
 
+    /// The screen-edge string hangs behind the app windows (mid or background), so it follows them.
+    private var edgeBehind: Bool { LightPrefs.layer != 0 && LightPrefs.edge != 0 }
+    private var tracksWindows: Bool { LightPrefs.onWindows || edgeBehind }
+
+    /// Every app window on a screen as [left, top, right, bottom] in that screen's points from its top-left corner.
+    static func windowRects(on screen: NSScreen) -> [[Double]] {
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return [] }
+        let f = screen.frame, sx = Double(f.minX), sy = Double((NSScreen.screens.first?.frame.height ?? f.height) - f.maxY)
+        var out: [[Double]] = []
+        for w in list {
+            guard (w[kCGWindowLayer as String] as? Int) == 0, (w[kCGWindowAlpha as String] as? Double ?? 1) > 0.05,
+                  let b = w[kCGWindowBounds as String] as? [String: Any], let r = CGRect(dictionaryRepresentation: b as CFDictionary),
+                  r.width > 40, r.height > 30, out.count < 40 else { continue }
+            out.append([Double(r.minX) - sx, Double(r.minY) - sy, Double(r.maxX) - sx, Double(r.maxY) - sy])
+        }
+        return out
+    }
+
+    /// Behind the app windows, the screen-edge string is hidden wherever one of them lies over it. (Its own window
+    /// sits below theirs as well; this makes sure of it, and costs nothing while no window touches the string.)
+    private func hideEdgeBehindWindows(_ d: Display) {
+        var holes: [[Double]] = []
+        if edgeBehind {
+            let edges = d.scene.strips.filter(\.edge)
+            holes = Self.windowRects(on: d.screen).filter { r in edges.contains { r[2] > $0.x && r[0] < $0.x + $0.w && r[3] > $0.y && r[1] < $0.y + $0.h } }
+        }
+        guard holes != d.edgeHoles else { return }
+        d.edgeHoles = holes
+        for st in d.scene.strips where st.edge { st.holes = holes }
+        d.scene.invalidate()
+    }
+
     private func rebuildIfNeeded() {
         let look = LightLook.current
         let list = screens()
-        let key = "\(look)|\(LightPrefs.foreground)|\(LightPrefs.hideFromCapture)|\(LightPrefs.overFullScreen)|" + list.map { "\($0.frame)\($0.visibleFrame)\($0.backingScaleFactor)" }.joined()
+        let key = "\(look)|\(LightPrefs.layer)|\(LightPrefs.hideFromCapture)|\(LightPrefs.overFullScreen)|" + list.map { "\($0.frame)\($0.visibleFrame)\($0.backingScaleFactor)" }.joined()
         if key != layoutKey {
             layoutKey = key
             for d in displays { d.host?.orderOut(nil); d.back?.orderOut(nil) }
@@ -250,14 +284,17 @@ final class LightsController {
                 let sp = spans(for: s, index: i)
                 displays.append(Display(screen: s, scene: makeScene(s, look, sp), spans: sp))
             }
+            for d in displays { hideEdgeBehindWindows(d) }
         } else {
             // only the strings changed (a window moved, or one was hung): that display gets a new scene, its window stays
             for (i, d) in displays.enumerated() {
                 let sp = spans(for: d.screen, index: i)
-                guard sp != d.spans else { continue }
+                guard sp != d.spans else { hideEdgeBehindWindows(d); continue }
                 let old = d.scene
                 d.spans = sp; d.scene = makeScene(d.screen, look, sp)
                 d.scene.adoptSwing(from: old)
+                d.edgeHoles = [[-1]]
+                hideEdgeBehindWindows(d)
                 if d.host != nil { syncLayers(d) }
             }
         }
@@ -298,10 +335,12 @@ final class LightsController {
         w.alphaValue = CGFloat(1 - max(0, min(90, LightPrefs.transparency)) / 100)
         w.orderFrontRegardless()
         d.host = w
-        if !LightPrefs.foreground {
-            // on the desktop: just above the wallpaper, so windows, desktop icons and widgets all cover the string
+        if LightPrefs.layer != 0 {
+            // mid: just under the app windows, so they cover the string and it covers the desktop's icons and widgets;
+            // background: just above the wallpaper, so the icons and widgets cover it too
             let b = Self.overlayWindow(d.screen.frame, below: 1, retro: false)
-            b.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopWindow)) + 1)
+            b.level = LightPrefs.layer == 1 ? NSWindow.Level(rawValue: NSWindow.Level.normal.rawValue - 1)
+                                            : NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopWindow)) + 1)
             b.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
             b.alphaValue = w.alphaValue
             b.orderFrontRegardless()
@@ -349,11 +388,11 @@ final class LightsController {
         return CGRect(dictionaryRepresentation: b as CFDictionary)
     }
 
-    private var dragActive: Bool { LightPrefs.onWindows && CACurrentMediaTime() - lastDownAt < 0.5 }
+    private var dragActive: Bool { tracksWindows && CACurrentMediaTime() - lastDownAt < 0.5 }
 
     /// A mouse button went down somewhere: wake up at once if the lights follow windows.
     private func pressed() {
-        guard LightPrefs.enabled, LightPrefs.onWindows, !paused else { return }
+        guard LightPrefs.enabled, tracksWindows, !paused else { return }
         lastDownAt = CACurrentMediaTime()
         retime(fast: true)
     }
@@ -362,7 +401,7 @@ final class LightsController {
     /// asked for by itself every frame and its string is slid along with it, not redrawn; the whole list (which strings
     /// other windows cover, new and closed windows) is read ten times a second during a drag and four times otherwise.
     private func trackWindows(_ now: Double) {
-        guard LightPrefs.onWindows else { dragID = 0; return }
+        guard tracksWindows else { dragID = 0; return }
         let down = NSEvent.pressedMouseButtons & 1 != 0
         if down { lastDownAt = now }
         func fullLook() {
@@ -487,7 +526,7 @@ final class LightsController {
 
     private func retime(fast: Bool) {
         guard !paused else { return }
-        let want = fast ? frameTime : (LightPrefs.onWindows ? 0.25 : 0.5)
+        let want = fast ? frameTime : (tracksWindows ? 0.25 : 0.5)
         if timer != nil, abs(want - interval) < 0.001 { return }
         timer?.invalidate()
         interval = want

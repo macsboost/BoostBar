@@ -148,6 +148,9 @@ namespace BoostBar
         /// The screen-edge string hangs in front of everything. Off: it sits at the bottom of the window stack, so
         /// every window covers it.
         public static bool Foreground { get => Prefs.GetBool("lights.foreground", true); set => Prefs.SetBool("lights.foreground", value); }
+        /// Where the screen-edge string hangs: 0 = foreground (over everything), 1 = mid, 2 = background. On Windows
+        /// mid and background are the same place: the bottom of the window stack, behind every app window.
+        public static int Layer { get => Math.Max(0, Math.Min(2, Prefs.GetInt("lights.layer", Foreground ? 0 : 2))); set => Prefs.SetInt("lights.layer", value); }
         /// The bulbs swing: each is a little pendulum that windows being dragged and the pointer push.
         public static bool Physics { get => Prefs.GetBool("lights.physics", true); set => Prefs.SetBool("lights.physics", value); }
         /// Icicle lights drip: every moving pattern runs down all the drops, instead of along the string drop by drop.
