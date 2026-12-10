@@ -822,7 +822,7 @@ namespace BoostBar
         void Rebuild()
         {
             var look = LightLook.Current; var list = Screens(); var scale = DpiScale();
-            var key = look.Key + "|" + LightPrefs.Foreground + "|" + LightPrefs.HideFromCapture + "|" + scale + "|" + string.Join(";", list.Select(s => s.Bounds + "" + s.WorkingArea));
+            var key = look.Key + "|" + LightPrefs.Layer + "|" + LightPrefs.HideFromCapture + "|" + scale + "|" + string.Join(";", list.Select(s => s.Bounds + "" + s.WorkingArea));
             if (key != layoutKey)
             {
                 layoutKey = key;
@@ -879,7 +879,7 @@ namespace BoostBar
             // the screen's own string either stays on top with the rest or drops to the bottom of the window stack
             for (var i = 0; i < d.Windows.Count; i++)
             {
-                var low = d.Scene.Strips[i].Edge && !LightPrefs.Foreground;
+                var low = d.Scene.Strips[i].Edge && LightPrefs.Layer != 0;
                 if (d.Windows[i].Low != low || !d.Windows[i].Placed)
                 {
                     d.Windows[i].Low = low; d.Windows[i].Placed = true;

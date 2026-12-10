@@ -392,6 +392,19 @@ private final class Pane: NSViewController {
         return b
     }
 
+    /// A small popup to sit beside another control (a popup's `trailing`), shown only while `visible` holds.
+    func makePopup(_ items: [String], get: @escaping () -> Int, set: @escaping (Int) -> Void, visible: (() -> Bool)? = nil) -> NSPopUpButton {
+        let p = NSPopUpButton(frame: .zero, pullsDown: false)
+        p.addItems(withTitles: items)
+        let bx = box { [weak p] _ in if let p { set(p.indexOfSelectedItem) } }
+        p.target = bx; p.action = #selector(ActionBox.run(_:))
+        refreshers.append { [weak p] in
+            p?.selectItem(at: get())
+            if let visible { p?.isHidden = !visible() }
+        }
+        return p
+    }
+
     func makeButton(_ title: String, action: @escaping () -> Void) -> NSButton {
         let bx = box { _ in action() }
         let b = NSButton(title: title, target: bx, action: #selector(ActionBox.run(_:)))
@@ -1213,8 +1226,8 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             p.slider("Droop between hooks", min: 0, max: 30, get: { LightPrefs.swag }, set: { LightPrefs.swag = $0; changed() }, value: { String(format: "%.0f pt", $0) })
             p.popup("Screen edge", items: ["No lights on the screen edge", "Along the top of the screen", "Around the whole screen"],
                     get: { LightPrefs.edge }, set: { LightPrefs.edge = $0; changed(); p.refresh() },
-                    trailing: p.makeCheck("Foreground", get: { LightPrefs.foreground }, set: { LightPrefs.foreground = $0; changed() }, visible: { LightPrefs.edge != 0 }))
-            p.note("Foreground off hangs the screen's string on the desktop: windows cover it, and so do the desktop's icons and widgets.")
+                    trailing: p.makePopup(["Foreground", "Mid", "Background"], get: { LightPrefs.layer }, set: { LightPrefs.layer = $0; changed() }, visible: { LightPrefs.edge != 0 }))
+            p.note("Foreground hangs the screen's string over everything. Mid hangs it behind app windows. Background hangs it on the desktop, behind the desktop's icons and widgets as well.")
             p.check("Along the top of each app window too", get: { LightPrefs.onWindows }, set: { LightPrefs.onWindows = $0; changed() })
             p.label { lights.trackingStatus }
             p.check("The bulbs swing (dragging a window, the pointer brushing past)", get: { LightPrefs.physics }, set: { LightPrefs.physics = $0; changed(); p.refresh() })
