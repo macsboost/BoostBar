@@ -523,16 +523,30 @@ namespace BoostBar
             Toast.FlashNear("⚡  Maximum Boost! Thanks", b, !window.TaskbarOnTop && (window.Embedded || b.Y > Screen.FromRectangle(b).Bounds.Height / 2));
         }
 
-        /// The Santa toy picks on biz-cord.com, opened in the browser. The Amazon links (with the Associates tag) live on
-        /// that page, not in the app: Amazon doesn't allow them in installed software.
-        public const string SantaShopPage = "https://biz-cord.com/boostbar/santa.html?ref=boostbar";
+        /// MacsBoost's pages on biz-cord.com, opened in the browser: the About page with Shop at Amazon, and the Santa toy
+        /// picks. The Amazon links (with the Associates tag) live on those pages, not in the app: Amazon doesn't allow them
+        /// in installed software.
+        public const string AboutShopPage = "https://biz-cord.com/boostbar/about.html?ref=boostbar",
+                            SantaShopPage = "https://biz-cord.com/boostbar/santa.html?ref=boostbar";
 
-        /// Clicking the eyes: the toy picks while they wear the Santa hat (and the PC is online); otherwise About.
+        static bool Online()
+        {
+            try { return System.Net.NetworkInformation.NetworkInterface.GetIsNetworkAvailable(); } catch { return false; }
+        }
+
+        /// About, from the menu or Settings: the About window, and (online) MacsBoost's About page in the browser, where the
+        /// Shop at Amazon links live. The window shown by itself a few days after install doesn't open it.
+        public static void ShowAbout()
+        {
+            AboutForm.ShowShared();
+            if (Online()) Shell.Open(AboutShopPage);
+        }
+
+        /// Clicking the eyes: online, the browser opens MacsBoost's page (the Santa toy picks while they wear the Santa
+        /// hat, the About page the rest of the year); offline, the About window.
         void EyesClicked()
         {
-            bool online;
-            try { online = System.Net.NetworkInformation.NetworkInterface.GetIsNetworkAvailable(); } catch { online = false; }
-            if (StripRenderer.SantaWanted(Prefs.SantaHat) && online) Shell.Open(SantaShopPage);
+            if (Online()) Shell.Open(StripRenderer.SantaWanted(Prefs.SantaHat) ? SantaShopPage : AboutShopPage);
             else AboutForm.ShowShared();
         }
 
@@ -986,7 +1000,7 @@ namespace BoostBar
         {
             menu.Items.Clear();
             LidDisabled = LidSleep.Available && LidSleep.IsDisabled;
-            menu.Items.Add(Item("About BoostBar " + Updater.CurrentVersion + "…", AboutForm.ShowShared));
+            menu.Items.Add(Item("About BoostBar " + Updater.CurrentVersion + "…", ShowAbout));
             foreach (var a in Alerts.Active)
                 menu.Items.Add(new ToolStripMenuItem("⚠  " + a.Message, null, (s, e) => SettingsForm.ShowShared("Alerts")) { ForeColor = Color.Firebrick });
             AddReadouts();
@@ -1006,7 +1020,7 @@ namespace BoostBar
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(Item("Settings…", () => SettingsForm.ShowShared(null)));
             menu.Items.Add(Item("Check for Updates…", () => Updater.Check(true)));
-            menu.Items.Add(Item("Buy Mac an Energy Drink ⚡…", AboutForm.ShowShared));
+            menu.Items.Add(Item("Buy Mac an Energy Drink ⚡…", ShowAbout));
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(Item("Quit BoostBar", () => Application.Exit()));
         }

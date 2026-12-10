@@ -405,7 +405,7 @@ namespace BoostBar
             p.Note("Sends biz-cord.com a random ID, the BoostBar version, Windows version and CPU type, once per version. No personal info.");
             p.Header("About");
             p.Dynamic(() => "BoostBar " + Updater.CurrentVersion + " for Windows · by Mac McAlpine · MacsBoost");
-            p.Buttons(("About BoostBar…", AboutForm.ShowShared), ("Check for Updates…", () => App.Shared?.Updater.Check(true)), ("GitHub", () => Shell.Open(Updater.RepoPage)));
+            p.Buttons(("About BoostBar…", App.ShowAbout), ("Check for Updates…", () => App.Shared?.Updater.Check(true)), ("GitHub", () => Shell.Open(Updater.RepoPage)));
             p.Buttons(("Open Log Folder", () => { System.IO.Directory.CreateDirectory(Program.LogDir); Shell.Open(Program.LogDir); }));
             p.Note("BoostBar writes problems to BoostBar.log in that folder (kept under 1 MB). Attach it when you report a bug.");
         }
@@ -666,7 +666,7 @@ namespace BoostBar
                 (Action<bool>)(v => { var off = Prefs.EmotionsOff; if (v) off.Remove(e); else off.Add(e); Prefs.EmotionsOff = off; }))).ToArray(),
                 enabled: () => Prefs.ShowEyes, hover: (i, on) => App.Shared?.PreviewEmotion(Emotions.All[i], on));   // hover a name to see the eyes do it
             p.Note("Sleepy when idle, alarmed or angry when the CPU is slammed, sweating after a minute flat out, happy on the charger, sad with no network, suspicious of a lingering pointer, a one-eye skeptical squint when you whip the pointer around, startled by a new drive, bored now and then, and hearts for a tip. Hover over a name to see the eyes do it (and when it shows).", small: true);
-            p.Note("Click the eyes to open About (the Santa toy picks in your browser while they wear the Santa hat). Circle the pointer over them two and a half times to spin them. A tribute to the classic desktop toys that kept an eye on your cursor.", small: true);
+            p.Note("Click the eyes to open MacsBoost's page in your browser (the Santa toy picks while they wear the Santa hat), or the About window when you're offline. Circle the pointer over them two and a half times to spin them. A tribute to the classic desktop toys that kept an eye on your cursor.", small: true);
         }
 
         void BuildSaver(Pane p)
