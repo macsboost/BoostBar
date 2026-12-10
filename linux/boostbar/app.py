@@ -6,6 +6,7 @@ carries the menu and a short readout.
 """
 import importlib
 import os
+import signal
 import subprocess
 import time
 
@@ -977,4 +978,17 @@ class App(Gtk.Application):
 def main():
     logfile.install(updater.installed_version())
     app = App()
-    return app.run(None)
+    # Ctrl+C in a terminal, or a plain `kill`, quits quietly. Left alone, PyGObject quits the app and then raises
+    # KeyboardInterrupt on the way out, which prints a traceback that reads like a crash.
+    def quit_quietly(*_):
+        app.quit()
+        return GLib.SOURCE_REMOVE
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        try:
+            GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, sig, quit_quietly)
+        except Exception:
+            pass
+    try:
+        return app.run(None)
+    except KeyboardInterrupt:
+        return 0
