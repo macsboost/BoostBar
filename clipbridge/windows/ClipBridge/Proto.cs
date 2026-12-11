@@ -14,6 +14,7 @@ namespace ClipBridge
         public const int MaxFrame = 1 << 20;
         public const double HsTimeout = 15;
         public abstract string Kind { get; }
+        public virtual string PeerIp => null;
         public abstract void Send(byte[] b);
         /// timeout in seconds; 0 or less waits forever
         public abstract byte[] Recv(double timeout);
@@ -26,7 +27,9 @@ namespace ClipBridge
         readonly Socket s;
         readonly object wl = new object();
         public override string Kind => "network";
-        public TcpPipe(Socket sock) { s = sock; s.NoDelay = true; }
+        readonly string peerIp;
+        public override string PeerIp => peerIp;
+        public TcpPipe(Socket sock) { s = sock; s.NoDelay = true; try { peerIp = ((System.Net.IPEndPoint)sock.RemoteEndPoint).Address.ToString(); } catch { } }
 
         public static TcpPipe Connect(string ip, int port, int timeoutMs = 5000)
         {
@@ -149,6 +152,7 @@ namespace ClipBridge
         readonly Pipe p; byte[] first;
         public ReplayPipe(Pipe p, byte[] first) { this.p = p; this.first = first; }
         public override string Kind => p.Kind;
+        public override string PeerIp => p.PeerIp;
         public override void Send(byte[] b) => p.Send(b);
         public override byte[] Recv(double timeout) { if (first != null) { var f = first; first = null; return f; } return p.Recv(timeout); }
         public override void Close() => p.Close();

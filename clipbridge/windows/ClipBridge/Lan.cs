@@ -27,6 +27,7 @@ namespace ClipBridge
             try { tcp.Bind(new IPEndPoint(IPAddress.Any, Port)); } catch { tcp.Bind(new IPEndPoint(IPAddress.Any, 0)); }
             tcp.Listen(16);
             TcpPort = ((IPEndPoint)tcp.LocalEndPoint).Port;
+            engine.ListenPort = TcpPort;
             udp = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
             udp.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
             udp.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.Broadcast, true);
@@ -93,6 +94,7 @@ namespace ClipBridge
             lock (active)
             {
                 if (active.TryGetValue(key, out var st) && (st is string || (st is double d && T.Now() - d < 10))) return;
+                if (st is Session live && e.IsLive(live)) return;      // already connected, by the other side's dialing
                 active[key] = "up";
             }
             T.Spawn(() =>
@@ -101,6 +103,9 @@ namespace ClipBridge
                 finally { lock (active) active[key] = T.Now(); }
             });
         }
+
+        /// A member connected to us and said where it listens: don't dial it while that connection lives.
+        public void PeerListening(string ip, int port, Session s) { lock (active) { var key = ip + ":" + port; if (!(active.TryGetValue(key, out var st) && st is string)) active[key] = s; } }
 
         /// Add by IP address.
         public void Connect(string ip, int port = Port) => MaybeConnect(ip, port);

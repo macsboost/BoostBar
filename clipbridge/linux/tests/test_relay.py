@@ -64,6 +64,7 @@ def test_relay():
     assert wait(lambda: ca.text == "and back", 10)
 
     # pictures stay off the relay
+    a.local_change_started()
     ca.text = ("image/png", b"x" * 100)
     a.clipboard_image(b"x" * 100, "image/png", 10, 10)
     assert wait(lambda: any(l.get("what") == "pictures do not go through the relay" for l in a.log_lines))

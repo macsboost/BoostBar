@@ -112,6 +112,9 @@ class Engine:
     def __init__(self, store, clipboard, ui=None, log_path=None):
         self.store, self.clip, self.ui = store, clipboard, ui or NullUI()
         self.lock = threading.RLock()
+        self._write_lock = threading.Lock()   # clipboard writes, so an older copy never lands after a newer one
+        self._local_pending = 0               # clipboard changes on this machine reported but not yet taken in
+        self._deferred = None                 # an incoming copy whose clipboard write waits for those
         self.me = store.me
         self.sessions = {}            # peer_id -> [Session]
         self.transfers = {}           # tid -> Transfer (recent)
@@ -128,6 +131,7 @@ class Engine:
         self.transports = []          # objects with invite_changed(), group_changed(), find_invite(...)
         self.log_lines = []
         self.log_path = log_path
+        self.listen_port = None       # set by the network transport; told to members so they don't dial back
         self.show_content = False
         self.watch_only = False
 
@@ -419,7 +423,7 @@ class Engine:
         self.ui.state_changed()
         try:
             s.send_json(self._bundle())
-            s.send_json({"t": "hello", "ctr": self.applied[0], "origin": self.applied[1]})
+            s.send_json({"t": "hello", "ctr": self.applied[0], "origin": self.applied[1], "port": self.listen_port})
             if s.kind == "bluetooth" and s.initiator:
                 self.probe(s)
             while True:
@@ -442,6 +446,9 @@ class Engine:
             s.close()
             self._log(what="disconnected", src=s.kind, peer=s.peer_id, note=reason)
             self.ui.state_changed()
+
+    def is_live(self, s):
+        return s in self.sessions.get(s.peer_id, [])
 
     def has_session(self, mid, kind=None):
         return any(kind is None or s.kind == kind for s in self.sessions.get(mid, []))
@@ -478,6 +485,12 @@ class Engine:
         if t == "members":
             self._merge_members(m, from_id=s.peer_id)
         elif t == "hello":
+            ip = getattr(s.pipe, "peer_ip", None)
+            if s.kind == "network" and ip and m.get("port"):
+                for tr_ in self.transports:
+                    f = getattr(tr_, "peer_listening", None)
+                    if f:
+                        f(ip, int(m["port"]), s)
             lat = self.latest
             if lat and time.time() - lat["at"] < self.keep_seconds() and \
                     (lat["meta"]["ctr"], lat["meta"]["origin"]) > (int(m.get("ctr", 0)), str(m.get("origin", ""))):
@@ -585,17 +598,50 @@ class Engine:
                 if meta.get("kind") == "image":
                     self._wrote[_image_key(meta)] = time.time()
         if what == "applied" and not self.watch_only:
-            if meta.get("kind") == "image":
-                self.clip.write_image(data, meta.get("mime", "image/png"))
-            else:
-                self.clip.write_text(data.decode("utf-8", "replace"))
-            self._set_last_copy(meta, "received", [peer], [path], tr)
+            with self._write_lock:
+                with self.lock:
+                    current, pending = self.applied == key, self._local_pending > 0
+                    if current and pending:
+                        self._deferred = (key, meta, data)
+                if not current:
+                    what = "dropped as old"         # a newer copy was applied while this one waited
+                elif not pending:
+                    self._write(meta, data)
+                # else: a copy just made on this machine is being taken in; it decides (see _finish_local)
+            if what == "applied":
+                self._set_last_copy(meta, "received", [peer], [path], tr)
         dur = (tr.finished - tr.started) if tr and tr.finished else 0
         self._log(what=what, src=path, peer=peer, size=len(data), sha=sha[:12], ctr=key[0],
                   secs=round(dur, 3), rate=int(len(data) / dur) if dur > 0 else 0,
                   kind=meta.get("kind"),
                   content=data.decode("utf-8", "replace") if self.show_content and meta.get("kind") == "text" else None)
         return what
+
+    def _write(self, meta, data):
+        if meta.get("kind") == "image":
+            self.clip.write_image(data, meta.get("mime", "image/png"))
+        else:
+            self.clip.write_text(data.decode("utf-8", "replace"))
+
+    def local_change_started(self):
+        """The clipboard watcher calls this the moment it sees a change, before reading it. Each call is matched
+        by one clipboard_changed or clipboard_image call."""
+        with self.lock:
+            self._local_pending += 1
+
+    def _finish_local(self):
+        """A reported local change turned out not to be a new copy: write any incoming copy that waited for it."""
+        with self.lock:
+            self._local_pending = max(0, self._local_pending - 1)
+            d = self._deferred if self._local_pending == 0 else None
+            if d:
+                self._deferred = None
+        if d:
+            with self._write_lock:
+                with self.lock:
+                    ok = self.applied == d[0] and self._local_pending == 0
+                if ok:
+                    self._write(d[1], d[2])
 
     def _bump_ctr(self, seen):
         g = self.group
@@ -626,13 +672,14 @@ class Engine:
     def clipboard_changed(self, text, secret=False, source="this machine", counter=None):
         """Called by the shell's clipboard watcher for every text change it sees."""
         if text is None:
-            return
+            return self._finish_local()
         self._offer("text", text.encode("utf-8"), C.text_summary(text), secret, source, counter,
                     content=text if self.show_content and not secret else None)
 
     def clipboard_image(self, data, mime, width, height, source="this machine", counter=None):
         """Called by the shell's clipboard watcher for a change that holds a picture and no text."""
         if mime not in IMAGE_MIMES or not data:
+            self._finish_local()
             return self._log(what="seen", src=source, note=f"picture in a format not sent ({mime})")
         self._offer("image", data, {"mime": mime, "width": int(width), "height": int(height)}, False, source, counter)
 
@@ -650,14 +697,18 @@ class Engine:
             if wrote is None and ikey and source != "this machine":
                 wrote = self._wrote.get(ikey)
         if wrote is not None and (now - wrote < 1.5 or source != "this machine"):
+            self._finish_local()
             return self._log(what="dropped as echo", **base)
         if secret:
+            self._finish_local()
             return self._log(what="skipped as secret", **dict(base, sha=None))
-        if not data:
-            return
-        if self.watch_only or not self.group or self.store.get("paused") or not self.store.get("enabled"):
-            return self._log(what="seen", **base)
+        if not data or self.watch_only or not self.group or self.store.get("paused") or not self.store.get("enabled"):
+            self._finish_local()
+            return self._log(what="seen", **base) if data else None
         with self.lock:
+            # A new copy made here: newer than anything applied so far, so a waiting incoming write is dropped.
+            self._local_pending = max(0, self._local_pending - 1)
+            self._deferred = None
             g = self.group
             ctr = max(g.get("ctr", 0), self.applied[0]) + 1
             g["ctr"] = ctr
@@ -870,6 +921,7 @@ class _Replay(P.Pipe):
 
     def __init__(self, pipe, first):
         self.p, self.first, self.kind = pipe, first, pipe.kind
+        self.peer_ip = getattr(pipe, "peer_ip", None)
 
     def send(self, b): self.p.send(b)
 

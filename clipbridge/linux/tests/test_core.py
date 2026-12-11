@@ -15,15 +15,19 @@ PORT = 47000 + os.getpid() % 500
 
 
 class FakeClip:
-    """Behaves like a real clipboard watcher: a write is reported back as a change."""
+    """Behaves like a real clipboard watcher: every change, our own writes included, is reported to the engine,
+    and the watcher tells the engine the moment it sees one."""
     def __init__(self): self.text, self.engine, self.writes = None, None, 0
     def write_text(self, t):
         self.text = t; self.writes += 1
+        self.engine.local_change_started()
         self.engine.clipboard_changed(t)
     def write_image(self, data, mime):
         self.text = (mime, data); self.writes += 1
+        self.engine.local_change_started()
         self.engine.clipboard_image(data, mime, 4032, 3024)
     def user_copies(self, t, secret=False):
+        self.engine.local_change_started()
         self.text = t
         self.engine.clipboard_changed(t, secret=secret)
 
@@ -66,7 +70,7 @@ def test_everything():
     seen = {}
     assert b.join(code, lambda sas, peer: seen.update(sas=sas, peer=peer)) == "ok"
     assert seen["sas"] == ua.sas and len(seen["sas"]) == 6 and seen["peer"]["name"] == "alpha"
-    assert a.invite is None, "an invitation is good for one machine"
+    assert wait(lambda: a.invite is None), "an invitation is good for one machine"
     assert wait(lambda: a.has_session(b.me["id"]) and b.has_session(a.me["id"]))
 
     # --- wrong code: nothing found, and the right code five times wrong closes the invitation
@@ -87,10 +91,18 @@ def test_everything():
     assert wait(lambda: all(len(x.members()) == 2 for x in (a, b, c)))
     assert wait(lambda: all(len(x.sessions) == 2 for x in (a, b, c))), "full mesh"
     assert all(len(ss) == 1 for x in (a, b, c) for ss in x.sessions.values()), "one connection per pair"
+    n_conn = sum(whats(x).count("connected") for x in (a, b, c))
+    time.sleep(12)          # longer than the redial wait: no member should dial a member it is already connected to
+    assert sum(whats(x).count("connected") for x in (a, b, c)) == n_conn, "no reconnecting once connected"
 
     # --- one copy anywhere is applied exactly once everywhere else
     ca.user_copies("hello from alpha")
-    assert wait(lambda: cb.text == cc.text == "hello from alpha")
+    if not wait(lambda: cb.text == cc.text == "hello from alpha"):
+        for x in (a, b, c):
+            print("----", x.me["name"], {x.name_of(k): [(y.kind, y.initiator) for y in v] for k, v in x.sessions.items()})
+            for l in x.log_lines[-14:]:
+                print("  ", {k: l[k] for k in l if k in ("time", "what", "src", "peer_name", "note", "to")})
+        assert False
     time.sleep(0.3)
     assert (cb.writes, cc.writes, ca.writes) == (1, 1, 0)
     assert whats(b).count("applied") == 1 and whats(c).count("applied") == 1
@@ -113,15 +125,17 @@ def test_everything():
     assert wait(lambda: ca.text == big and cb.text == big, 20)
     assert any(d == "recv" and 0 < f < 1 for _, d, s, f in ua.events), "receiver saw partial progress"
     assert any(d == "send" and 0 < f < 1 for _, d, s, f in uc.events), "sender saw partial progress"
-    assert a.last_copy["chars"] == len(big) and a.last_copy["lines"] == 2001
+    assert wait(lambda: a.last_copy["chars"] == len(big) and a.last_copy["lines"] == 2001)
 
     # --- a picture arrives whole, as a picture, with its size in pixels
     photo = os.urandom(3 * 1024 * 1024)
+    a.local_change_started()
     ca.text = ("image/jpeg", photo)
     a.clipboard_image(photo, "image/jpeg", 4032, 3024)
     assert wait(lambda: cb.text == ("image/jpeg", photo) and cc.text == ("image/jpeg", photo), 20)
-    assert b.last_copy["kind"] == "image" and b.last_copy["width"] == 4032 and b.last_copy["mime"] == "image/jpeg"
+    assert wait(lambda: b.last_copy["kind"] == "image" and b.last_copy["width"] == 4032 and b.last_copy["mime"] == "image/jpeg")
     # the same picture coming back re-encoded from another device is an echo
+    b.local_change_started()
     b.clipboard_image(b"re-encoded", "image/png", 4032, 3024, source="apple remote")
     assert "dropped as echo" == b.log_lines[-1]["what"]
 
@@ -142,7 +156,12 @@ def test_everything():
 
     # --- two copies at nearly the same moment: everyone ends on the same one
     ca.user_copies("race-A"); cb.user_copies("race-B")
-    assert wait(lambda: ca.text == cb.text == cc.text and ca.text in ("race-A", "race-B"))
+    if not wait(lambda: ca.text == cb.text == cc.text and ca.text in ("race-A", "race-B")):
+        for x, cl in ((a, ca), (b, cb), (c, cc)):
+            print("----", x.me["name"], x.me["id"][:6], repr(cl.text)[:30], x.applied, {x.name_of(k): len(v) for k, v in x.sessions.items()})
+            for l in x.log_lines[-10:]:
+                print("  ", {k: l[k] for k in l if k in ("what", "src", "peer_name", "ctr", "note", "to", "size")})
+        assert False
 
     # --- an outsider with its own group is refused and learns nothing
     out.create_group()

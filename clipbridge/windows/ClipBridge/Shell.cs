@@ -71,7 +71,7 @@ namespace ClipBridge
         [DllImport("user32.dll")] static extern bool AddClipboardFormatListener(IntPtr hwnd);
         [DllImport("user32.dll")] static extern uint GetClipboardSequenceNumber();
         public Engine Engine;
-        uint ignore;
+        uint ignore, seen = GetClipboardSequenceNumber();
 
         public ClipboardWatcher() { var _ = Handle; AddClipboardFormatListener(Handle); }
         protected override void SetVisibleCore(bool value) => base.SetVisibleCore(false);
@@ -85,7 +85,9 @@ namespace ClipBridge
         void OnChange()
         {
             uint seq = GetClipboardSequenceNumber();
+            seen = seq;
             if (seq == ignore) return;             // our own write is not a new copy
+            Engine?.LocalChangeStarted();
             string text = null; bool secret = false; byte[] pic = null; string mime = null; int w = 0, h = 0, fmts = 0;
             var sw = Stopwatch.StartNew();
             for (int i = 0; i < 5; i++)
@@ -137,6 +139,7 @@ namespace ClipBridge
             {
                 try
                 {
+                    if (GetClipboardSequenceNumber() != seen) return;   // the user copied something we haven't read yet: theirs wins
                     var obj = new DataObject();
                     using (var ms = new MemoryStream(data))
                     using (var img = Image.FromStream(ms))
@@ -144,7 +147,7 @@ namespace ClipBridge
                     obj.SetData(mime == "image/png" ? "PNG" : "JFIF", false, new MemoryStream(data));
                     for (int i = 0; i < 5; i++)
                     {
-                        try { Clipboard.SetDataObject(obj, true, 3, 50); ignore = GetClipboardSequenceNumber(); return; }
+                        try { Clipboard.SetDataObject(obj, true, 3, 50); ignore = seen = GetClipboardSequenceNumber(); return; }
                         catch { System.Threading.Thread.Sleep(40); }
                     }
                 }
@@ -156,9 +159,10 @@ namespace ClipBridge
         {
             BeginInvoke((Action)(() =>
             {
+                if (GetClipboardSequenceNumber() != seen) return;   // the user copied something we haven't read yet: theirs wins
                 for (int i = 0; i < 5; i++)
                 {
-                    try { Clipboard.SetDataObject(s, true, 3, 50); ignore = GetClipboardSequenceNumber(); return; }
+                    try { Clipboard.SetDataObject(s, true, 3, 50); ignore = seen = GetClipboardSequenceNumber(); return; }
                     catch { System.Threading.Thread.Sleep(40); }
                 }
             }));

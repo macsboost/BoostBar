@@ -75,9 +75,9 @@ enum Vectors {
         final class Clip: ClipboardWriter {
             var text: String?
             weak var engine: Engine?
-            func writeText(_ s: String) { text = s; engine?.clipboardChanged(s) }
+            func writeText(_ s: String) { text = s; engine?.localChangeStarted(); engine?.clipboardChanged(s) }
             var image: Data?
-            func writeImage(_ d: Data, mime: String) { image = d; engine?.clipboardImage(d, mime: mime, width: 4032, height: 3024) }
+            func writeImage(_ d: Data, mime: String) { image = d; engine?.localChangeStarted(); engine?.clipboardImage(d, mime: mime, width: 4032, height: 3024) }
         }
         final class UI: EngineUI {
             var sas = ""

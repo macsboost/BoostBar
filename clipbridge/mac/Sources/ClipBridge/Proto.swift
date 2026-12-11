@@ -12,10 +12,13 @@ struct PipeClosed: Error, CustomStringConvertible {
 
 protocol Pipe: AnyObject {
     var kind: String { get }
+    var peerIP: String? { get }
     func send(_ b: Data) throws
     func recv(_ timeout: TimeInterval?) throws -> Data
     func close()
 }
+
+extension Pipe { var peerIP: String? { nil } }
 
 func jsonData(_ obj: Any) -> Data { (try? JSONSerialization.data(withJSONObject: obj)) ?? Data("{}".utf8) }
 
@@ -38,8 +41,16 @@ final class TcpPipe: Pipe {
     private let wl = NSLock()
     private var closed = false
 
+    let peerIP: String?
+
     init(fd: Int32) {
         self.fd = fd
+        var a = sockaddr_in()
+        var len = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let ok = withUnsafeMutablePointer(to: &a) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getpeername(fd, $0, &len) } } == 0
+        var ipbuf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+        if ok { inet_ntop(AF_INET, &a.sin_addr, &ipbuf, socklen_t(INET_ADDRSTRLEN)) }
+        peerIP = ok ? String(cString: ipbuf) : nil
         var one: Int32 = 1
         setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, socklen_t(MemoryLayout<Int32>.size))
         setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
@@ -180,6 +191,7 @@ final class ReplayPipe: Pipe {
     private let p: Pipe
     private var first: Data?
     var kind: String { p.kind }
+    var peerIP: String? { p.peerIP }
     init(_ p: Pipe, first: Data) { self.p = p; self.first = first }
     func send(_ b: Data) throws { try p.send(b) }
     func recv(_ timeout: TimeInterval?) throws -> Data {

@@ -25,6 +25,7 @@ final class ClipboardWatcher: ClipboardWriter {
         let count = pb.changeCount
         if count == last { return }
         last = count
+        engine?.localChangeStarted()
         let types = (pb.types ?? []).map { $0.rawValue }
         let remote = types.contains(ClipboardWatcher.remoteType.rawValue)
         let secret = types.contains { ClipboardWatcher.secretTypes.contains($0) }
@@ -89,6 +90,7 @@ final class ClipboardWatcher: ClipboardWriter {
 
     func writeText(_ s: String) {
         DispatchQueue.main.async {
+            if self.pb.changeCount != self.last { return }   // the user copied something we haven't read yet: theirs wins
             self.pb.clearContents()
             self.pb.setString(s, forType: .string)
             self.last = self.pb.changeCount          // our own write is not a new copy
@@ -98,6 +100,7 @@ final class ClipboardWatcher: ClipboardWriter {
     /// Puts the picture on the clipboard as it arrived (PNG or JPEG) and as TIFF, which every Mac app can paste.
     func writeImage(_ data: Data, mime: String) {
         DispatchQueue.main.async {
+            if self.pb.changeCount != self.last { return }   // the user copied something we haven't read yet: theirs wins
             let item = NSPasteboardItem()
             item.setData(data, forType: mime == "image/png" ? ClipboardWatcher.png : ClipboardWatcher.jpeg)
             if let tiff = NSImage(data: data)?.tiffRepresentation { item.setData(tiff, forType: .tiff) }

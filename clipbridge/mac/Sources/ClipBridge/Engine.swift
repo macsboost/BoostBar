@@ -140,6 +140,9 @@ final class Engine {
     weak var clip: ClipboardWriter?
     weak var ui: EngineUI?
     let lock = NSRecursiveLock()
+    private let writeLock = NSLock()      // clipboard writes, so an older copy never lands after a newer one
+    private var localPending = 0          // clipboard changes on this machine reported but not yet taken in
+    private var deferred: (key: (Int, String), meta: [String: Any], data: Data)?   // an incoming write waiting for those
     let me: [String: Any]
     var meId: String { strv(me["id"]) }
     private(set) var sessions: [String: [Session]] = [:]
@@ -158,6 +161,7 @@ final class Engine {
     private(set) var logLines: [[String: Any]] = []
     var logURL: URL?
     var showContent = false
+    var listenPort: Int?           // set by the network transport; told to members so they don't dial back
     var watchOnly = false
 
     init(store: Store, clip: ClipboardWriter?, ui: EngineUI?) {
@@ -436,7 +440,9 @@ final class Engine {
         var reason = ""
         do {
             try s.sendJSON(bundle())
-            try s.sendJSON(["t": "hello", "ctr": applied.0, "origin": applied.1])
+            var hello: [String: Any] = ["t": "hello", "ctr": applied.0, "origin": applied.1]
+            if let p = listenPort { hello["port"] = p }
+            try s.sendJSON(hello)
             if s.kind == "bluetooth" && s.initiator { probe(s) }
             while true {
                 switch try s.recv(nil) {
@@ -458,6 +464,11 @@ final class Engine {
         s.close()
         log(["what": "disconnected", "src": s.kind, "peer": s.peerId, "note": reason])
         ui?.stateChanged()
+    }
+
+    func isLive(_ s: Session) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return (sessions[s.peerId] ?? []).contains { $0 === s }
     }
 
     func hasSession(_ mid: String, kind: String? = nil) -> Bool {
@@ -522,6 +533,9 @@ final class Engine {
         case "members":
             mergeMembers(m, from: s.peerId)
         case "hello":
+            if s.kind == "network", let ip = s.pipe.peerIP, intv(m["port"]) > 0 {
+                for t in transports { (t as? Lan)?.peerListening(ip, UInt16(intv(m["port"])), s) }
+            }
             lock.lock(); let lat = latest; lock.unlock()
             if let lat = lat, now() - lat.at < keepSeconds,
                (intv(lat.meta["ctr"]), strv(lat.meta["origin"])) > (intv(m["ctr"]), strv(m["origin"])) {
@@ -626,7 +640,17 @@ final class Engine {
         let isText = strv(meta["kind"]) == "text"
         let text = isText ? String(decoding: data, as: UTF8.self) : ""
         if what == "applied" && !watchOnly {
-            if isText { clip?.writeText(text) } else { clip?.writeImage(data, mime: strv(meta["mime"])) }
+            writeLock.lock()
+            lock.lock()
+            let current = applied == key, pending = localPending > 0
+            if current && pending { deferred = (key, meta, data) }
+            lock.unlock()
+            if !current { what = "dropped as old" }          // a newer copy was applied while this one waited
+            else if !pending { write(meta, data) }
+            // else: a copy just made on this machine is being taken in; it decides (see finishLocal)
+            writeLock.unlock()
+        }
+        if what == "applied" && !watchOnly {
             setLastCopy(meta, "received", [peer], [path], tr)
         }
         let dur = tr.flatMap { t in t.finished.map { $0 - t.started } } ?? 0
@@ -637,6 +661,29 @@ final class Engine {
         if showContent && isText { line["content"] = text }
         log(line)
         return what
+    }
+
+    private func write(_ meta: [String: Any], _ data: Data) {
+        if strv(meta["kind"]) == "text" { clip?.writeText(String(decoding: data, as: UTF8.self)) }
+        else { clip?.writeImage(data, mime: strv(meta["mime"])) }
+    }
+
+    /// The clipboard watcher calls this the moment it sees a change, before reading it. Each call is matched by one
+    /// clipboardChanged or clipboardImage call.
+    func localChangeStarted() { lock.lock(); localPending += 1; lock.unlock() }
+
+    /// A reported local change turned out not to be a new copy: write any incoming copy that waited for it.
+    private func finishLocal() {
+        lock.lock()
+        localPending = max(0, localPending - 1)
+        let d = localPending == 0 ? deferred : nil
+        if d != nil { deferred = nil }
+        lock.unlock()
+        guard let w = d else { return }
+        writeLock.lock()
+        lock.lock(); let ok = applied == w.key && localPending == 0; lock.unlock()
+        if ok { write(w.meta, w.data) }
+        writeLock.unlock()
     }
 
     private func bumpCtr(_ seen: Int) {
@@ -670,6 +717,7 @@ final class Engine {
     func clipboardChanged(_ text: String?, secret: Bool = false, source: String = "this machine",
                           extra: [String: Any] = [:]) {
         guard let text = text else {
+            finishLocal()
             log(["what": "seen", "src": source, "note": "no text or picture"].merging(extra) { a, _ in a })
             return
         }
@@ -683,6 +731,7 @@ final class Engine {
     func clipboardImage(_ data: Data, mime: String, width: Int, height: Int, source: String = "this machine",
                         extra: [String: Any] = [:]) {
         guard imageMimes.contains(mime), !data.isEmpty else {
+            finishLocal()
             log(["what": "seen", "src": source, "note": "picture in a format not sent (\(mime))"].merging(extra) { a, _ in a })
             return
         }
@@ -706,20 +755,26 @@ final class Engine {
         if w == nil, let k = ikey, source != "this machine" { w = wrote[k] }
         lock.unlock()
         if let w = w, t - w < 1.5 || source != "this machine" {
+            finishLocal()
             log(base.merging(["what": "dropped as echo"]) { _, b in b })
             return
         }
         if secret {
+            finishLocal()
             base.removeValue(forKey: "sha")
             log(base.merging(["what": "skipped as secret"]) { _, b in b })
             return
         }
-        if data.isEmpty { return }
+        if data.isEmpty { finishLocal(); return }
         if watchOnly || group == nil || store.bool("paused") || !store.bool("enabled") {
+            finishLocal()
             log(base.merging(["what": "seen"]) { _, b in b })
             return
         }
         lock.lock()
+        // A new copy made here: newer than anything applied so far, so a waiting incoming write is dropped.
+        localPending = max(0, localPending - 1)
+        deferred = nil
         var g = group ?? [:]
         let ctr = max(intv(g["ctr"]), applied.0) + 1
         g["ctr"] = ctr

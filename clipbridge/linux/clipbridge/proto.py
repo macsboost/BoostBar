@@ -34,6 +34,10 @@ class TcpPipe(Pipe):
     def __init__(self, sock: socket.socket):
         self.s = sock
         self.s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        try:
+            self.peer_ip = sock.getpeername()[0]
+        except OSError:
+            self.peer_ip = None
         self._wl = threading.Lock()
 
     def send(self, b):

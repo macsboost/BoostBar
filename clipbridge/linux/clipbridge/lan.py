@@ -32,6 +32,7 @@ class Lan:
             self.tcp.bind(("127.0.0.1" if loopback_only else "0.0.0.0", 0))
         self.tcp.listen(16)
         self.tcp_port = self.tcp.getsockname()[1]
+        engine.listen_port = self.tcp_port
         self.udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.udp.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         if hasattr(socket, "SO_REUSEPORT"):
@@ -117,6 +118,8 @@ class Lan:
         st = self.active.get(key)
         if st == "up" or (isinstance(st, float) and time.time() - st < 10):
             return
+        if isinstance(st, P.Session) and self.e.is_live(st):
+            return                      # already connected, by the other side's dialing
         self.active[key] = "up"
 
         def run():
@@ -130,6 +133,11 @@ class Lan:
             finally:
                 self.active[key] = time.time()
         threading.Thread(target=run, daemon=True).start()
+
+    def peer_listening(self, ip, port, session):
+        """A member connected to us and said where it listens: don't dial it while that connection lives."""
+        if self.active.get((ip, port)) != "up":
+            self.active[(ip, port)] = session
 
     def connect(self, ip, port=PORT):
         """Add by IP address."""

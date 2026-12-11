@@ -122,6 +122,9 @@ namespace ClipBridge
         public IClipboardWriter Clip;
         public IEngineUI UI;
         readonly object gate = new object();
+        readonly object writeGate = new object();   // clipboard writes, so an older copy never lands after a newer one
+        int localPending;                           // clipboard changes on this machine reported but not yet taken in
+        Tuple<long, string, D, byte[]> deferred;    // an incoming write waiting for those
         public readonly D Me;
         public string MeId => Me.Str("id");
         readonly Dictionary<string, List<Session>> sessions = new Dictionary<string, List<Session>>();
@@ -141,6 +144,8 @@ namespace ClipBridge
         readonly List<D> logLines = new List<D>();
         public string LogPath;
         public volatile bool ShowContent, WatchOnly;
+        /// Set by the network transport; told to members so they don't dial back.
+        public int ListenPort;
         /// How long after writing text to the clipboard a change with the same content counts as our own echo.
         /// Longer on Windows, where the cloud clipboard can hand the same text back a few seconds later.
         public double EchoSeconds = 1.5;
@@ -401,7 +406,7 @@ namespace ClipBridge
             {
                 s.SendJson(Bundle());
                 long c; string o; lock (gate) { c = appliedCtr; o = appliedOrigin; }
-                s.SendJson(new D { ["t"] = "hello", ["ctr"] = c, ["origin"] = o });
+                s.SendJson(new D { ["t"] = "hello", ["ctr"] = c, ["origin"] = o, ["port"] = ListenPort });
                 if (s.Kind == "bluetooth" && s.Initiator) Probe(s);
                 while (true)
                 {
@@ -422,6 +427,8 @@ namespace ClipBridge
             Log(new D { ["what"] = "disconnected", ["src"] = s.Kind, ["peer"] = s.PeerId, ["note"] = reason });
             UI?.StateChanged();
         }
+
+        public bool IsLive(Session s) { lock (gate) return sessions.TryGetValue(s.PeerId, out var l) && l.Contains(s); }
 
         public bool HasSession(string mid, string kind = null) { lock (gate) return sessions.TryGetValue(mid, out var l) && l.Any(x => kind == null || x.Kind == kind); }
         Session First(string mid) { lock (gate) return sessions.TryGetValue(mid, out var l) && l.Count > 0 ? l[0] : null; }
@@ -471,6 +478,8 @@ namespace ClipBridge
             {
                 case "members": MergeMembers(m, s.PeerId); break;
                 case "hello":
+                    if (s.Kind == "network" && s.Pipe.PeerIp != null && m.Int("port") > 0)
+                        foreach (var tp in Transports.ToList()) (tp as Lan)?.PeerListening(s.Pipe.PeerIp, (int)m.Int("port"), s);
                     D lm; byte[] ld; double la;
                     lock (gate) { lm = latestMeta; ld = latestData; la = latestAt; }
                     if (lm != null && T.Now() - la < KeepSeconds && Cmp(lm.Int("ctr"), lm.Str("origin"), m.Int("ctr"), m.Str("origin")) > 0)
@@ -576,13 +585,48 @@ namespace ClipBridge
             }
             bool isText = meta.Str("kind") == "text";
             var text = isText ? Encoding.UTF8.GetString(data) : "";
-            if (what == "applied" && !WatchOnly) { if (isText) Clip?.WriteText(text); else Clip?.WriteImage(data, meta.Str("mime")); SetLastCopy(meta, "received", new List<string> { peer }, new List<string> { path }, tr); }
+            if (what == "applied" && !WatchOnly)
+                lock (writeGate)
+                {
+                    bool current, pending;
+                    lock (gate)
+                    {
+                        current = appliedCtr == ctr && appliedOrigin == origin; pending = localPending > 0;
+                        if (current && pending) deferred = Tuple.Create(ctr, origin, meta, data);
+                    }
+                    if (!current) what = "dropped as old";     // a newer copy was applied while this one waited
+                    else if (!pending) Write(meta, data);
+                    // else: a copy just made on this machine is being taken in; it decides (see FinishLocal)
+                }
+            if (what == "applied" && !WatchOnly) { SetLastCopy(meta, "received", new List<string> { peer }, new List<string> { path }, tr); }
             double dur = tr != null && tr.Finished.HasValue ? tr.Finished.Value - tr.Started : 0;
             var line = new D { ["what"] = what, ["src"] = path, ["peer"] = peer, ["size"] = data.Length, ["sha"] = sha.Substring(0, Math.Min(12, sha.Length)), ["ctr"] = ctr, ["secs"] = Math.Round(dur, 3), ["rate"] = dur > 0 ? (int)(data.Length / dur) : 0 };
             line["kind"] = meta.Str("kind");
             if (ShowContent && isText) line["content"] = text;
             Log(line);
             return what;
+        }
+
+        void Write(D meta, byte[] data)
+        {
+            if (meta.Str("kind") == "text") Clip?.WriteText(Encoding.UTF8.GetString(data)); else Clip?.WriteImage(data, meta.Str("mime"));
+        }
+
+        /// The clipboard watcher calls this the moment it sees a change, before reading it. Each call is matched by one
+        /// ClipboardChanged or ClipboardImage call.
+        public void LocalChangeStarted() { lock (gate) localPending++; }
+
+        /// A reported local change turned out not to be a new copy: write any incoming copy that waited for it.
+        void FinishLocal()
+        {
+            Tuple<long, string, D, byte[]> d = null;
+            lock (gate) { localPending = Math.Max(0, localPending - 1); if (localPending == 0) { d = deferred; deferred = null; } }
+            if (d == null) return;
+            lock (writeGate)
+            {
+                bool ok; lock (gate) ok = appliedCtr == d.Item1 && appliedOrigin == d.Item2 && localPending == 0;
+                if (ok) Write(d.Item3, d.Item4);
+            }
         }
 
         void BumpCtr(long seen) { var g = Group; if (g != null && seen > g.Int("ctr")) { g["ctr"] = seen; Store.Set("group", g); } }
@@ -608,6 +652,7 @@ namespace ClipBridge
         {
             if (text == null)
             {
+                FinishLocal();
                 var l = new D { ["what"] = "seen", ["src"] = source, ["note"] = "no text or picture" };
                 if (extra != null) foreach (var kv in extra) l[kv.Key] = kv.Value;
                 Log(l); return;
@@ -619,7 +664,7 @@ namespace ClipBridge
         public void ClipboardImage(byte[] data, string mime, int width, int height, string source = "this machine", D extra = null)
         {
             if (!Kinds.ImageMimes.Contains(mime) || data == null || data.Length == 0)
-            { Log(new D { ["what"] = "seen", ["src"] = source, ["note"] = "picture in a format not sent (" + mime + ")" }); return; }
+            { FinishLocal(); Log(new D { ["what"] = "seen", ["src"] = source, ["note"] = "picture in a format not sent (" + mime + ")" }); return; }
             Offer("image", data, new D { ["mime"] = mime, ["width"] = width, ["height"] = height }, false, source, extra, null);
         }
 
@@ -637,13 +682,15 @@ namespace ClipBridge
                 if (wrote.TryGetValue(sha, out var ww)) w = ww;
                 else if (ikey != null && source != "this machine" && wrote.TryGetValue(ikey, out var wi)) w = wi;
             }
-            if (w >= 0 && (t - w < EchoSeconds || source != "this machine")) { b0["what"] = "dropped as echo"; Log(b0); return; }
-            if (secret) { b0.Remove("sha"); b0["what"] = "skipped as secret"; Log(b0); return; }
-            if (data.Length == 0) return;
-            if (WatchOnly || Group == null || Store.Bool("paused") || !Store.Bool("enabled")) { b0["what"] = "seen"; Log(b0); return; }
+            if (w >= 0 && (t - w < EchoSeconds || source != "this machine")) { FinishLocal(); b0["what"] = "dropped as echo"; Log(b0); return; }
+            if (secret) { FinishLocal(); b0.Remove("sha"); b0["what"] = "skipped as secret"; Log(b0); return; }
+            if (data.Length == 0) { FinishLocal(); return; }
+            if (WatchOnly || Group == null || Store.Bool("paused") || !Store.Bool("enabled")) { FinishLocal(); b0["what"] = "seen"; Log(b0); return; }
             D meta;
             lock (gate)
             {
+                // A new copy made here: newer than anything applied so far, so a waiting incoming write is dropped.
+                localPending = Math.Max(0, localPending - 1); deferred = null;
                 var g = Group ?? new D();
                 long ctr = Math.Max(g.Int("ctr"), appliedCtr) + 1;
                 g["ctr"] = ctr; Store.Set("group", g);

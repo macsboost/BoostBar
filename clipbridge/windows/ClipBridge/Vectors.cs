@@ -79,8 +79,8 @@ namespace ClipBridge
         sealed class Clip : IClipboardWriter
         {
             public volatile string Text; public volatile byte[] Image; public Engine E;
-            public void WriteText(string s) { Text = s; E?.ClipboardChanged(s); }
-            public void WriteImage(byte[] d, string mime) { Image = d; E?.ClipboardImage(d, mime, 4032, 3024); }
+            public void WriteText(string s) { Text = s; E?.LocalChangeStarted(); E?.ClipboardChanged(s); }
+            public void WriteImage(byte[] d, string mime) { Image = d; E?.LocalChangeStarted(); E?.ClipboardImage(d, mime, 4032, 3024); }
         }
         sealed class UI : IEngineUI
         {

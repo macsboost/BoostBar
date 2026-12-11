@@ -87,7 +87,7 @@ member with the smaller id and close the other.
 | `t` | Fields | Meaning |
 |---|---|---|
 | `members` | `group_id`, `members` (entries), `removed` (id to ms) | Sent first on every session and on every change. Merge: add unknown entries whose id matches their keys; add unknown removals. A member that finds itself removed leaves the group. |
-| `hello` | `ctr`, `origin` | The newest copy this side has applied. If the receiver holds a newer copy younger than its keep time it sends it. |
+| `hello` | `ctr`, `origin`, `port` | The newest copy this side has applied. If the receiver holds a newer copy younger than its keep time it sends it. `port` is the sender's TCP listening port: a member that accepted the connection records that address so it does not dial the same member again while this connection lives. |
 | `start` | `id` (16 hex), `ctr`, `origin`, `kind`, `size`, `sha256`, `ts` (ms), and for text `chars`, `words`, `lines`, or for a picture `mime`, `width`, `height` | A copy begins. |
 | `end` | `id` | All pieces sent. |
 | `cancel` | `id` | Either side stops a transfer. |
@@ -108,6 +108,12 @@ member with the smaller id and close the other.
   own write), and for the keep time when the platform marks the change as coming from another device (Apple, Windows
   cloud clipboard).
 - A new local copy cancels this member's older outgoing transfer.
+- Writing to the clipboard never undoes a copy the user just made: an incoming copy is written only while no
+  local clipboard change is still being read; if one is, the write waits, and is made only if that change turns
+  out not to be a new copy (an echo, a password, or nothing readable). A machine also skips the write when the
+  clipboard changed since it last looked.
+- A member that accepts a connection does not dial back the same member while that connection lives (the `port`
+  in `hello`), so a pair of members keeps one connection per path instead of replacing it every few seconds.
 - Kinds: `text` (UTF-8) and `image` with `mime` `image/png` or `image/jpeg`, the bytes as copied. A receiver
   refuses any other kind or format with `cancel`. A machine that copies a picture in another format (TIFF, HEIC,
   a Windows bitmap) converts it to PNG, or to JPEG if the PNG would pass the 128 MB network limit. Pictures never go
