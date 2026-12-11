@@ -164,6 +164,11 @@ enum LightPrefs {
             d.set(true, forKey: "lights.onWindows")
             d.set(true, forKey: "lights.onWindowsDefaulted")
         }
+        // snow piling up became the default in 1.3.164: on once for everyone, then the user's choice stands
+        if !d.bool(forKey: "lights.snowPilesDefaulted") {
+            d.set(true, forKey: "lights.snowPiles")
+            d.set(true, forKey: "lights.snowPilesDefaulted")
+        }
         if !d.bool(forKey: "lights.decemberSnowSet"), Calendar.current.component(.month, from: Date()) == 12 {
             d.set(1, forKey: "lights.snow")
             d.set(true, forKey: "lights.snowOn")
@@ -245,7 +250,7 @@ enum LightPrefs {
     /// Icicle lights drip: every moving pattern runs down all the drops, instead of along the string drop by drop.
     static var drip: Bool { get { b("lights.drip", true) } set { d.set(newValue, forKey: "lights.drip") } }
     static var snowWisps: Bool { get { b("lights.snowWisps", true) } set { d.set(newValue, forKey: "lights.snowWisps") } }
-    static var snowPiles: Bool { get { b("lights.snowPiles", false) } set { d.set(newValue, forKey: "lights.snowPiles") } }
+    static var snowPiles: Bool { get { b("lights.snowPiles", true) } set { d.set(newValue, forKey: "lights.snowPiles") } }
 }
 
 /// A string of lights the user hung: two ends, as fractions of a display's width and height.
