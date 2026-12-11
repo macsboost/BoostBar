@@ -587,11 +587,16 @@ namespace BoostBar
             if (!NoInternet) return;
             var red = LightBar ? Color.FromArgb(219, 13, 20) : Color.FromArgb(255, 59, 48);
             var state = g.Save();
-            g.SetClip(RectangleF.Inflate(gr, 2, 3), CombineMode.Intersect);
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            // the glow: wider, fainter strokes under the frame
+            // the glow only outside the meter, so the graph inside stays as clear as ever (most of all on the slim bar)
+            g.SetClip(RectangleF.Inflate(gr, 2, 3), CombineMode.Intersect);
+            g.SetClip(gr, CombineMode.Exclude);
             foreach (var (w, a) in new[] { (6f, 0.16), (4f, 0.28), (2.4f, 0.45) })
                 using (var p = new Pen(A(red, a), w) { LineJoin = LineJoin.Round }) g.DrawRectangle(p, gr.X + 0.5f, gr.Y + 0.5f, gr.Width - 1, gr.Height - 1);
+            g.Restore(state);
+            // the red frame itself, sharp, on the meter's edge
+            state = g.Save();
+            g.SetClip(gr, CombineMode.Intersect);
             using (var p = new Pen(red, 1f)) g.DrawRectangle(p, gr.X + 0.5f, gr.Y + 0.5f, gr.Width - 1, gr.Height - 1);
             g.Restore(state);
         }

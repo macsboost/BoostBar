@@ -888,7 +888,15 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             p.note("To rearrange the pieces, drag one left or right along the menu bar itself. Each piece is switched on in its own tab.")
             p.button("Reset Order") { app.resetOrder() }
             p.divider()
-            p.header("Around the Notch")
+            p.check("Label the pieces with stacked text: NET, BAT, CPU, HDD", get: { Prefs.verticalLabels },
+                    set: { Prefs.verticalLabels = $0; app.applySettings() })
+            p.check("Name the boost gauges inside the dial: CPU, GPU, MEM", get: { Prefs.gaugeLabels },
+                    set: { Prefs.gaugeLabels = $0; app.applySettings() })
+            p.fold("Gauge Backdrop")
+            p.backdrop(level: { Prefs.cpuBackdrop }, setLevel: { Prefs.cpuBackdrop = $0 }, tintKey: Prefs.K.cpuBackdropTint,
+                       changed: { app.applySettings() })
+            p.note("The plate behind every gauge and chart (CPU, GPU, memory, the extra gauge and the network graph) so they stand out on a busy menu bar. One setting serves them all.")
+            p.fold("Around the Notch")
             p.note("On a MacBook with a notch, the bar sits right of the notch in one piece while it fits. Drag a piece to the left of the notch and it stays there; drag it back to the right and it stays there, when there is room. If the right side gets too crowded, pieces spill over to the left by themselves, from the left end of the bar, and come back when there is room. The last piece always stays on the right. Reset Order puts everything back on the right.")
             #if !APPSTORE
             p.note("To keep the pieces left of the notch in view, BoostBar holds them there itself (macOS 27 would fold them away behind its expand button). They step aside in full screen, while the menu bar is hidden, and when the front app's menus reach them. This needs the Accessibility permission, to see how far those menus reach; until it is allowed, macOS decides when the left pieces show.")
@@ -910,16 +918,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
                 copyLog?.title = "Copied. Paste It into a Message"
                 DispatchQueue.main.asyncAfter(deadline: .now() + 3) { copyLog?.title = "Copy Bar Log" }
             }
-            p.note("Records where the bar sits and every change it makes while either option above is on. If the bar misbehaves, press this afterwards and paste the result to whoever is helping.", indent: true)
-            p.divider()
-            p.check("Label the pieces with stacked text: NET, BAT, CPU, HDD", get: { Prefs.verticalLabels },
-                    set: { Prefs.verticalLabels = $0; app.applySettings() })
-            p.check("Name the boost gauges inside the dial: CPU, GPU, MEM", get: { Prefs.gaugeLabels },
-                    set: { Prefs.gaugeLabels = $0; app.applySettings() })
-            p.fold("Gauge Backdrop")
-            p.backdrop(level: { Prefs.cpuBackdrop }, setLevel: { Prefs.cpuBackdrop = $0 }, tintKey: Prefs.K.cpuBackdropTint,
-                       changed: { app.applySettings() })
-            p.note("The plate behind every gauge and chart (CPU, GPU, memory, the extra gauge and the network graph) so they stand out on a busy menu bar. One setting serves them all.")
+            p.note("Records where the bar sits and every change it makes. If the bar misbehaves, press this afterwards and paste the result to whoever is helping.", indent: true)
             p.header("Extra Boost Gauge")
             p.check("Show an extra boost gauge", get: { Prefs.showBoost }, set: { Prefs.showBoost = $0; app.applySettings() })
             let metrics = BoostMetric.offered
@@ -1447,6 +1446,8 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             p.popup("Keep awake for", items: AppDelegate.awakeDurations.map(\.label),
                     get: { forIndex }, set: { forIndex = $0 }, trailing: start)
             p.check("Keep the display on too", get: { app.sleep.keepDisplayAwake }, set: { app.setKeepDisplayAwake($0) })
+            p.check("Keep Wi-Fi connected with the lid closed", get: { Prefs.keepWifiLidClosed }, set: { Prefs.keepWifiLidClosed = $0; app.sleep.reapply() })
+            p.note("While Keep Awake is on and the Mac is on its power adapter, closing the lid doesn't put it to sleep, so Wi-Fi and downloads carry on. On battery, macOS still sleeps when the lid closes; for that, use Stay awake with the lid closed below.", indent: true)
             p.note("Keep Awake is also in the BoostBar menu for one-click access.")
             #if !APPSTORE
             p.divider()
