@@ -441,7 +441,7 @@ namespace BoostBar
             hoverTimer = null;
         }
 
-        bool ShowsRadar { get { var c = Prefs.WeatherCoordinate; return Prefs.WeatherRadar && c.HasValue && WeatherRadar.Covers(c.Value.Lat, c.Value.Lon); } }
+        bool ShowsRadar { get { var c = Prefs.WeatherCoordinate; return Prefs.WeatherRadar && c.HasValue && WeatherRadar.Covers(Prefs.WeatherRadarStyle, c.Value.Lat, c.Value.Lon); } }
 
         /// The loop plays through, then rests on the newest frame for a moment.
         int RadarFrame { get { var n = Radar.FrameCount; return n > 0 ? Math.Min(n - 1, radarStep % (n + 4)) : 0; } }
