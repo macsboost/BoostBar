@@ -300,10 +300,10 @@ namespace BoostBar
                         Gap(5);
                         {
                             // the two plates sit shoulder to shoulder (each plate is narrower than its column)
-                            var w = LightSwitchArt.Width;
-                            LightSwitchRect = ShowLightSwitch ? new RectangleF(x, 0, w, h) : RectangleF.Empty;
-                            var sx = ShowLightSwitch ? x + w - 1 : x;
-                            SnowSwitchRect = ShowSnowSwitch ? new RectangleF(sx, 0, w, h) : RectangleF.Empty;
+                            var sw = LightSwitchArt.Width;
+                            LightSwitchRect = ShowLightSwitch ? new RectangleF(x, 0, sw, h) : RectangleF.Empty;
+                            var sx = ShowLightSwitch ? x + sw - 1 : x;
+                            SnowSwitchRect = ShowSnowSwitch ? new RectangleF(sx, 0, sw, h) : RectangleF.Empty;
                             LightsRect = LightSwitchRect.IsEmpty ? SnowSwitchRect : SnowSwitchRect.IsEmpty ? LightSwitchRect : RectangleF.Union(LightSwitchRect, SnowSwitchRect);
                             x = LightsRect.Right;
                         }
@@ -404,7 +404,8 @@ namespace BoostBar
             if (!ShowLights || LightsRect.IsEmpty || !InX(LightsRect, p, 2)) return null;
             if (SnowSwitchRect.IsEmpty) return LightSwitchRect.IsEmpty ? (HoverTarget.K?)null : HoverTarget.K.LightSwitch;
             if (LightSwitchRect.IsEmpty) return HoverTarget.K.SnowSwitch;
-            var ds = Math.Abs(p.X - (SnowSwitchRect.X + SnowSwitchRect.Width / 2)), dl = Math.Abs(p.X - (LightSwitchRect.X + LightSwitchRect.Width / 2));
+            var ds = Math.Abs(p.X - (SnowSwitchRect.X + SnowSwitchRect.Width / 2));
+            var dl = Math.Abs(p.X - (LightSwitchRect.X + LightSwitchRect.Width / 2));
             return ds < dl ? HoverTarget.K.SnowSwitch : HoverTarget.K.LightSwitch;
         }
 
