@@ -271,6 +271,9 @@ namespace BoostBar
         public static bool TopApps { get => GetBool("hoverTopApps", true); set => SetBool("hoverTopApps", value); }
         /// The network panel also shows this PC's address, whether a VPN is up, and the latency to biz-cord.com.
         public static bool NetDetails { get => GetBool("netDetails", true); set => SetBool("netDetails", value); }
+        /// What the latency is measured to: 0 google.com, 1 biz-cord.com, 2 this network's router, 3 1.1.1.1, 4 the typed address.
+        public static int LatencyPreset { get => Math.Min(4, Math.Max(0, GetInt("latencyPreset", 0))); set => SetInt("latencyPreset", value); }
+        public static string LatencyAddress { get => GetString("latencyAddress", ""); set => SetString("latencyAddress", value); }
         /// The battery panel lists Bluetooth devices' batteries.
         public static bool BluetoothBatteries { get => GetBool("bluetoothBatteries", true); set => SetBool("bluetoothBatteries", value); }
         /// The almost-full alert also watches the other drives (off unless turned on).

@@ -199,6 +199,9 @@ enum Prefs {
     }
     /// The network panel also shows this Mac's address, whether a VPN is up, and the latency to biz-cord.com.
     static var netDetails: Bool { get { d.object(forKey: "netDetails") == nil ? true : d.bool(forKey: "netDetails") } set { d.set(newValue, forKey: "netDetails") } }
+    /// What the latency is measured to: 0 google.com, 1 biz-cord.com, 2 this network's router, 3 1.1.1.1, 4 the typed address.
+    static var latencyPreset: Int { get { min(4, max(0, d.integer(forKey: "latencyPreset"))) } set { d.set(newValue, forKey: "latencyPreset") } }
+    static var latencyAddress: String { get { d.string(forKey: "latencyAddress") ?? "" } set { d.set(newValue, forKey: "latencyAddress") } }
     /// The battery panel lists Bluetooth devices' batteries.
     static var bluetoothBatteries: Bool { get { d.object(forKey: "bluetoothBatteries") == nil ? true : d.bool(forKey: "bluetoothBatteries") } set { d.set(newValue, forKey: "bluetoothBatteries") } }
     /// The almost-full alert also watches external drives (off unless turned on).
