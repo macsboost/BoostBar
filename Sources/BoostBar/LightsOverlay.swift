@@ -148,6 +148,11 @@ final class LightsController {
         apply()
     }
 
+    func toggleSnow() {
+        LightPrefs.snowOn.toggle()
+        apply()
+    }
+
     private var wantHung: Bool { LightPrefs.enabled && (LightPrefs.on || LightPrefs.switchMode == 0) }
     private var wantLit: Bool { LightPrefs.enabled && LightPrefs.on }
 
@@ -158,8 +163,11 @@ final class LightsController {
         watch()
         syncMotion()
         guard LightPrefs.enabled else {
-            teardown(); stream.stop(); dmx.stop(); openRGB.stop(); stopSnow(); timer?.invalidate(); timer = nil; interval = 0
+            teardown(); stream.stop(); dmx.stop(); openRGB.stop()
             hang = 0; lit = 0
+            applySnow()
+            // snow on its own still needs a slow tick: the weather's snow and stepping aside for full-screen apps
+            if LightPrefs.snowActive { retime(fast: false) } else { timer?.invalidate(); timer = nil; interval = 0 }
             return
         }
         engine.pattern = LightPrefs.pattern
@@ -559,9 +567,9 @@ final class LightsController {
     private func setPaused(_ p: Bool) {
         guard p != paused else { return }
         paused = p
-        if p { timer?.invalidate(); timer = nil; interval = 0; snowTimer?.invalidate(); snowTimer = nil } else if LightPrefs.enabled {
+        if p { timer?.invalidate(); timer = nil; interval = 0; snowTimer?.invalidate(); snowTimer = nil } else if LightPrefs.enabled || LightPrefs.snowActive {
             last = CACurrentMediaTime(); snowLast = last
-            retime(fast: true); applySnow()
+            retime(fast: LightPrefs.enabled); applySnow()
         }
     }
 
@@ -587,12 +595,16 @@ final class LightsController {
         let now = CACurrentMediaTime()
         let dt = min(0.6, max(0, now - last))
         last = now
-        guard LightPrefs.enabled else { return }
         // snow that follows the weather: look again every half minute
         if LightPrefs.snow >= 4, now - weatherAt > 30 {
             weatherAt = now
             let l = snowLevel
             if l != weatherLevel { weatherLevel = l; applySnow() }
+        }
+        guard LightPrefs.enabled else {
+            // snow on its own: step aside for full-screen apps as the lights do
+            if LightPrefs.snowActive, now - coveredAt > 2 { coveredAt = now; checkCovered() }
+            return
         }
 
         // the switch: off goes dark first and then (if it takes them down) reels the string in; on is the reverse
@@ -738,7 +750,7 @@ final class LightsController {
 
     private func applySnow() {
         windAt = -100
-        let level = LightPrefs.enabled && !reduceMotion ? snowLevel : 0     // no falling snow with Reduce Motion
+        let level = LightPrefs.snowActive && !reduceMotion ? snowLevel : 0     // no falling snow with Reduce Motion
         let list = level > 0 ? screens() : []
         let key = list.map { "\($0.frame)\($0.visibleFrame)" }.joined()
         if level > 0, snow.map(\.key).joined() != key {
@@ -1018,14 +1030,27 @@ final class SnowField {
 enum LightSwitchArt {
     static let width: CGFloat = 12
 
-    static func draw(in r: NSRect, on: Bool, decorator: Bool) {
+    /// `snow`: the snow switch, an icy blue plate with a small flake above the lever.
+    static func draw(in r: NSRect, on: Bool, decorator: Bool, snow: Bool = false) {
         let ph = min(r.height - 3, 18), pw: CGFloat = 11
         let plate = NSRect(x: (r.midX - pw / 2).rounded() + 0.5, y: (r.midY - ph / 2).rounded() + 0.5, width: pw - 1, height: ph - 1)
         let p = NSBezierPath(roundedRect: plate, xRadius: 1.6, yRadius: 1.6)
-        NSColor(calibratedRed: 0.95, green: 0.93, blue: 0.87, alpha: 1).setFill(); p.fill()
+        (snow ? NSColor(calibratedRed: 0.80, green: 0.90, blue: 1.0, alpha: 1) : NSColor(calibratedRed: 0.95, green: 0.93, blue: 0.87, alpha: 1)).setFill(); p.fill()
         NSColor(calibratedWhite: 0.25, alpha: 0.75).setStroke(); p.lineWidth = 0.6; p.stroke()
         NSColor(calibratedWhite: 0.45, alpha: 1).setFill()
-        for y in [plate.maxY - 2.1, plate.minY + 2.1] { NSBezierPath(ovalIn: NSRect(x: plate.midX - 0.6, y: y - 0.6, width: 1.2, height: 1.2)).fill() }
+        if snow {
+            // a tiny flake where the top screw would be (three crossing strokes)
+            let c = NSPoint(x: plate.midX, y: plate.maxY - 2.3), f = NSBezierPath()
+            for a in stride(from: 0.0, to: Double.pi, by: Double.pi / 3) {
+                let dx = CGFloat(cos(a)) * 1.6, dy = CGFloat(sin(a)) * 1.6
+                f.move(to: NSPoint(x: c.x - dx, y: c.y - dy)); f.line(to: NSPoint(x: c.x + dx, y: c.y + dy))
+            }
+            NSColor(calibratedRed: 0.15, green: 0.4, blue: 0.85, alpha: 1).setStroke(); f.lineWidth = 0.6; f.stroke()
+            NSColor(calibratedWhite: 0.45, alpha: 1).setFill()
+            NSBezierPath(ovalIn: NSRect(x: plate.midX - 0.6, y: plate.minY + 1.5, width: 1.2, height: 1.2)).fill()
+        } else {
+            for y in [plate.maxY - 2.1, plate.minY + 2.1] { NSBezierPath(ovalIn: NSRect(x: plate.midX - 0.6, y: y - 0.6, width: 1.2, height: 1.2)).fill() }
+        }
         if decorator {
             // a rocker: the pressed half sits in shadow (top for on)
             let pad = NSRect(x: plate.midX - 3, y: plate.minY + 3.6, width: 6, height: plate.height - 7.2)

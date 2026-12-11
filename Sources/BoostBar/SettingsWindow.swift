@@ -1309,6 +1309,9 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
                    set: { let t = $0.trimmingCharacters(in: .whitespaces); LightPrefs.openRGBAddress = t.isEmpty ? "127.0.0.1:6742" : t; changed() })
             p.label { LightPrefs.openRGB ? lights.openRGB.status : "" }
             p.header("Snow")
+            p.check("Give snow its own switch", get: { LightPrefs.snowOwnSwitch }, set: { LightPrefs.snowOwnSwitch = $0; changed(); p.refresh() })
+            p.check("Snow", indent: true, get: { LightPrefs.snowOn }, set: { LightPrefs.snowOn = $0; changed() }, visible: { LightPrefs.snowOwnSwitch })
+            p.note("Off: the snow comes and goes with the lights, and the light switch turns both off. On: snow has its own switch here and in the menu, so it can fall without the lights (or with them switched off).")
             p.popup("Snow", items: ["Off", "Light", "Medium", "Heavy", "Use the weather"], get: { min(4, LightPrefs.snow) }, set: { LightPrefs.snow = $0; changed() })
             p.note("Use the weather: it snows on the desktop when the weather gauge reports snow (light, medium or heavy by how fast it is falling; light for sleet), and stops when it stops. The weather gauge has to be on.")
             p.check("The weather's wind blows the snow (needs the weather gauge on)", get: { LightPrefs.snowWind }, set: { LightPrefs.snowWind = $0; changed() })

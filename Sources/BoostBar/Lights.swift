@@ -143,8 +143,23 @@ enum LightPrefs {
     }
     /// A string along the top of each app window as well (on its own, or with the screen's).
     static var onWindows: Bool {
-        get { d.object(forKey: "lights.onWindows") as? Bool ?? (i("lights.placement", 0) == 2) }
+        get { d.object(forKey: "lights.onWindows") as? Bool ?? true }
         set { d.set(newValue, forKey: "lights.onWindows") }
+    }
+    /// Snow has its own switch (Settings and the menu) instead of following the light switch.
+    static var snowOwnSwitch: Bool { get { b("lights.snowOwnSwitch", false) } set { d.set(newValue, forKey: "lights.snowOwnSwitch") } }
+    /// Snow's own switch, used when `snowOwnSwitch` is on.
+    static var snowOn: Bool { get { b("lights.snowOn", true) } set { d.set(newValue, forKey: "lights.snowOn") } }
+    /// Whether snow may fall: with its own switch, that switch alone (lights or not); otherwise the lights have to be
+    /// up and switched on, so the light switch turns the snow off too.
+    static var snowActive: Bool { snowOwnSwitch ? snowOn : (enabled && on) }
+
+    /// Once per install: strings along the top of each app window became the default in 1.3.163, so they come on once
+    /// for everyone (even where they had been turned off). After that the user's choice stands.
+    static func migrate() {
+        guard !d.bool(forKey: "lights.onWindowsDefaulted") else { return }
+        d.set(true, forKey: "lights.onWindows")
+        d.set(true, forKey: "lights.onWindowsDefaulted")
     }
     /// The screen-edge choice the way the scene takes it: 0 = top, 1 = all round, 2 = no edge string.
     static var placement: Int { [2, 0, 1][max(0, min(2, edge))] }

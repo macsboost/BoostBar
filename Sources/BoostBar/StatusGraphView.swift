@@ -5,7 +5,7 @@ import AppKit
 ///                                ▼ 340 KB/s   OUT   ● ●   ← disk LEDs
 final class StatusGraphView: NSView {
     enum AwakeState { case normal, keepAwake, lidAwake }
-    enum Target: Equatable { case network(String?), battery, disk(String), cpu, gpu, memory, thermal, boost, alerts, weather }
+    enum Target: Equatable { case network(String?), battery, disk(String), cpu, gpu, memory, thermal, boost, alerts, weather, lightSwitch, snowSwitch }
 
     /// The reorderable pieces of the status item.
     enum Segment: String, CaseIterable { case eyes, network, battery, disks, cpu, gpu, memory, thermal, boost, weather, lights }
@@ -166,11 +166,19 @@ final class StatusGraphView: NSView {
     var onClick: (() -> Void)?
     var onEyesClick: (() -> Void)?
     /// The holiday lights' wall switch (see LightSwitchArt): shown, its position, and toggle or decorator.
+    /// The piece is shown when either switch is: the light switch (lights hung) and, with snow on its own switch, a
+    /// snow switch right beside it.
     var showLights = false
+    var showLightSwitch = true
+    var showSnowSwitch = false
     var lightsOn = false
+    var snowOn = false
     var lightsDecorator = false
     private(set) var lightsRect = NSRect.zero
+    private(set) var lightSwitchRect = NSRect.zero
+    private(set) var snowSwitchRect = NSRect.zero
     var onLightsClick: (() -> Void)?
+    var onSnowClick: (() -> Void)?
     var onDragBegan: (() -> Void)?
     var onReorder: (([Segment]) -> Void)?
     private var dragging: Segment?
@@ -478,7 +486,7 @@ final class StatusGraphView: NSView {
     func layoutSegments(height h: CGFloat) -> CGFloat {
         laidOutHeight = h
         var x = Self.pad
-        alertRect = .zero; memoryRect = .zero; thermalRect = .zero; boostRect = .zero; weatherRect = .zero; lightsRect = .zero
+        alertRect = .zero; memoryRect = .zero; thermalRect = .zero; boostRect = .zero; weatherRect = .zero; lightsRect = .zero; lightSwitchRect = .zero; snowSwitchRect = .zero
         if alertBadge {
             alertRect = NSRect(x: x, y: 0, width: Self.badgeWidth, height: h)
             x += Self.badgeWidth + 1
@@ -592,7 +600,12 @@ final class StatusGraphView: NSView {
             case .lights:
                 if showLights {
                     gap(5)
-                    lightsRect = NSRect(x: x, y: 0, width: LightSwitchArt.width, height: h)
+                    // the two plates sit shoulder to shoulder (each plate is a point narrower than its column)
+                    let w = LightSwitchArt.width
+                    lightSwitchRect = showLightSwitch ? NSRect(x: x, y: 0, width: w, height: h) : .zero
+                    let sx = showLightSwitch ? x + w - 1 : x
+                    snowSwitchRect = showSnowSwitch ? NSRect(x: sx, y: 0, width: w, height: h) : .zero
+                    lightsRect = lightSwitchRect.union(snowSwitchRect)
                     x = lightsRect.maxX
                 }
             case .weather:
@@ -646,6 +659,7 @@ final class StatusGraphView: NSView {
         if thermalRect.insetBy(dx: -2, dy: 0).contains(p) { return .thermal }
         if boostRect.insetBy(dx: -2, dy: 0).contains(p) { return .boost }
         if weatherRect.insetBy(dx: -2, dy: 0).contains(p) { return .weather }
+        if let s = switchAt(p) { return s }
         if alertRect.insetBy(dx: -2, dy: 0).contains(p) { return .alerts }
         if diskRect.insetBy(dx: -2, dy: 0).contains(p) {
             // nearest LED to the pointer
@@ -668,6 +682,8 @@ final class StatusGraphView: NSView {
         case .boost: r = boostRect
         case .weather: r = weatherRect
         case .alerts: r = alertRect
+        case .lightSwitch: r = lightSwitchRect
+        case .snowSwitch: r = snowSwitchRect
         case .disk(let k): r = ledRects.first(where: { $0.key == k })?.rect.insetBy(dx: -4, dy: -8) ?? diskRect
         }
         guard !r.isEmpty else { return nil }
@@ -731,8 +747,22 @@ final class StatusGraphView: NSView {
         return convert(w.convertPoint(fromScreen: m), from: nil)
     }
 
-    private func click(_ seg: Segment?) {
-        if seg == .eyes, let open = onEyesClick { open() } else if seg == .lights, let flip = onLightsClick { flip() } else { onClick?() }
+    /// Which of the two switches is under the pointer (the nearer one, so the seam between them never misses).
+    private func switchAt(_ p: NSPoint) -> Target? {
+        guard showLights, lightsRect.insetBy(dx: -2, dy: 0).contains(p) else { return nil }
+        if snowSwitchRect.isEmpty { return lightSwitchRect.isEmpty ? nil : .lightSwitch }
+        if lightSwitchRect.isEmpty { return .snowSwitch }
+        return abs(p.x - snowSwitchRect.midX) < abs(p.x - lightSwitchRect.midX) ? .snowSwitch : .lightSwitch
+    }
+
+    private func click(_ seg: Segment?, at p: NSPoint? = nil) {
+        if seg == .eyes, let open = onEyesClick { open(); return }
+        if seg == .lights {
+            let which = p.flatMap(switchAt) ?? (showLightSwitch ? .lightSwitch : .snowSwitch)
+            if which == .snowSwitch, let flip = onSnowClick { flip(); return }
+            if which == .lightSwitch, let flip = onLightsClick { flip(); return }
+        }
+        onClick?()
     }
 
     /// A mouse-down (or, on macOS 27, possibly an already finished click) on the status item, from the app's event
@@ -746,7 +776,7 @@ final class StatusGraphView: NSView {
         if leftDown { beginPress(at: p); return }
         guard press == nil else { return }
         handledUntil = Date().addingTimeInterval(0.35)
-        click(segment(at: p))
+        click(segment(at: p), at: p)
     }
 
     /// The button went down over the bar, noticed without an event (see `pollHover` and the app's global monitor).
@@ -839,7 +869,7 @@ final class StatusGraphView: NSView {
             if window == nil { needsDisplay = true }
             onReorder?(order)
         } else {
-            click(s.seg)
+            click(s.seg, at: s.start)
         }
     }
 
@@ -951,7 +981,10 @@ final class StatusGraphView: NSView {
         if showThermal, vis(thermalRect) { drawThermal(in: thermalRect, label: label, font: font) }
         if showBoost, vis(boostRect) { drawGauge(in: boostRect, value: boostLevel, plate: boostPlate, name: boostLabel) }
         if showWeather, vis(weatherRect) { drawWeather(in: weatherRect, label: label) }
-        if showLights, vis(lightsRect) { LightSwitchArt.draw(in: lightsRect, on: lightsOn, decorator: lightsDecorator) }
+        if showLights, vis(lightsRect) {
+            if !lightSwitchRect.isEmpty { LightSwitchArt.draw(in: lightSwitchRect, on: lightsOn, decorator: lightsDecorator) }
+            if !snowSwitchRect.isEmpty { LightSwitchArt.draw(in: snowSwitchRect, on: snowOn, decorator: lightsDecorator, snow: true) }
+        }
         if showNetwork, vis(networkRect) {
             if netRowRects.isEmpty {
                 if netSlim { drawNetworkBar(in: networkRect, up: up.last ?? 0, down: down.last ?? 0) }

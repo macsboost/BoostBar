@@ -90,7 +90,22 @@ namespace BoostBar
             set => Prefs.SetInt("lights.edge", value);
         }
         /// A string along the top of each app window as well (on its own, or with the screen's).
-        public static bool OnWindows { get => Prefs.GetBool("lights.onWindows", Prefs.GetInt("lights.placement", 0) == 2); set => Prefs.SetBool("lights.onWindows", value); }
+        public static bool OnWindows { get => Prefs.GetBool("lights.onWindows", true); set => Prefs.SetBool("lights.onWindows", value); }
+        /// Snow has its own switch (Settings and the menu) instead of following the light switch.
+        public static bool SnowOwnSwitch { get => Prefs.GetBool("lights.snowOwnSwitch", false); set => Prefs.SetBool("lights.snowOwnSwitch", value); }
+        /// Snow's own switch, used when SnowOwnSwitch is on.
+        public static bool SnowOn { get => Prefs.GetBool("lights.snowOn", true); set => Prefs.SetBool("lights.snowOn", value); }
+        /// Whether snow may fall: with its own switch, that switch alone (lights or not); otherwise the lights have to
+        /// be up and switched on, so the light switch turns the snow off too.
+        public static bool SnowActive => SnowOwnSwitch ? SnowOn : (Enabled && On);
+        /// Once per install: strings along the top of each app window became the default in 1.3.163, so they come on
+        /// once for everyone (even where they had been turned off). After that the user's choice stands.
+        public static void Migrate()
+        {
+            if (Prefs.GetBool("lights.onWindowsDefaulted", false)) return;
+            Prefs.SetBool("lights.onWindows", true);
+            Prefs.SetBool("lights.onWindowsDefaulted", true);
+        }
         /// The screen-edge choice the way the scene takes it: 0 = top, 1 = all round, 2 = no edge string.
         public static int Placement => new[] { 2, 0, 1 }[Clamp(Edge, 3)];
         /// In December the lights go up without being asked (until the user says otherwise).

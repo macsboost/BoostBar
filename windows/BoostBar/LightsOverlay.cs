@@ -748,8 +748,16 @@ namespace BoostBar
             }
             if (!LightPrefs.Enabled)
             {
-                Teardown(); Stream.Stop(); Dmx.Stop(); OpenRGB.Stop(); StopSnow();
-                timer?.Stop(); hang = 0; lit = 0;
+                Teardown(); Stream.Stop(); Dmx.Stop(); OpenRGB.Stop();
+                hang = 0; lit = 0;
+                ApplySnow();
+                // snow on its own still needs a slow tick: the weather's snow and stepping aside for full-screen apps
+                if (LightPrefs.SnowActive)
+                {
+                    if (timer == null) { timer = new System.Windows.Forms.Timer { Interval = 33 }; timer.Tick += (s, e) => Step(); }
+                    timer.Interval = 500; timer.Start();
+                }
+                else timer?.Stop();
                 return;
             }
             Engine.Pattern = LightPrefs.Pattern; Engine.Palette = LightPrefs.Palette;
@@ -950,7 +958,7 @@ namespace BoostBar
             var nowT = DateTime.UtcNow;
             var dt = Math.Min(0.6, Math.Max(0, (nowT - last).TotalSeconds));
             last = nowT;
-            if (!LightPrefs.Enabled || locked) return;
+            if (locked || (!LightPrefs.Enabled && !LightPrefs.SnowActive)) return;
             // snow that follows the weather: look again every half minute
             if (LightPrefs.Snow >= 4 && (nowT - weatherAt).TotalSeconds > 30)
             {
@@ -970,7 +978,7 @@ namespace BoostBar
                 var rm = LightsNative.ReduceMotion;
                 if (rm != reduceMotion) { reduceMotion = rm; ApplySnow(); }
             }
-            if (hidden) return;
+            if (hidden || !LightPrefs.Enabled) return;   // snow on its own: nothing more to do here
 
             // the switch: off goes dark first and then (if it takes them down) reels the string in; on is the reverse
             var takes = LightPrefs.SwitchMode == 1; var moved = false;
@@ -1092,7 +1100,7 @@ namespace BoostBar
         void ApplySnow()
         {
             windAt = -100;
-            var level = LightPrefs.Enabled && !reduceMotion ? SnowLevel : 0;   // no falling snow with Reduce Motion
+            var level = LightPrefs.SnowActive && !reduceMotion ? SnowLevel : 0;   // no falling snow with Reduce Motion
             var list = level > 0 ? Screens() : new Screen[0];
             var key = string.Join(";", list.Select(s => s.Bounds + "" + s.WorkingArea));
             if (level > 0 && key != snowKey)
@@ -1244,20 +1252,31 @@ namespace BoostBar
     {
         public const float Width = 12;
 
-        public static void Draw(Graphics g, RectangleF r, bool on, bool decorator)
+        /// snow: the snow switch, an icy blue plate with a small flake where the top screw would be.
+        public static void Draw(Graphics g, RectangleF r, bool on, bool decorator, bool snow = false)
         {
             var old = g.SmoothingMode; g.SmoothingMode = SmoothingMode.AntiAlias;
             float ph = Math.Min(r.Height - 3, 18), pw = 10;
             var plate = new RectangleF(r.X + (r.Width - pw) / 2, r.Y + (r.Height - ph) / 2, pw, ph);
             using (var path = Rounded(plate, 1.6f))
-            using (var fill = new SolidBrush(Color.FromArgb(242, 237, 222)))
+            using (var fill = new SolidBrush(snow ? Color.FromArgb(204, 230, 255) : Color.FromArgb(242, 237, 222)))
             using (var edge = new Pen(Color.FromArgb(190, 64, 64, 64), 0.6f))
             using (var screw = new SolidBrush(Color.FromArgb(115, 115, 115)))
             using (var ink = new Pen(Color.FromArgb(215, 50, 50, 50), 0.5f))
             {
                 g.FillPath(fill, path); g.DrawPath(edge, path);
                 float mx = plate.X + plate.Width / 2, my = plate.Y + plate.Height / 2;
-                g.FillEllipse(screw, mx - 0.6f, plate.Y + 1.5f, 1.2f, 1.2f); g.FillEllipse(screw, mx - 0.6f, plate.Bottom - 2.7f, 1.2f, 1.2f);
+                if (snow)
+                {
+                    using (var flake = new Pen(Color.FromArgb(38, 102, 217), 0.6f))
+                        for (int k = 0; k < 3; k++)
+                        {
+                            double a = k * Math.PI / 3; float dx = (float)Math.Cos(a) * 1.6f, dy = (float)Math.Sin(a) * 1.6f, cy = plate.Y + 2.3f;
+                            g.DrawLine(flake, mx - dx, cy - dy, mx + dx, cy + dy);
+                        }
+                }
+                else g.FillEllipse(screw, mx - 0.6f, plate.Y + 1.5f, 1.2f, 1.2f);
+                g.FillEllipse(screw, mx - 0.6f, plate.Bottom - 2.7f, 1.2f, 1.2f);
                 if (decorator)
                 {
                     // a rocker: the pressed half sits in shadow (top for on)
