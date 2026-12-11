@@ -1,6 +1,7 @@
 import Foundation
 import Network
 import IOKit
+import SystemConfiguration
 
 // Extra lines for the hover panels: this Mac's address and VPN, latency, the apps using the network and the GPU, and
 // Bluetooth devices' batteries. Everything here is measured only while a panel that shows it is open: each `lines`
@@ -44,40 +45,95 @@ enum NetAddresses {
     }
 }
 
-/// How long a connection to biz-cord.com takes to open: one TCP handshake, which is about what a ping measures.
-/// Probed every 5 seconds while the network panel is open; nothing is sent otherwise.
+/// What the latency is measured to: one of the presets, or an address typed in Settings ▸ Network.
+struct LatencyTarget: Equatable {
+    static let presets = ["google.com", "biz-cord.com", "My router", "1.1.1.1 (Cloudflare)", "Another address…"]
+    var label: String
+    var host: String
+    /// The ports to try, in order: a bare name or address gets 443 and then 80 (a router usually answers on 80).
+    var ports: [UInt16]
+
+    /// "example.com", "1.1.1.1", "host:22", "https://example.com:8443/path". Nil if nothing usable was typed.
+    static func parse(_ text: String) -> LatencyTarget? {
+        let s = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !s.isEmpty else { return nil }
+        if s.contains("://"), let c = URLComponents(string: s), let h = c.host, !h.isEmpty {
+            let port = c.port.flatMap { UInt16(exactly: $0) } ?? (c.scheme?.lowercased() == "http" ? 80 : 443)
+            return LatencyTarget(label: c.port == nil ? h : "\(h):\(port)", host: h, ports: [port])
+        }
+        let bare = s.split(separator: "/").first.map(String.init) ?? s
+        let parts = bare.split(separator: ":", omittingEmptySubsequences: false)
+        if parts.count == 2, let p = UInt16(parts[1]), p > 0, !parts[0].isEmpty { return LatencyTarget(label: bare, host: String(parts[0]), ports: [p]) }
+        guard !bare.isEmpty, !bare.contains(" ") else { return nil }
+        return LatencyTarget(label: bare, host: bare, ports: [443, 80])
+    }
+
+    /// This network's router, as macOS has it (nothing is sent to find it).
+    static var router: String? {
+        guard let store = SCDynamicStoreCreate(nil, "BoostBar" as CFString, nil, nil),
+              let v = SCDynamicStoreCopyValue(store, "State:/Network/Global/IPv4" as CFString) as? [String: Any] else { return nil }
+        return v["Router"] as? String
+    }
+
+    static var current: LatencyTarget? {
+        switch Prefs.latencyPreset {
+        case 1: return LatencyTarget(label: "biz-cord.com", host: "biz-cord.com", ports: [443, 80])
+        case 2: return router.map { LatencyTarget(label: "your router (\($0))", host: $0, ports: [80, 443, 53]) }
+        case 3: return LatencyTarget(label: "1.1.1.1", host: "1.1.1.1", ports: [443, 80])
+        case 4: return parse(Prefs.latencyAddress)
+        default: return LatencyTarget(label: "google.com", host: "google.com", ports: [443, 80])
+        }
+    }
+}
+
+/// How long a connection to the chosen address takes to open: one TCP handshake, which is about what a ping
+/// measures. Probed every 5 seconds while the network panel is open; nothing is sent otherwise.
 final class LatencyProbe {
     static let shared = LatencyProbe()
-    static let host = "biz-cord.com"
     private var samples: [Double?] = []          // milliseconds; nil = no answer
     private var lastProbe = Date.distantPast
     private var lastTouch = Date.distantPast
     private var probing = false
+    private var target: LatencyTarget?
+    /// The port that answered last time for this target, tried first.
+    private var goodPort: UInt16?
     private let queue = DispatchQueue(label: "boostbar.latency")
 
     var line: String {
         let now = Date()
-        // a panel reopened after a while starts a fresh run
+        guard let t = LatencyTarget.current else {
+            return Prefs.latencyPreset == 2 ? "Latency: no router found on this network" : "Latency: type an address in Settings ▸ Network"
+        }
+        // a new address, or a panel reopened after a while, starts a fresh run
+        if t != target { target = t; samples.removeAll(); goodPort = nil; lastProbe = .distantPast }
         if now.timeIntervalSince(lastTouch) > 120 { samples.removeAll() }
         lastTouch = now
-        if !probing, now.timeIntervalSince(lastProbe) >= 5 { probe() }
+        if !probing, now.timeIntervalSince(lastProbe) >= 5 { probe(t) }
         let got = samples.compactMap { $0 }
         guard let last = samples.last else { return "Latency: measuring…" }
         let lost = samples.count - got.count
-        guard let ms = last else { return "Latency: no answer from \(Self.host) (\(lost) of \(samples.count) lost)" }
+        guard let ms = last else { return "Latency: no answer from \(t.label) (\(lost) of \(samples.count) lost)" }
         var s = String(format: "Latency: %.0f ms", ms)
         if got.count > 1 { s += String(format: " (average %.0f", got.reduce(0, +) / Double(got.count)) + (lost > 0 ? ", \(lost) of \(samples.count) lost)" : ")") }
-        return s + " to \(Self.host)"
+        return s + " to \(t.label)"
     }
 
-    private func probe() {
+    private func probe(_ t: LatencyTarget) {
         probing = true
         lastProbe = Date()
-        let c = NWConnection(host: NWEndpoint.Host(Self.host), port: 443, using: .tcp)
+        var ports = t.ports
+        if let g = goodPort, let i = ports.firstIndex(of: g) { ports.remove(at: i); ports.insert(g, at: 0) }
+        attempt(t, ports: ports)
+    }
+
+    /// One port at a time; the first that opens is the reading. A reading for another address (the setting changed
+    /// meanwhile) is dropped.
+    private func attempt(_ t: LatencyTarget, ports: [UInt16]) {
+        guard let port = ports.first, let p = NWEndpoint.Port(rawValue: port) else { record(nil, port: nil, for: t); return }
+        let c = NWConnection(host: NWEndpoint.Host(t.host), port: p, using: .tcp)
         let began = DispatchTime.now()
         final class Once { var done = false }
         let once = Once()
-        let queue = self.queue
         let finish: (Double?) -> Void = { [weak self] ms in
             // always called on `queue`
             guard !once.done else { return }
@@ -85,20 +141,28 @@ final class LatencyProbe {
             c.cancel()
             DispatchQueue.main.async {
                 guard let self else { return }
-                self.samples.append(ms)
-                if self.samples.count > 20 { self.samples.removeFirst(self.samples.count - 20) }
-                self.probing = false
+                if ms == nil, ports.count > 1 { self.attempt(t, ports: Array(ports.dropFirst())) } else { self.record(ms, port: port, for: t) }
             }
         }
         c.stateUpdateHandler = { state in
             switch state {
             case .ready: finish(Double(DispatchTime.now().uptimeNanoseconds - began.uptimeNanoseconds) / 1_000_000)
             case .failed, .cancelled: finish(nil)
+            // refused or unreachable: Network.framework waits for a better path; for a latency reading that's a no
+            case .waiting: finish(nil)
             default: break
             }
         }
         c.start(queue: queue)
-        queue.asyncAfter(deadline: .now() + 3) { finish(nil) }
+        queue.asyncAfter(deadline: .now() + 2.5) { finish(nil) }
+    }
+
+    private func record(_ ms: Double?, port: UInt16?, for t: LatencyTarget) {
+        probing = false
+        guard t == target else { return }
+        if ms != nil { goodPort = port }
+        samples.append(ms)
+        if samples.count > 20 { samples.removeFirst(samples.count - 20) }
     }
 }
 

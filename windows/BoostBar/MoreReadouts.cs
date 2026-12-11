@@ -46,14 +46,73 @@ namespace BoostBar
         }
     }
 
-    /// How long a connection to biz-cord.com takes to open: one TCP handshake, which is about what a ping measures.
-    /// Probed every 5 seconds while the network panel is open; nothing is sent otherwise.
+    /// What the latency is measured to: one of the presets, or an address typed in Settings ▸ Network.
+    class LatencyTarget
+    {
+        public static readonly string[] Presets = { "google.com", "biz-cord.com", "My router", "1.1.1.1 (Cloudflare)", "Another address…" };
+        public string Label, Host;
+        /// The ports to try, in order: a bare name or address gets 443 and then 80 (a router usually answers on 80).
+        public int[] Ports;
+        public string Key => Host + "|" + string.Join(",", Ports);
+
+        /// "example.com", "1.1.1.1", "host:22", "https://example.com:8443/path". Null if nothing usable was typed.
+        public static LatencyTarget Parse(string text)
+        {
+            var s = (text ?? "").Trim();
+            if (s == "") return null;
+            if (s.Contains("://") && Uri.TryCreate(s, UriKind.Absolute, out var u) && !string.IsNullOrEmpty(u.Host))
+                return new LatencyTarget { Label = u.IsDefaultPort ? u.Host : u.Host + ":" + u.Port, Host = u.Host, Ports = new[] { u.Port > 0 ? u.Port : 443 } };
+            var bare = s.Split('/')[0];
+            var parts = bare.Split(':');
+            if (parts.Length == 2 && parts[0] != "" && int.TryParse(parts[1], out var p) && p > 0 && p < 65536) return new LatencyTarget { Label = bare, Host = parts[0], Ports = new[] { p } };
+            if (bare == "" || bare.Contains(" ")) return null;
+            return new LatencyTarget { Label = bare, Host = bare, Ports = new[] { 443, 80 } };
+        }
+
+        /// This network's router, as Windows has it (nothing is sent to find it).
+        public static string Router
+        {
+            get
+            {
+                try
+                {
+                    foreach (var n in NetworkInterface.GetAllNetworkInterfaces())
+                    {
+                        if (n.OperationalStatus != OperationalStatus.Up || n.NetworkInterfaceType == NetworkInterfaceType.Loopback) continue;
+                        var g = n.GetIPProperties().GatewayAddresses.Select(a => a.Address).FirstOrDefault(a => a.AddressFamily == AddressFamily.InterNetwork && !a.Equals(IPAddress.Any));
+                        if (g != null) return g.ToString();
+                    }
+                }
+                catch { }
+                return null;
+            }
+        }
+
+        public static LatencyTarget Current
+        {
+            get
+            {
+                switch (Prefs.LatencyPreset)
+                {
+                    case 1: return new LatencyTarget { Label = "biz-cord.com", Host = "biz-cord.com", Ports = new[] { 443, 80 } };
+                    case 2: { var r = Router; return r == null ? null : new LatencyTarget { Label = "your router (" + r + ")", Host = r, Ports = new[] { 80, 443, 53 } }; }
+                    case 3: return new LatencyTarget { Label = "1.1.1.1", Host = "1.1.1.1", Ports = new[] { 443, 80 } };
+                    case 4: return Parse(Prefs.LatencyAddress);
+                    default: return new LatencyTarget { Label = "google.com", Host = "google.com", Ports = new[] { 443, 80 } };
+                }
+            }
+        }
+    }
+
+    /// How long a connection to the chosen address takes to open: one TCP handshake, which is about what a ping
+    /// measures. Probed every 5 seconds while the network panel is open; nothing is sent otherwise.
     static class LatencyProbe
     {
-        const string Host = "biz-cord.com";
         static readonly List<double?> samples = new List<double?>();
         static DateTime lastProbe = DateTime.MinValue, lastTouch = DateTime.MinValue;
         static bool probing;
+        static string key;
+        static int goodPort;
         static IPAddress address;
         static readonly object gate = new object();
 
@@ -62,44 +121,61 @@ namespace BoostBar
             get
             {
                 var now = DateTime.UtcNow;
+                var t = LatencyTarget.Current;
+                if (t == null) return Prefs.LatencyPreset == 2 ? "Latency: no router found on this network" : "Latency: type an address in Settings ▸ Network";
                 lock (gate)
                 {
-                    if ((now - lastTouch).TotalSeconds > 120) samples.Clear();     // a panel reopened after a while starts a fresh run
+                    // a new address, or a panel reopened after a while, starts a fresh run
+                    if (t.Key != key) { key = t.Key; samples.Clear(); goodPort = 0; address = null; lastProbe = DateTime.MinValue; }
+                    if ((now - lastTouch).TotalSeconds > 120) samples.Clear();
                     lastTouch = now;
-                    if (!probing && (now - lastProbe).TotalSeconds >= 5) { probing = true; lastProbe = now; Task.Run(Probe); }
+                    if (!probing && (now - lastProbe).TotalSeconds >= 5) { probing = true; lastProbe = now; var target = t; Task.Run(() => Probe(target)); }
                     if (samples.Count == 0) return "Latency: measuring…";
                     var got = samples.Where(s => s.HasValue).Select(s => s.Value).ToList();
                     var lost = samples.Count - got.Count;
                     var last = samples[samples.Count - 1];
-                    if (!last.HasValue) return "Latency: no answer from " + Host + " (" + lost + " of " + samples.Count + " lost)";
+                    if (!last.HasValue) return "Latency: no answer from " + t.Label + " (" + lost + " of " + samples.Count + " lost)";
                     var s2 = "Latency: " + last.Value.ToString("0") + " ms";
                     if (got.Count > 1) s2 += " (average " + got.Average().ToString("0") + (lost > 0 ? ", " + lost + " of " + samples.Count + " lost)" : ")");
-                    return s2 + " to " + Host;
+                    return s2 + " to " + t.Label;
                 }
             }
         }
 
-        static async Task Probe()
+        static async Task Probe(LatencyTarget t)
         {
-            double? ms = null;
+            double? ms = null; var port = 0;
             try
             {
-                if (address == null) address = (await Dns.GetHostAddressesAsync(Host).ConfigureAwait(false)).FirstOrDefault(a => a.AddressFamily == AddressFamily.InterNetwork);
-                if (address != null)
-                    using (var c = new TcpClient(AddressFamily.InterNetwork))
+                var ip = address;
+                if (ip == null && !IPAddress.TryParse(t.Host, out ip))
+                    ip = (await Dns.GetHostAddressesAsync(t.Host).ConfigureAwait(false)).FirstOrDefault(a => a.AddressFamily == AddressFamily.InterNetwork);
+                if (ip != null)
+                {
+                    // the port that answered last time first; a reading is the first port that opens
+                    var ports = t.Ports.OrderBy(p => p == goodPort ? 0 : 1).ToArray();
+                    foreach (var p in ports)
                     {
-                        var sw = Stopwatch.StartNew();
-                        var connect = c.ConnectAsync(address, 443);
-                        if (await Task.WhenAny(connect, Task.Delay(3000)).ConfigureAwait(false) == connect && c.Connected) ms = sw.Elapsed.TotalMilliseconds;
-                        else address = null;       // look the name up again next time
+                        using (var c = new TcpClient(ip.AddressFamily))
+                        {
+                            var sw = Stopwatch.StartNew();
+                            var connect = c.ConnectAsync(ip, p);
+                            try { if (await Task.WhenAny(connect, Task.Delay(2500)).ConfigureAwait(false) == connect && c.Connected) { ms = sw.Elapsed.TotalMilliseconds; port = p; } }
+                            catch { }
+                        }
+                        if (ms.HasValue) break;
                     }
+                }
+                lock (gate) { if (t.Key == key) address = ms.HasValue ? ip : null; }       // look the name up again after a miss
             }
-            catch { address = null; }
+            catch { }
             lock (gate)
             {
+                probing = false;
+                if (t.Key != key) return;          // the setting changed meanwhile
+                if (ms.HasValue) goodPort = port;
                 samples.Add(ms);
                 if (samples.Count > 20) samples.RemoveRange(0, samples.Count - 20);
-                probing = false;
             }
         }
     }

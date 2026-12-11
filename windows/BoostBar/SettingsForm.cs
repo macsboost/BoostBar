@@ -471,7 +471,9 @@ namespace BoostBar
             p.Popup("Connections", new[] { "Separate (one each for LAN, Wi-Fi, …)", "Combined (all connections together)" }, () => Prefs.NetSplit ? 0 : 1, i => Prefs.NetSplit = i == 0);
             p.Check("Show bits per second (Kb/s, Mb/s) instead of bytes", () => Prefs.UseBits, v => Prefs.UseBits = v);
             p.Check("Show this PC's address, VPN and latency in the network panel", () => Prefs.NetDetails, v => Prefs.NetDetails = v);
-            p.Note("The latency is how long biz-cord.com takes to answer, checked every 5 seconds only while the panel is open.", small: true);
+            p.Popup("Latency to", LatencyTarget.Presets, () => Prefs.LatencyPreset, i => { Prefs.LatencyPreset = i; BeginInvoke((Action)(() => Rebuild(DisksTab))); });
+            if (Prefs.LatencyPreset == 4) p.Text("Address", "a name or address, e.g. example.com, 192.168.1.1, myserver.local:22", () => Prefs.LatencyAddress, v => Prefs.LatencyAddress = v);
+            p.Note("The latency is how long that address takes to answer a connection, checked every 5 seconds only while the panel is open. A name or address alone is tried on port 443, then 80; add a port (host:22) to use another. The no-internet check always uses biz-cord.com.", small: true);
             p.Check("Glow red when there's no internet", () => Prefs.NetInternetGlow, v => Prefs.NetInternetGlow = v);
             p.Note("A red glow around the network graph or bar while the internet can't be reached. BoostBar asks biz-cord.com for a few hundred bytes when the network changes and every 5 minutes after that (every minute while it's failing).", small: true);
             p.Dynamic(() => App.Shared?.NetworkSummary() ?? "");

@@ -1008,7 +1008,11 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
                     enabled: { Prefs.netDisplay == 0 || Prefs.netDisplay == 2 })   // the numbers' unit: nothing to set without numbers
             p.check("Show bits per second (Kb/s, Mb/s) instead of bytes", get: { Prefs.useBits }, set: { Prefs.useBits = $0; app.applySettings() })
             p.check("Show this Mac's address, VPN and latency in the network panel", get: { Prefs.netDetails }, set: { Prefs.netDetails = $0 })
-            p.note("The latency is how long biz-cord.com takes to answer, checked every 5 seconds only while the panel is open.", indent: true)
+            p.popup("Latency to", items: LatencyTarget.presets, get: { Prefs.latencyPreset }, set: { Prefs.latencyPreset = $0; p.refresh() },
+                    enabled: { Prefs.netDetails })
+            p.text("Address", placeholder: "a name or address, e.g. example.com, 192.168.1.1, myserver.local:22", width: 340,
+                   get: { Prefs.latencyAddress }, set: { Prefs.latencyAddress = $0 }, visible: { Prefs.latencyPreset == 4 })
+            p.note("The latency is how long that address takes to answer a connection, checked every 5 seconds only while the panel is open. A name or address alone is tried on port 443, then 80; add a port (host:22) to use another. The no-internet check always uses biz-cord.com.", indent: true)
             p.check("Glow red when there's no internet", get: { Prefs.netInternetGlow }, set: { Prefs.netInternetGlow = $0; app.applySettings() })
             p.note("A red glow around the network graph or bar while the internet can't be reached. BoostBar asks biz-cord.com for a few hundred bytes when the network changes and every 5 minutes after that (every minute while it's failing).", indent: true)
             p.popup("Connections", items: ["Combined (all connections together)", "Separate (one each for LAN, Wi‑Fi, …)"],
