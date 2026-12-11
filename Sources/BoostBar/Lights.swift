@@ -219,7 +219,8 @@ enum LightPrefs {
     /// Where OpenRGB's SDK server is: "host:port".
     static var openRGBAddress: String { get { d.string(forKey: "lights.openRGBAddress") ?? "127.0.0.1:6742" } set { d.set(newValue, forKey: "lights.openRGBAddress") } }
     /// 0 = off, 1 = light, 2 = medium, 3 = heavy, 4 = whatever the weather is doing.
-    static var snow: Int { get { i("lights.snow", 1) } set { d.set(newValue, forKey: "lights.snow") } }
+    /// Untouched, Light in December and Off otherwise; the first December writes Light once (see `migrate`).
+    static var snow: Int { get { i("lights.snow", Calendar.current.component(.month, from: Date()) == 12 ? 1 : 0) } set { d.set(newValue, forKey: "lights.snow") } }
     /// The weather's wind blows the falling snow (when the weather gauge is on).
     static var snowWind: Bool { get { b("lights.snowWind", true) } set { d.set(newValue, forKey: "lights.snowWind") } }
     /// How fast the snow drifts sideways, in points a second, for a wind of `speedMS` metres a second blowing from

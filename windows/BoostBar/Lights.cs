@@ -163,7 +163,8 @@ namespace BoostBar
         /// Where OpenRGB's SDK server is: "host:port".
         public static string OpenRGBAddress { get => Prefs.GetString("lights.openRGBAddress", "127.0.0.1:6742"); set => Prefs.SetString("lights.openRGBAddress", value); }
         /// 0 = off, 1 = light, 2 = medium, 3 = heavy, 4 = whatever the weather is doing.
-        public static int Snow { get => Prefs.GetInt("lights.snow", 1); set => Prefs.SetInt("lights.snow", value); }
+        /// Untouched, Light in December and Off otherwise; the first December writes Light once (see Migrate).
+        public static int Snow { get => Prefs.GetInt("lights.snow", DateTime.Now.Month == 12 ? 1 : 0); set => Prefs.SetInt("lights.snow", value); }
         /// The weather's wind blows the falling snow (when the weather gauge is on).
         public static bool SnowWind { get => Prefs.GetBool("lights.snowWind", true); set => Prefs.SetBool("lights.snowWind", value); }
         /// How fast the snow drifts sideways, in points a second, for a wind of `speedMS` metres a second blowing from
