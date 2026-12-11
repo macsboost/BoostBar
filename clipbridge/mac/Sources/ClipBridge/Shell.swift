@@ -1,0 +1,541 @@
+// The menu bar shell: paperclip, transfer bar, hover panel, menu, pairing prompts and the log window.
+import AppKit
+import LocalAuthentication
+
+func human(_ n: Double) -> String {
+    if n < 1024 { return String(format: "%.0f bytes", n) }
+    if n < 1024 * 1024 { return String(format: "%.1f KB", n / 1024) }
+    return String(format: "%.1f MB", n / 1024 / 1024)
+}
+
+func ago(_ t: TimeInterval) -> String {
+    let d = max(0, now() - t)
+    let f = DateFormatter()
+    f.dateFormat = "h:mm a"
+    let when = f.string(from: Date(timeIntervalSince1970: t))
+    if d < 60 { return "just now, \(when)" }
+    if d < 3600 { return "\(Int(d / 60)) min ago, \(when)" }
+    return when
+}
+
+enum Art {
+    /// The paperclip, in a 24-point box at `origin`.
+    static func paperclip(at origin: NSPoint, color: NSColor, slashed: Bool) {
+        let ctx = NSGraphicsContext.current!.cgContext
+        ctx.saveGState()
+        ctx.translateBy(x: origin.x, y: origin.y)
+        ctx.scaleBy(x: 18.0 / 24.0, y: 18.0 / 24.0)
+        ctx.translateBy(x: 12, y: 12.5)
+        ctx.rotate(by: -35 * .pi / 180)
+        ctx.translateBy(x: -12, y: -12)
+        let p = CGMutablePath()                       // drawn with y up: the long outer loop, then the inner one
+        p.move(to: CGPoint(x: 8, y: 17))
+        p.addLine(to: CGPoint(x: 8, y: 8.5))
+        p.addArc(center: CGPoint(x: 12, y: 8.5), radius: 4, startAngle: .pi, endAngle: 0, clockwise: false)
+        p.addLine(to: CGPoint(x: 16, y: 18.5))
+        p.addArc(center: CGPoint(x: 13.25, y: 18.5), radius: 2.75, startAngle: 0, endAngle: .pi, clockwise: false)
+        p.addLine(to: CGPoint(x: 10.5, y: 9.5))
+        p.addArc(center: CGPoint(x: 12, y: 9.5), radius: 1.5, startAngle: .pi, endAngle: 0, clockwise: false)
+        p.addLine(to: CGPoint(x: 13.5, y: 16))
+        ctx.addPath(p)
+        ctx.setStrokeColor(color.cgColor)
+        ctx.setLineWidth(1.8)
+        ctx.setLineCap(.round)
+        ctx.setLineJoin(.round)
+        ctx.strokePath()
+        ctx.restoreGState()
+        if slashed {
+            ctx.setStrokeColor(NSColor.systemRed.cgColor)
+            ctx.setLineWidth(1.6)
+            ctx.move(to: CGPoint(x: origin.x + 2, y: origin.y + 2))
+            ctx.addLine(to: CGPoint(x: origin.x + 16, y: origin.y + 16))
+            ctx.strokePath()
+        }
+    }
+
+    /// Status item image: paperclip, then (during a transfer) the bar and optional time left.
+    static func statusImage(state: String, bar: (fraction: Double, direction: String, state: String)?, time: String?) -> NSImage {
+        let barW: CGFloat = bar == nil ? 0 : 30
+        let font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        let timeW: CGFloat = time.map { ($0 as NSString).size(withAttributes: [.font: font]).width + 4 } ?? 0
+        let size = NSSize(width: 20 + barW + timeW, height: 18)
+        return NSImage(size: size, flipped: false) { _ in
+            let base = NSColor.labelColor
+            paperclip(at: NSPoint(x: 1, y: 0), color: state == "ready" ? base : base.withAlphaComponent(0.45), slashed: state == "paused")
+            if let b = bar {
+                let r = NSRect(x: 21, y: 5, width: 26, height: 8)
+                (b.state == "failed" || b.state == "cancelled" ? NSColor.systemRed : base.withAlphaComponent(0.6)).setStroke()
+                let frame = NSBezierPath(roundedRect: r, xRadius: 2, yRadius: 2)
+                frame.lineWidth = 1
+                frame.stroke()
+                let w = (r.width - 3) * CGFloat(max(0, min(1, b.fraction)))
+                let x = b.direction == "send" ? r.minX + 1.5 : r.maxX - 1.5 - w
+                (b.state == "failed" || b.state == "cancelled" ? NSColor.systemRed : NSColor.controlAccentColor).setFill()
+                NSBezierPath(roundedRect: NSRect(x: x, y: r.minY + 1.5, width: w, height: r.height - 3), xRadius: 1, yRadius: 1).fill()
+            }
+            if let t = time {
+                (t as NSString).draw(at: NSPoint(x: 21 + barW + 2, y: 2), withAttributes: [.font: font, .foregroundColor: base])
+            }
+            return true
+        }
+    }
+}
+
+/// The hover panel's content: a chart and progress during a transfer, a short status otherwise.
+final class HoverView: NSView {
+    weak var shell: Shell?
+    override var isFlipped: Bool { true }
+
+    func lines() -> [String] {
+        guard let sh = shell else { return [] }
+        let e = sh.engine
+        var out: [String] = []
+        if let tr = e.activeTransfer() {
+            let who = tr.peers.map { "\(e.nameOf($0.key)) by \($0.value.path)" }.sorted().joined(separator: ", ")
+            out.append("\(tr.direction == "send" ? "Sending to" : "Receiving from") \(who)")
+            var l = String(format: "%.0f%%  %@ of %@", tr.fraction * 100, human(Double(tr.doneBytes)), human(Double(tr.totalBytes)))
+            l += String(format: "   %@/s now, %@/s average", human(tr.rate()), human(tr.avgRate()))
+            out.append(l)
+            out.append(String(format: "%.0f s elapsed", now() - tr.started) + (tr.secondsLeft().map { String(format: ", %.0f s left", $0) } ?? ""))
+            out.append("\(tr.kind), \(human(Double(tr.size))), \(tr.summary["chars"] ?? 0) characters, \(tr.summary["words"] ?? 0) words, \(tr.summary["lines"] ?? 0) lines")
+            if tr.peers.values.contains(where: { $0.path == "relay" }), let u = sh.relay.usage {
+                out.append("Relay used this month: \(human(Double(intv(u["used"])))) of \(human(Double(intv(u["limit"]))))")
+            }
+            return out
+        }
+        switch e.status() {
+        case "off": out.append("ClipBridge is off (no group yet)")
+        case "paused": out.append("Paused")
+        case "alone": out.append("On. No other machine is reachable.")
+        default: out.append("ClipBridge is on")
+        }
+        if let inv = e.inviteOpen() {
+            out.append("Invite code: \(inv.code.prefix(4)) \(inv.code.suffix(4))  (\(Int(inv.until - now())) s left)")
+        }
+        if let lc = e.lastCopy {
+            let who = lc.peers.map { e.nameOf($0) }.joined(separator: ", ")
+            out.append("Last copy: \(ago(lc.at)), \(lc.direction) \(lc.direction == "received" ? "from" : "to") \(who.isEmpty ? "nobody" : who)"
+                       + (lc.paths.isEmpty ? "" : " by \(lc.paths.joined(separator: ", "))"))
+            out.append("\(lc.kind), \(human(Double(lc.size))), \(lc.chars) characters, \(lc.words) words, \(lc.lines) lines")
+            if lc.secs > 0 { out.append(String(format: "Took %.2f s at %@/s", lc.secs, human(lc.rate))) }
+        } else {
+            out.append("No copies yet")
+        }
+        for m in e.members() {
+            out.append("\(strv(m["name"])): \((e.route(strv(m["id"])) ?? "not reachable").capitalized)")
+        }
+        if sh.relay.linked, let u = sh.relay.usage {
+            out.append("Relay used this month: \(human(Double(intv(u["used"])))) of \(human(Double(intv(u["limit"]))))")
+        }
+        if sh.ble.note != "on" { out.append(sh.ble.note) }
+        if e.watchOnly { out.append("Watch only: logging, sending nothing") }
+        return out
+    }
+
+    var wantedSize: NSSize {
+        let chart: CGFloat = shell?.engine.activeTransfer() == nil ? 0 : 84
+        return NSSize(width: 380, height: CGFloat(lines().count) * 17 + 20 + chart)
+    }
+
+    override func draw(_ dirty: NSRect) {
+        NSColor.windowBackgroundColor.setFill()
+        NSBezierPath(roundedRect: bounds, xRadius: 8, yRadius: 8).fill()
+        var y: CGFloat = 10
+        if let tr = shell?.engine.activeTransfer() {
+            let r = NSRect(x: 10, y: y, width: bounds.width - 20, height: 60)
+            NSColor.black.withAlphaComponent(0.25).setFill()
+            NSBezierPath(roundedRect: r, xRadius: 4, yRadius: 4).fill()
+            let s = tr.samplesCopy()
+            var pts: [(Double, Double)] = []
+            if var prev = s.first {
+                for x in s.dropFirst() where x.0 - prev.0 >= 0.25 {
+                    pts.append((x.0, Double(x.1 - prev.1) / (x.0 - prev.0)))
+                    prev = x
+                }
+            }
+            if let top = pts.map({ $0.1 }).max(), top > 0, let span = pts.last?.0 {
+                let path = NSBezierPath()
+                for (i, p) in pts.enumerated() {
+                    let pt = NSPoint(x: r.minX + 3 + CGFloat(p.0 / max(span, 1)) * (r.width - 6),
+                                     y: r.maxY - 3 - CGFloat(p.1 / top) * (r.height - 8))
+                    if i == 0 { path.move(to: pt) } else { path.line(to: pt) }
+                }
+                NSColor.controlAccentColor.setStroke()
+                path.lineWidth = 1.5
+                path.stroke()
+                ("peak \(human(top))/s" as NSString).draw(at: NSPoint(x: r.minX + 4, y: r.minY + 2),
+                    withAttributes: [.font: NSFont.systemFont(ofSize: 9), .foregroundColor: NSColor.secondaryLabelColor])
+            }
+            y += 66
+            let bar = NSRect(x: 10, y: y, width: bounds.width - 20, height: 8)
+            NSColor.labelColor.withAlphaComponent(0.15).setFill()
+            NSBezierPath(roundedRect: bar, xRadius: 3, yRadius: 3).fill()
+            NSColor.controlAccentColor.setFill()
+            NSBezierPath(roundedRect: NSRect(x: bar.minX, y: bar.minY, width: bar.width * CGFloat(tr.fraction), height: 8), xRadius: 3, yRadius: 3).fill()
+            y += 18
+        }
+        for (i, l) in lines().enumerated() {
+            (l as NSString).draw(at: NSPoint(x: 12, y: y), withAttributes: [
+                .font: NSFont.systemFont(ofSize: 12, weight: i == 0 ? .semibold : .regular), .foregroundColor: NSColor.labelColor])
+            y += 17
+        }
+    }
+}
+
+final class Shell: NSObject, EngineUI, NSMenuDelegate {
+    static let showNote = Notification.Name("com.macsboost.clipbridge-beta.show")
+    let engine: Engine
+    let clip = ClipboardWatcher()
+    var lan: Lan!
+    var ble: Ble!
+    var relay: RelayClient!
+    private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+    private let panel = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
+    private let hover = HoverView()
+    private var dirty = true
+    private var hovering = false
+    private var autoShown = false
+    private var logWindow: NSWindow?
+    private var logText: NSTextView?
+    private var notePanel: NSPanel?
+    private var noteLabel: NSTextField?
+
+    init(store: Store, dir: URL) {
+        engine = Engine(store: store, clip: clip, ui: nil)
+        super.init()
+        engine.ui = self
+        engine.logURL = dir.appendingPathComponent("log.jsonl")
+        clip.engine = engine
+        lan = Lan(engine: engine)
+        ble = Ble(engine: engine)
+        relay = RelayClient(engine: engine)
+        clip.start()
+
+        let menu = NSMenu()
+        menu.delegate = self
+        item.menu = menu
+        if let b = item.button {
+            b.addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
+        }
+        hover.shell = self
+        panel.contentView = hover
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = true
+        panel.level = .statusBar
+        Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in self?.tick() }
+        DistributedNotificationCenter.default().addObserver(forName: Shell.showNote, object: nil, queue: .main) { [weak self] _ in
+            guard let self = self else { return }
+            if intv(self.engine.store.get("display_level")) < 2 { self.engine.store.set("display_level", 2) }
+            self.dirty = true
+            self.showLog()
+        }
+        engine.log(["what": "started", "note": "ClipBridge Beta \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev"), macOS \(ProcessInfo.processInfo.operatingSystemVersionString)"])
+    }
+
+    // MARK: engine callbacks (any thread)
+    func stateChanged() { dirty = true }
+    func transfer(_ t: Transfer) { dirty = true }
+    func removedFromGroup() { DispatchQueue.main.async { self.info("This Mac was removed from the group.") } }
+
+    func log(_ line: [String: Any]) {
+        DispatchQueue.main.async { self.appendLog(line) }
+    }
+
+    func joinRequest(peer: [String: Any], sas: String, respond: @escaping (Bool) -> Void) {
+        DispatchQueue.main.async {
+            let a = NSAlert()
+            a.messageText = "\(strv(peer["name"])) wants to join"
+            a.informativeText = "Check that it shows the same number:\n\n\(sas.prefix(3)) \(sas.suffix(3))"
+            a.addButton(withTitle: "Approve")
+            a.addButton(withTitle: "Don't Allow")
+            NSApp.activate(ignoringOtherApps: true)
+            respond(a.runModal() == .alertFirstButtonReturn)
+        }
+    }
+
+    // MARK: bar
+    private func shownTransfer() -> Transfer? {
+        if let t = engine.activeTransfer() { return now() - t.started > 0.3 ? t : nil }
+        return engine.recentTransfers().filter { t in
+            guard let f = t.finished else { return false }
+            return now() - f < 1.0 && f - t.started > 0.3
+        }.max { ($0.finished ?? 0) < ($1.finished ?? 0) }
+    }
+
+    private func tick() {
+        let active = engine.activeTransfer()
+        if active == nil && !dirty && !hovering { return }
+        dirty = false
+        let st = engine.status()
+        let level = intv(engine.store.get("display_level"))
+        // "Nothing in the bar" hides the paperclip. With no group yet it stays, so the menu is reachable; opening
+        // the app again brings it back (see main.swift).
+        item.isVisible = level >= 2 || engine.group == nil
+        let show = level >= 2 ? shownTransfer() : nil
+        var time: String?
+        if level >= 3, let t = show, t.state == "active", let left = t.secondsLeft() { time = "\(Int(left))s" }
+        let state = st == "off" ? "alone" : st
+        item.button?.image = Art.statusImage(state: state, bar: show.map { ($0.fraction, $0.direction, $0.state) }, time: time)
+        item.button?.setAccessibilityLabel(accessibility(show))
+        // hover panel
+        let wantPanel = hovering || (level >= 4 && active != nil && now() - (active?.started ?? 0) > 0.3)
+        if wantPanel { autoShown = !hovering; showPanel() } else if panel.isVisible { panel.orderOut(nil) }
+        if let inv = engine.inviteOpen() {
+            note("Invite code\n\(inv.code.prefix(4)) \(inv.code.suffix(4))\n\(Int(inv.until - now())) s left. Type it on the other machine.", key: "invite")
+        } else if noteKey == "invite" {
+            closeNote()
+        }
+    }
+
+    private func accessibility(_ t: Transfer?) -> String {
+        guard let t = t, t.state == "active" else { return "ClipBridge, \(engine.status())" }
+        let who = t.peers.keys.map { engine.nameOf($0) }.joined(separator: ", ")
+        return "ClipBridge, \(t.direction == "send" ? "sending to" : "receiving from") \(who), \(Int(t.fraction * 100)) percent"
+            + (t.secondsLeft().map { ", \(Int($0)) seconds left" } ?? "")
+    }
+
+    private func showPanel() {
+        guard let b = item.button, let w = b.window else { return }
+        let size = hover.wantedSize
+        let f = w.convertToScreen(b.convert(b.bounds, to: nil))
+        var x = f.midX - size.width / 2
+        if let s = w.screen { x = max(s.visibleFrame.minX + 4, min(x, s.visibleFrame.maxX - size.width - 4)) }
+        panel.setFrame(NSRect(x: x, y: f.minY - size.height - 4, width: size.width, height: size.height), display: true)
+        hover.needsDisplay = true
+        if !panel.isVisible { panel.orderFrontRegardless() }
+    }
+
+    @objc func mouseEntered(with event: NSEvent) { hovering = true; dirty = true }
+    @objc func mouseExited(with event: NSEvent) { hovering = false; dirty = true }
+
+    // MARK: menu
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        hovering = false
+        panel.orderOut(nil)
+        menu.removeAllItems()
+        func add(_ title: String, _ sel: Selector?, on: Bool = false, enabled: Bool = true, rep: Any? = nil) {
+            let it = NSMenuItem(title: title, action: enabled ? sel : nil, keyEquivalent: "")
+            it.target = self
+            it.state = on ? .on : .off
+            it.representedObject = rep
+            menu.addItem(it)
+        }
+        for l in hover.lines().prefix(4) { add(l, nil) }
+        menu.addItem(.separator())
+        add("Add a Machine…", #selector(addMachine))
+        add("Join a Group…", #selector(joinGroup))
+        if engine.group != nil {
+            let sub = NSMenu()
+            for m in engine.members() {
+                let it = NSMenuItem(title: "Remove \(strv(m["name"]))…", action: #selector(removeMember(_:)), keyEquivalent: "")
+                it.target = self
+                it.representedObject = strv(m["id"])
+                sub.addItem(it)
+            }
+            let leave = NSMenuItem(title: "Leave Group…", action: #selector(leaveGroup), keyEquivalent: "")
+            leave.target = self
+            sub.addItem(leave)
+            let it = NSMenuItem(title: "Group", action: nil, keyEquivalent: "")
+            it.submenu = sub
+            menu.addItem(it)
+        }
+        add("Pause", #selector(togglePause), on: engine.store.bool("paused"))
+        if let t = engine.activeTransfer() { add("Cancel Transfer", #selector(cancelTransfer), rep: t.id) }
+        menu.addItem(.separator())
+        add(relay.linked ? "Unlink from biz-cord" : "Link to biz-cord…", #selector(toggleLink))
+        let disp = NSMenu()
+        for (i, name) in ["Nothing in the bar", "Paperclip and bar", "Paperclip, bar and time left", "Also open the chart by itself"].enumerated() {
+            let it = NSMenuItem(title: name, action: #selector(setLevel(_:)), keyEquivalent: "")
+            it.target = self
+            it.tag = i + 1
+            it.state = intv(engine.store.get("display_level")) == i + 1 ? .on : .off
+            disp.addItem(it)
+        }
+        let di = NSMenuItem(title: "Show in Menu Bar", action: nil, keyEquivalent: "")
+        di.submenu = disp
+        menu.addItem(di)
+        menu.addItem(.separator())
+        add("Watch Only (log, send nothing)", #selector(toggleWatch), on: engine.watchOnly)
+        add("Show Content in Log", #selector(toggleContent), on: engine.showContent)
+        add("Show Log…", #selector(showLog))
+        add("Export Log…", #selector(exportLog))
+        menu.addItem(.separator())
+        add("Quit ClipBridge Beta", #selector(quit))
+    }
+
+    @objc private func togglePause() { engine.store.set("paused", !engine.store.bool("paused")); dirty = true }
+    @objc private func toggleWatch() { engine.watchOnly.toggle(); dirty = true }
+    @objc private func toggleContent() { engine.showContent.toggle() }
+    @objc private func setLevel(_ s: NSMenuItem) { engine.store.set("display_level", s.tag); dirty = true }
+    @objc private func quit() { NSApp.terminate(nil) }
+    @objc private func cancelTransfer(_ s: NSMenuItem) { if let id = s.representedObject as? String { engine.cancelTransfer(id) } }
+
+    @objc private func addMachine() {
+        let ctx = LAContext()
+        var err: NSError?
+        let start = { DispatchQueue.main.async { _ = self.engine.startInvite(); self.dirty = true } }
+        if ctx.canEvaluatePolicy(.deviceOwnerAuthentication, error: &err) {
+            ctx.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "add a machine to your ClipBridge group") { ok, _ in
+                if ok { start() }
+            }
+        } else {
+            start()
+        }
+    }
+
+    @objc private func removeMember(_ s: NSMenuItem) {
+        guard let id = s.representedObject as? String else { return }
+        if confirm("Remove \(engine.nameOf(id)) from the group?", "It will be refused by every other machine from now on.") {
+            spawn { self.engine.removeMember(id) }
+        }
+    }
+
+    @objc private func leaveGroup() {
+        if confirm("Leave the group?", "This Mac stops sharing its clipboard. The other machines keep theirs.") {
+            spawn { self.engine.leaveGroup() }
+        }
+    }
+
+    @objc private func joinGroup() {
+        let a = NSAlert()
+        a.messageText = "Join a group"
+        a.informativeText = "On a machine already in the group choose Add a Machine, then type its code here."
+        let code = NSTextField(frame: NSRect(x: 0, y: 30, width: 260, height: 24))
+        code.placeholderString = "Invite code"
+        let ip = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
+        ip.placeholderString = "Optional: that machine's IP address"
+        let box = NSView(frame: NSRect(x: 0, y: 0, width: 260, height: 54))
+        box.addSubview(code); box.addSubview(ip)
+        a.accessoryView = box
+        a.addButton(withTitle: "Join")
+        a.addButton(withTitle: "Cancel")
+        a.window.initialFirstResponder = code
+        NSApp.activate(ignoringOtherApps: true)
+        guard a.runModal() == .alertFirstButtonReturn, C.normalizeCode(code.stringValue).count == 8 else { return }
+        let c = code.stringValue, addr = ip.stringValue.trimmingCharacters(in: .whitespaces)
+        note("Looking for the other machine…", key: "join")
+        spawn {
+            let onSas: (String, [String: Any]) -> Void = { sas, peer in
+                DispatchQueue.main.async {
+                    self.note("Joining \(strv(peer["name"]))\n\(sas.prefix(3)) \(sas.suffix(3))\nCheck this number on that machine, then press Approve there.", key: "join")
+                }
+            }
+            var res: String
+            if !addr.isEmpty {
+                if let p = self.lan.findInvite(C.inviteKey(c), timeout: 5, address: (addr, Lan.port)) {
+                    res = self.engine.joinWithPipe(p, ikey: C.inviteKey(c), onSas: onSas) ? "ok" : "failed"
+                } else { res = "not found" }
+            } else {
+                res = self.engine.join(code: c, onSas: onSas)
+            }
+            DispatchQueue.main.async {
+                self.closeNote()
+                self.info(["ok": "Joined.",
+                           "failed": "Joining did not complete: it was declined, timed out, or the numbers did not match.",
+                           "not found": "No machine with that code was found. If both machines are on the same network, this network may block machines from talking to each other. Try Bluetooth range, a phone hotspot, or linking both to biz-cord."][res] ?? res)
+            }
+        }
+    }
+
+    @objc private func toggleLink() {
+        if relay.linked { spawn { self.relay.unlink() }; return }
+        spawn {
+            do {
+                _ = try self.relay.link { url in DispatchQueue.main.async { NSWorkspace.shared.open(url) } }
+            } catch {
+                DispatchQueue.main.async { self.info("Could not reach biz-cord: \(error)") }
+            }
+        }
+    }
+
+    // MARK: small windows
+    private var noteKey = ""
+
+    private func note(_ text: String, key: String) {
+        if notePanel == nil {
+            let p = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 360, height: 130), styleMask: [.titled, .closable, .utilityWindow, .nonactivatingPanel],
+                            backing: .buffered, defer: false)
+            p.title = "ClipBridge"
+            p.level = .floating
+            p.isReleasedWhenClosed = false
+            let l = NSTextField(wrappingLabelWithString: "")
+            l.frame = NSRect(x: 16, y: 12, width: 328, height: 106)
+            l.alignment = .center
+            l.font = .systemFont(ofSize: 15, weight: .medium)
+            p.contentView?.addSubview(l)
+            p.center()
+            notePanel = p
+            noteLabel = l
+        }
+        noteKey = key
+        noteLabel?.stringValue = text
+        if notePanel?.isVisible == false { notePanel?.orderFrontRegardless() }
+    }
+
+    private func closeNote() { noteKey = ""; notePanel?.orderOut(nil) }
+
+    private func info(_ text: String) {
+        let a = NSAlert()
+        a.messageText = "ClipBridge"
+        a.informativeText = text
+        NSApp.activate(ignoringOtherApps: true)
+        a.runModal()
+    }
+
+    private func confirm(_ title: String, _ text: String) -> Bool {
+        let a = NSAlert()
+        a.messageText = title
+        a.informativeText = text
+        a.addButton(withTitle: "OK")
+        a.addButton(withTitle: "Cancel")
+        NSApp.activate(ignoringOtherApps: true)
+        return a.runModal() == .alertFirstButtonReturn
+    }
+
+    static func format(_ line: [String: Any]) -> String {
+        let keys = ["what", "src", "peer_name", "size", "sha", "ctr", "clip_counter", "counter_after_read", "read_ms", "types",
+                    "secs", "rate", "to", "note", "content"]
+        let t = strv(line["time"])
+        return String(t.suffix(12)) + "  " + keys.compactMap { k in line[k].map { "\(k)=\($0)" } }.joined(separator: "  ")
+    }
+
+    private func appendLog(_ line: [String: Any]) {
+        guard let tv = logText, let st = tv.textStorage else { return }
+        st.append(NSAttributedString(string: Shell.format(line) + "\n", attributes: [
+            .font: NSFont.monospacedSystemFont(ofSize: 11, weight: .regular), .foregroundColor: NSColor.labelColor]))
+        tv.scrollToEndOfDocument(nil)
+    }
+
+    @objc private func showLog() {
+        if logWindow == nil {
+            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 480), styleMask: [.titled, .closable, .resizable, .miniaturizable],
+                             backing: .buffered, defer: false)
+            w.title = "ClipBridge Log"
+            w.isReleasedWhenClosed = false
+            let scroll = NSTextView.scrollableTextView()
+            scroll.frame = w.contentView!.bounds
+            scroll.autoresizingMask = [.width, .height]
+            w.contentView?.addSubview(scroll)
+            logText = scroll.documentView as? NSTextView
+            logText?.isEditable = false
+            w.center()
+            logWindow = w
+            engine.logSnapshot().suffix(500).forEach { appendLog($0) }
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        logWindow?.makeKeyAndOrderFront(nil)
+    }
+
+    @objc private func exportLog() {
+        let p = NSSavePanel()
+        let f = DateFormatter()
+        f.dateFormat = "yyyyMMdd-HHmmss"
+        p.nameFieldStringValue = "clipbridge-log-\(strv(engine.me["name"]).replacingOccurrences(of: " ", with: "_"))-\(f.string(from: Date())).jsonl"
+        NSApp.activate(ignoringOtherApps: true)
+        guard p.runModal() == .OK, let url = p.url else { return }
+        let text = engine.logSnapshot().compactMap { (try? JSONSerialization.data(withJSONObject: $0)).map { String(decoding: $0, as: UTF8.self) } }
+            .joined(separator: "\n") + "\n"
+        try? text.write(to: url, atomically: true, encoding: .utf8)
+    }
+}

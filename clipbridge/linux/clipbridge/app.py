@@ -1,0 +1,434 @@
+"""ClipBridge Beta for Linux: tray paperclip, one window, GTK 3. The window stands in for the hover chart,
+because tray icons on Linux have no hover."""
+import json
+import math
+import os
+import subprocess
+import threading
+import time
+
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gdk, GLib, Gtk  # noqa: E402
+import cairo  # noqa: E402
+
+from . import crypto as C  # noqa: E402
+from .engine import Engine  # noqa: E402
+
+try:
+    gi.require_version("AyatanaAppIndicator3", "0.1")
+    from gi.repository import AyatanaAppIndicator3 as AppIndicator
+except Exception:
+    try:
+        gi.require_version("AppIndicator3", "0.1")
+        from gi.repository import AppIndicator3 as AppIndicator
+    except Exception:
+        AppIndicator = None
+
+LEVELS = ["Nothing in the bar", "Paperclip and bar", "Paperclip, bar and time left", "Also open the chart by itself"]
+
+
+def human(n):
+    n = float(n)
+    for unit in ("bytes", "KB", "MB"):
+        if n < 1024 or unit == "MB":
+            return f"{n:.0f} {unit}" if unit == "bytes" else f"{n:.1f} {unit}"
+        n /= 1024
+
+
+def ago(t):
+    d = max(0, time.time() - t)
+    when = time.strftime("%-I:%M %p", time.localtime(t))
+    if d < 60:
+        return f"just now, {when}"
+    if d < 3600:
+        return f"{int(d // 60)} min ago, {when}"
+    return when
+
+
+def draw_paperclip(ctx, size, state, fraction=None, direction="send"):
+    """state: ready | alone | paused. fraction: None, or 0..1 for the transfer bar under the clip."""
+    s = size / 24.0
+    ctx.scale(s, s)
+    alpha = {"ready": 1.0, "alone": 0.45, "paused": 0.45}.get(state, 1.0)
+    ctx.set_source_rgba(0.92, 0.92, 0.92, alpha)
+    ctx.set_line_width(1.8)
+    ctx.set_line_cap(cairo.LINE_CAP_ROUND)
+    ctx.save()
+    ctx.translate(12, 10.5)
+    ctx.rotate(math.radians(35))
+    ctx.translate(-12, -11)
+    ctx.move_to(8, 7)
+    ctx.line_to(8, 15.5)
+    ctx.arc_negative(12, 15.5, 4, math.pi, 0)
+    ctx.line_to(16, 5.5)
+    ctx.arc_negative(13.25, 5.5, 2.75, 0, math.pi)
+    ctx.line_to(10.5, 14.5)
+    ctx.arc_negative(12, 14.5, 1.5, math.pi, 0)
+    ctx.line_to(13.5, 8)
+    ctx.stroke()
+    ctx.restore()
+    if state == "paused":
+        ctx.set_source_rgba(0.95, 0.3, 0.3, 1)
+        ctx.move_to(4, 20)
+        ctx.line_to(20, 3)
+        ctx.stroke()
+    if fraction is not None:
+        ctx.set_source_rgba(1, 1, 1, 0.25)
+        ctx.rectangle(2, 21, 20, 2.5)
+        ctx.fill()
+        ctx.set_source_rgba(0.25, 0.75, 1.0, 1)
+        w = 20 * max(0.0, min(1.0, fraction))
+        ctx.rectangle(2 if direction == "send" else 22 - w, 21, w, 2.5)
+        ctx.fill()
+
+
+def icon_file(cache, state, step=None, direction="send"):
+    name = f"clip-{state}" + (f"-{direction}-{step}" if step is not None else "")
+    path = os.path.join(cache, name + ".png")
+    if not os.path.exists(path):
+        surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, 48, 48)
+        draw_paperclip(cairo.Context(surf), 48, state, None if step is None else step / 10.0, direction)
+        surf.write_to_png(path)
+    return path
+
+
+class Clipboard:
+    """GTK clipboard watcher. A password manager's hint marks a copy as secret."""
+
+    def __init__(self):
+        self.cb = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
+        self.engine = None
+        self.count = 0
+        self.cb.connect("owner-change", self._changed)
+
+    def _changed(self, *a):
+        self.count += 1
+        n = self.count
+        secret = self.cb.wait_is_target_available(Gdk.Atom.intern("x-kde-passwordManagerHint", False))
+        self.cb.request_text(lambda cb, text: self.engine and threading.Thread(
+            target=self.engine.clipboard_changed, args=(text, bool(secret), "this machine", n), daemon=True).start())
+
+    def write_text(self, text):
+        def go():
+            self.cb.set_text(text, -1)
+            self.cb.store()
+            return False
+        GLib.idle_add(go)
+
+
+class Shell:
+    def __init__(self, store, config_dir, transports):
+        self.cache = os.path.join(config_dir, "icons")
+        os.makedirs(self.cache, exist_ok=True)
+        self.clip = Clipboard()
+        self.e = Engine(store, self.clip, self, log_path=os.path.join(config_dir, "log.jsonl"))
+        self.clip.engine = self.e
+        self.lan, self.ble, self.relay = transports(self.e)
+        self._dirty = True
+        self._last_icon = None
+        self._build_window()
+        self._build_tray()
+        GLib.timeout_add(100, self._tick)
+
+    # ---- engine callbacks (any thread) -------------------------------------------------------------------
+    def state_changed(self): self._dirty = True
+    def transfer(self, t): self._dirty = True
+    def removed_from_group(self): GLib.idle_add(self._info, "This machine was removed from the group.")
+
+    def log(self, line):
+        GLib.idle_add(self._append_log, line)
+
+    def join_request(self, peer, sas, respond):
+        def ask():
+            d = Gtk.MessageDialog(transient_for=self.win, modal=True, message_type=Gtk.MessageType.QUESTION,
+                                  buttons=Gtk.ButtonsType.NONE,
+                                  text=f"{peer['name']} wants to join")
+            d.format_secondary_text(f"Check that it shows the same number:\n\n{sas[:3]} {sas[3:]}")
+            d.add_buttons("Don't allow", Gtk.ResponseType.NO, "Approve", Gtk.ResponseType.YES)
+            self.win.present()
+            ok = d.run() == Gtk.ResponseType.YES
+            d.destroy()
+            respond(ok)
+            return False
+        GLib.idle_add(ask)
+
+    # ---- window ------------------------------------------------------------------------------------------
+    def _build_window(self):
+        w = self.win = Gtk.Window(title="ClipBridge Beta")
+        w.set_default_size(560, 640)
+        w.connect("delete-event", lambda *a: w.hide() or True)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin=10)
+        w.add(box)
+        self.status = Gtk.Label(xalign=0)
+        self.status.set_line_wrap(True)
+        box.pack_start(self.status, False, False, 0)
+
+        row = Gtk.Box(spacing=6)
+        box.pack_start(row, False, False, 0)
+        for label, fn in (("Add a machine", self._add), ("Join a group", self._join), ("Leave group", self._leave)):
+            b = Gtk.Button(label=label)
+            b.connect("clicked", fn)
+            row.pack_start(b, False, False, 0)
+        self.pause = Gtk.CheckButton(label="Pause")
+        self.pause.set_active(bool(self.e.store.get("paused")))
+        self.pause.connect("toggled", lambda b: (self.e.store.set("paused", b.get_active()), self.state_changed()))
+        row.pack_start(self.pause, False, False, 0)
+
+        row = Gtk.Box(spacing=6)
+        box.pack_start(row, False, False, 0)
+        self.link_btn = Gtk.Button(label="Link to biz-cord")
+        self.link_btn.connect("clicked", self._link)
+        row.pack_start(self.link_btn, False, False, 0)
+        self.level = Gtk.ComboBoxText()
+        for s in LEVELS:
+            self.level.append_text(s)
+        self.level.set_active(int(self.e.store.get("display_level", 2)) - 1)
+        self.level.connect("changed", lambda c: (self.e.store.set("display_level", c.get_active() + 1), self.state_changed()))
+        row.pack_start(self.level, False, False, 0)
+
+        row = Gtk.Box(spacing=6)
+        box.pack_start(row, False, False, 0)
+        wo = Gtk.CheckButton(label="Watch only (log, send nothing)")
+        wo.connect("toggled", lambda b: setattr(self.e, "watch_only", b.get_active()))
+        sc = Gtk.CheckButton(label="Show content in log")
+        sc.connect("toggled", lambda b: setattr(self.e, "show_content", b.get_active()))
+        ex = Gtk.Button(label="Export log")
+        ex.connect("clicked", self._export)
+        for x in (wo, sc, ex):
+            row.pack_start(x, False, False, 0)
+
+        self.members = Gtk.Label(xalign=0)
+        box.pack_start(self.members, False, False, 0)
+
+        self.chart = Gtk.DrawingArea()
+        self.chart.set_size_request(-1, 110)
+        self.chart.connect("draw", self._draw_chart)
+        box.pack_start(self.chart, False, False, 0)
+        self.bar = Gtk.ProgressBar()
+        box.pack_start(self.bar, False, False, 0)
+        row = Gtk.Box(spacing=6)
+        box.pack_start(row, False, False, 0)
+        self.detail = Gtk.Label(xalign=0)
+        self.detail.set_line_wrap(True)
+        row.pack_start(self.detail, True, True, 0)
+        self.cancel = Gtk.Button(label="Cancel")
+        self.cancel.connect("clicked", lambda b: self.e.active_transfer() and self.e.cancel_transfer(self.e.active_transfer().id))
+        row.pack_start(self.cancel, False, False, 0)
+
+        sw = Gtk.ScrolledWindow()
+        self.logview = Gtk.TextView(editable=False, monospace=True)
+        sw.add(self.logview)
+        box.pack_start(sw, True, True, 0)
+        box.show_all()
+
+    def _build_tray(self):
+        self.ind = None
+        if AppIndicator is None:
+            self.win.present()
+            return
+        self.ind = AppIndicator.Indicator.new("clipbridge-beta", icon_file(self.cache, "alone"),
+                                              AppIndicator.IndicatorCategory.APPLICATION_STATUS)
+        self.ind.set_status(AppIndicator.IndicatorStatus.ACTIVE)
+        m = Gtk.Menu()
+        for label, fn in (("Open ClipBridge", lambda *a: self.win.present()),
+                          ("Pause / resume", lambda *a: self.pause.set_active(not self.pause.get_active())),
+                          ("Quit", lambda *a: Gtk.main_quit())):
+            it = Gtk.MenuItem(label=label)
+            it.connect("activate", fn)
+            m.append(it)
+        m.show_all()
+        self.ind.set_menu(m)
+
+    # ---- refresh -----------------------------------------------------------------------------------------
+    def _tick(self):
+        tr = self.e.active_transfer()
+        if tr or self._dirty:
+            self._dirty = False
+            self._refresh(tr)
+        return True
+
+    def _recent(self):
+        """The transfer to show: the active one, or one that ended within the last second."""
+        tr = self.e.active_transfer()
+        if tr:
+            return tr
+        done = [t for t in self.e.transfers.values() if t.finished and time.time() - t.finished < 1.0
+                and (t.finished - t.started) > 0.3]
+        return max(done, key=lambda t: t.finished) if done else None
+
+    def _refresh(self, tr):
+        e = self.e
+        st = e.status()
+        level = int(e.store.get("display_level", 2))
+        show = self._recent()
+        if show and (time.time() - show.started) < 0.3 and show.state == "active":
+            show = None                      # the bar only appears for transfers longer than a third of a second
+        if self.ind:
+            if level == 1 or st == "off":
+                self.ind.set_status(AppIndicator.IndicatorStatus.PASSIVE)
+            else:
+                self.ind.set_status(AppIndicator.IndicatorStatus.ACTIVE)
+                state = {"ready": "ready", "alone": "alone", "paused": "paused"}[st]
+                icon = icon_file(self.cache, state, int(show.fraction * 10), show.direction) if show else icon_file(self.cache, state)
+                if icon != self._last_icon:
+                    self._last_icon = icon
+                    self.ind.set_icon_full(icon, "ClipBridge")
+                left = show.seconds_left() if show and show.state == "active" else None
+                self.ind.set_label(f"{int(left)}s" if (level >= 3 and left is not None) else "", "")
+            if level == 4 and tr and (time.time() - tr.started) > 0.3 and not self.win.get_visible():
+                self._auto_opened = True
+                self.win.show()
+            elif getattr(self, "_auto_opened", False) and not tr and not show:
+                self._auto_opened = False
+                self.win.hide()
+        g = e.group
+        head = {"off": "ClipBridge is off (no group yet). Create one with Add a machine, or join one.",
+                "paused": "Paused.", "alone": "On. No other machine is reachable right now.",
+                "ready": "On."}[st]
+        inv = e.invite_open()
+        if inv:
+            head += f"\nInvite code: {inv['code'][:4]} {inv['code'][4:]}   ({int(inv['until'] - time.time())} s left)"
+        if self.relay:
+            if self.relay.link_state:
+                head += f"\nWaiting for approval in the browser. Code {self.relay.link_state['code']}."
+            elif self.relay.linked:
+                u = self.relay.usage
+                head += "\nLinked to biz-cord." + (f" Relay used this month: {human(u['used'])} of {human(u['limit'])}." if u else "")
+                if self.relay.error:
+                    head += f" ({self.relay.error})"
+            self.link_btn.set_label("Unlink biz-cord" if self.relay.linked else "Link to biz-cord")
+        if self.ble is not None and not getattr(self.ble, "ok", False):
+            head += f"\n{self.ble.note}"
+        self.status.set_text(head)
+        lines = [f"This machine: {e.me['name']}"]
+        for m in e.members():
+            lines.append(f"  {m['name']} ({m.get('platform') or '?'}): {(e.route(m['id']) or 'not reachable').capitalize()}")
+        self.members.set_text("\n".join(lines) if g else "")
+        if tr:
+            left = tr.seconds_left()
+            who = ", ".join(f"{e.name_of(p)} by {v['path']}" for p, v in tr.peers.items())
+            self.bar.set_fraction(tr.fraction)
+            self.detail.set_text(
+                f"{'Sending to' if tr.direction == 'send' else 'Receiving from'} {who}\n"
+                f"{tr.fraction * 100:.0f}%  {human(tr.done_bytes)} of {human(tr.total_bytes)}  "
+                f"{human(tr.rate())}/s now, {human(tr.avg_rate())}/s average  "
+                f"{time.time() - tr.started:.0f}s elapsed" + (f", {left:.0f}s left" if left is not None else "") + "\n"
+                f"{tr.kind}, {human(tr.size)}, {tr.summary['chars']} characters, {tr.summary['words']} words, {tr.summary['lines']} lines")
+            self.cancel.set_sensitive(True)
+        else:
+            self.bar.set_fraction(0)
+            self.cancel.set_sensitive(False)
+            lc = e.last_copy
+            if lc:
+                who = ", ".join(e.name_of(p) for p in lc["peers"]) or "nobody"
+                self.detail.set_text(
+                    f"Last copy: {ago(lc['at'])}, {lc['direction']} {'from' if lc['direction'] == 'received' else 'to'} {who}"
+                    f" by {', '.join(lc['paths']) or 'no path'}\n"
+                    f"{lc['kind']}, {human(lc['size'])}, {lc['chars']} characters, {lc['words']} words, {lc['lines']} lines\n"
+                    f"Took {lc['secs']:.2f}s at {human(lc['rate'])}/s")
+            else:
+                self.detail.set_text("No copies yet.")
+        self.chart.set_visible(bool(tr))
+        self.chart.queue_draw()
+
+    def _draw_chart(self, area, ctx):
+        tr = self.e.active_transfer()
+        w, h = area.get_allocated_width(), area.get_allocated_height()
+        ctx.set_source_rgb(0.1, 0.1, 0.12)
+        ctx.paint()
+        if not tr or len(tr.samples) < 2:
+            return
+        pts, prev = [], tr.samples[0]
+        for s in tr.samples[1:]:
+            if s[0] - prev[0] >= 0.25:
+                pts.append((s[0], (s[1] - prev[1]) / (s[0] - prev[0])))
+                prev = s
+        if not pts:
+            return
+        top = max(r for _, r in pts) or 1
+        span = max(pts[-1][0], 1.0)
+        ctx.set_source_rgb(0.25, 0.75, 1.0)
+        ctx.set_line_width(2)
+        for i, (t, r) in enumerate(pts):
+            x, y = t / span * (w - 8) + 4, h - 6 - r / top * (h - 24)
+            ctx.line_to(x, y) if i else ctx.move_to(x, y)
+        ctx.stroke()
+        ctx.set_source_rgb(0.8, 0.8, 0.8)
+        ctx.move_to(6, 14)
+        ctx.show_text(f"peak {human(top)}/s")
+
+    def _append_log(self, line):
+        buf = self.logview.get_buffer()
+        keys = ("what", "src", "peer_name", "size", "sha", "ctr", "clip_counter", "secs", "rate", "to", "note", "content")
+        text = line["time"][11:] + "  " + "  ".join(f"{k}={line[k]}" for k in keys if k in line)
+        buf.insert(buf.get_end_iter(), text + "\n")
+        if buf.get_line_count() > 400:
+            buf.delete(buf.get_start_iter(), buf.get_iter_at_line(100))
+        return False
+
+    # ---- actions -----------------------------------------------------------------------------------------
+    def _info(self, text):
+        d = Gtk.MessageDialog(transient_for=self.win, modal=True, message_type=Gtk.MessageType.INFO,
+                              buttons=Gtk.ButtonsType.OK, text=text)
+        d.run()
+        d.destroy()
+        return False
+
+    def _add(self, *a):
+        self.e.start_invite()
+        self.win.present()
+
+    def _leave(self, *a):
+        self.e.leave_group()
+
+    def _join(self, *a):
+        d = Gtk.Dialog(title="Join a group", transient_for=self.win, modal=True)
+        d.add_buttons("Cancel", Gtk.ResponseType.CANCEL, "Join", Gtk.ResponseType.OK)
+        code = Gtk.Entry(placeholder_text="Invite code from the other machine")
+        addr = Gtk.Entry(placeholder_text="Optional: its IP address")
+        for x in (code, addr):
+            d.get_content_area().pack_start(x, False, False, 6)
+        d.show_all()
+        ok = d.run() == Gtk.ResponseType.OK
+        c, ip = code.get_text(), addr.get_text().strip()
+        d.destroy()
+        if not ok or len(C.normalize_code(c)) != 8:
+            return
+        number = {}
+
+        def show_sas(sas, peer):
+            number["d"] = True
+            GLib.idle_add(self.status.set_text, f"Joining {peer['name']}. Check the number on that machine: {sas[:3]} {sas[3:]}\nWaiting for Approve there.")
+
+        def run():
+            if ip:
+                pipe = self.lan.find_invite(C.invite_key(c), 5, address=(ip, 47866))
+                res = "not found" if pipe is None else ("ok" if self.e.join_with_pipe(pipe, C.invite_key(c), show_sas) else "failed")
+            else:
+                res = self.e.join(c, show_sas)
+            msg = {"ok": "Joined.", "failed": "Joining did not complete (declined, timed out, or the numbers did not match).",
+                   "not found": "No machine with that code was found. If both machines are on the same network, "
+                                "this network may block machines from talking to each other."}[res]
+            GLib.idle_add(self._info, msg)
+            self.state_changed()
+        threading.Thread(target=run, daemon=True).start()
+
+    def _link(self, *a):
+        if self.relay.linked:
+            threading.Thread(target=self.relay.unlink, daemon=True).start()
+            return
+
+        def run():
+            try:
+                self.relay.link(lambda url: subprocess.Popen(["xdg-open", url]))
+            except Exception as ex:
+                GLib.idle_add(self._info, f"Could not reach biz-cord: {ex}")
+        threading.Thread(target=run, daemon=True).start()
+
+    def _export(self, *a):
+        path = os.path.expanduser(f"~/clipbridge-log-{self.e.me['name'].replace(' ', '_')}-{time.strftime('%Y%m%d-%H%M%S')}.jsonl")
+        with open(path, "w") as f:
+            for line in self.e.log_lines:
+                f.write(json.dumps(line) + "\n")
+        self._info(f"Saved {path}")

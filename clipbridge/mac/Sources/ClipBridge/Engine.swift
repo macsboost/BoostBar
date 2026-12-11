@@ -1,0 +1,831 @@
+// The ClipBridge core: group membership, the sync rules, transfers and their progress.
+// Mirrors clipbridge/linux/clipbridge/engine.py function for function.
+import Foundation
+
+enum Limits {
+    static let network = 16 * 1024 * 1024
+    static let bluetooth = 4 * 1024 * 1024
+    static let relay = 256 * 1024
+    static let bluetoothSeconds = 60.0
+    static let defaultBleRate = 20_000.0
+    static let fresh: TimeInterval = 120
+    static let invite: TimeInterval = 120
+    static let inviteTries = 5
+    static func chunk(_ kind: String) -> Int { kind == "bluetooth" ? 2 * 1024 : 32 * 1024 }
+    static func order(_ kind: String) -> Int { ["network": 0, "bluetooth": 1, "relay": 2][kind] ?? 9 }
+}
+
+func nowMs() -> Int { Int(Date().timeIntervalSince1970 * 1000) }
+func now() -> TimeInterval { Date().timeIntervalSince1970 }
+func spawn(_ f: @escaping () -> Void) { Thread.detachNewThread(f) }
+
+final class Recv {
+    let meta: [String: Any], session: Session, tr: Transfer
+    var buf = Data()
+    init(meta: [String: Any], session: Session, tr: Transfer) { self.meta = meta; self.session = session; self.tr = tr }
+}
+
+final class PeerState {
+    var path: String
+    var done = 0
+    var state = "active"
+    var note: String?
+    init(path: String) { self.path = path }
+}
+
+final class Transfer {
+    let id: String, direction: String, kind: String, size: Int
+    let summary: [String: Int]
+    var peers: [String: PeerState] = [:]
+    let started = now()
+    var finished: TimeInterval?
+    var samples: [(Double, Int)] = []
+    var state = "active"        // active | done | failed | cancelled
+    var cancelled = false
+    private let lock = NSLock()
+
+    init(id: String, direction: String, meta: [String: Any]) {
+        self.id = id; self.direction = direction
+        kind = strv(meta["kind"]); size = intv(meta["size"])
+        summary = ["chars": intv(meta["chars"]), "words": intv(meta["words"]), "lines": intv(meta["lines"])]
+    }
+
+    var doneBytes: Int { peers.values.reduce(0) { $0 + $1.done } }
+    var totalBytes: Int { size * max(1, peers.count) }
+    var fraction: Double { totalBytes == 0 ? 1 : min(1, Double(doneBytes) / Double(totalBytes)) }
+
+    func rate(over: Double = 1.0) -> Double {
+        lock.lock(); defer { lock.unlock() }
+        guard samples.count >= 2, let last = samples.last else { return 0 }
+        var first = samples[0]
+        for s in samples.reversed() { first = s; if last.0 - s.0 >= over { break } }
+        return last.0 > first.0 ? Double(last.1 - first.1) / (last.0 - first.0) : 0
+    }
+
+    func avgRate() -> Double {
+        let dur = (finished ?? now()) - started
+        return dur > 0 ? Double(doneBytes) / dur : 0
+    }
+
+    func secondsLeft() -> Double? {
+        let r = rate(over: 2.0) > 0 ? rate(over: 2.0) : avgRate()
+        return r > 0 ? Double(totalBytes - doneBytes) / r : nil
+    }
+
+    func sample() {
+        lock.lock(); defer { lock.unlock() }
+        samples.append((now() - started, doneBytes))
+        if samples.count > 2400 { samples.removeFirst(1200) }
+    }
+
+    func samplesCopy() -> [(Double, Int)] { lock.lock(); defer { lock.unlock() }; return samples }
+}
+
+protocol EngineUI: AnyObject {
+    func stateChanged()
+    func transfer(_ t: Transfer)
+    func joinRequest(peer: [String: Any], sas: String, respond: @escaping (Bool) -> Void)
+    func log(_ line: [String: Any])
+    func removedFromGroup()
+}
+
+protocol ClipboardWriter: AnyObject { func writeText(_ s: String) }
+
+protocol Transport: AnyObject {
+    func groupChanged()
+    func inviteChanged()
+    func findInvite(_ ikey: Data, timeout: TimeInterval) -> Pipe?
+}
+
+protocol RelayLike: AnyObject {
+    func canReach(_ mid: String) -> Bool
+    func sendCopy(member: [String: Any], obj: [String: Any]) throws
+    func sendMembers(_ msg: [String: Any])
+}
+
+struct Invite { let code: String; let key: Data; let until: TimeInterval; var tries = 0 }
+
+struct LastCopy {
+    let at: TimeInterval, direction: String, peers: [String], paths: [String], kind: String, size: Int
+    let chars: Int, words: Int, lines: Int, secs: Double, rate: Double
+}
+
+final class Engine {
+    let store: Store
+    weak var clip: ClipboardWriter?
+    weak var ui: EngineUI?
+    let lock = NSRecursiveLock()
+    let me: [String: Any]
+    var meId: String { strv(me["id"]) }
+    private(set) var sessions: [String: [Session]] = [:]
+    private(set) var transfers: [String: Transfer] = [:]
+    private var recvs: [String: Recv] = [:]
+    private var outCurrent: Transfer?
+    private var latest: (meta: [String: Any], data: Data, at: TimeInterval)?
+    private var applied: (Int, String) = (0, "")
+    private var wrote: [String: TimeInterval] = [:]
+    private(set) var lastCopy: LastCopy?
+    var bleRate: [String: Double] = [:]
+    private(set) var invite: Invite?
+    weak var relay: RelayLike?
+    var transports: [Transport] = []
+    private(set) var logLines: [[String: Any]] = []
+    var logURL: URL?
+    var showContent = false
+    var watchOnly = false
+
+    init(store: Store, clip: ClipboardWriter?, ui: EngineUI?) {
+        self.store = store; self.clip = clip; self.ui = ui
+        me = store.me
+    }
+
+    // MARK: group
+    var group: [String: Any]? { store.get("group") as? [String: Any] }
+    func groupSecret() -> Data? { group.flatMap { C.unb64(strv($0["secret"])) } }
+    private func gMembers(_ g: [String: Any]) -> [String: [String: Any]] { (g["members"] as? [String: [String: Any]]) ?? [:] }
+    private func gRemoved(_ g: [String: Any]) -> [String: Any] { (g["removed"] as? [String: Any]) ?? [:] }
+
+    func members() -> [[String: Any]] {
+        guard let g = group else { return [] }
+        let rem = gRemoved(g)
+        return gMembers(g).values.filter { rem[strv($0["id"])] == nil && strv($0["id"]) != meId }
+            .sorted { strv($0["name"]) < strv($1["name"]) }
+    }
+
+    func lookupSignPub(_ mid: String) -> Data? {
+        guard let g = group, gRemoved(g)[mid] == nil, let m = gMembers(g)[mid] else { return nil }
+        return C.unb64(strv(m["sign_pub"]))
+    }
+
+    func createGroup() {
+        lock.lock()
+        if group == nil {
+            store.set("group", ["id": C.hex(C.random(16)), "secret": C.b64(C.random(32)), "members": [meId: me],
+                                "removed": [String: Any](), "ctr": 0] as [String: Any])
+        }
+        lock.unlock()
+        groupDidChange()
+    }
+
+    func leaveGroup() {
+        lock.lock()
+        store.set("group", nil)
+        let all = sessions.values.flatMap { $0 }
+        sessions = [:]
+        lock.unlock()
+        all.forEach { $0.close() }
+        groupDidChange()
+    }
+
+    func removeMember(_ mid: String) {
+        lock.lock()
+        guard var g = group, mid != meId else { lock.unlock(); return }
+        var rem = gRemoved(g)
+        rem[mid] = nowMs()
+        g["removed"] = rem
+        store.set("group", g)
+        let gone = sessions.removeValue(forKey: mid) ?? []
+        lock.unlock()
+        broadcastMembers(also: gone)
+        gone.forEach { $0.close() }
+        groupDidChange()
+    }
+
+    private func bundle() -> [String: Any] {
+        guard let g = group else { return [:] }
+        return ["t": "members", "group_id": strv(g["id"]), "members": Array(gMembers(g).values), "removed": gRemoved(g)]
+    }
+
+    func mergeMembers(_ msg: [String: Any], from: String?) {
+        var changed = false, removedMe = false
+        var drop: [Session] = []
+        lock.lock()
+        guard var g = group, strv(msg["group_id"]) == strv(g["id"]) else { lock.unlock(); return }
+        var mem = gMembers(g), rem = gRemoved(g)
+        for e in (msg["members"] as? [[String: Any]]) ?? [] {
+            let id = strv(e["id"])
+            guard let sp = C.unb64(strv(e["sign_pub"])), let ap = C.unb64(strv(e["agree_pub"])),
+                  id == C.memberId(sp, ap), mem[id] == nil else { continue }
+            mem[id] = ["id": id, "sign_pub": strv(e["sign_pub"]), "agree_pub": strv(e["agree_pub"]),
+                       "name": strv(e["name"]), "platform": strv(e["platform"]), "added": intv(e["added"])]
+            changed = true
+        }
+        for (mid, ts) in (msg["removed"] as? [String: Any]) ?? [:] where rem[mid] == nil {
+            rem[mid] = intv(ts)
+            changed = true
+        }
+        if changed {
+            g["members"] = mem; g["removed"] = rem
+            store.set("group", g)
+        }
+        removedMe = rem[meId] != nil
+        for mid in rem.keys { drop += sessions.removeValue(forKey: mid) ?? [] }
+        lock.unlock()
+        drop.forEach { $0.close() }
+        if removedMe {
+            leaveGroup()
+            ui?.removedFromGroup()
+        } else if changed {
+            broadcastMembers(skip: from)
+            groupDidChange()
+        }
+    }
+
+    private func broadcastMembers(skip: String? = nil, also: [Session] = []) {
+        guard group != nil else { return }
+        let msg = bundle()
+        lock.lock()
+        let targets = also + sessions.filter { $0.key != skip }.compactMap { $0.value.first }
+        lock.unlock()
+        for s in targets { try? s.sendJSON(msg) }
+        relay?.sendMembers(msg)
+    }
+
+    private func groupDidChange() {
+        transports.forEach { $0.groupChanged() }
+        ui?.stateChanged()
+    }
+
+    // MARK: pairing
+    @discardableResult
+    func startInvite() -> String {
+        if group == nil { createGroup() }
+        let code = C.newCode()
+        invite = Invite(code: code, key: C.inviteKey(code), until: now() + Limits.invite)
+        inviteDidChange()
+        return code
+    }
+
+    func cancelInvite() {
+        invite = nil
+        inviteDidChange()
+    }
+
+    func inviteOpen() -> Invite? {
+        if let inv = invite, now() > inv.until {
+            invite = nil
+            inviteDidChange()
+        }
+        return invite
+    }
+
+    private func inviteDidChange() {
+        transports.forEach { $0.inviteChanged() }
+        ui?.stateChanged()
+    }
+
+    /// Inviter side: a pipe whose first frame is 0x21. Blocks until done.
+    func handlePairingPipe(_ pipe: Pipe) {
+        guard let inv = inviteOpen() else { pipe.close(); return }
+        let hs = PairingInviter(pipe, inv.key, me, store.sign)
+        do {
+            _ = try hs.start()
+        } catch {
+            if "\(error)".contains("wrong code"), invite != nil {
+                invite!.tries += 1
+                if invite!.tries >= Limits.inviteTries { cancelInvite() }
+            }
+            log(["what": "refused", "src": pipe.kind, "note": "pairing: \(error)"])
+            pipe.close()
+            return
+        }
+        let done = DispatchSemaphore(value: 0)
+        var ok = false
+        if let ui = ui {
+            ui.joinRequest(peer: hs.peer, sas: hs.sas) { answer in ok = answer; done.signal() }
+            _ = done.wait(timeout: .now() + Limits.invite + 60)
+        }
+        if ok {
+            lock.lock()
+            var g = group ?? [:]
+            var mem = gMembers(g), rem = gRemoved(g)
+            let pid = strv(hs.peer["id"])
+            mem[pid] = hs.peer
+            rem.removeValue(forKey: pid)
+            g["members"] = mem; g["removed"] = rem
+            store.set("group", g)
+            lock.unlock()
+            var b = bundle()
+            b["secret"] = strv(g["secret"])
+            hs.approve(b)
+            cancelInvite()
+            log(["what": "member added", "src": pipe.kind, "note": strv(hs.peer["name"])])
+            broadcastMembers()
+            groupDidChange()
+        } else {
+            hs.decline()
+        }
+        pipe.close()
+    }
+
+    /// Joiner side. `onSas` lets the shell show the number. Blocks until decided.
+    func joinWithPipe(_ pipe: Pipe, ikey: Data, onSas: (String, [String: Any]) -> Void) -> Bool {
+        let hs = PairingJoiner(pipe, ikey, me, store.sign)
+        defer { pipe.close() }
+        do {
+            let sas = try hs.start()
+            onSas(sas, hs.peer)
+            let b = try hs.finish()
+            var mem: [String: [String: Any]] = [:]
+            for e in (b["members"] as? [[String: Any]]) ?? [] { mem[strv(e["id"])] = e }
+            mem[meId] = me
+            store.set("group", ["id": strv(b["group_id"]), "secret": strv(b["secret"]), "members": mem,
+                                "removed": (b["removed"] as? [String: Any]) ?? [:], "ctr": 0] as [String: Any])
+            log(["what": "joined group", "src": pipe.kind, "note": strv(hs.peer["name"])])
+            groupDidChange()
+            return true
+        } catch {
+            log(["what": "join failed", "src": pipe.kind, "note": "\(error)"])
+            return false
+        }
+    }
+
+    /// Finds the inviting machine on every transport and joins. Returns "ok", "not found" or "failed".
+    func join(code: String, timeout: TimeInterval = 10, onSas: (String, [String: Any]) -> Void) -> String {
+        let ikey = C.inviteKey(code)
+        let found = DispatchSemaphore(value: 0)
+        let l = NSLock()
+        var winner: Pipe?
+        for t in transports {
+            spawn {
+                guard let p = t.findInvite(ikey, timeout: timeout) else { return }
+                l.lock()
+                let first = winner == nil
+                if first { winner = p }
+                l.unlock()
+                if first { found.signal() } else { p.close() }
+            }
+        }
+        _ = found.wait(timeout: .now() + timeout + 1)
+        l.lock(); let pipe = winner; l.unlock()
+        guard let p = pipe else { return "not found" }
+        return joinWithPipe(p, ikey: ikey, onSas: onSas) ? "ok" : "failed"
+    }
+
+    // MARK: sessions
+    /// Run by a transport for every new connection. Blocks for the life of the connection.
+    func handlePipe(_ pipeIn: Pipe, initiator: Bool) {
+        var pipe = pipeIn
+        if !initiator {
+            guard let first = try? pipe.recv(hsTimeout) else { pipe.close(); return }
+            let replay = ReplayPipe(pipe, first: first)
+            if first.first == 0x21 { handlePairingPipe(replay); return }
+            pipe = replay
+        }
+        guard let secret = groupSecret() else { pipe.close(); return }
+        do {
+            let s = try sessionHandshake(pipe, initiator: initiator, meId: meId, sign: store.sign, groupSecret: secret,
+                                         lookup: lookupSignPub)
+            runSession(s)
+        } catch {
+            log(["what": "refused", "src": pipe.kind, "note": "\(error)"])
+            pipe.close()
+        }
+    }
+
+    private func initiatorId(_ s: Session) -> String { s.initiator ? meId : s.peerId }
+
+    private func runSession(_ s: Session) {
+        lock.lock()
+        var lst = sessions[s.peerId] ?? []
+        var loser: Session?
+        if let twin = lst.first(where: { $0.kind == s.kind }) {
+            loser = initiatorId(twin) <= initiatorId(s) ? s : twin
+        }
+        if loser !== s {
+            lst.append(s)
+            lst.sort { (Limits.order($0.kind), initiatorId($0)) < (Limits.order($1.kind), initiatorId($1)) }
+            sessions[s.peerId] = lst
+        }
+        lock.unlock()
+        if loser === s { s.close(); return }
+        loser?.close()
+        log(["what": "connected", "src": s.kind, "peer": s.peerId])
+        ui?.stateChanged()
+        var reason = ""
+        do {
+            try s.sendJSON(bundle())
+            try s.sendJSON(["t": "hello", "ctr": applied.0, "origin": applied.1])
+            if s.kind == "bluetooth" && s.initiator { probe(s) }
+            while true {
+                switch try s.recv(nil) {
+                case .json(let m): onJSON(s, m)
+                case .chunk(let tid, let data): onChunk(s, tid, data)
+                }
+            }
+        } catch {
+            reason = "\(error)"
+        }
+        lock.lock()
+        if var l = sessions[s.peerId] {
+            l.removeAll { $0 === s }
+            sessions[s.peerId] = l.isEmpty ? nil : l
+        }
+        let dead = recvs.filter { $0.value.session === s }.map { $0.key }
+        lock.unlock()
+        dead.forEach { failRecv($0, note: "connection lost") }
+        s.close()
+        log(["what": "disconnected", "src": s.kind, "peer": s.peerId, "note": reason])
+        ui?.stateChanged()
+    }
+
+    func hasSession(_ mid: String, kind: String? = nil) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return (sessions[mid] ?? []).contains { kind == nil || $0.kind == kind }
+    }
+
+    func route(_ mid: String) -> String? {
+        lock.lock(); let s = sessions[mid]?.first; lock.unlock()
+        if let s = s { return s.kind }
+        if let r = relay, r.canReach(mid) { return "relay" }
+        return nil
+    }
+
+    // MARK: receiving
+    private func onJSON(_ s: Session, _ m: [String: Any]) {
+        let id = strv(m["id"])
+        switch strv(m["t"]) {
+        case "members":
+            mergeMembers(m, from: s.peerId)
+        case "hello":
+            lock.lock(); let lat = latest; lock.unlock()
+            if let lat = lat, now() - lat.at < Limits.fresh,
+               (intv(lat.meta["ctr"]), strv(lat.meta["origin"])) > (intv(m["ctr"]), strv(m["origin"])) {
+                spawn { self.sendToSession(s, lat.meta, lat.data, nil) }
+            }
+        case "start":
+            let size = intv(m["size"])
+            let limit = s.kind == "network" ? Limits.network : Limits.bluetooth
+            if size > limit || strv(m["kind"]) != "text" {
+                try? s.sendJSON(["t": "cancel", "id": id])
+                return
+            }
+            let tr = Transfer(id: id, direction: "recv", meta: m)
+            tr.peers[s.peerId] = PeerState(path: s.kind)
+            lock.lock()
+            recvs[id] = Recv(meta: m, session: s, tr: tr)
+            transfers[id] = tr
+            lock.unlock()
+            tr.sample()
+            ui?.transfer(tr)
+        case "end":
+            finishRecv(id)
+        case "cancel":
+            lock.lock(); let has = recvs[id] != nil; let tr = transfers[id]; lock.unlock()
+            if has { failRecv(id, note: "cancelled", state: "cancelled") }
+            if let tr = tr, tr.direction == "send" { tr.peers[s.peerId]?.state = "cancelled" }
+        case "probe":
+            try? s.sendJSON(["t": "probe_ack", "n": strv(m["n"])])
+        case "probe_ack":
+            if let p = s.probe, p.0 == strv(m["n"]) {
+                let dt = Date().timeIntervalSince(p.1)
+                if dt > 0 { bleRate[s.peerId] = Double(p.2) / dt }
+                s.probe = nil
+            }
+        default:
+            break
+        }
+    }
+
+    private func onChunk(_ s: Session, _ tidRaw: Data, _ data: Data) {
+        let tid = C.hex(tidRaw)
+        lock.lock()
+        guard let r = recvs[tid], r.session === s else { lock.unlock(); return }
+        r.buf.append(data)
+        let n = r.buf.count
+        lock.unlock()
+        if n > r.tr.size { failRecv(tid, note: "too long"); return }
+        r.tr.peers[s.peerId]?.done = n
+        r.tr.sample()
+        ui?.transfer(r.tr)
+    }
+
+    private func failRecv(_ tid: String, note: String, state: String = "failed") {
+        lock.lock(); let r = recvs.removeValue(forKey: tid); lock.unlock()
+        guard let r = r else { return }
+        r.tr.state = state
+        r.tr.finished = now()
+        ui?.transfer(r.tr)
+        log(["what": state, "src": r.session.kind, "peer": r.session.peerId, "size": r.tr.size, "note": note])
+    }
+
+    private func finishRecv(_ tid: String) {
+        lock.lock(); let rr = recvs.removeValue(forKey: tid); lock.unlock()
+        guard let r = rr else { return }
+        let tr = r.tr, s = r.session
+        tr.finished = now()
+        guard r.buf.count == tr.size, C.hex(C.sha256(r.buf)) == strv(r.meta["sha256"]) else {
+            tr.state = "failed"
+            ui?.transfer(tr)
+            log(["what": "failed", "src": s.kind, "peer": s.peerId, "size": tr.size, "note": "hash mismatch"])
+            return
+        }
+        let what = apply(r.meta, r.buf, path: s.kind, peer: s.peerId, tr: tr)
+        tr.state = "done"
+        tr.peers[s.peerId]?.state = "done"
+        ui?.transfer(tr)
+        try? s.sendJSON(["t": "ack", "id": tid, "what": what])
+    }
+
+    /// Applies a complete, verified copy from another member. Returns what was done.
+    private func apply(_ meta: [String: Any], _ data: Data, path: String, peer: String, tr: Transfer?) -> String {
+        let key = (intv(meta["ctr"]), strv(meta["origin"]))
+        let sha = strv(meta["sha256"])
+        var what = "applied"
+        lock.lock()
+        if key <= applied {
+            what = (latest.map { strv($0.meta["sha256"]) == sha } ?? false) ? "dropped as echo" : "dropped as old"
+        } else if abs(nowMs() - intv(meta["ts"])) > Int(Limits.fresh * 1000) {
+            what = "dropped as old"
+        } else {
+            applied = key
+            bumpCtr(key.0)
+            latest = (meta, data, now())
+            wrote[sha] = now()
+        }
+        lock.unlock()
+        let text = String(decoding: data, as: UTF8.self)
+        if what == "applied" && !watchOnly {
+            clip?.writeText(text)
+            setLastCopy(meta, "received", [peer], [path], tr)
+        }
+        let dur = tr.flatMap { t in t.finished.map { $0 - t.started } } ?? 0
+        var line: [String: Any] = ["what": what, "src": path, "peer": peer, "size": data.count, "sha": String(sha.prefix(12)),
+                                   "ctr": key.0, "secs": (dur * 1000).rounded() / 1000,
+                                   "rate": dur > 0 ? Int(Double(data.count) / dur) : 0]
+        if showContent { line["content"] = text }
+        log(line)
+        return what
+    }
+
+    private func bumpCtr(_ seen: Int) {
+        if var g = group, seen > intv(g["ctr"]) {
+            g["ctr"] = seen
+            store.set("group", g)
+        }
+    }
+
+    /// A sealed copy that arrived through the relay, already opened and attributed to `from`.
+    func onRelayCopy(from: String, _ m: [String: Any]) {
+        guard let data = C.unb64(strv(m["data"])), strv(m["kind"]) == "text", data.count == intv(m["size"]),
+              C.hex(C.sha256(data)) == strv(m["sha256"]) else {
+            log(["what": "failed", "src": "relay", "peer": from, "note": "bad copy"])
+            return
+        }
+        var meta = m
+        meta.removeValue(forKey: "data")
+        let tr = Transfer(id: strv(m["id"]), direction: "recv", meta: meta)
+        let ps = PeerState(path: "relay")
+        ps.done = data.count; ps.state = "done"
+        tr.peers[from] = ps
+        tr.state = "done"; tr.finished = now()
+        _ = apply(meta, data, path: "relay", peer: from, tr: tr)
+        lock.lock(); transfers[tr.id] = tr; lock.unlock()
+        ui?.transfer(tr)
+    }
+
+    // MARK: sending
+    /// Called by the shell's clipboard watcher for every change it sees.
+    func clipboardChanged(_ text: String?, secret: Bool = false, source: String = "this machine",
+                          extra: [String: Any] = [:]) {
+        guard let text = text else {
+            log(["what": "seen", "src": source, "note": "no text"].merging(extra) { a, _ in a })
+            return
+        }
+        let data = Data(text.utf8)
+        let sha = C.hex(C.sha256(data))
+        var base: [String: Any] = ["src": source, "size": data.count, "sha": String(sha.prefix(12))]
+        base.merge(extra) { a, _ in a }
+        if showContent && !secret { base["content"] = text }
+        let t = now()
+        lock.lock()
+        wrote = wrote.filter { t - $0.value <= Limits.fresh }
+        let w = wrote[sha]
+        lock.unlock()
+        if let w = w, t - w < 1.5 || source != "this machine" {
+            log(base.merging(["what": "dropped as echo"]) { _, b in b })
+            return
+        }
+        if secret {
+            base.removeValue(forKey: "sha")
+            log(base.merging(["what": "skipped as secret"]) { _, b in b })
+            return
+        }
+        if data.isEmpty { return }
+        if watchOnly || group == nil || store.bool("paused") || !store.bool("enabled") {
+            log(base.merging(["what": "seen"]) { _, b in b })
+            return
+        }
+        lock.lock()
+        var g = group ?? [:]
+        let ctr = max(intv(g["ctr"]), applied.0) + 1
+        g["ctr"] = ctr
+        store.set("group", g)
+        var meta: [String: Any] = ["id": C.hex(C.random(8)), "ctr": ctr, "origin": meId, "kind": "text",
+                                   "size": data.count, "sha256": sha, "ts": nowMs()]
+        for (k, v) in C.textSummary(text) { meta[k] = v }
+        applied = (ctr, meId)
+        latest = (meta, data, t)
+        if let prev = outCurrent, prev.state == "active" { prev.cancelled = true }
+        lock.unlock()
+        sendCopy(meta, data, base)
+    }
+
+    private func limitFor(_ mid: String, _ path: String) -> Int {
+        switch path {
+        case "network": return Limits.network
+        case "bluetooth": return Int(min(Double(Limits.bluetooth), (bleRate[mid] ?? Limits.defaultBleRate) * Limits.bluetoothSeconds))
+        default: return Limits.relay
+        }
+    }
+
+    private func sendCopy(_ meta: [String: Any], _ data: Data, _ base: [String: Any]) {
+        let tr = Transfer(id: strv(meta["id"]), direction: "send", meta: meta)
+        var plan: [([String: Any], String)] = []
+        for m in members() {
+            let mid = strv(m["id"])
+            guard let path = route(mid) else { continue }
+            if data.count > limitFor(mid, path) {
+                log(["what": "too big for \(path)", "peer": mid, "src": strv(base["src"]), "size": data.count])
+                continue
+            }
+            tr.peers[mid] = PeerState(path: path)
+            plan.append((m, path))
+        }
+        if plan.isEmpty {
+            log(base.merging(["what": "no one reachable"]) { _, b in b })
+            setLastCopy(meta, "not sent", [], [], tr)
+            return
+        }
+        lock.lock()
+        transfers[tr.id] = tr
+        outCurrent = tr
+        if transfers.count > 20 {
+            for old in transfers.values.sorted(by: { $0.started < $1.started }).prefix(transfers.count - 20) {
+                transfers.removeValue(forKey: old.id)
+            }
+        }
+        lock.unlock()
+        tr.sample()
+        ui?.transfer(tr)
+        let group = DispatchGroup()
+        for (m, path) in plan {
+            let mid = strv(m["id"])
+            group.enter()
+            spawn {
+                if path == "relay" {
+                    self.sendViaRelay(m, meta, data, tr)
+                } else {
+                    self.lock.lock(); let s = self.sessions[mid]?.first; self.lock.unlock()
+                    if let s = s { self.sendToSession(s, meta, data, tr) } else { tr.peers[mid]?.state = "failed" }
+                }
+                group.leave()
+            }
+        }
+        spawn {
+            group.wait()
+            tr.finished = now()
+            let states = Set(tr.peers.values.map { $0.state })
+            tr.state = tr.cancelled ? "cancelled" : (states.contains("done") ? "done" : "failed")
+            tr.sample()
+            self.ui?.transfer(tr)
+            let dur = tr.finished! - tr.started
+            var line = base
+            line["what"] = tr.state == "done" ? "sent" : tr.state
+            line["ctr"] = intv(meta["ctr"])
+            line["secs"] = (dur * 1000).rounded() / 1000
+            line["rate"] = dur > 0 ? Int(Double(tr.doneBytes) / dur) : 0
+            line["to"] = tr.peers.mapValues { "\($0.path):\($0.state)" + ($0.note.map { " (\($0))" } ?? "") }
+            self.log(line)
+            self.setLastCopy(meta, "sent", Array(tr.peers.keys), tr.peers.values.map { $0.path }, tr)
+        }
+    }
+
+    private func sendToSession(_ s: Session, _ meta: [String: Any], _ data: Data, _ tr: Transfer?) {
+        let peer = tr?.peers[s.peerId]
+        let t0 = now()
+        do {
+            var start = meta
+            start["t"] = "start"
+            try s.sendJSON(start)
+            let step = Limits.chunk(s.kind)
+            let tid = C.unhex(strv(meta["id"]))
+            var i = 0
+            while i < data.count {
+                if let tr = tr, tr.cancelled || peer?.state == "cancelled" {
+                    try s.sendJSON(["t": "cancel", "id": strv(meta["id"])])
+                    peer?.state = "cancelled"
+                    return
+                }
+                let end = min(data.count, i + step)
+                try s.sendChunk(tid, data.subdata(in: i..<end))
+                i = end
+                if let tr = tr {
+                    peer?.done = i
+                    tr.sample()
+                    ui?.transfer(tr)
+                }
+            }
+            try s.sendJSON(["t": "end", "id": strv(meta["id"])])
+            peer?.done = data.count
+            peer?.state = "done"
+            let dt = now() - t0
+            if s.kind == "bluetooth", data.count >= 8192, dt > 0 {
+                let r = Double(data.count) / dt
+                bleRate[s.peerId] = bleRate[s.peerId].map { 0.5 * $0 + 0.5 * r } ?? r
+            }
+        } catch {
+            peer?.state = "failed"
+        }
+    }
+
+    private func sendViaRelay(_ member: [String: Any], _ meta: [String: Any], _ data: Data, _ tr: Transfer) {
+        let peer = tr.peers[strv(member["id"])]
+        var obj = meta
+        obj["t"] = "copy"
+        obj["data"] = C.b64(data)
+        do {
+            guard let r = relay else { throw ProtoError("no relay") }
+            try r.sendCopy(member: member, obj: obj)
+            peer?.done = data.count
+            peer?.state = "done"
+        } catch {
+            peer?.state = "failed"
+            peer?.note = "\(error)"
+        }
+        tr.sample()
+        ui?.transfer(tr)
+    }
+
+    func cancelTransfer(_ tid: String) {
+        lock.lock(); let tr = transfers[tid]; let r = recvs[tid]; lock.unlock()
+        guard let t = tr, t.state == "active" else { return }
+        if t.direction == "send" {
+            t.cancelled = true
+        } else if let r = r {
+            try? r.session.sendJSON(["t": "cancel", "id": tid])
+            failRecv(tid, note: "cancelled here", state: "cancelled")
+        }
+    }
+
+    /// Measures a Bluetooth link's speed with one padded message.
+    func probe(_ s: Session, size: Int = 8192) {
+        let n = C.hex(C.random(4))
+        s.probe = (n, Date(), size)
+        try? s.sendJSON(["t": "probe", "n": n, "pad": String(repeating: "0", count: size)])
+    }
+
+    // MARK: status for the shell
+    private func setLastCopy(_ meta: [String: Any], _ direction: String, _ peers: [String], _ paths: [String], _ tr: Transfer?) {
+        let secs = tr.flatMap { t in t.finished.map { $0 - t.started } } ?? 0
+        lastCopy = LastCopy(at: now(), direction: direction, peers: peers, paths: Array(Set(paths)).sorted(),
+                            kind: strv(meta["kind"]), size: intv(meta["size"]), chars: intv(meta["chars"]),
+                            words: intv(meta["words"]), lines: intv(meta["lines"]), secs: secs, rate: tr?.avgRate() ?? 0)
+        ui?.stateChanged()
+    }
+
+    func activeTransfer() -> Transfer? {
+        lock.lock(); defer { lock.unlock() }
+        return transfers.values.filter { $0.state == "active" }.max { $0.started < $1.started }
+    }
+
+    func recentTransfers() -> [Transfer] { lock.lock(); defer { lock.unlock() }; return Array(transfers.values) }
+
+    /// "off" | "paused" | "alone" (no member reachable) | "ready"
+    func status() -> String {
+        if !store.bool("enabled") || group == nil { return "off" }
+        if store.bool("paused") { return "paused" }
+        return members().contains { route(strv($0["id"])) != nil } ? "ready" : "alone"
+    }
+
+    func nameOf(_ mid: String) -> String {
+        if let g = group, let m = gMembers(g)[mid] { return strv(m["name"]) }
+        return String(mid.prefix(8))
+    }
+
+    private static let stamp: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd'T'HH:mm:ss.SSS"
+        return f
+    }()
+
+    func log(_ fields: [String: Any]) {
+        var line: [String: Any] = ["time": Engine.stamp.string(from: Date()), "machine": strv(me["name"])]
+        line.merge(fields) { _, b in b }
+        if let p = line["peer"] as? String { line["peer_name"] = nameOf(p) }
+        lock.lock()
+        logLines.append(line)
+        if logLines.count > 5000 { logLines.removeFirst(1000) }
+        lock.unlock()
+        if let url = logURL, let d = try? JSONSerialization.data(withJSONObject: line) {
+            if let h = try? FileHandle(forWritingTo: url) {
+                h.seekToEndOfFile(); h.write(d + Data("\n".utf8)); try? h.close()
+            } else {
+                try? (d + Data("\n".utf8)).write(to: url)
+            }
+        }
+        ui?.log(line)
+    }
+
+    func logSnapshot() -> [[String: Any]] { lock.lock(); defer { lock.unlock() }; return logLines }
+}

@@ -1,0 +1,774 @@
+"""The ClipBridge core: group membership, the sync rules, transfers and their progress. No UI and no sockets
+of its own; transports hand it Pipes and the shell hands it a clipboard. The Swift and C# cores follow the
+same structure."""
+import hashlib
+import json
+import os
+import threading
+import time
+
+from . import crypto as C
+from . import proto as P
+
+LIMIT_NETWORK = 16 * 1024 * 1024
+LIMIT_BLUETOOTH = 4 * 1024 * 1024
+LIMIT_RELAY = 256 * 1024
+BLUETOOTH_SECONDS = 60
+DEFAULT_BLE_RATE = 20_000.0
+CHUNK = {"network": 32 * 1024, "bluetooth": 2 * 1024, "relay": 32 * 1024}
+FRESH_SECONDS = 120
+INVITE_SECONDS = 120
+INVITE_TRIES = 5
+ROUTE_ORDER = {"network": 0, "bluetooth": 1, "relay": 2}
+
+
+def now_ms() -> int:
+    return int(time.time() * 1000)
+
+
+class Transfer:
+    def __init__(self, tid, direction, meta):
+        self.id, self.direction = tid, direction
+        self.kind, self.size = meta["kind"], meta["size"]
+        self.summary = {k: meta.get(k, 0) for k in ("chars", "words", "lines")}
+        self.origin, self.ctr = meta.get("origin"), meta.get("ctr")
+        self.peers = {}          # peer_id -> {"path", "done", "state"}
+        self.started = time.time()
+        self.finished = None
+        self.samples = []        # (seconds since start, total bytes done)
+        self.state = "active"    # active | done | failed | cancelled
+        self.cancelled = False
+
+    @property
+    def done_bytes(self):
+        return sum(p["done"] for p in self.peers.values())
+
+    @property
+    def total_bytes(self):
+        return self.size * max(1, len(self.peers))
+
+    @property
+    def fraction(self):
+        return 1.0 if self.total_bytes == 0 else min(1.0, self.done_bytes / self.total_bytes)
+
+    def rate(self, over=1.0):
+        """Bytes per second over the last `over` seconds."""
+        if len(self.samples) < 2:
+            return 0.0
+        t1, b1 = self.samples[-1]
+        for t0, b0 in reversed(self.samples):
+            if t1 - t0 >= over:
+                break
+        return (b1 - b0) / (t1 - t0) if t1 > t0 else 0.0
+
+    def avg_rate(self):
+        dur = (self.finished or time.time()) - self.started
+        return self.done_bytes / dur if dur > 0 else 0.0
+
+    def seconds_left(self):
+        r = self.rate(2.0) or self.avg_rate()
+        return (self.total_bytes - self.done_bytes) / r if r > 0 else None
+
+    def sample(self):
+        self.samples.append((time.time() - self.started, self.done_bytes))
+        if len(self.samples) > 2400:
+            del self.samples[:1200]
+
+
+class NullUI:
+    def state_changed(self): pass
+    def transfer(self, t: Transfer): pass
+    def join_request(self, peer: dict, sas: str, respond): respond(False)
+    def log(self, line: dict): pass
+    def removed_from_group(self): pass
+
+
+class Engine:
+    def __init__(self, store, clipboard, ui=None, log_path=None):
+        self.store, self.clip, self.ui = store, clipboard, ui or NullUI()
+        self.lock = threading.RLock()
+        self.me = store.me
+        self.sessions = {}            # peer_id -> [Session]
+        self.transfers = {}           # tid -> Transfer (recent)
+        self._recv = {}               # tid -> {"meta", "buf", "peer", "t"}
+        self._out_current = None      # the outgoing Transfer in progress, if any
+        self.latest = None            # {"meta", "data", "at"} newest copy seen, kept FRESH_SECONDS
+        self.applied = (0, "")        # (ctr, origin) of the newest copy applied or sent
+        self._wrote = {}              # sha256 hex -> time we wrote it to the clipboard
+        self.last_copy = None         # summary for the idle hover
+        self.ble_rate = {}            # peer_id -> bytes/s
+        self.invite = None            # {"code", "key", "until", "tries"}
+        self.relay = None             # set by relay.RelayClient
+        self.transports = []          # objects with invite_changed(), group_changed(), find_invite(...)
+        self.log_lines = []
+        self.log_path = log_path
+        self.show_content = False
+        self.watch_only = False
+
+    # ---- group -------------------------------------------------------------------------------------------
+    @property
+    def group(self):
+        return self.store.get("group")
+
+    def group_secret(self):
+        g = self.group
+        return C.unb64(g["secret"]) if g else None
+
+    def members(self, include_me=False):
+        g = self.group
+        if not g:
+            return []
+        return [m for m in g["members"].values()
+                if m["id"] not in g["removed"] and (include_me or m["id"] != self.me["id"])]
+
+    def lookup_sign_pub(self, mid):
+        g = self.group
+        if not g or mid in g["removed"] or mid not in g["members"]:
+            return None
+        return C.unb64(g["members"][mid]["sign_pub"])
+
+    def create_group(self):
+        with self.lock:
+            if self.group:
+                return
+            self.store.set("group", {"id": os.urandom(16).hex(), "secret": C.b64(os.urandom(32)),
+                                     "members": {self.me["id"]: self.me}, "removed": {}, "ctr": 0})
+        self._group_changed()
+
+    def leave_group(self):
+        with self.lock:
+            self.store.set("group", None)
+            sessions = [s for ss in self.sessions.values() for s in ss]
+            self.sessions = {}
+        for s in sessions:
+            s.close()
+        self._group_changed()
+
+    def remove_member(self, mid):
+        with self.lock:
+            g = self.group
+            if not g or mid == self.me["id"]:
+                return
+            g["removed"][mid] = now_ms()
+            self.store.set("group", g)
+            gone = self.sessions.pop(mid, [])
+        self._broadcast_members(also=gone)
+        for s in gone:
+            s.close()
+        self._group_changed()
+
+    def _bundle(self):
+        g = self.group
+        return {"t": "members", "group_id": g["id"], "members": list(g["members"].values()), "removed": g["removed"]}
+
+    def _merge_members(self, msg, from_id=None):
+        changed = False
+        with self.lock:
+            g = self.group
+            if not g or msg.get("group_id") != g["id"]:
+                return
+            for e in msg.get("members", []):
+                try:
+                    sp, ap = C.unb64(e["sign_pub"]), C.unb64(e["agree_pub"])
+                    if e["id"] != C.member_id(sp, ap) or e["id"] in g["members"]:
+                        continue
+                except Exception:
+                    continue
+                g["members"][e["id"]] = {k: e.get(k) for k in ("id", "sign_pub", "agree_pub", "name", "platform", "added")}
+                changed = True
+            for mid, ts in msg.get("removed", {}).items():
+                if mid not in g["removed"]:
+                    g["removed"][mid] = ts
+                    changed = True
+            if changed:
+                self.store.set("group", g)
+            removed_me = self.me["id"] in g["removed"]
+            drop = [s for mid in g["removed"] for s in self.sessions.pop(mid, [])]
+        for s in drop:
+            s.close()
+        if removed_me:
+            self.leave_group()
+            self.ui.removed_from_group()
+        elif changed:
+            self._broadcast_members(skip=from_id)
+            self._group_changed()
+
+    def _broadcast_members(self, skip=None, also=()):
+        g = self.group
+        if not g:
+            return
+        msg = self._bundle()
+        for s in list(also) + [ss[0] for mid, ss in list(self.sessions.items()) if ss and mid != skip]:
+            try:
+                s.send_json(msg)
+            except Exception:
+                pass
+        if self.relay:
+            self.relay.send_members(msg)
+
+    def _group_changed(self):
+        for t in self.transports:
+            try:
+                t.group_changed()
+            except Exception:
+                pass
+        self.ui.state_changed()
+
+    # ---- pairing -----------------------------------------------------------------------------------------
+    def start_invite(self):
+        if not self.group:
+            self.create_group()
+        code = C.new_code()
+        self.invite = {"code": code, "key": C.invite_key(code), "until": time.time() + INVITE_SECONDS, "tries": 0}
+        self._invite_changed()
+        return code
+
+    def cancel_invite(self):
+        self.invite = None
+        self._invite_changed()
+
+    def invite_open(self):
+        inv = self.invite
+        if inv and time.time() > inv["until"]:
+            self.invite = inv = None
+            self._invite_changed()
+        return inv
+
+    def _invite_changed(self):
+        for t in self.transports:
+            try:
+                t.invite_changed()
+            except Exception:
+                pass
+        self.ui.state_changed()
+
+    def handle_pairing_pipe(self, pipe: P.Pipe):
+        """Inviter side: a pipe whose first frame is 0x21. Blocks until done."""
+        inv = self.invite_open()
+        if not inv:
+            pipe.close()
+            return
+        key = inv["key"]
+        hs = P.PairingInviter(pipe, key, self.me, self.store.sign)
+        try:
+            hs.start()
+        except Exception as e:
+            if "wrong code" in str(e) and self.invite:
+                self.invite["tries"] += 1
+                if self.invite["tries"] >= INVITE_TRIES:
+                    self.cancel_invite()
+            self._log(what="refused", src=pipe.kind, note=f"pairing: {e}")
+            pipe.close()
+            return
+        done = threading.Event()
+        answer = {}
+
+        def respond(ok):
+            answer["ok"] = bool(ok)
+            done.set()
+        self.ui.join_request(hs.peer, hs.sas, respond)
+        done.wait(INVITE_SECONDS + 60)
+        try:
+            if answer.get("ok"):
+                with self.lock:
+                    g = self.group
+                    g["members"][hs.peer["id"]] = hs.peer
+                    g["removed"].pop(hs.peer["id"], None)
+                    self.store.set("group", g)
+                b = self._bundle()
+                b["secret"] = g["secret"]
+                hs.approve(b)
+                self.cancel_invite()
+                self._log(what="member added", src=pipe.kind, note=hs.peer["name"])
+                self._broadcast_members()
+                self._group_changed()
+            else:
+                hs.decline()
+        finally:
+            pipe.close()
+
+    def join_with_pipe(self, pipe: P.Pipe, ikey: bytes, on_sas) -> bool:
+        """Joiner side. `on_sas(sas, peer)` is called so the shell can show the number. Blocks until decided."""
+        hs = P.PairingJoiner(pipe, ikey, self.me, self.store.sign)
+        try:
+            sas = hs.start()
+            on_sas(sas, hs.peer)
+            b = hs.finish()
+            g = {"id": b["group_id"], "secret": b["secret"], "members": {}, "removed": b.get("removed", {}), "ctr": 0}
+            for e in b["members"]:
+                g["members"][e["id"]] = e
+            g["members"][self.me["id"]] = self.me
+            self.store.set("group", g)
+            self._log(what="joined group", src=pipe.kind, note=hs.peer["name"])
+            self._group_changed()
+            return True
+        except Exception as e:
+            self._log(what="join failed", src=pipe.kind, note=str(e))
+            return False
+        finally:
+            pipe.close()
+
+    def join(self, code: str, on_sas, timeout=10.0) -> str:
+        """Finds the inviting machine on every transport and joins. Returns 'ok', 'not found' or 'failed'."""
+        ikey = C.invite_key(code)
+        found = threading.Event()
+        box = {}
+
+        def search(t):
+            try:
+                p = t.find_invite(ikey, timeout)
+            except Exception:
+                p = None
+            if p is None:
+                return
+            with self.lock:
+                first = "pipe" not in box
+                if first:
+                    box["pipe"] = p
+            if first:
+                found.set()
+            else:
+                p.close()
+        threads = [threading.Thread(target=search, args=(t,), daemon=True) for t in self.transports]
+        for th in threads:
+            th.start()
+        found.wait(timeout + 1)
+        pipe = box.get("pipe")
+        if pipe is None:
+            return "not found"
+        return "ok" if self.join_with_pipe(pipe, ikey, on_sas) else "failed"
+
+    # ---- sessions ----------------------------------------------------------------------------------------
+    def handle_pipe(self, pipe: P.Pipe, initiator: bool):
+        """Run by a transport for every new connection. Blocks for the life of the connection."""
+        if not initiator:
+            # Peek the first frame to tell a pairing attempt from a member session.
+            try:
+                first = pipe.recv(P.HS_TIMEOUT)
+            except Exception:
+                pipe.close()
+                return
+            replay = _Replay(pipe, first)
+            if first[:1] == b"\x21":
+                return self.handle_pairing_pipe(replay)
+            pipe = replay
+        secret = self.group_secret()
+        if secret is None:
+            pipe.close()
+            return
+        try:
+            s = P.session_handshake(pipe, initiator, self.me["id"], self.store.sign, secret, self.lookup_sign_pub)
+        except Exception as e:
+            self._log(what="refused", src=pipe.kind, note=str(e))
+            pipe.close()
+            return
+        self._run_session(s)
+
+    def _run_session(self, s: P.Session):
+        with self.lock:
+            lst = self.sessions.setdefault(s.peer_id, [])
+            # Both ends may connect to each other at once. Keep one connection per path: the one started by
+            # the member with the smaller id.
+            init = lambda x: self.me["id"] if x.initiator else x.peer_id
+            twin = next((e for e in lst if e.kind == s.kind), None)
+            loser = None
+            if twin is not None:
+                loser = s if init(twin) <= init(s) else twin
+            lst.append(s)
+            lst.sort(key=lambda x: (ROUTE_ORDER.get(x.kind, 9), init(x)))
+        if loser is not None and loser is not s:
+            loser.close()
+        elif loser is s:
+            with self.lock:
+                self.sessions[s.peer_id].remove(s)
+            s.close()
+            return
+        self._log(what="connected", src=s.kind, peer=s.peer_id)
+        self.ui.state_changed()
+        try:
+            s.send_json(self._bundle())
+            s.send_json({"t": "hello", "ctr": self.applied[0], "origin": self.applied[1]})
+            if s.kind == "bluetooth" and s.initiator:
+                self.probe(s)
+            while True:
+                typ, val = s.recv(None)
+                if typ == "J":
+                    self._on_json(s, val)
+                else:
+                    self._on_chunk(s, *val)
+        except Exception as e:
+            reason = str(e)
+        finally:
+            with self.lock:
+                if s in self.sessions.get(s.peer_id, []):
+                    self.sessions[s.peer_id].remove(s)
+                    if not self.sessions[s.peer_id]:
+                        del self.sessions[s.peer_id]
+                dead = [tid for tid, r in self._recv.items() if r["session"] is s]
+            for tid in dead:
+                self._fail_recv(tid, "connection lost")
+            s.close()
+            self._log(what="disconnected", src=s.kind, peer=s.peer_id, note=reason)
+            self.ui.state_changed()
+
+    def has_session(self, mid, kind=None):
+        return any(kind is None or s.kind == kind for s in self.sessions.get(mid, []))
+
+    def route(self, mid):
+        ss = self.sessions.get(mid)
+        if ss:
+            return ss[0].kind
+        if self.relay and self.relay.can_reach(mid):
+            return "relay"
+        return None
+
+    # ---- receiving ---------------------------------------------------------------------------------------
+    def _on_json(self, s, m):
+        t = m.get("t")
+        if t == "members":
+            self._merge_members(m, from_id=s.peer_id)
+        elif t == "hello":
+            lat = self.latest
+            if lat and time.time() - lat["at"] < FRESH_SECONDS and \
+                    (lat["meta"]["ctr"], lat["meta"]["origin"]) > (int(m.get("ctr", 0)), str(m.get("origin", ""))):
+                threading.Thread(target=self._send_to_session, args=(s, lat["meta"], lat["data"], None), daemon=True).start()
+        elif t == "start":
+            size = int(m["size"])
+            limit = LIMIT_NETWORK if s.kind == "network" else LIMIT_BLUETOOTH
+            if size > limit or m.get("kind") != "text":
+                s.send_json({"t": "cancel", "id": m["id"]})
+                return
+            tr = Transfer(m["id"], "recv", m)
+            tr.peers[s.peer_id] = {"path": s.kind, "done": 0, "state": "active"}
+            with self.lock:
+                self._recv[m["id"]] = {"meta": m, "buf": bytearray(), "session": s, "tr": tr}
+                self.transfers[m["id"]] = tr
+            tr.sample()
+            self.ui.transfer(tr)
+        elif t == "end":
+            self._finish_recv(m["id"])
+        elif t == "cancel":
+            if m["id"] in self._recv:
+                self._fail_recv(m["id"], "cancelled", state="cancelled")
+            tr = self.transfers.get(m["id"])
+            if tr and tr.direction == "send" and s.peer_id in tr.peers:
+                tr.peers[s.peer_id]["state"] = "cancelled"
+        elif t == "ack":
+            tr = self.transfers.get(m["id"])
+            if tr and s.peer_id in tr.peers:
+                tr.peers[s.peer_id]["acked"] = True
+        elif t == "probe":
+            s.send_json({"t": "probe_ack", "n": m.get("n")})
+        elif t == "probe_ack":
+            p = getattr(s, "_probe", None)
+            if p and p[0] == m.get("n"):
+                dt = time.time() - p[1]
+                if dt > 0:
+                    self.ble_rate[s.peer_id] = p[2] / dt
+                s._probe = None
+
+    def _on_chunk(self, s, tid_raw, data):
+        tid = tid_raw.hex()
+        r = self._recv.get(tid)
+        if not r or r["session"] is not s:
+            return
+        r["buf"] += data
+        tr = r["tr"]
+        if len(r["buf"]) > tr.size:
+            return self._fail_recv(tid, "too long")
+        tr.peers[s.peer_id]["done"] = len(r["buf"])
+        tr.sample()
+        self.ui.transfer(tr)
+
+    def _fail_recv(self, tid, note, state="failed"):
+        with self.lock:
+            r = self._recv.pop(tid, None)
+        if r:
+            tr = r["tr"]
+            tr.state, tr.finished = state, time.time()
+            self.ui.transfer(tr)
+            self._log(what=state, src=r["session"].kind, peer=r["session"].peer_id, size=tr.size, note=note)
+
+    def _finish_recv(self, tid):
+        with self.lock:
+            r = self._recv.pop(tid, None)
+        if not r:
+            return
+        tr, meta, s = r["tr"], r["meta"], r["session"]
+        data = bytes(r["buf"])
+        ok = len(data) == tr.size and hashlib.sha256(data).hexdigest() == meta.get("sha256")
+        tr.finished = time.time()
+        if not ok:
+            tr.state = "failed"
+            self.ui.transfer(tr)
+            self._log(what="failed", src=s.kind, peer=s.peer_id, size=tr.size, note="hash mismatch")
+            return
+        what = self._apply(meta, data, s.kind, s.peer_id, tr)
+        tr.state = "done"
+        tr.peers[s.peer_id]["state"] = "done"
+        self.ui.transfer(tr)
+        try:
+            s.send_json({"t": "ack", "id": tid, "what": what})
+        except Exception:
+            pass
+
+    def _apply(self, meta, data, path, peer, tr=None):
+        """Applies a complete, verified copy from another member. Returns what was done."""
+        key = (int(meta["ctr"]), str(meta["origin"]))
+        sha = meta["sha256"]
+        with self.lock:
+            if key <= self.applied:
+                what = "dropped as echo" if self.latest and self.latest["meta"]["sha256"] == sha else "dropped as old"
+            elif abs(now_ms() - int(meta.get("ts", 0))) > FRESH_SECONDS * 1000:
+                what = "dropped as old"
+            else:
+                what = "applied"
+                self.applied = key
+                self._bump_ctr(key[0])
+                self.latest = {"meta": meta, "data": data, "at": time.time()}
+                self._wrote[sha] = time.time()
+        if what == "applied" and not self.watch_only:
+            self.clip.write_text(data.decode("utf-8", "replace"))
+            self._set_last_copy(meta, "received", [peer], [path], tr)
+        dur = (tr.finished - tr.started) if tr and tr.finished else 0
+        self._log(what=what, src=path, peer=peer, size=len(data), sha=sha[:12], ctr=key[0],
+                  secs=round(dur, 3), rate=int(len(data) / dur) if dur > 0 else 0,
+                  content=data.decode("utf-8", "replace") if self.show_content else None)
+        return what
+
+    def _bump_ctr(self, seen):
+        g = self.group
+        if g and seen > g.get("ctr", 0):
+            g["ctr"] = seen
+            self.store.set("group", g)
+
+    def on_relay_copy(self, from_id, m):
+        """A sealed copy that arrived through the relay, already opened and attributed to `from_id`."""
+        try:
+            data = C.unb64(m["data"])
+            meta = {k: m[k] for k in ("id", "ctr", "origin", "kind", "size", "sha256", "ts")}
+            for k in ("chars", "words", "lines"):
+                meta[k] = m.get(k, 0)
+            if meta["kind"] != "text" or len(data) != int(meta["size"]) or hashlib.sha256(data).hexdigest() != meta["sha256"]:
+                raise ValueError("bad copy")
+        except Exception as e:
+            self._log(what="failed", src="relay", peer=from_id, note=str(e))
+            return
+        tr = Transfer(meta["id"], "recv", meta)
+        tr.peers[from_id] = {"path": "relay", "done": len(data), "state": "done"}
+        tr.state, tr.finished = "done", time.time()
+        self._apply(meta, data, "relay", from_id, tr)
+        self.transfers[tr.id] = tr
+        self.ui.transfer(tr)
+
+    # ---- sending -----------------------------------------------------------------------------------------
+    def clipboard_changed(self, text, secret=False, source="this machine", counter=None):
+        """Called by the shell's clipboard watcher for every change it sees."""
+        if text is None:
+            return
+        data = text.encode("utf-8")
+        sha = hashlib.sha256(data).hexdigest()
+        base = dict(src=source, size=len(data), sha=sha[:12], clip_counter=counter,
+                    content=text if self.show_content and not secret else None)
+        now = time.time()
+        with self.lock:
+            for h in [h for h, t in self._wrote.items() if now - t > FRESH_SECONDS]:
+                del self._wrote[h]
+            wrote = self._wrote.get(sha)
+        if wrote is not None and (now - wrote < 1.5 or source != "this machine"):
+            return self._log(what="dropped as echo", **base)
+        if secret:
+            return self._log(what="skipped as secret", **dict(base, sha=None))
+        if not data:
+            return
+        if self.watch_only or not self.group or self.store.get("paused") or not self.store.get("enabled"):
+            return self._log(what="seen", **base)
+        with self.lock:
+            g = self.group
+            ctr = max(g.get("ctr", 0), self.applied[0]) + 1
+            g["ctr"] = ctr
+            self.store.set("group", g)
+            meta = dict(C.text_summary(text), id=os.urandom(8).hex(), ctr=ctr, origin=self.me["id"], kind="text",
+                        size=len(data), sha256=sha, ts=now_ms())
+            self.applied = (ctr, self.me["id"])
+            self.latest = {"meta": meta, "data": data, "at": now}
+            prev = self._out_current
+            if prev and prev.state == "active":
+                prev.cancelled = True
+        self._send_copy(meta, data, base)
+
+    def _limit_for(self, mid, path):
+        if path == "network":
+            return LIMIT_NETWORK
+        if path == "bluetooth":
+            return int(min(LIMIT_BLUETOOTH, self.ble_rate.get(mid, DEFAULT_BLE_RATE) * BLUETOOTH_SECONDS))
+        return LIMIT_RELAY
+
+    def _send_copy(self, meta, data, base):
+        tr = Transfer(meta["id"], "send", meta)
+        plan = []
+        for m in self.members():
+            path = self.route(m["id"])
+            if path is None:
+                continue
+            if len(data) > self._limit_for(m["id"], path):
+                self._log(what=f"too big for {path}", peer=m["id"], **{k: base[k] for k in ("src", "size", "sha")})
+                continue
+            tr.peers[m["id"]] = {"path": path, "done": 0, "state": "active"}
+            plan.append((m, path))
+        if not plan:
+            self._log(what="no one reachable", **base)
+            self._set_last_copy(meta, "not sent", [], [], tr)
+            return
+        with self.lock:
+            self.transfers[tr.id] = tr
+            self._out_current = tr
+            for old in sorted(self.transfers.values(), key=lambda x: x.started)[:-20]:
+                self.transfers.pop(old.id, None)
+        tr.sample()
+        self.ui.transfer(tr)
+        threads = []
+        for m, path in plan:
+            if path == "relay":
+                th = threading.Thread(target=self._send_via_relay, args=(m, meta, data, tr), daemon=True)
+            else:
+                s = self.sessions[m["id"]][0]
+                th = threading.Thread(target=self._send_to_session, args=(s, meta, data, tr), daemon=True)
+            th.start()
+            threads.append(th)
+
+        def finish():
+            for th in threads:
+                th.join()
+            tr.finished = time.time()
+            states = {p["state"] for p in tr.peers.values()}
+            tr.state = "cancelled" if tr.cancelled else ("done" if "done" in states else "failed")
+            tr.sample()
+            self.ui.transfer(tr)
+            dur = tr.finished - tr.started
+            self._log(what="sent" if tr.state == "done" else tr.state, ctr=meta["ctr"], secs=round(dur, 3),
+                      rate=int(tr.done_bytes / dur) if dur > 0 else 0,
+                      to={mid: f'{p["path"]}:{p["state"]}' for mid, p in tr.peers.items()}, **base)
+            self._set_last_copy(meta, "sent", list(tr.peers), [p["path"] for p in tr.peers.values()], tr)
+        threading.Thread(target=finish, daemon=True).start()
+
+    def _send_to_session(self, s, meta, data, tr):
+        peer = tr.peers[s.peer_id] if tr else None
+        t0 = time.time()
+        try:
+            s.send_json(dict(meta, t="start"))
+            step = CHUNK.get(s.kind, 2048)
+            tid = bytes.fromhex(meta["id"])
+            for i in range(0, len(data), step):
+                if tr and (tr.cancelled or peer["state"] == "cancelled"):
+                    s.send_json({"t": "cancel", "id": meta["id"]})
+                    peer["state"] = "cancelled"
+                    return
+                s.send_chunk(tid, data[i:i + step])
+                if peer:
+                    peer["done"] = min(len(data), i + step)
+                    tr.sample()
+                    self.ui.transfer(tr)
+            s.send_json({"t": "end", "id": meta["id"]})
+            if peer:
+                peer["done"], peer["state"] = len(data), "done"
+            dt = time.time() - t0
+            if s.kind == "bluetooth" and len(data) >= 8192 and dt > 0:
+                old = self.ble_rate.get(s.peer_id)
+                r = len(data) / dt
+                self.ble_rate[s.peer_id] = r if old is None else 0.5 * old + 0.5 * r
+        except Exception:
+            if peer:
+                peer["state"] = "failed"
+
+    def _send_via_relay(self, member, meta, data, tr):
+        peer = tr.peers[member["id"]]
+        try:
+            self.relay.send_copy(member, dict(meta, t="copy", data=C.b64(data)))
+            peer["done"], peer["state"] = len(data), "done"
+        except Exception as e:
+            peer["state"] = "failed"
+            peer["note"] = str(e)
+        tr.sample()
+        self.ui.transfer(tr)
+
+    def cancel_transfer(self, tid):
+        tr = self.transfers.get(tid)
+        if not tr or tr.state != "active":
+            return
+        if tr.direction == "send":
+            tr.cancelled = True
+        else:
+            r = self._recv.get(tid)
+            if r:
+                try:
+                    r["session"].send_json({"t": "cancel", "id": tid})
+                except Exception:
+                    pass
+                self._fail_recv(tid, "cancelled here", state="cancelled")
+
+    def probe(self, s, size=8192):
+        """Measures a Bluetooth link's speed with one padded message."""
+        n = os.urandom(4).hex()
+        s._probe = (n, time.time(), size)
+        s.send_json({"t": "probe", "n": n, "pad": "0" * size})
+
+    # ---- status for the shell ----------------------------------------------------------------------------
+    def _set_last_copy(self, meta, direction, peers, paths, tr):
+        self.last_copy = {"at": time.time(), "direction": direction, "peers": peers, "paths": sorted(set(paths)),
+                          "kind": meta["kind"], "size": meta["size"],
+                          "chars": meta.get("chars", 0), "words": meta.get("words", 0), "lines": meta.get("lines", 0),
+                          "secs": (tr.finished - tr.started) if tr and tr.finished else 0,
+                          "rate": tr.avg_rate() if tr else 0}
+        self.ui.state_changed()
+
+    def active_transfer(self):
+        act = [t for t in self.transfers.values() if t.state == "active"]
+        return max(act, key=lambda t: t.started) if act else None
+
+    def status(self):
+        """'off' | 'paused' | 'alone' (no member reachable) | 'ready'."""
+        if not self.store.get("enabled") or not self.group:
+            return "off"
+        if self.store.get("paused"):
+            return "paused"
+        return "ready" if any(self.route(m["id"]) for m in self.members()) else "alone"
+
+    def name_of(self, mid):
+        g = self.group
+        m = g["members"].get(mid) if g else None
+        return m["name"] if m else mid[:8]
+
+    def _log(self, **kw):
+        line = {"time": time.strftime("%Y-%m-%dT%H:%M:%S") + f".{int(time.time() * 1000) % 1000:03d}",
+                "machine": self.me["name"]}
+        line.update({k: v for k, v in kw.items() if v is not None})
+        if "peer" in line:
+            line["peer_name"] = self.name_of(line["peer"])
+        self.log_lines.append(line)
+        if len(self.log_lines) > 5000:
+            del self.log_lines[:1000]
+        if self.log_path:
+            try:
+                with open(self.log_path, "a") as f:
+                    f.write(json.dumps(line) + "\n")
+            except OSError:
+                pass
+        self.ui.log(line)
+
+
+class _Replay(P.Pipe):
+    """A pipe with one frame pushed back onto the front."""
+
+    def __init__(self, pipe, first):
+        self.p, self.first, self.kind = pipe, first, pipe.kind
+
+    def send(self, b): self.p.send(b)
+
+    def recv(self, timeout=None):
+        if self.first is not None:
+            f, self.first = self.first, None
+            return f
+        return self.p.recv(timeout)
+
+    def close(self): self.p.close()

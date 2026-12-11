@@ -1,0 +1,132 @@
+"""Builds and checks clipbridge/vectors/v1.json, the test messages every platform's core must reproduce."""
+import json
+import sys
+
+from . import crypto as C
+
+H = bytes.fromhex
+
+
+def _fixed(i):  # a deterministic private key
+    return C.Key(C.sha256(b"CB1 vector key %d" % i))
+
+
+def build() -> dict:
+    sA, aA, sB, aB, eI, eR, eph = (_fixed(i) for i in range(1, 8))
+    nI, nR = C.sha256(b"nI")[:16], C.sha256(b"nR")[:16]
+    secret = C.sha256(b"group secret")
+    idA, idB = C.member_id(sA.pub, aA.pub), C.member_id(sB.pub, aB.pub)
+    v = {"version": 1}
+    v["keys"] = {k: {"priv": x.raw.hex(), "pub": x.pub.hex()} for k, x in
+                 dict(signA=sA, agreeA=aA, signB=sB, agreeB=aB, ephI=eI, ephR=eR, ephSeal=eph).items()}
+    v["hkdf"] = {"ikm": "0b" * 22, "salt": "000102030405060708090a0b0c", "info": "f0f1f2f3f4f5f6f7f8f9", "len": 42,
+                 "out": C.hkdf(H("0b" * 22), H("000102030405060708090a0b0c"), H("f0f1f2f3f4f5f6f7f8f9"), 42).hex()}
+    v["dh"] = {"priv": "ephI", "pub": "ephR", "out": eI.dh(eR.pub).hex()}
+    v["member_id"] = {"A": idA, "B": idB}
+    v["tags"] = {"group_secret": secret.hex(), "window": 5912345,
+                 "group_tag": C.group_tag(secret, 5912345).hex(), "group_ble_uuid": C.group_ble_uuid(secret, 5912345)}
+    ik = C.invite_key("abcd-2345")
+    v["invite"] = {"code_typed": "abcd-2345", "code": C.normalize_code("abcd-2345"), "key": ik.hex(),
+                   "tag": C.invite_tag(ik).hex(), "ble_uuid": C.invite_ble_uuid(ik)}
+    key = C.sha256(b"aead key")
+    v["aead"] = {"key": key.hex(), "counter": 7, "plain": b"paperclip".hex(), "aad": b"aad".hex(),
+                 "boxed": C.seal(key, 7, b"paperclip", b"aad").hex()}
+    msg = b"CB1 sign me"
+    v["sign"] = {"key": "signA", "msg": msg.hex(), "sig": sA.sign(msg).hex()}
+    # session handshake
+    th = C.sha256(b"CB1 session" + eI.pub + nI + eR.pub + nR)
+    k = C.hkdf(eI.dh(eR.pub), secret, th, 64)
+    v["session"] = {"nI": nI.hex(), "nR": nR.hex(), "th": th.hex(), "kI": k[:32].hex(), "kR": k[32:].hex(),
+                    "auth_I_signed": (b"CB1 auth I" + th).hex(),
+                    "frame_plain": (b"J" + b'{"t":"hello","ctr":3,"origin":""}').hex(),
+                    "frame": (b"\x10" + C.seal(k[:32], 1, b"J" + b'{"t":"hello","ctr":3,"origin":""}')).hex()}
+    # pairing handshake: joiner uses ephI/nI, inviter ephR/nR, A joins B's group
+    commit = C.sha256(eI.pub + nI)
+    pth = C.sha256(b"CB1 pairing" + commit + eR.pub + nR + eI.pub + nI)
+    pk = C.hkdf(eI.dh(eR.pub), ik, pth, 64)
+    v["pairing"] = {"commit": commit.hex(), "proof": C.hmac256(ik, b"CB1 pair" + commit).hex(), "th": pth.hex(),
+                    "kJ": pk[:32].hex(), "kV": pk[32:].hex(), "sas": C.sas(pth, sA.pub, sB.pub)}
+    plain = b'{"t":"copy","data":"aGk="}'
+    v["sealed"] = {"from": "A", "to": "B", "eph": "ephSeal", "plain": plain.hex(),
+                   "boxed": C.seal_to(aA, idA, aB.pub, idB, plain, eph=eph).hex()}
+    v["http"] = {"method": "POST", "path": "/api/clipbridge/v1/send", "time": 1797012000, "body": b'{"x":1}'.hex(),
+                 "message": C.http_sig_message("POST", "/api/clipbridge/v1/send", 1797012000, b'{"x":1}').decode()}
+    v["summary"] = {"text": "two words\nand a line", "chars": 20, "words": 5, "lines": 2}
+    return v
+
+
+def check(v: dict) -> list:
+    """Returns a list of the names that failed (empty means all passed)."""
+    bad = []
+
+    def eq(name, got, want):
+        if got != want:
+            bad.append(name)
+    K = {n: C.Key(H(d["priv"])) for n, d in v["keys"].items()}
+    for n, d in v["keys"].items():
+        eq("pub " + n, K[n].pub.hex(), d["pub"])
+    h = v["hkdf"]
+    eq("hkdf", C.hkdf(H(h["ikm"]), H(h["salt"]), H(h["info"]), h["len"]).hex(), h["out"])
+    eq("dh", K["ephI"].dh(K["ephR"].pub).hex(), v["dh"]["out"])
+    eq("dh other side", K["ephR"].dh(K["ephI"].pub).hex(), v["dh"]["out"])
+    idA, idB = C.member_id(K["signA"].pub, K["agreeA"].pub), C.member_id(K["signB"].pub, K["agreeB"].pub)
+    eq("member id A", idA, v["member_id"]["A"])
+    eq("member id B", idB, v["member_id"]["B"])
+    t = v["tags"]
+    secret = H(t["group_secret"])
+    eq("group tag", C.group_tag(secret, t["window"]).hex(), t["group_tag"])
+    eq("group ble uuid", C.group_ble_uuid(secret, t["window"]), t["group_ble_uuid"])
+    i = v["invite"]
+    eq("code", C.normalize_code(i["code_typed"]), i["code"])
+    ik = C.invite_key(i["code_typed"])
+    eq("invite key", ik.hex(), i["key"])
+    eq("invite tag", C.invite_tag(ik).hex(), i["tag"])
+    eq("invite ble uuid", C.invite_ble_uuid(ik), i["ble_uuid"])
+    a = v["aead"]
+    eq("aead seal", C.seal(H(a["key"]), a["counter"], H(a["plain"]), H(a["aad"])).hex(), a["boxed"])
+    try:
+        eq("aead open", C.open_(H(a["key"]), a["counter"], H(a["boxed"]), H(a["aad"])).hex(), a["plain"])
+    except Exception:
+        bad.append("aead open")
+    s = v["sign"]
+    eq("verify", C.verify(K["signA"].pub, H(s["msg"]), H(s["sig"])), True)
+    eq("verify rejects", C.verify(K["signB"].pub, H(s["msg"]), H(s["sig"])), False)
+    eq("sign then verify", C.verify(K["signA"].pub, H(s["msg"]), K["signA"].sign(H(s["msg"]))), True)
+    se = v["session"]
+    nI, nR = H(se["nI"]), H(se["nR"])
+    th = C.sha256(b"CB1 session" + K["ephI"].pub + nI + K["ephR"].pub + nR)
+    eq("session th", th.hex(), se["th"])
+    k = C.hkdf(K["ephI"].dh(K["ephR"].pub), secret, th, 64)
+    eq("session kI", k[:32].hex(), se["kI"])
+    eq("session kR", k[32:].hex(), se["kR"])
+    eq("session frame", (b"\x10" + C.seal(k[:32], 1, H(se["frame_plain"]))).hex(), se["frame"])
+    p = v["pairing"]
+    commit = C.sha256(K["ephI"].pub + nI)
+    eq("pair commit", commit.hex(), p["commit"])
+    eq("pair proof", C.hmac256(ik, b"CB1 pair" + commit).hex(), p["proof"])
+    pth = C.sha256(b"CB1 pairing" + commit + K["ephR"].pub + nR + K["ephI"].pub + nI)
+    eq("pair th", pth.hex(), p["th"])
+    pk = C.hkdf(K["ephI"].dh(K["ephR"].pub), ik, pth, 64)
+    eq("pair kJ", pk[:32].hex(), p["kJ"])
+    eq("pair kV", pk[32:].hex(), p["kV"])
+    eq("pair sas", C.sas(pth, K["signA"].pub, K["signB"].pub), p["sas"])
+    sl = v["sealed"]
+    eq("seal_to", C.seal_to(K["agreeA"], idA, K["agreeB"].pub, idB, H(sl["plain"]), eph=K["ephSeal"]).hex(), sl["boxed"])
+    try:
+        eq("open_from", C.open_from(K["agreeB"], idB, K["agreeA"].pub, idA, H(sl["boxed"])).hex(), sl["plain"])
+    except Exception:
+        bad.append("open_from")
+    hp = v["http"]
+    eq("http message", C.http_sig_message(hp["method"], hp["path"], hp["time"], H(hp["body"])).decode(), hp["message"])
+    sm = v["summary"]
+    eq("summary", C.text_summary(sm["text"]), {k: sm[k] for k in ("chars", "words", "lines")})
+    return bad
+
+
+if __name__ == "__main__":
+    if len(sys.argv) > 2 and sys.argv[1] == "build":
+        json.dump(build(), open(sys.argv[2], "w"), indent=1)
+    else:
+        bad = check(json.load(open(sys.argv[1])))
+        print("FAIL: " + ", ".join(bad) if bad else "PASS vectors")
+        sys.exit(1 if bad else 0)

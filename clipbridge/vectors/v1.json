@@ -1,0 +1,113 @@
+{
+ "version": 1,
+ "keys": {
+  "signA": {
+   "priv": "e7d9ce3b6b1ec9f711032cfcaa06924bd127e83e98558621c1dfd556a99d4123",
+   "pub": "0407cc0711edf487c269083a186bddd4045fa1d07b5c45ae0d68e20475686997955274c3ec92d846da4aecd4742f22e62746a5669e528a19e0912735bc94347624"
+  },
+  "agreeA": {
+   "priv": "a021c467f4e0f746a06f58c61901c49a3593684d9cc8c7f7ae12ec06730fbbc4",
+   "pub": "041689f4feca42e6edea102671285cb1016c1eb05ac6527f9708af440daad75e9e07d2e4a4f9ece0a27b8ebe9abe6022569c15e52badf65a567951f3d985d13d0f"
+  },
+  "signB": {
+   "priv": "899d6b59a63437c72e54d77dbeab63cfa99b36b6ab004d6a0ceb0944f8ce5e88",
+   "pub": "04d44b1b79141fe9963358970ee8c44317b780b7ed454a1e1a1f6e361a3147de0008dfd0593e40222db30eb60186fa06c4a64fbe132acfb0682b314e0687a0ac2e"
+  },
+  "agreeB": {
+   "priv": "9d8b07ec03e460e592e8f9724d975a3f13764a4a1636cd393ab74affc4771712",
+   "pub": "042393f9fd57604e1402721e905897ac9a13f93af9d3e0068454188aa6c78802eea0d6df66584dd2a6afcc7fb743bdfb45b41e74096bcd981c8bc97b66c583b0d1"
+  },
+  "ephI": {
+   "priv": "d1a0f39cce3394f393cd46b73ad6c2892f1c37f5947dde0c51e5e3c502a4abbd",
+   "pub": "04d23f0a55e8761f986213dbfe8ab1ad61303ca5923316a5cb5f182f751f0d93bd4aa7be4ad080b9aa5f5bbf3f77ac200927405492e805d9bda31471e4df74863e"
+  },
+  "ephR": {
+   "priv": "b5f21fca3ed21ed7377082b7de815061296163458d016fd20e465e33fd8cb9f6",
+   "pub": "04859950be604af8f2a8a866b4b657062aea9956ca58113a4a0a764c3da7a0ab1db05015a6f6ae66e1855442c8f1481d8230d2047554aabc9a7158f1bce4015813"
+  },
+  "ephSeal": {
+   "priv": "a664a9f150a6ce104766e353a60446b475f39208ee3c078e86e52131cef011ae",
+   "pub": "0447c7a0f453cd924592a38b93da0d0dbf1b4d7a47a164709ae6bae9dc650675454cec30a78c4f5fe7aaf8e1bab6132d58d4f0cfb110f570a650cd34bf64f229eb"
+  }
+ },
+ "hkdf": {
+  "ikm": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+  "salt": "000102030405060708090a0b0c",
+  "info": "f0f1f2f3f4f5f6f7f8f9",
+  "len": 42,
+  "out": "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865"
+ },
+ "dh": {
+  "priv": "ephI",
+  "pub": "ephR",
+  "out": "ad891b5c9ee0ac041e944d250f3845752cf96c9375ea4fc007f89ebb037358a2"
+ },
+ "member_id": {
+  "A": "a7d0bdd6f71845bbdfba704c8d1547bf",
+  "B": "10f79d1b314f650c30d551b33d9c508c"
+ },
+ "tags": {
+  "group_secret": "a03f1cbe148a761958d318fb7776c7c622667d871ebc4dc0a66137d6d28d97ad",
+  "window": 5912345,
+  "group_tag": "06f3bc1bf52107ed",
+  "group_ble_uuid": "db9ca088-02ae-3087-4f29-86e30373a2e9"
+ },
+ "invite": {
+  "code_typed": "abcd-2345",
+  "code": "ABCD2345",
+  "key": "3412c0d136ab20d072dc1fe83eebcb3f73b67e0fd44d90e6cd1af53323df9b33",
+  "tag": "1782e6f0d2854588",
+  "ble_uuid": "fad645ee-4fa6-86aa-6ace-4dc4f1e07bc0",
+  "relay_join_key": "5205676327c87625e60eed35feffc2ad266f82c1a0f72dbca0f1fbd16b522e4b"
+ },
+ "aead": {
+  "key": "831386140c054287c460b9f6092d43a5bb6eb2d2c549b00fc3fce0e7cca1a19d",
+  "counter": 7,
+  "plain": "7061706572636c6970",
+  "aad": "616164",
+  "boxed": "0b39734d45b4494769514d907a749d38dd6b9ce19568ad0f20"
+ },
+ "sign": {
+  "key": "signA",
+  "msg": "434231207369676e206d65",
+  "sig": "267058edaee90f02ab161cf30a43cfd9f0f53efe77dc85b250261c9572a350b5b1db99754bdc3ef1c67c9ce3b0f4a34aabee95b2517f6822401160ef58121db3"
+ },
+ "session": {
+  "nI": "167b5bef2298605c8bcee90c3d264118",
+  "nR": "6da2a5ba2c61f85a21c8af74876dddff",
+  "th": "bd3c62e0075bfc7d752b2186b3b4d33e19036feac0d7bee9b8eb43da414f1b3b",
+  "kI": "394bfc1e9462b903fe6a2ea4d47c6f3acfa9fbb267083b61c4dc426da1ee4dbd",
+  "kR": "1949ee3dc5725193ca6379882540fbb4a35ce75897d6673f754939c3a4eb7126",
+  "auth_I_signed": "43423120617574682049bd3c62e0075bfc7d752b2186b3b4d33e19036feac0d7bee9b8eb43da414f1b3b",
+  "frame_plain": "4a7b2274223a2268656c6c6f222c22637472223a332c226f726967696e223a22227d",
+  "frame": "100a2599a881eb813ffd0e8b6fc144a994eea447636f123d582b6cc3abee4d81ae06bc2f92839baa81cdcd1d2b261354688614"
+ },
+ "pairing": {
+  "commit": "0a96c03b3b8d8cac171850bdcd3765763f0ccbeb066af85d96ac2baa7c91bd59",
+  "proof": "251e6510d778086d419768c89d415c007d2eb3b5d2f1336369db37123e8a2385",
+  "th": "0785418eaf614cbc7dbbb685353616a571868e46d1803f71d28e37a43779f4bd",
+  "kJ": "a81bfbaf4e0b7fe5a7c173a929baca744660e24bc3f7825a636264fd8b6c4d9c",
+  "kV": "fec5e2404388b180f4dfdbb8ba6f81b4bb092009133fe453e97b3254f305fb3c",
+  "sas": "902732"
+ },
+ "sealed": {
+  "from": "A",
+  "to": "B",
+  "eph": "ephSeal",
+  "plain": "7b2274223a22636f7079222c2264617461223a2261476b3d227d",
+  "boxed": "310447c7a0f453cd924592a38b93da0d0dbf1b4d7a47a164709ae6bae9dc650675454cec30a78c4f5fe7aaf8e1bab6132d58d4f0cfb110f570a650cd34bf64f229eb17e2dd3d6456f65e695a7b74d2edc2200b5f4fa256902d50ee87c217dc2009f09f35fad013155902f54a"
+ },
+ "http": {
+  "method": "POST",
+  "path": "/api/clipbridge/v1/send",
+  "time": 1797012000,
+  "body": "7b2278223a317d",
+  "message": "CB1 http\nPOST\n/api/clipbridge/v1/send\n1797012000\n5041bf1f713df204784353e82f6a4a535931cb64f1f4b4a5aeaffcb720918b22"
+ },
+ "summary": {
+  "text": "two words\nand a line",
+  "chars": 20,
+  "words": 5,
+  "lines": 2
+ }
+}

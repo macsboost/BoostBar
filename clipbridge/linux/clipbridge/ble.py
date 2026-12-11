@@ -1,0 +1,365 @@
+"""Bluetooth Low Energy transport on BlueZ, through D-Bus (Gio). Central and peripheral.
+NOT YET RUN ON REAL HARDWARE: written to PROTOCOL.md section 3; the test log's "bluetooth" lines say what happens.
+Peripheral limit on BlueZ: indications go to every subscriber, so one central at a time per service."""
+import threading
+import time
+
+from gi.repository import Gio, GLib
+
+from . import crypto as C
+from . import proto as P
+
+RX = "c1b0b001-7a3c-4c1b-9b1d-626f6f737462"
+TX = "c1b0b002-7a3c-4c1b-9b1d-626f6f737462"
+BLUEZ = "org.bluez"
+APP = "/com/macsboost/clipbridge"
+
+XML = """<node>
+ <interface name="org.freedesktop.DBus.ObjectManager">
+  <method name="GetManagedObjects"><arg type="a{oa{sa{sv}}}" direction="out"/></method>
+ </interface>
+ <interface name="org.bluez.GattService1">
+  <property name="UUID" type="s" access="read"/><property name="Primary" type="b" access="read"/>
+ </interface>
+ <interface name="org.bluez.GattCharacteristic1">
+  <method name="ReadValue"><arg type="a{sv}" direction="in"/><arg type="ay" direction="out"/></method>
+  <method name="WriteValue"><arg type="ay" direction="in"/><arg type="a{sv}" direction="in"/></method>
+  <method name="StartNotify"/><method name="StopNotify"/><method name="Confirm"/>
+  <property name="UUID" type="s" access="read"/><property name="Service" type="o" access="read"/>
+  <property name="Flags" type="as" access="read"/><property name="Value" type="ay" access="read"/>
+ </interface>
+ <interface name="org.bluez.LEAdvertisement1">
+  <method name="Release"/>
+  <property name="Type" type="s" access="read"/><property name="ServiceUUIDs" type="as" access="read"/>
+ </interface>
+</node>"""
+
+
+class Ble:
+    kind = "bluetooth"
+
+    def __init__(self, engine):
+        self.e = engine
+        self.ok = False
+        self.can_advertise = False
+        self.note = "starting"
+        self.central_up = {}      # device path -> pipe
+        self.services = {}        # uuid -> {"reg": [ids], "pipe": pipe or None, "deframer", "device", "confirm"}
+        self.adv_id = None
+        self.adv_uuids = []
+        self.scanning_for = set()
+        self.invite_waiter = None  # (uuid, event, box)
+        try:
+            self.bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+            self.om = Gio.DBusObjectManagerClient.new_for_bus_sync(
+                Gio.BusType.SYSTEM, Gio.DBusObjectManagerClientFlags.NONE, BLUEZ, "/", None, None, None)
+            self.adapter = next((o.get_object_path() for o in self.om.get_objects()
+                                 if o.get_interface("org.bluez.Adapter1")), None)
+            if not self.adapter:
+                raise RuntimeError("no Bluetooth adapter")
+            self.node = Gio.DBusNodeInfo.new_for_xml(XML)
+            self.om.connect("object-added", lambda m, o: self._device_seen(o))
+            self.om.connect("interface-proxy-properties-changed", self._props_changed)
+            self.bus.register_object(APP, self.node.lookup_interface("org.freedesktop.DBus.ObjectManager"),
+                                     self._om_call, None, None)
+            self.ok = True
+            self.note = "on"
+        except Exception as ex:
+            self.note = f"Bluetooth not available: {ex}"
+            self.e._log(what="bluetooth", note=self.note)
+        engine.transports.append(self)
+        if self.ok:
+            self.group_changed()
+            threading.Thread(target=self._tick, daemon=True).start()
+
+    def _log(self, note):
+        self.e._log(what="bluetooth", note=note)
+
+    def _call(self, path, iface, method, args=None, timeout=20000):
+        return self.bus.call_sync(BLUEZ, path, iface, method, args, None, Gio.DBusCallFlags.NONE, timeout, None)
+
+    # ---- what we advertise and scan for ------------------------------------------------------------------
+    def _wanted(self):
+        ids = []
+        secret = self.e.group_secret()
+        if secret and self.e.store.get("enabled"):
+            ids.append(C.group_ble_uuid(secret))
+        inv = self.e.invite_open()
+        if inv:
+            ids.append(C.invite_ble_uuid(inv["key"]))
+        if self.invite_waiter and self.invite_waiter[0] not in ids:
+            ids.append(self.invite_waiter[0])      # joining: advertise too, in case the inviter cannot
+        return ids
+
+    def _my_invite_uuid(self):
+        inv = self.e.invite_open()
+        return C.invite_ble_uuid(inv["key"]) if inv else None
+
+    def group_changed(self):
+        if self.ok:
+            GLib.idle_add(self._sync)
+
+    invite_changed = group_changed
+
+    def _tick(self):
+        while True:
+            time.sleep(15)
+            GLib.idle_add(self._sync)
+
+    def _sync(self):
+        try:
+            self._sync_peripheral(self._wanted())
+            self._sync_scan()
+        except Exception as ex:
+            self._log(f"sync failed: {ex}")
+        return False
+
+    # ---- peripheral --------------------------------------------------------------------------------------
+    def _om_call(self, conn, sender, path, iface, method, params, inv):
+        out = {}
+        for i, (uuid, s) in enumerate(self.services.items()):
+            sp = s["path"]
+            out[sp] = {"org.bluez.GattService1": {"UUID": GLib.Variant("s", uuid), "Primary": GLib.Variant("b", True)}}
+            for cp, cu, flags in ((sp + "/rx", RX, ["write"]), (sp + "/tx", TX, ["indicate"])):
+                out[cp] = {"org.bluez.GattCharacteristic1": {
+                    "UUID": GLib.Variant("s", cu), "Service": GLib.Variant("o", sp), "Flags": GLib.Variant("as", flags)}}
+        inv.return_value(GLib.Variant("(a{oa{sa{sv}}})", (out,)))
+
+    def _sync_peripheral(self, want):
+        if set(want) == set(self.services) and (self.adv_id or not want):
+            return
+        try:
+            self._call(self.adapter, "org.bluez.GattManager1", "UnregisterApplication", GLib.Variant("(o)", (APP,)))
+        except Exception:
+            pass
+        for s in self.services.values():
+            for rid in s["reg"]:
+                self.bus.unregister_object(rid)
+            if s["pipe"]:
+                s["pipe"].close()
+        self.services = {}
+        if self.adv_id:
+            try:
+                self._call(self.adapter, "org.bluez.LEAdvertisingManager1", "UnregisterAdvertisement",
+                           GLib.Variant("(o)", (APP + "/adv",)))
+            except Exception:
+                pass
+            self.bus.unregister_object(self.adv_id)
+            self.adv_id = None
+        if not want:
+            return
+        svc_i, chr_i = (self.node.lookup_interface("org.bluez.GattService1"),
+                        self.node.lookup_interface("org.bluez.GattCharacteristic1"))
+        for i, uuid in enumerate(want):
+            sp = f"{APP}/s{i}"
+            s = {"path": sp, "pipe": None, "deframer": None, "device": None, "confirm": threading.Event(), "reg": []}
+            s["reg"].append(self.bus.register_object(sp, svc_i, None, self._prop(
+                {"UUID": GLib.Variant("s", uuid), "Primary": GLib.Variant("b", True)}), None))
+            s["reg"].append(self.bus.register_object(sp + "/rx", chr_i, lambda *a, u=uuid: self._chr_call(u, *a), self._prop(
+                {"UUID": GLib.Variant("s", RX), "Service": GLib.Variant("o", sp), "Flags": GLib.Variant("as", ["write"]),
+                 "Value": GLib.Variant("ay", b"")}), None))
+            s["reg"].append(self.bus.register_object(sp + "/tx", chr_i, lambda *a, u=uuid: self._chr_call(u, *a), self._prop(
+                {"UUID": GLib.Variant("s", TX), "Service": GLib.Variant("o", sp), "Flags": GLib.Variant("as", ["indicate"]),
+                 "Value": GLib.Variant("ay", b"")}), None))
+            self.services[uuid] = s
+        try:
+            self._call(self.adapter, "org.bluez.GattManager1", "RegisterApplication", GLib.Variant("(oa{sv})", (APP, {})))
+            self.adv_uuids = list(want)
+            self.adv_id = self.bus.register_object(
+                APP + "/adv", self.node.lookup_interface("org.bluez.LEAdvertisement1"),
+                lambda c, s, p, i, m, a, inv: inv.return_value(None),
+                self._prop({"Type": GLib.Variant("s", "peripheral"), "ServiceUUIDs": GLib.Variant("as", want)}), None)
+            self._call(self.adapter, "org.bluez.LEAdvertisingManager1", "RegisterAdvertisement",
+                       GLib.Variant("(oa{sv})", (APP + "/adv", {})))
+            self.can_advertise = True
+        except Exception as ex:
+            self.can_advertise = False
+            self._log(f"cannot advertise: {ex}")
+
+    @staticmethod
+    def _prop(values):
+        return lambda conn, sender, path, iface, name: values.get(name)
+
+    def _chr_call(self, uuid, conn, sender, path, iface, method, params, inv):
+        s = self.services.get(uuid)
+        if s is None:
+            return inv.return_dbus_error("org.bluez.Error.Failed", "gone")
+        if method == "WriteValue":
+            data, opts = bytes(params.unpack()[0]), params.unpack()[1]
+            dev = opts.get("device", "?")
+            if s["pipe"] is None or s["device"] != dev or s["pipe"].closed:
+                if s["pipe"]:
+                    s["pipe"].close()
+                mtu = int(opts.get("mtu", 23))
+                s["device"], s["deframer"] = dev, P.Deframer()
+                s["pipe"] = P.QueuePipe(lambda frame, s=s, mtu=mtu: self._indicate(s, frame, mtu), "bluetooth")
+                s["knocked"] = False
+                w = self.invite_waiter
+                if w and w[0] == uuid:              # we are the joiner and the inviter connected to us
+                    w[2].setdefault("pipe", s["pipe"])
+                    w[1].set()
+                else:
+                    threading.Thread(target=self.e.handle_pipe, args=(s["pipe"], False), daemon=True).start()
+            try:
+                for f in s["deframer"].push(data):
+                    if not s["knocked"]:
+                        s["knocked"] = True
+                        if f == b"\x00":           # the central's opening knock
+                            continue
+                    s["pipe"].feed(f)
+            except Exception:
+                s["pipe"].close()
+            inv.return_value(None)
+        elif method == "Confirm":
+            s["confirm"].set()
+            inv.return_value(None)
+        elif method == "StopNotify":
+            if s["pipe"]:
+                s["pipe"].close()
+            inv.return_value(None)
+        elif method == "ReadValue":
+            inv.return_value(GLib.Variant("(ay)", (b"",)))
+        else:
+            inv.return_value(None)
+
+    def _indicate(self, s, frame, mtu):
+        data = P.frame(frame)
+        step = max(20, min(mtu - 3, 500))
+        for i in range(0, len(data), step):
+            s["confirm"].clear()
+            self.bus.emit_signal(None, s["path"] + "/tx", "org.freedesktop.DBus.Properties", "PropertiesChanged",
+                                 GLib.Variant("(sa{sv}as)", ("org.bluez.GattCharacteristic1",
+                                                             {"Value": GLib.Variant("ay", data[i:i + step])}, [])))
+            s["confirm"].wait(1.0)
+
+    # ---- central -----------------------------------------------------------------------------------------
+    def _sync_scan(self):
+        want = set(self._wanted())
+        if want == self.scanning_for:
+            return
+        try:
+            if self.scanning_for:
+                self._call(self.adapter, "org.bluez.Adapter1", "StopDiscovery")
+        except Exception:
+            pass
+        self.scanning_for = set()
+        if not want:
+            return
+        try:
+            self._call(self.adapter, "org.bluez.Adapter1", "SetDiscoveryFilter", GLib.Variant("(a{sv})", ({
+                "UUIDs": GLib.Variant("as", sorted(want)), "Transport": GLib.Variant("s", "le")},)))
+            self._call(self.adapter, "org.bluez.Adapter1", "StartDiscovery")
+            self.scanning_for = want
+            for o in self.om.get_objects():
+                self._device_seen(o)
+        except Exception as ex:
+            self._log(f"cannot scan: {ex}")
+
+    def _props_changed(self, mgr, obj, iface, changed, invalidated):
+        name = iface.get_interface_name()
+        if name == "org.bluez.Device1":
+            self._device_seen(obj)
+            c = changed.unpack()
+            if c.get("Connected") is False:
+                p = self.central_up.pop(obj.get_object_path(), None)
+                if p:
+                    p.close()
+                for s in self.services.values():
+                    if s["device"] == obj.get_object_path() and s["pipe"]:
+                        s["pipe"].close()
+        elif name == "org.bluez.GattCharacteristic1":
+            c = changed.unpack()
+            cb = getattr(self, "_notify", {}).get(obj.get_object_path())
+            if cb and "Value" in c:
+                cb(bytes(c["Value"]))
+
+    def _device_seen(self, obj):
+        dev = obj.get_interface("org.bluez.Device1")
+        if dev is None:
+            return
+        path = obj.get_object_path()
+        uu = dev.get_cached_property("UUIDs")
+        uuids = set(u.lower() for u in (uu.unpack() if uu else []))
+        hit = uuids & self.scanning_for
+        if not hit or path in self.central_up:
+            return
+        uuid = sorted(hit)[0]
+        self.central_up[path] = None
+        threading.Thread(target=self._connect, args=(path, uuid), daemon=True).start()
+
+    def _connect(self, path, uuid):
+        try:
+            self._call(path, "org.bluez.Device1", "Connect", None, 30000)
+            rx = tx = None
+            for _ in range(100):
+                svc = [o.get_object_path() for o in self.om.get_objects()
+                       if o.get_object_path().startswith(path + "/") and o.get_interface("org.bluez.GattService1")
+                       and o.get_interface("org.bluez.GattService1").get_cached_property("UUID").unpack().lower() == uuid]
+                for o in self.om.get_objects():
+                    ch = o.get_interface("org.bluez.GattCharacteristic1")
+                    if ch and svc and o.get_object_path().startswith(svc[0] + "/"):
+                        cu = ch.get_cached_property("UUID").unpack().lower()
+                        rx, tx = (o if cu == RX else rx), (o if cu == TX else tx)
+                if rx and tx:
+                    break
+                time.sleep(0.2)
+            if not (rx and tx):
+                raise RuntimeError("ClipBridge service not found on the device")
+            mtu_v = rx.get_interface("org.bluez.GattCharacteristic1").get_cached_property("MTU")
+            step = max(20, min((mtu_v.unpack() if mtu_v else 23) - 3, 500))
+            rxp, txp = rx.get_object_path(), tx.get_object_path()
+
+            def out(frame):
+                data = P.frame(frame)
+                for i in range(0, len(data), step):
+                    try:
+                        self._call(rxp, "org.bluez.GattCharacteristic1", "WriteValue", GLib.Variant(
+                            "(aya{sv})", (data[i:i + step], {"type": GLib.Variant("s", "request")})))
+                    except Exception as ex:
+                        raise P.PipeClosed(str(ex))
+            pipe = P.QueuePipe(out, "bluetooth")
+            de = P.Deframer()
+
+            def got(data):
+                try:
+                    for f in de.push(data):
+                        pipe.feed(f)
+                except Exception:
+                    pipe.close()
+            self._notify = getattr(self, "_notify", {})
+            self._notify[txp] = got
+            self._call(txp, "org.bluez.GattCharacteristic1", "StartNotify")
+            self.central_up[path] = pipe
+            out(b"\x00")                            # knock: opens the pipe on the peripheral
+            w = self.invite_waiter
+            if w and w[0] == uuid:                  # we are the joiner
+                w[2].setdefault("pipe", pipe)
+                w[1].set()
+                return
+            try:
+                # Connecting to our own open invitation means the joiner is advertising: it speaks first.
+                self.e.handle_pipe(pipe, initiator=(uuid != self._my_invite_uuid()))
+            finally:
+                self._notify.pop(txp, None)
+                try:
+                    self._call(path, "org.bluez.Device1", "Disconnect")
+                except Exception:
+                    pass
+        except Exception as ex:
+            self._log(f"connect failed: {ex}")
+        finally:
+            if self.central_up.get(path) is None or not (self.invite_waiter and self.invite_waiter[2].get("pipe")):
+                self.central_up.pop(path, None)
+
+    def find_invite(self, ikey, timeout):
+        if not self.ok:
+            return None
+        ev, box = threading.Event(), {}
+        self.invite_waiter = (C.invite_ble_uuid(ikey), ev, box)
+        GLib.idle_add(self._sync)
+        try:
+            ev.wait(timeout)
+            return box.get("pipe")
+        finally:
+            self.invite_waiter = None
+            GLib.idle_add(self._sync)

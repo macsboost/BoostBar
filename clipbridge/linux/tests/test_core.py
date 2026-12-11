@@ -1,0 +1,161 @@
+"""Core tests that need no display, Bluetooth or internet: three members on the loopback interface."""
+import os
+import sys
+import tempfile
+import threading
+import time
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+from clipbridge import crypto as C
+from clipbridge.engine import Engine, NullUI
+from clipbridge.lan import Lan
+from clipbridge.store import Store
+
+PORT = 47000 + os.getpid() % 500
+
+
+class FakeClip:
+    """Behaves like a real clipboard watcher: a write is reported back as a change."""
+    def __init__(self): self.text, self.engine, self.writes = None, None, 0
+    def write_text(self, t):
+        self.text = t; self.writes += 1
+        self.engine.clipboard_changed(t)
+    def user_copies(self, t, secret=False):
+        self.text = t
+        self.engine.clipboard_changed(t, secret=secret)
+
+
+class UI(NullUI):
+    def __init__(self): self.sas, self.approve, self.events, self.removed = None, True, [], False
+    def join_request(self, peer, sas, respond): self.sas = sas; respond(self.approve)
+    def transfer(self, t): self.events.append((t.id, t.direction, t.state, t.fraction))
+    def removed_from_group(self): self.removed = True
+
+
+def make(name, tmp):
+    clip, ui = FakeClip(), UI()
+    e = Engine(Store(os.path.join(tmp, name + ".json"), name, "linux"), clip, ui)
+    clip.engine = e
+    lan = Lan(e, port=PORT, loopback_only=True)
+    return e, clip, ui, lan
+
+
+def wait(cond, secs=8.0):
+    end = time.time() + secs
+    while time.time() < end:
+        if cond(): return True
+        time.sleep(0.02)
+    return False
+
+
+def whats(e): return [l.get("what") for l in e.log_lines]
+
+
+def test_everything():
+    tmp = tempfile.mkdtemp()
+    a, ca, ua, la = make("alpha", tmp)
+    b, cb, ub, lb = make("bravo", tmp)
+    c, cc, uc, lc = make("charlie", tmp)
+    out, co, uo, lo = make("outsider", tmp)
+
+    # --- pairing with a code and matching numbers
+    code = a.start_invite()
+    seen = {}
+    assert b.join(code, lambda sas, peer: seen.update(sas=sas, peer=peer)) == "ok"
+    assert seen["sas"] == ua.sas and len(seen["sas"]) == 6 and seen["peer"]["name"] == "alpha"
+    assert a.invite is None, "an invitation is good for one machine"
+    assert wait(lambda: a.has_session(b.me["id"]) and b.has_session(a.me["id"]))
+
+    # --- wrong code: nothing found, and the right code five times wrong closes the invitation
+    code = a.start_invite()
+    assert c.join("AAAAAAAA", lambda *x: None, timeout=1.0) == "not found"
+    from clipbridge import proto as P
+    import socket
+    for _ in range(5):
+        p = P.TcpPipe(socket.create_connection(("127.0.0.1", la.tcp_port)))
+        p.send(b"\x21" + b"\0" * 64)
+        try: p.recv(2)
+        except P.PipeClosed: pass
+    assert wait(lambda: a.invite is None), "five wrong tries close the invitation"
+
+    # --- a second member is added by bravo, not alpha, and everyone learns of it
+    code = b.start_invite()
+    assert c.join(code, lambda *x: None) == "ok"
+    assert wait(lambda: all(len(x.members()) == 2 for x in (a, b, c)))
+    assert wait(lambda: all(len(x.sessions) == 2 for x in (a, b, c))), "full mesh"
+    assert all(len(ss) == 1 for x in (a, b, c) for ss in x.sessions.values()), "one connection per pair"
+
+    # --- one copy anywhere is applied exactly once everywhere else
+    ca.user_copies("hello from alpha")
+    assert wait(lambda: cb.text == cc.text == "hello from alpha")
+    time.sleep(0.3)
+    assert (cb.writes, cc.writes, ca.writes) == (1, 1, 0)
+    assert whats(b).count("applied") == 1 and whats(c).count("applied") == 1
+    assert "dropped as echo" in whats(b), "our own clipboard write is recognised"
+    assert whats(a).count("sent") == 1
+
+    # --- the same text copied again on purpose still goes
+    time.sleep(1.6)
+    ca.user_copies("hello from alpha")
+    assert wait(lambda: cb.writes == 2 and cc.writes == 2)
+
+    # --- secrets are skipped
+    cb.user_copies("hunter2", secret=True)
+    time.sleep(0.3)
+    assert ca.text == "hello from alpha" and "skipped as secret" in whats(b)
+
+    # --- a large copy arrives whole, with progress on both ends
+    big = ("0123456789abcdef" * 64 + "\n") * 2000     # about 2 MB
+    cc.user_copies(big)
+    assert wait(lambda: ca.text == big and cb.text == big, 20)
+    assert any(d == "recv" and 0 < f < 1 for _, d, s, f in ua.events), "receiver saw partial progress"
+    assert any(d == "send" and 0 < f < 1 for _, d, s, f in uc.events), "sender saw partial progress"
+    assert a.last_copy["chars"] == len(big) and a.last_copy["lines"] == 2001
+
+    # --- two copies at nearly the same moment: everyone ends on the same one
+    ca.user_copies("race-A"); cb.user_copies("race-B")
+    assert wait(lambda: ca.text == cb.text == cc.text and ca.text in ("race-A", "race-B"))
+
+    # --- an outsider with its own group is refused and learns nothing
+    out.create_group()
+    p = P.TcpPipe(socket.create_connection(("127.0.0.1", la.tcp_port)))
+    try:
+        P.session_handshake(p, True, out.me["id"], out.store.sign, out.group_secret(), out.lookup_sign_pub)
+        assert False, "outsider got in"
+    except Exception:
+        pass
+    assert wait(lambda: "refused" in whats(a))
+    assert co.text is None
+
+    # --- removing a member: it is dropped everywhere and told
+    a.remove_member(c.me["id"])
+    assert wait(lambda: uc.removed and c.group is None)
+    assert wait(lambda: len(b.members()) == 1 and not b.has_session(c.me["id"]))
+    ca.user_copies("after removal")
+    assert wait(lambda: cb.text == "after removal")
+    time.sleep(0.3)
+    assert cc.text != "after removal"
+
+    # --- a member that reconnects picks up the newest copy if it is fresh
+    for s in [s for ss in list(b.sessions.values()) for s in ss]: s.close()
+    lb.close()
+    assert wait(lambda: not a.sessions)
+    ca.user_copies("while bravo was away")
+    time.sleep(0.2)
+    assert cb.text == "after removal"
+    lb2 = Lan(b, port=PORT, loopback_only=True)
+    assert wait(lambda: cb.text == "while bravo was away", 12)
+
+    for l in (la, lb2, lc, lo): l.close()
+
+
+def test_vectors():
+    import json
+    v = json.load(open(os.path.join(os.path.dirname(__file__), "..", "..", "vectors", "v1.json")))
+    from clipbridge.vectors import check
+    assert check(v) == []
+
+
+if __name__ == "__main__":
+    test_everything(); print("core ok")
+    test_vectors(); print("vectors ok")

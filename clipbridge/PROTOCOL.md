@@ -1,0 +1,152 @@
+# ClipBridge protocol, version 1
+
+The same protocol runs on the local network, over Bluetooth and through the biz-cord relay. Three cores implement
+it: Python (`linux/clipbridge`, the reference), Swift (`mac`) and C# (`windows`). All three must reproduce
+`vectors/v1.json`; each app has a `--selftest` that checks it.
+
+## 1. Primitives
+
+| Thing | Definition |
+|---|---|
+| Curve | NIST P-256. Public keys are the 65-byte uncompressed form (`04 ‖ X ‖ Y`). |
+| `dh(priv, pub)` | SHA-256 of the 32-byte shared X coordinate. (This is what .NET Framework can produce.) |
+| `hkdf(ikm, salt, info, n)` | HKDF-SHA-256. |
+| `seal(key, counter, plain, aad)` | AES-256-GCM. Nonce = 4 zero bytes ‖ counter as 8 bytes big-endian. Output = ciphertext ‖ 16-byte tag. |
+| Signatures | ECDSA P-256 with SHA-256, as raw `r ‖ s` (64 bytes). |
+| Text encodings | base64 with padding; hex in lower case; JSON without extra whitespace is not required (JSON is never signed). |
+
+## 2. Identity and group
+
+- A member has two P-256 keys: a signing key and an agreement key.
+- `member_id` = first 16 bytes of `SHA-256(sign_pub ‖ agree_pub)`, as 32 hex characters.
+- Member entry (JSON): `{"id","sign_pub","agree_pub","name","platform","added"}` (keys base64, `added` in ms).
+- A group is `group_id` (16 random bytes, hex), `group_secret` (32 random bytes), a map of member entries and a
+  map of removed ids to the time of removal. Any member may add or remove. Removal wins over addition.
+
+## 3. Finding each other
+
+Time windows are 300 s: `w = floor(unix_seconds / 300)`. A receiver accepts tags for `w-1`, `w` and `w+1`.
+
+- Group tag = first 8 bytes of `HMAC-SHA-256(group_secret, "CB1 tag" ‖ u64be(w))`.
+- Invite code: 8 characters from `ABCDEFGHJKMNPQRSTVWXYZ23456789`. Typed codes are upper-cased and every other
+  character is dropped. `invite_key = hkdf(code, "CB1 invite", "", 32)`. Invite tag = first 8 bytes of
+  `HMAC(invite_key, "tag")`.
+- Bluetooth service ids: group = first 16 bytes of `HMAC(group_secret, "CB1 ble" ‖ u64be(0))` (version 1 does not
+  rotate this id, because the id is also the GATT service id and changing it would drop live connections);
+  invite = first 16 bytes of `HMAC(invite_key, "ble")`; written as a UUID.
+
+### Local network beacon
+UDP, 19 bytes, every 2 s and on change, to multicast `239.255.77.66` and to broadcast, port `47866`:
+
+`"CBR1" ‖ type (1 group, 2 invite) ‖ tag (8) ‖ TCP port (u16 BE) ‖ instance (4 random bytes, to ignore our own)`
+
+A member connects by TCP to the sender of a matching group beacon. A joiner connects to the sender of a matching
+invite beacon. Each app listens for TCP on 47866 if free, else any port.
+
+### Bluetooth
+A machine that can advertise publishes one GATT service per id it answers to (its group id, and the invite id
+while an invitation is open) and advertises those ids. Each service has two characteristics:
+- `c1b0b001-7a3c-4c1b-9b1d-626f6f737462`: write with response (central to peripheral)
+- `c1b0b002-7a3c-4c1b-9b1d-626f6f737462`: indicate (peripheral to central)
+
+Both directions are acknowledged by the radio, so nothing is dropped. Each direction is a byte stream of frames
+(section 4), cut into pieces of at most MTU - 3 bytes. The central first sends the one-byte frame `00` (a knock,
+discarded by the peripheral) to open the pipe. For a group id the central is the initiator. For an invite id the
+joiner always speaks first, whichever end is the central: a joiner both scans for the invite id and advertises
+it, so an inviter that cannot advertise can connect to the joiner instead. A new subscription to the
+indicate characteristic starts a new pipe; unsubscribing or disconnecting ends it. No system pairing or bonding.
+Every machine scans for its group id (and, while joining, the invite id) and connects as central to what it
+finds; the one-connection-per-path rule in section 5 removes the duplicate when both ends connect.
+
+## 4. Pipes and frames
+
+A pipe is an ordered, reliable message channel. On TCP and Bluetooth a frame is `u32be length ‖ body`, at most
+1 MiB. Through the relay each frame is one control message (section 8). The first byte of the body is the type.
+
+## 5. Member session (types 0x01 to 0x03, then 0x10)
+
+```
+I -> R   01 ‖ eI (65) ‖ nI (16)
+R -> I   02 ‖ eR (65) ‖ nR (16)
+th = SHA-256("CB1 session" ‖ eI ‖ nI ‖ eR ‖ nR)
+kI ‖ kR = hkdf(dh(e, e'), salt = group_secret, info = th, 64)        kI protects I -> R, kR protects R -> I
+I -> R   03 ‖ seal(kI, 0, {"id", "sig": sign("CB1 auth I" ‖ th)})
+R -> I   03 ‖ seal(kR, 0, {"id", "sig": sign("CB1 auth R" ‖ th)})
+```
+
+Each side checks that `id` is a current member (not removed, not itself) and that the signature verifies with
+that member's signing key; otherwise it closes. A machine without the group secret cannot get past the 03 frame.
+
+After that every frame is `10 ‖ seal(k, n, payload)` with `n` counting from 1 in each direction. The payload is
+`"J" ‖ JSON` (a control message) or `"C" ‖ transfer id (8) ‖ data` (a piece of a copy).
+
+If two members connect to each other at the same time on the same path, both keep the connection started by the
+member with the smaller id and close the other.
+
+### Control messages
+| `t` | Fields | Meaning |
+|---|---|---|
+| `members` | `group_id`, `members` (entries), `removed` (id to ms) | Sent first on every session and on every change. Merge: add unknown entries whose id matches their keys; add unknown removals. A member that finds itself removed leaves the group. |
+| `hello` | `ctr`, `origin` | The newest copy this side has applied. If the receiver holds a newer copy less than 120 s old it sends it. |
+| `start` | `id` (16 hex), `ctr`, `origin`, `kind` ("text"), `size`, `sha256`, `chars`, `words`, `lines`, `ts` (ms) | A copy begins. |
+| `end` | `id` | All pieces sent. |
+| `cancel` | `id` | Either side stops a transfer. |
+| `ack` | `id`, `what` | The receiver finished (`applied`, `dropped as echo`, `dropped as old`). |
+| `probe` / `probe_ack` | `n`, `pad` | Measures a Bluetooth link's speed. |
+
+### Copy rules
+- Only the member where the copy happened sends it, to every member it can reach. Receivers never forward (the
+  `hello` catch-up above is the one exception, and the ordering rule makes it loop-free).
+- Order is `(ctr, origin)`. A new local copy takes `ctr = max(seen) + 1`. A receiver applies a copy only if it is
+  greater than the newest it has applied and `ts` is within 120 s; it writes the clipboard only after the whole
+  copy arrived and the SHA-256 matches.
+- After writing text with hash H to the clipboard, a member ignores a clipboard change with hash H for 1.5 s (its
+  own write), and for 120 s when the platform marks the change as coming from another device (Apple, Windows
+  cloud clipboard).
+- A new local copy cancels this member's older outgoing transfer.
+- Limits: network 16 MB; Bluetooth `min(4 MB, measured rate × 60 s)` (20 KB/s assumed until measured); relay 256 KB.
+- Piece sizes: 32 KB on the network, 2 KB on Bluetooth.
+
+## 6. Pairing (types 0x21 to 0x27)
+
+J is the joiner (initiator), V the member that opened the invitation.
+
+```
+J -> V   21 ‖ commit (32) ‖ proof (32)          commit = SHA-256(eJ ‖ nJ), proof = HMAC(invite_key, "CB1 pair" ‖ commit)
+V -> J   22 ‖ eV (65) ‖ nV (16)                 only if the proof is right; five wrong proofs close the invitation
+J -> V   23 ‖ eJ (65) ‖ nJ (16)                 V checks the commit
+th = SHA-256("CB1 pairing" ‖ commit ‖ eV ‖ nV ‖ eJ ‖ nJ)
+kJ ‖ kV = hkdf(dh(e, e'), salt = invite_key, info = th, 64)
+J -> V   24 ‖ seal(kJ, 0, entry of J + {"sig": sign("CB1 pair J" ‖ th)})
+V -> J   24 ‖ seal(kV, 0, entry of V + {"sig": sign("CB1 pair V" ‖ th)})
+number = u32be(SHA-256("CB1 sas" ‖ th ‖ sign_pub_J ‖ sign_pub_V)[0..4]) mod 1,000,000     shown on both as 6 digits
+V -> J   25 ‖ seal(kV, 1, {"group_id","secret","members","removed"})    after the owner presses Approve
+         26                                                               declined
+J -> V   27                                                               received
+```
+
+An invitation lasts 120 s and admits one machine. The commitment stops a machine in the middle from choosing its
+key to make the numbers match.
+
+## 7. Sealed messages for the relay (type 0x31)
+
+`31 ‖ eph_pub (65) ‖ seal(key, 0, plain, aad = ids)` where `ids = sender_id ‖ recipient_id` (16 raw bytes each) and
+`key = hkdf(dh(eph, recipient_agree) ‖ dh(sender_agree, recipient_agree), salt = "CB1 seal", info = ids, 32)`.
+
+The plain text is JSON: `{"t":"copy", ...the start fields..., "data": base64}` or a `members` message. The
+receiver must know the sender as a current member. The copy rules of section 5 apply.
+
+## 8. Relay
+
+HTTP interface: `docs/RELAY-API.md`. Message kinds:
+
+- `copy`: one sealed message (section 7). Counted against the monthly allowance.
+- `control`, first byte:
+  - `43 ‖ sealed members message`
+  - `41 ‖ pipe id (8) ‖ invite tag (8)`: sent by a joiner to the account's other machines.
+  - `42 ‖ pipe id (8)`: the machine with that invitation open answers.
+  - `40 ‖ pipe id (8) ‖ seq (u32 BE) ‖ frame`: a pipe frame. Pairing (section 6) then runs over this pipe, so a
+    remote join uses the same code and the same matching number as a local one.
+
+A machine polls its inbox only while it is linked and something needs the relay: a member that is on the account
+but has no direct connection, an open invitation, or a join in progress.

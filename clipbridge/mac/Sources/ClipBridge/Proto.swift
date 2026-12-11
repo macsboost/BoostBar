@@ -1,0 +1,368 @@
+// Pipes, the member session and the pairing handshake. Mirrors clipbridge/linux/clipbridge/proto.py.
+// Everything is written as blocking calls run on background threads, the same shape on every platform.
+import Foundation
+
+let maxFrame = 1 << 20
+let hsTimeout: TimeInterval = 15
+
+struct PipeClosed: Error, CustomStringConvertible {
+    let description: String
+    init(_ s: String) { description = s }
+}
+
+protocol Pipe: AnyObject {
+    var kind: String { get }
+    func send(_ b: Data) throws
+    func recv(_ timeout: TimeInterval?) throws -> Data
+    func close()
+}
+
+func jsonData(_ obj: Any) -> Data { (try? JSONSerialization.data(withJSONObject: obj)) ?? Data("{}".utf8) }
+
+func jsonDict(_ d: Data) throws -> [String: Any] {
+    guard let o = try JSONSerialization.jsonObject(with: d) as? [String: Any] else { throw ProtoError("not an object") }
+    return o
+}
+
+func intv(_ a: Any?) -> Int {
+    if let n = a as? NSNumber { return n.intValue }
+    if let s = a as? String { return Int(s) ?? 0 }
+    return 0
+}
+
+func strv(_ a: Any?) -> String { (a as? String) ?? "" }
+
+final class TcpPipe: Pipe {
+    let kind = "network"
+    private let fd: Int32
+    private let wl = NSLock()
+    private var closed = false
+
+    init(fd: Int32) {
+        self.fd = fd
+        var one: Int32 = 1
+        setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, socklen_t(MemoryLayout<Int32>.size))
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+    }
+
+    static func connect(_ ip: String, _ port: UInt16, timeout: TimeInterval = 5) -> TcpPipe? {
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { return nil }
+        var tv = timeval(tv_sec: Int(timeout), tv_usec: 0)
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        var addr = sockaddr_in()
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = port.bigEndian
+        guard inet_pton(AF_INET, ip, &addr.sin_addr) == 1 else { Darwin.close(fd); return nil }
+        let r = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
+        }
+        if r != 0 { Darwin.close(fd); return nil }
+        var none = timeval(tv_sec: 0, tv_usec: 0)
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &none, socklen_t(MemoryLayout<timeval>.size))
+        return TcpPipe(fd: fd)
+    }
+
+    func send(_ b: Data) throws {
+        wl.lock(); defer { wl.unlock() }
+        let all = C.u32be(UInt32(b.count)) + b
+        try all.withUnsafeBytes { (p: UnsafeRawBufferPointer) in
+            var off = 0
+            while off < all.count {
+                let n = Darwin.send(fd, p.baseAddress! + off, all.count - off, 0)
+                if n <= 0 { throw PipeClosed("send failed") }
+                off += n
+            }
+        }
+    }
+
+    private func read(_ n: Int) throws -> Data {
+        var buf = [UInt8](repeating: 0, count: n)
+        var got = 0
+        while got < n {
+            let r = buf.withUnsafeMutableBytes { Darwin.recv(fd, $0.baseAddress! + got, n - got, 0) }
+            if r == 0 { throw PipeClosed("eof") }
+            if r < 0 { throw PipeClosed(errno == EAGAIN ? "timeout" : "recv failed") }
+            got += r
+        }
+        return Data(buf)
+    }
+
+    func recv(_ timeout: TimeInterval?) throws -> Data {
+        let t = timeout ?? 0
+        var tv = timeval(tv_sec: Int(t), tv_usec: Int32((t - floor(t)) * 1_000_000))
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        let n = Int(C.readU32(try read(4)))
+        if n > maxFrame { throw PipeClosed("frame too big") }
+        return n == 0 ? Data() : try read(n)
+    }
+
+    func close() {
+        wl.lock(); defer { wl.unlock() }
+        if closed { return }
+        closed = true
+        shutdown(fd, SHUT_RDWR)
+        Darwin.close(fd)
+    }
+}
+
+/// A pipe fed by callbacks (Bluetooth pieces, relay messages). `out` is called with each frame to send.
+class QueuePipe: Pipe {
+    let kind: String
+    private let out: (Data) throws -> Void
+    private var q: [Data?] = []
+    private let cond = NSCondition()
+    private(set) var closed = false
+
+    init(kind: String, out: @escaping (Data) throws -> Void) {
+        self.kind = kind
+        self.out = out
+    }
+
+    func feed(_ frame: Data) {
+        cond.lock(); q.append(frame); cond.signal(); cond.unlock()
+    }
+
+    func send(_ b: Data) throws {
+        if closed { throw PipeClosed("closed") }
+        try out(b)
+    }
+
+    func recv(_ timeout: TimeInterval?) throws -> Data {
+        cond.lock(); defer { cond.unlock() }
+        let end = timeout.map { Date().addingTimeInterval($0) }
+        while q.isEmpty {
+            if let e = end {
+                if !cond.wait(until: e) && q.isEmpty { throw PipeClosed("timeout") }
+            } else {
+                cond.wait()
+            }
+        }
+        guard let f = q.removeFirst() else {
+            q.insert(nil, at: 0)
+            throw PipeClosed("closed")
+        }
+        return f
+    }
+
+    func close() {
+        cond.lock()
+        if !closed { closed = true; q.append(nil); cond.broadcast() }
+        cond.unlock()
+        didClose()
+    }
+
+    func didClose() {}
+}
+
+/// Turns a byte stream back into length-prefixed frames.
+final class Deframer {
+    private var buf = Data()
+
+    func push(_ data: Data) throws -> [Data] {
+        buf.append(data)
+        var out: [Data] = []
+        while buf.count >= 4 {
+            let n = Int(C.readU32(buf))
+            if n > maxFrame { throw ProtoError("frame too big") }
+            if buf.count < 4 + n { break }
+            out.append(Data(buf.subdata(in: (buf.startIndex + 4)..<(buf.startIndex + 4 + n))))
+            buf = Data(buf.subdata(in: (buf.startIndex + 4 + n)..<buf.endIndex))
+        }
+        return out
+    }
+}
+
+func frame(_ b: Data) -> Data { C.u32be(UInt32(b.count)) + b }
+
+/// A pipe with one frame pushed back onto the front.
+final class ReplayPipe: Pipe {
+    private let p: Pipe
+    private var first: Data?
+    var kind: String { p.kind }
+    init(_ p: Pipe, first: Data) { self.p = p; self.first = first }
+    func send(_ b: Data) throws { try p.send(b) }
+    func recv(_ timeout: TimeInterval?) throws -> Data {
+        if let f = first { first = nil; return f }
+        return try p.recv(timeout)
+    }
+    func close() { p.close() }
+}
+
+enum Incoming {
+    case json([String: Any])
+    case chunk(Data, Data)
+}
+
+/// An authenticated, encrypted connection to one member.
+final class Session {
+    let pipe: Pipe
+    let peerId: String
+    let initiator: Bool
+    private let ks: Data, kr: Data
+    private var ns: UInt64 = 1, nr: UInt64 = 1
+    private let wl = NSLock()
+    var probe: (String, Date, Int)?
+
+    init(pipe: Pipe, peerId: String, kSend: Data, kRecv: Data, initiator: Bool) {
+        self.pipe = pipe; self.peerId = peerId; ks = kSend; kr = kRecv; self.initiator = initiator
+    }
+
+    var kind: String { pipe.kind }
+
+    func sendJSON(_ obj: [String: Any]) throws { try sendPlain(Data("J".utf8) + jsonData(obj)) }
+    func sendChunk(_ tid: Data, _ data: Data) throws { try sendPlain(Data("C".utf8) + tid + data) }
+
+    private func sendPlain(_ plain: Data) throws {
+        wl.lock(); defer { wl.unlock() }
+        let n = ns
+        ns += 1
+        try pipe.send(Data([0x10]) + C.seal(ks, n, plain))
+    }
+
+    func recv(_ timeout: TimeInterval?) throws -> Incoming {
+        let f = try pipe.recv(timeout)
+        guard f.first == 0x10 else { throw ProtoError("unexpected frame") }
+        let plain = Data(try C.open(kr, nr, Data(f.dropFirst())))
+        nr += 1
+        if plain.first == UInt8(ascii: "J") { return .json(try jsonDict(Data(plain.dropFirst()))) }
+        if plain.first == UInt8(ascii: "C"), plain.count >= 9 {
+            return .chunk(plain.subdata(in: 1..<9), plain.subdata(in: 9..<plain.count))
+        }
+        throw ProtoError("bad payload")
+    }
+
+    func close() { pipe.close() }
+}
+
+func expect(_ pipe: Pipe, _ typ: UInt8, _ length: Int? = nil, timeout: TimeInterval = hsTimeout) throws -> Data {
+    let f = Data(try pipe.recv(timeout))
+    guard f.first == typ, length == nil || f.count == 1 + length! else {
+        throw ProtoError("expected frame \(typ)")
+    }
+    return Data(f.dropFirst())
+}
+
+func sessionHandshake(_ pipe: Pipe, initiator: Bool, meId: String, sign: C.Key, groupSecret: Data,
+                      lookup: (String) -> Data?) throws -> Session {
+    let e = C.Key()
+    let n = C.random(16)
+    let eI: Data, nI: Data, eR: Data, nR: Data, peerE: Data
+    if initiator {
+        try pipe.send(Data([0x01]) + e.pub + n)
+        let r = try expect(pipe, 0x02, 81)
+        eI = e.pub; nI = n; eR = r.subdata(in: 0..<65); nR = r.subdata(in: 65..<81); peerE = eR
+    } else {
+        let r = try expect(pipe, 0x01, 81)
+        try pipe.send(Data([0x02]) + e.pub + n)
+        eI = r.subdata(in: 0..<65); nI = r.subdata(in: 65..<81); eR = e.pub; nR = n; peerE = eI
+    }
+    let th = C.sha256(Data("CB1 session".utf8) + eI + nI + eR + nR)
+    guard let shared = try? e.dh(peerE) else { throw ProtoError("bad key") }
+    let k = C.hkdf(shared, salt: groupSecret, info: th, 64)
+    let kI = k.subdata(in: 0..<32), kR = k.subdata(in: 32..<64)
+    let mine = Data((initiator ? "CB1 auth I" : "CB1 auth R").utf8)
+    let theirs = Data((initiator ? "CB1 auth R" : "CB1 auth I").utf8)
+    let kSend = initiator ? kI : kR, kRecv = initiator ? kR : kI
+    let auth = jsonData(["id": meId, "sig": C.b64(sign.sign(mine + th))])
+    try pipe.send(Data([0x03]) + C.seal(kSend, 0, auth))
+    let boxed = try expect(pipe, 0x03)
+    guard let plain = try? C.open(kRecv, 0, boxed), let peer = try? jsonDict(plain),
+          let sig = C.unb64(strv(peer["sig"])) else { throw ProtoError("not a member of this group") }
+    let pid = strv(peer["id"])
+    guard pid != meId, let pub = lookup(pid), C.verify(pub, theirs + th, sig) else {
+        throw ProtoError("not a member of this group")
+    }
+    return Session(pipe: pipe, peerId: pid, kSend: kSend, kRecv: kRecv, initiator: initiator)
+}
+
+/// Validates a member entry received during pairing and returns it without the signature.
+func checkEntry(_ e: [String: Any], signed: Data) throws -> [String: Any] {
+    guard let sp = C.unb64(strv(e["sign_pub"])), let ap = C.unb64(strv(e["agree_pub"])), sp.count == 65, ap.count == 65,
+          strv(e["id"]) == C.memberId(sp, ap), let sig = C.unb64(strv(e["sig"])), C.verify(sp, signed, sig) else {
+        throw ProtoError("bad identity")
+    }
+    return ["id": strv(e["id"]), "sign_pub": strv(e["sign_pub"]), "agree_pub": strv(e["agree_pub"]),
+            "name": String(strv(e["name"]).prefix(64)), "platform": String(strv(e["platform"]).prefix(16)),
+            "added": intv(e["added"])]
+}
+
+final class PairingJoiner {
+    let pipe: Pipe, ikey: Data, me: [String: Any], sign: C.Key
+    var sas = ""
+    var peer: [String: Any] = [:]
+    private var kV = Data()
+
+    init(_ pipe: Pipe, _ ikey: Data, _ me: [String: Any], _ sign: C.Key) {
+        self.pipe = pipe; self.ikey = ikey; self.me = me; self.sign = sign
+    }
+
+    func start() throws -> String {
+        let e = C.Key(), n = C.random(16)
+        let commit = C.sha256(e.pub + n)
+        try pipe.send(Data([0x21]) + commit + C.hmac256(ikey, Data("CB1 pair".utf8) + commit))
+        let r = try expect(pipe, 0x22, 81)
+        let eV = r.subdata(in: 0..<65), nV = r.subdata(in: 65..<81)
+        try pipe.send(Data([0x23]) + e.pub + n)
+        let th = C.sha256(Data("CB1 pairing".utf8) + commit + eV + nV + e.pub + n)
+        let k = C.hkdf(try e.dh(eV), salt: ikey, info: th, 64)
+        let kJ = k.subdata(in: 0..<32)
+        kV = k.subdata(in: 32..<64)
+        var mine = me
+        mine["sig"] = C.b64(sign.sign(Data("CB1 pair J".utf8) + th))
+        try pipe.send(Data([0x24]) + C.seal(kJ, 0, jsonData(mine)))
+        let p = try jsonDict(try C.open(kV, 0, try expect(pipe, 0x24)))
+        peer = try checkEntry(p, signed: Data("CB1 pair V".utf8) + th)
+        sas = C.sas(th, C.unb64(strv(me["sign_pub"])) ?? Data(), C.unb64(strv(peer["sign_pub"])) ?? Data())
+        return sas
+    }
+
+    func finish(timeout: TimeInterval = 180) throws -> [String: Any] {
+        let f = Data(try pipe.recv(timeout))
+        guard f.first == 0x25 else { throw ProtoError("declined") }
+        let bundle = try jsonDict(try C.open(kV, 1, Data(f.dropFirst())))
+        try? pipe.send(Data([0x27]))
+        return bundle
+    }
+}
+
+final class PairingInviter {
+    let pipe: Pipe, ikey: Data, me: [String: Any], sign: C.Key
+    var sas = ""
+    var peer: [String: Any] = [:]
+    private var kV = Data()
+
+    init(_ pipe: Pipe, _ ikey: Data, _ me: [String: Any], _ sign: C.Key) {
+        self.pipe = pipe; self.ikey = ikey; self.me = me; self.sign = sign
+    }
+
+    func start() throws -> String {
+        let r = try expect(pipe, 0x21, 64)
+        let commit = r.subdata(in: 0..<32), proof = r.subdata(in: 32..<64)
+        guard proof == C.hmac256(ikey, Data("CB1 pair".utf8) + commit) else { throw ProtoError("wrong code") }
+        let e = C.Key(), n = C.random(16)
+        try pipe.send(Data([0x22]) + e.pub + n)
+        let r2 = try expect(pipe, 0x23, 81)
+        let eJ = r2.subdata(in: 0..<65), nJ = r2.subdata(in: 65..<81)
+        guard C.sha256(eJ + nJ) == commit else { throw ProtoError("commit mismatch") }
+        let th = C.sha256(Data("CB1 pairing".utf8) + commit + e.pub + n + eJ + nJ)
+        let k = C.hkdf(try e.dh(eJ), salt: ikey, info: th, 64)
+        let kJ = k.subdata(in: 0..<32)
+        kV = k.subdata(in: 32..<64)
+        let p = try jsonDict(try C.open(kJ, 0, try expect(pipe, 0x24)))
+        peer = try checkEntry(p, signed: Data("CB1 pair J".utf8) + th)
+        var mine = me
+        mine["sig"] = C.b64(sign.sign(Data("CB1 pair V".utf8) + th))
+        try pipe.send(Data([0x24]) + C.seal(kV, 0, jsonData(mine)))
+        sas = C.sas(th, C.unb64(strv(peer["sign_pub"])) ?? Data(), C.unb64(strv(me["sign_pub"])) ?? Data())
+        return sas
+    }
+
+    func approve(_ bundle: [String: Any]) {
+        guard let boxed = try? C.seal(kV, 1, jsonData(bundle)) else { return }
+        try? pipe.send(Data([0x25]) + boxed)
+        _ = try? expect(pipe, 0x27, 0, timeout: 10)
+    }
+
+    func decline() { try? pipe.send(Data([0x26])) }
+}

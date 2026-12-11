@@ -1,0 +1,138 @@
+// Checks clipbridge/vectors/v1.json, the test messages every platform's core must reproduce.
+import Foundation
+
+enum Vectors {
+    static func check(_ v: [String: Any]) -> [String] {
+        var bad: [String] = []
+        func eq(_ name: String, _ got: String, _ want: Any?) { if got != strv(want) { bad.append(name) } }
+        func d(_ a: Any?) -> [String: Any] { (a as? [String: Any]) ?? [:] }
+        func H(_ a: Any?) -> Data { C.unhex(strv(a)) }
+        var K: [String: C.Key] = [:]
+        for (n, e) in d(v["keys"]) {
+            guard let k = C.Key(raw: H(d(e)["priv"])) else { bad.append("key " + n); continue }
+            K[n] = k
+            eq("pub " + n, C.hex(k.pub), d(e)["pub"])
+        }
+        guard let sA = K["signA"], let aA = K["agreeA"], let sB = K["signB"], let aB = K["agreeB"],
+              let eI = K["ephI"], let eR = K["ephR"], let eS = K["ephSeal"] else { return bad + ["keys missing"] }
+        let h = d(v["hkdf"])
+        eq("hkdf", C.hex(C.hkdf(H(h["ikm"]), salt: H(h["salt"]), info: H(h["info"]), intv(h["len"]))), h["out"])
+        eq("dh", C.hex((try? eI.dh(eR.pub)) ?? Data()), d(v["dh"])["out"])
+        eq("dh other side", C.hex((try? eR.dh(eI.pub)) ?? Data()), d(v["dh"])["out"])
+        let idA = C.memberId(sA.pub, aA.pub), idB = C.memberId(sB.pub, aB.pub)
+        eq("member id A", idA, d(v["member_id"])["A"])
+        eq("member id B", idB, d(v["member_id"])["B"])
+        let t = d(v["tags"])
+        let secret = H(t["group_secret"]), w = UInt64(intv(t["window"]))
+        eq("group tag", C.hex(C.groupTag(secret, w)), t["group_tag"])
+        eq("group ble uuid", C.groupBleUUID(secret, w), t["group_ble_uuid"])
+        let i = d(v["invite"])
+        eq("code", C.normalizeCode(strv(i["code_typed"])), i["code"])
+        let ik = C.inviteKey(strv(i["code_typed"]))
+        eq("invite key", C.hex(ik), i["key"])
+        eq("invite tag", C.hex(C.inviteTag(ik)), i["tag"])
+        eq("invite ble uuid", C.inviteBleUUID(ik), i["ble_uuid"])
+        let a = d(v["aead"])
+        let ctr = UInt64(intv(a["counter"]))
+        eq("aead seal", C.hex((try? C.seal(H(a["key"]), ctr, H(a["plain"]), aad: H(a["aad"]))) ?? Data()), a["boxed"])
+        eq("aead open", C.hex((try? C.open(H(a["key"]), ctr, H(a["boxed"]), aad: H(a["aad"]))) ?? Data()), a["plain"])
+        let s = d(v["sign"])
+        if !C.verify(sA.pub, H(s["msg"]), H(s["sig"])) { bad.append("verify") }
+        if C.verify(sB.pub, H(s["msg"]), H(s["sig"])) { bad.append("verify rejects") }
+        if !C.verify(sA.pub, H(s["msg"]), sA.sign(H(s["msg"]))) { bad.append("sign then verify") }
+        let se = d(v["session"])
+        let nI = H(se["nI"]), nR = H(se["nR"])
+        let th = C.sha256(Data("CB1 session".utf8) + eI.pub + nI + eR.pub + nR)
+        eq("session th", C.hex(th), se["th"])
+        let shared = (try? eI.dh(eR.pub)) ?? Data()
+        let k = C.hkdf(shared, salt: secret, info: th, 64)
+        eq("session kI", C.hex(k.subdata(in: 0..<32)), se["kI"])
+        eq("session kR", C.hex(k.subdata(in: 32..<64)), se["kR"])
+        eq("session frame", C.hex(Data([0x10]) + ((try? C.seal(k.subdata(in: 0..<32), 1, H(se["frame_plain"]))) ?? Data())), se["frame"])
+        let p = d(v["pairing"])
+        let commit = C.sha256(eI.pub + nI)
+        eq("pair commit", C.hex(commit), p["commit"])
+        eq("pair proof", C.hex(C.hmac256(ik, Data("CB1 pair".utf8) + commit)), p["proof"])
+        let pth = C.sha256(Data("CB1 pairing".utf8) + commit + eR.pub + nR + eI.pub + nI)
+        eq("pair th", C.hex(pth), p["th"])
+        let pk = C.hkdf(shared, salt: ik, info: pth, 64)
+        eq("pair kJ", C.hex(pk.subdata(in: 0..<32)), p["kJ"])
+        eq("pair kV", C.hex(pk.subdata(in: 32..<64)), p["kV"])
+        eq("pair sas", C.sas(pth, sA.pub, sB.pub), p["sas"])
+        let sl = d(v["sealed"])
+        eq("seal_to", C.hex((try? C.sealTo(aA, idA, aB.pub, idB, H(sl["plain"]), eph: eS)) ?? Data()), sl["boxed"])
+        eq("open_from", C.hex((try? C.openFrom(aB, idB, aA.pub, idA, H(sl["boxed"]))) ?? Data()), sl["plain"])
+        let hp = d(v["http"])
+        eq("http message", String(decoding: C.httpSigMessage(strv(hp["method"]), strv(hp["path"]), intv(hp["time"]), H(hp["body"])), as: UTF8.self), hp["message"])
+        let sm = d(v["summary"])
+        let got = C.textSummary(strv(sm["text"]))
+        if got["chars"] != intv(sm["chars"]) || got["words"] != intv(sm["words"]) || got["lines"] != intv(sm["lines"]) { bad.append("summary") }
+        return bad
+    }
+
+    /// Two engines in one process over the loopback interface: pair, copy both ways, refuse an outsider.
+    static func loopback() -> [String] {
+        final class Clip: ClipboardWriter {
+            var text: String?
+            weak var engine: Engine?
+            func writeText(_ s: String) { text = s; engine?.clipboardChanged(s) }
+        }
+        final class UI: EngineUI {
+            var sas = ""
+            func stateChanged() {}
+            func transfer(_ t: Transfer) {}
+            func joinRequest(peer: [String: Any], sas: String, respond: @escaping (Bool) -> Void) { self.sas = sas; respond(true) }
+            func log(_ line: [String: Any]) {}
+            func removedFromGroup() {}
+        }
+        func wait(_ secs: Double = 8, _ cond: () -> Bool) -> Bool {
+            let end = Date().addingTimeInterval(secs)
+            while Date() < end { if cond() { return true }; Thread.sleep(forTimeInterval: 0.02) }
+            return false
+        }
+        var bad: [String] = []
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("clipbridge-selftest-\(UUID().uuidString)")
+        func make(_ name: String) -> (Engine, Clip, UI) {
+            let clip = Clip(), ui = UI()
+            let e = Engine(store: Store(dir: tmp.appendingPathComponent(name), name: name, platform: "mac", keychain: false), clip: clip, ui: ui)
+            clip.engine = e
+            keep.append(clip); keep.append(ui)
+            return (e, clip, ui)
+        }
+        let (a, ca, ua) = make("alpha"), (b, cb, _) = make("bravo")
+        // in-memory pipe pair standing in for a connection
+        func pair() -> (QueuePipe, QueuePipe) {
+            var x: QueuePipe!, y: QueuePipe!
+            x = QueuePipe(kind: "network") { f in y.feed(f) }
+            y = QueuePipe(kind: "network") { f in x.feed(f) }
+            return (x, y)
+        }
+        let code = a.startInvite()
+        let (j, v) = pair()
+        spawn { a.handlePipe(v, initiator: false) }
+        var seen = ""
+        if !b.joinWithPipe(j, ikey: C.inviteKey(code), onSas: { s, _ in seen = s }) { bad.append("pairing") }
+        if seen.count != 6 || seen != ua.sas { bad.append("matching number") }
+        let (s1, s2) = pair()
+        spawn { a.handlePipe(s1, initiator: true) }
+        spawn { b.handlePipe(s2, initiator: false) }
+        if !wait({ a.hasSession(b.meId) && b.hasSession(a.meId) }) { bad.append("session") }
+        ca.text = "hello"; a.clipboardChanged("hello")
+        if !wait({ cb.text == "hello" }) { bad.append("copy a to b") }
+        let big = String(repeating: "0123456789abcdef\n", count: 60000)
+        cb.text = big; b.clipboardChanged(big)
+        if !wait(20, { ca.text == big }) { bad.append("large copy b to a") }
+        // an outsider with its own group is refused
+        let (o, _, _) = make("outsider")
+        o.createGroup()
+        let (o1, o2) = pair()
+        spawn { a.handlePipe(o2, initiator: false) }
+        if (try? sessionHandshake(o1, initiator: true, meId: o.meId, sign: o.store.sign, groupSecret: o.groupSecret()!, lookup: o.lookupSignPub)) != nil {
+            bad.append("outsider got in")
+        }
+        try? FileManager.default.removeItem(at: tmp)
+        return bad
+    }
+
+    private static var keep: [AnyObject] = []
+}
