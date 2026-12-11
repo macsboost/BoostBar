@@ -15,6 +15,19 @@ enum Limits {
     static func order(_ kind: String) -> Int { ["network": 0, "bluetooth": 1, "relay": 2][kind] ?? 9 }
 }
 
+let imageMimes: Set<String> = ["image/png", "image/jpeg"]
+
+/// One line for the hover and the log: what a copy was, never what it said.
+func describe(kind: String, size: Int, mime: String, s: [String: Int]) -> String {
+    if kind == "image" {
+        let fmt = ["image/png": "PNG", "image/jpeg": "JPEG"][mime] ?? "image"
+        return "image (\(fmt)), \(human(Double(size))), \(s["width"] ?? 0) × \(s["height"] ?? 0)"
+    }
+    return "\(kind), \(human(Double(size))), \(s["chars"] ?? 0) characters, \(s["words"] ?? 0) words, \(s["lines"] ?? 0) lines"
+}
+
+func imageKey(_ w: Int, _ h: Int) -> String { "img:\(w)x\(h)" }
+
 func nowMs() -> Int { Int(Date().timeIntervalSince1970 * 1000) }
 func now() -> TimeInterval { Date().timeIntervalSince1970 }
 func spawn(_ f: @escaping () -> Void) { Thread.detachNewThread(f) }
@@ -36,6 +49,7 @@ final class PeerState {
 final class Transfer {
     let id: String, direction: String, kind: String, size: Int
     let summary: [String: Int]
+    let mime: String
     var peers: [String: PeerState] = [:]
     let started = now()
     var finished: TimeInterval?
@@ -47,7 +61,9 @@ final class Transfer {
     init(id: String, direction: String, meta: [String: Any]) {
         self.id = id; self.direction = direction
         kind = strv(meta["kind"]); size = intv(meta["size"])
-        summary = ["chars": intv(meta["chars"]), "words": intv(meta["words"]), "lines": intv(meta["lines"])]
+        summary = ["chars": intv(meta["chars"]), "words": intv(meta["words"]), "lines": intv(meta["lines"]),
+                   "width": intv(meta["width"]), "height": intv(meta["height"])]
+        mime = strv(meta["mime"])
     }
 
     var doneBytes: Int { peers.values.reduce(0) { $0 + $1.done } }
@@ -89,7 +105,10 @@ protocol EngineUI: AnyObject {
     func removedFromGroup()
 }
 
-protocol ClipboardWriter: AnyObject { func writeText(_ s: String) }
+protocol ClipboardWriter: AnyObject {
+    func writeText(_ s: String)
+    func writeImage(_ data: Data, mime: String)
+}
 
 protocol Transport: AnyObject {
     func groupChanged()
@@ -108,6 +127,8 @@ struct Invite { let code: String; let key: Data; let until: TimeInterval; var tr
 struct LastCopy {
     let at: TimeInterval, direction: String, peers: [String], paths: [String], kind: String, size: Int
     let chars: Int, words: Int, lines: Int, secs: Double, rate: Double
+    let mime: String, width: Int, height: Int
+    var summary: [String: Int] { ["chars": chars, "words": words, "lines": lines, "width": width, "height": height] }
 }
 
 final class Engine {
@@ -461,7 +482,8 @@ final class Engine {
         case "start":
             let size = intv(m["size"])
             let limit = s.kind == "network" ? Limits.network : Limits.bluetooth
-            if size > limit || strv(m["kind"]) != "text" {
+            let okKind = strv(m["kind"]) == "text" || (strv(m["kind"]) == "image" && imageMimes.contains(strv(m["mime"])))
+            if size > limit || !okKind {
                 try? s.sendJSON(["t": "cancel", "id": id])
                 return
             }
@@ -547,18 +569,21 @@ final class Engine {
             bumpCtr(key.0)
             latest = (meta, data, now())
             wrote[sha] = now()
+            if strv(meta["kind"]) == "image" { wrote[imageKey(intv(meta["width"]), intv(meta["height"]))] = now() }
         }
         lock.unlock()
-        let text = String(decoding: data, as: UTF8.self)
+        let isText = strv(meta["kind"]) == "text"
+        let text = isText ? String(decoding: data, as: UTF8.self) : ""
         if what == "applied" && !watchOnly {
-            clip?.writeText(text)
+            if isText { clip?.writeText(text) } else { clip?.writeImage(data, mime: strv(meta["mime"])) }
             setLastCopy(meta, "received", [peer], [path], tr)
         }
         let dur = tr.flatMap { t in t.finished.map { $0 - t.started } } ?? 0
         var line: [String: Any] = ["what": what, "src": path, "peer": peer, "size": data.count, "sha": String(sha.prefix(12)),
                                    "ctr": key.0, "secs": (dur * 1000).rounded() / 1000,
                                    "rate": dur > 0 ? Int(Double(data.count) / dur) : 0]
-        if showContent { line["content"] = text }
+        line["kind"] = strv(meta["kind"])
+        if showContent && isText { line["content"] = text }
         log(line)
         return what
     }
@@ -590,22 +615,44 @@ final class Engine {
     }
 
     // MARK: sending
-    /// Called by the shell's clipboard watcher for every change it sees.
+    /// Called by the shell's clipboard watcher for every text change it sees.
     func clipboardChanged(_ text: String?, secret: Bool = false, source: String = "this machine",
                           extra: [String: Any] = [:]) {
         guard let text = text else {
-            log(["what": "seen", "src": source, "note": "no text"].merging(extra) { a, _ in a })
+            log(["what": "seen", "src": source, "note": "no text or picture"].merging(extra) { a, _ in a })
             return
         }
-        let data = Data(text.utf8)
+        var summary: [String: Any] = [:]
+        for (k, v) in C.textSummary(text) { summary[k] = v }
+        offer(kind: "text", data: Data(text.utf8), summary: summary, secret: secret, source: source, extra: extra,
+              content: showContent && !secret ? text : nil)
+    }
+
+    /// Called by the shell's clipboard watcher for a change that holds a picture and no text.
+    func clipboardImage(_ data: Data, mime: String, width: Int, height: Int, source: String = "this machine",
+                        extra: [String: Any] = [:]) {
+        guard imageMimes.contains(mime), !data.isEmpty else {
+            log(["what": "seen", "src": source, "note": "picture in a format not sent (\(mime))"].merging(extra) { a, _ in a })
+            return
+        }
+        offer(kind: "image", data: data, summary: ["mime": mime, "width": width, "height": height], secret: false,
+              source: source, extra: extra, content: nil)
+    }
+
+    private func offer(kind: String, data: Data, summary: [String: Any], secret: Bool, source: String,
+                       extra: [String: Any], content: String?) {
         let sha = C.hex(C.sha256(data))
-        var base: [String: Any] = ["src": source, "size": data.count, "sha": String(sha.prefix(12))]
+        var base: [String: Any] = ["src": source, "kind": kind, "size": data.count, "sha": String(sha.prefix(12))]
         base.merge(extra) { a, _ in a }
-        if showContent && !secret { base["content"] = text }
+        if let c = content { base["content"] = c }
         let t = now()
+        let ikey = kind == "image" ? imageKey(intv(summary["width"]), intv(summary["height"])) : nil
         lock.lock()
         wrote = wrote.filter { t - $0.value <= keepSeconds }
-        let w = wrote[sha]
+        var w = wrote[sha]
+        // A picture can come back re-encoded by Apple's clipboard sync, so the same size in pixels from another
+        // device counts as an echo.
+        if w == nil, let k = ikey, source != "this machine" { w = wrote[k] }
         lock.unlock()
         if let w = w, t - w < 1.5 || source != "this machine" {
             log(base.merging(["what": "dropped as echo"]) { _, b in b })
@@ -626,9 +673,9 @@ final class Engine {
         let ctr = max(intv(g["ctr"]), applied.0) + 1
         g["ctr"] = ctr
         store.set("group", g)
-        var meta: [String: Any] = ["id": C.hex(C.random(8)), "ctr": ctr, "origin": meId, "kind": "text",
+        var meta: [String: Any] = ["id": C.hex(C.random(8)), "ctr": ctr, "origin": meId, "kind": kind,
                                    "size": data.count, "sha256": sha, "ts": nowMs()]
-        for (k, v) in C.textSummary(text) { meta[k] = v }
+        meta.merge(summary) { a, _ in a }
         applied = (ctr, meId)
         latest = (meta, data, t)
         if let prev = outCurrent, prev.state == "active" { prev.cancelled = true }
@@ -650,6 +697,10 @@ final class Engine {
         for m in members() {
             let mid = strv(m["id"])
             guard let path = route(mid) else { continue }
+            if path == "relay" && strv(meta["kind"]) != "text" {
+                log(["what": "pictures do not go through the relay", "peer": mid, "src": strv(base["src"]), "size": data.count])
+                continue
+            }
             if data.count > limitFor(mid, path) {
                 log(["what": "too big for \(path)", "peer": mid, "src": strv(base["src"]), "size": data.count])
                 continue
@@ -785,7 +836,8 @@ final class Engine {
         let secs = tr.flatMap { t in t.finished.map { $0 - t.started } } ?? 0
         lastCopy = LastCopy(at: now(), direction: direction, peers: peers, paths: Array(Set(paths)).sorted(),
                             kind: strv(meta["kind"]), size: intv(meta["size"]), chars: intv(meta["chars"]),
-                            words: intv(meta["words"]), lines: intv(meta["lines"]), secs: secs, rate: tr?.avgRate() ?? 0)
+                            words: intv(meta["words"]), lines: intv(meta["lines"]), secs: secs, rate: tr?.avgRate() ?? 0,
+                            mime: strv(meta["mime"]), width: intv(meta["width"]), height: intv(meta["height"]))
         ui?.stateChanged()
     }
 

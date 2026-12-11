@@ -20,6 +20,9 @@ class FakeClip:
     def write_text(self, t):
         self.text = t; self.writes += 1
         self.engine.clipboard_changed(t)
+    def write_image(self, data, mime):
+        self.text = (mime, data); self.writes += 1
+        self.engine.clipboard_image(data, mime, 4032, 3024)
     def user_copies(self, t, secret=False):
         self.text = t
         self.engine.clipboard_changed(t, secret=secret)
@@ -111,6 +114,16 @@ def test_everything():
     assert any(d == "recv" and 0 < f < 1 for _, d, s, f in ua.events), "receiver saw partial progress"
     assert any(d == "send" and 0 < f < 1 for _, d, s, f in uc.events), "sender saw partial progress"
     assert a.last_copy["chars"] == len(big) and a.last_copy["lines"] == 2001
+
+    # --- a picture arrives whole, as a picture, with its size in pixels
+    photo = os.urandom(3 * 1024 * 1024)
+    ca.text = ("image/jpeg", photo)
+    a.clipboard_image(photo, "image/jpeg", 4032, 3024)
+    assert wait(lambda: cb.text == ("image/jpeg", photo) and cc.text == ("image/jpeg", photo), 20)
+    assert b.last_copy["kind"] == "image" and b.last_copy["width"] == 4032 and b.last_copy["mime"] == "image/jpeg"
+    # the same picture coming back re-encoded from another device is an echo
+    b.clipboard_image(b"re-encoded", "image/png", 4032, 3024, source="apple remote")
+    assert "dropped as echo" == b.log_lines[-1]["what"]
 
     # --- two copies at nearly the same moment: everyone ends on the same one
     ca.user_copies("race-A"); cb.user_copies("race-B")

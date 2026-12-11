@@ -9,11 +9,12 @@ import time
 
 import gi
 gi.require_version("Gtk", "3.0")
-from gi.repository import Gdk, GLib, Gtk  # noqa: E402
+gi.require_version("GdkPixbuf", "2.0")
+from gi.repository import Gdk, GdkPixbuf, GLib, Gtk  # noqa: E402
 import cairo  # noqa: E402
 
 from . import crypto as C  # noqa: E402
-from .engine import Engine  # noqa: E402
+from .engine import Engine, describe  # noqa: E402
 
 try:
     gi.require_version("AyatanaAppIndicator3", "0.1")
@@ -94,25 +95,59 @@ def icon_file(cache, state, step=None, direction="send"):
 
 
 class Clipboard:
-    """GTK clipboard watcher. A password manager's hint marks a copy as secret."""
+    """GTK clipboard watcher. A password manager's hint marks a copy as secret. Text wins over a picture when
+    both are offered."""
 
     def __init__(self):
         self.cb = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
         self.engine = None
         self.count = 0
+        self.ignore_until = 0.0
         self.cb.connect("owner-change", self._changed)
 
     def _changed(self, *a):
         self.count += 1
         n = self.count
+        if time.time() < self.ignore_until:
+            return                      # our own write
         secret = self.cb.wait_is_target_available(Gdk.Atom.intern("x-kde-passwordManagerHint", False))
-        self.cb.request_text(lambda cb, text: self.engine and threading.Thread(
-            target=self.engine.clipboard_changed, args=(text, bool(secret), "this machine", n), daemon=True).start())
+
+        def got_text(cb, text):
+            if text is not None or secret:
+                threading.Thread(target=self.engine.clipboard_changed, args=(text, bool(secret), "this machine", n),
+                                 daemon=True).start()
+            elif self.cb.wait_is_image_available():
+                self.cb.request_image(got_image)
+
+        def got_image(cb, pixbuf):
+            if pixbuf is None:
+                return
+            ok, data = pixbuf.save_to_bufferv("png", [], [])
+            if ok:
+                threading.Thread(target=self.engine.clipboard_image, daemon=True,
+                                 args=(bytes(data), "image/png", pixbuf.get_width(), pixbuf.get_height(), "this machine", n)).start()
+        if self.engine:
+            self.cb.request_text(got_text)
 
     def write_text(self, text):
         def go():
+            self.ignore_until = time.time() + 0.5
             self.cb.set_text(text, -1)
             self.cb.store()
+            return False
+        GLib.idle_add(go)
+
+    def write_image(self, data, mime):
+        def go():
+            try:
+                loader = GdkPixbuf.PixbufLoader()
+                loader.write(data)
+                loader.close()
+                self.ignore_until = time.time() + 0.5
+                self.cb.set_image(loader.get_pixbuf())
+                self.cb.store()
+            except Exception as ex:
+                self.engine._log(what="failed", note=f"could not put the picture on the clipboard: {ex}")
             return False
         GLib.idle_add(go)
 
@@ -321,7 +356,7 @@ class Shell:
                 f"{tr.fraction * 100:.0f}%  {human(tr.done_bytes)} of {human(tr.total_bytes)}  "
                 f"{human(tr.rate())}/s now, {human(tr.avg_rate())}/s average  "
                 f"{time.time() - tr.started:.0f}s elapsed" + (f", {left:.0f}s left" if left is not None else "") + "\n"
-                f"{tr.kind}, {human(tr.size)}, {tr.summary['chars']} characters, {tr.summary['words']} words, {tr.summary['lines']} lines")
+                f"{describe(tr.kind, tr.size, tr.summary)}")
             self.cancel.set_sensitive(True)
         else:
             self.bar.set_fraction(0)
@@ -332,7 +367,7 @@ class Shell:
                 self.detail.set_text(
                     f"Last copy: {ago(lc['at'])}, {lc['direction']} {'from' if lc['direction'] == 'received' else 'to'} {who}"
                     f" by {', '.join(lc['paths']) or 'no path'}\n"
-                    f"{lc['kind']}, {human(lc['size'])}, {lc['chars']} characters, {lc['words']} words, {lc['lines']} lines\n"
+                    f"{describe(lc['kind'], lc['size'], lc)}\n"
                     f"Took {lc['secs']:.2f}s at {human(lc['rate'])}/s")
             else:
                 self.detail.set_text("No copies yet.")
@@ -367,7 +402,7 @@ class Shell:
 
     def _append_log(self, line):
         buf = self.logview.get_buffer()
-        keys = ("what", "src", "peer_name", "size", "sha", "ctr", "clip_counter", "secs", "rate", "to", "note", "content")
+        keys = ("what", "src", "kind", "peer_name", "size", "sha", "ctr", "clip_counter", "secs", "rate", "to", "note", "content")
         text = line["time"][11:] + "  " + "  ".join(f"{k}={line[k]}" for k in keys if k in line)
         buf.insert(buf.get_end_iter(), text + "\n")
         if buf.get_line_count() > 400:

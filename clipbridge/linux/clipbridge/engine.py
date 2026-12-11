@@ -21,6 +21,26 @@ KEEP_CHOICES = (120, 300, 900)
 INVITE_SECONDS = 120
 INVITE_TRIES = 5
 ROUTE_ORDER = {"network": 0, "bluetooth": 1, "relay": 2}
+IMAGE_MIMES = ("image/png", "image/jpeg")
+SUMMARY_KEYS = ("chars", "words", "lines", "mime", "width", "height")
+
+
+def describe(kind, size, s):
+    """One line for the hover and the log: what a copy was, never what it said."""
+    sz = human(size)
+    if kind == "image":
+        fmt = {"image/png": "PNG", "image/jpeg": "JPEG"}.get(s.get("mime"), "image")
+        return f"image ({fmt}), {sz}, {s.get('width', 0)} × {s.get('height', 0)}"
+    return f"{kind}, {sz}, {s.get('chars', 0)} characters, {s.get('words', 0)} words, {s.get('lines', 0)} lines"
+
+
+def human(n):
+    n = float(n)
+    if n < 1024:
+        return f"{n:.0f} bytes"
+    if n < 1024 * 1024:
+        return f"{n / 1024:.1f} KB"
+    return f"{n / 1024 / 1024:.1f} MB"
 
 
 def now_ms() -> int:
@@ -31,7 +51,7 @@ class Transfer:
     def __init__(self, tid, direction, meta):
         self.id, self.direction = tid, direction
         self.kind, self.size = meta["kind"], meta["size"]
-        self.summary = {k: meta.get(k, 0) for k in ("chars", "words", "lines")}
+        self.summary = {k: meta.get(k, 0) for k in SUMMARY_KEYS}
         self.origin, self.ctr = meta.get("origin"), meta.get("ctr")
         self.peers = {}          # peer_id -> {"path", "done", "state"}
         self.started = time.time()
@@ -442,7 +462,8 @@ class Engine:
         elif t == "start":
             size = int(m["size"])
             limit = LIMIT_NETWORK if s.kind == "network" else LIMIT_BLUETOOTH
-            if size > limit or m.get("kind") != "text":
+            ok_kind = m.get("kind") == "text" or (m.get("kind") == "image" and m.get("mime") in IMAGE_MIMES)
+            if size > limit or not ok_kind:
                 s.send_json({"t": "cancel", "id": m["id"]})
                 return
             tr = Transfer(m["id"], "recv", m)
@@ -534,13 +555,19 @@ class Engine:
                 self._bump_ctr(key[0])
                 self.latest = {"meta": meta, "data": data, "at": time.time()}
                 self._wrote[sha] = time.time()
+                if meta.get("kind") == "image":
+                    self._wrote[_image_key(meta)] = time.time()
         if what == "applied" and not self.watch_only:
-            self.clip.write_text(data.decode("utf-8", "replace"))
+            if meta.get("kind") == "image":
+                self.clip.write_image(data, meta.get("mime", "image/png"))
+            else:
+                self.clip.write_text(data.decode("utf-8", "replace"))
             self._set_last_copy(meta, "received", [peer], [path], tr)
         dur = (tr.finished - tr.started) if tr and tr.finished else 0
         self._log(what=what, src=path, peer=peer, size=len(data), sha=sha[:12], ctr=key[0],
                   secs=round(dur, 3), rate=int(len(data) / dur) if dur > 0 else 0,
-                  content=data.decode("utf-8", "replace") if self.show_content else None)
+                  kind=meta.get("kind"),
+                  content=data.decode("utf-8", "replace") if self.show_content and meta.get("kind") == "text" else None)
         return what
 
     def _bump_ctr(self, seen):
@@ -570,18 +597,31 @@ class Engine:
 
     # ---- sending -----------------------------------------------------------------------------------------
     def clipboard_changed(self, text, secret=False, source="this machine", counter=None):
-        """Called by the shell's clipboard watcher for every change it sees."""
+        """Called by the shell's clipboard watcher for every text change it sees."""
         if text is None:
             return
-        data = text.encode("utf-8")
-        sha = hashlib.sha256(data).hexdigest()
-        base = dict(src=source, size=len(data), sha=sha[:12], clip_counter=counter,
+        self._offer("text", text.encode("utf-8"), C.text_summary(text), secret, source, counter,
                     content=text if self.show_content and not secret else None)
+
+    def clipboard_image(self, data, mime, width, height, source="this machine", counter=None):
+        """Called by the shell's clipboard watcher for a change that holds a picture and no text."""
+        if mime not in IMAGE_MIMES or not data:
+            return self._log(what="seen", src=source, note=f"picture in a format not sent ({mime})")
+        self._offer("image", data, {"mime": mime, "width": int(width), "height": int(height)}, False, source, counter)
+
+    def _offer(self, kind, data, summary, secret, source, counter, content=None):
+        sha = hashlib.sha256(data).hexdigest()
+        base = dict(src=source, kind=kind, size=len(data), sha=sha[:12], clip_counter=counter, content=content)
         now = time.time()
+        ikey = _image_key(dict(summary, kind=kind)) if kind == "image" else None
         with self.lock:
             for h in [h for h, t in self._wrote.items() if now - t > self.keep_seconds()]:
                 del self._wrote[h]
             wrote = self._wrote.get(sha)
+            # A picture can come back re-encoded (Apple's or Windows' own clipboard sync), so the same size in
+            # pixels counts as an echo when it arrives from another device.
+            if wrote is None and ikey and source != "this machine":
+                wrote = self._wrote.get(ikey)
         if wrote is not None and (now - wrote < 1.5 or source != "this machine"):
             return self._log(what="dropped as echo", **base)
         if secret:
@@ -595,7 +635,7 @@ class Engine:
             ctr = max(g.get("ctr", 0), self.applied[0]) + 1
             g["ctr"] = ctr
             self.store.set("group", g)
-            meta = dict(C.text_summary(text), id=os.urandom(8).hex(), ctr=ctr, origin=self.me["id"], kind="text",
+            meta = dict(summary, id=os.urandom(8).hex(), ctr=ctr, origin=self.me["id"], kind=kind,
                         size=len(data), sha256=sha, ts=now_ms())
             self.applied = (ctr, self.me["id"])
             self.latest = {"meta": meta, "data": data, "at": now}
@@ -617,6 +657,9 @@ class Engine:
         for m in self.members():
             path = self.route(m["id"])
             if path is None:
+                continue
+            if path == "relay" and meta["kind"] != "text":
+                self._log(what="pictures do not go through the relay", peer=m["id"], **{k: base[k] for k in ("src", "size", "sha")})
                 continue
             if len(data) > self._limit_for(m["id"], path):
                 self._log(what=f"too big for {path}", peer=m["id"], **{k: base[k] for k in ("src", "size", "sha")})
@@ -724,7 +767,7 @@ class Engine:
     def _set_last_copy(self, meta, direction, peers, paths, tr):
         self.last_copy = {"at": time.time(), "direction": direction, "peers": peers, "paths": sorted(set(paths)),
                           "kind": meta["kind"], "size": meta["size"],
-                          "chars": meta.get("chars", 0), "words": meta.get("words", 0), "lines": meta.get("lines", 0),
+                          **{k: meta.get(k, 0) for k in SUMMARY_KEYS},
                           "secs": (tr.finished - tr.started) if tr and tr.finished else 0,
                           "rate": tr.avg_rate() if tr else 0}
         self.ui.state_changed()
@@ -762,6 +805,10 @@ class Engine:
             except OSError:
                 pass
         self.ui.log(line)
+
+
+def _image_key(meta):
+    return f"img:{meta.get('width', 0)}x{meta.get('height', 0)}"
 
 
 class _Replay(P.Pipe):

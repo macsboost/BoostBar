@@ -76,7 +76,12 @@ namespace ClipBridge
             return bad;
         }
 
-        sealed class Clip : IClipboardWriter { public volatile string Text; public Engine E; public void WriteText(string s) { Text = s; E?.ClipboardChanged(s); } }
+        sealed class Clip : IClipboardWriter
+        {
+            public volatile string Text; public volatile byte[] Image; public Engine E;
+            public void WriteText(string s) { Text = s; E?.ClipboardChanged(s); }
+            public void WriteImage(byte[] d, string mime) { Image = d; E?.ClipboardImage(d, mime, 4032, 3024); }
+        }
         sealed class UI : IEngineUI
         {
             public volatile string Sas = "";
@@ -124,6 +129,10 @@ namespace ClipBridge
                 var big = string.Concat(Enumerable.Repeat("0123456789abcdef\n", 60000));
                 B.Item2.Text = big; b.ClipboardChanged(big);
                 if (!Wait(() => A.Item2.Text == big, 20)) bad.Add("large copy b to a");
+                var photo = C.Random(3 * 1024 * 1024);
+                A.Item2.Image = photo; a.ClipboardImage(photo, "image/jpeg", 4032, 3024);
+                if (!Wait(() => B.Item2.Image != null && C.Eq(B.Item2.Image, photo), 20)) bad.Add("picture a to b");
+                if (b.Last == null || b.Last.Kind != "image" || b.Last.Width != 4032) bad.Add("picture summary");
                 var O = Make("outsider"); O.Item1.CreateGroup();
                 var oo = Pair();
                 T.Spawn(() => a.HandlePipe(oo.Item2, false));

@@ -88,7 +88,7 @@ member with the smaller id and close the other.
 |---|---|---|
 | `members` | `group_id`, `members` (entries), `removed` (id to ms) | Sent first on every session and on every change. Merge: add unknown entries whose id matches their keys; add unknown removals. A member that finds itself removed leaves the group. |
 | `hello` | `ctr`, `origin` | The newest copy this side has applied. If the receiver holds a newer copy younger than its keep time it sends it. |
-| `start` | `id` (16 hex), `ctr`, `origin`, `kind` ("text"), `size`, `sha256`, `chars`, `words`, `lines`, `ts` (ms) | A copy begins. |
+| `start` | `id` (16 hex), `ctr`, `origin`, `kind`, `size`, `sha256`, `ts` (ms), and for text `chars`, `words`, `lines`, or for a picture `mime`, `width`, `height` | A copy begins. |
 | `end` | `id` | All pieces sent. |
 | `cancel` | `id` | Either side stops a transfer. |
 | `ack` | `id`, `what` | The receiver finished (`applied`, `dropped as echo`, `dropped as old`). |
@@ -108,6 +108,12 @@ member with the smaller id and close the other.
   own write), and for the keep time when the platform marks the change as coming from another device (Apple, Windows
   cloud clipboard).
 - A new local copy cancels this member's older outgoing transfer.
+- Kinds: `text` (UTF-8) and `image` with `mime` `image/png` or `image/jpeg`, the bytes as copied. A receiver
+  refuses any other kind or format with `cancel`. A machine that copies a picture in another format (TIFF, HEIC,
+  a Windows bitmap) converts it to PNG, or to JPEG if the PNG would pass the network limit. Pictures never go
+  through the relay. When a copy holds both text and a picture, the text is sent.
+- A picture can come back re-encoded through Apple's or Windows' own clipboard sync, so a member also ignores,
+  for the keep time, a picture from another device with the same width and height as one it just wrote.
 - Limits: network 16 MB; Bluetooth `min(4 MB, measured rate × 60 s)` (20 KB/s assumed until measured); relay 256 KB.
 - Piece sizes: 32 KB on the network, 2 KB on Bluetooth.
 

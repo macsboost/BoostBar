@@ -97,7 +97,7 @@ final class HoverView: NSView {
             l += String(format: "   %@/s now, %@/s average", human(tr.rate()), human(tr.avgRate()))
             out.append(l)
             out.append(String(format: "%.0f s elapsed", now() - tr.started) + (tr.secondsLeft().map { String(format: ", %.0f s left", $0) } ?? ""))
-            out.append("\(tr.kind), \(human(Double(tr.size))), \(tr.summary["chars"] ?? 0) characters, \(tr.summary["words"] ?? 0) words, \(tr.summary["lines"] ?? 0) lines")
+            out.append(describe(kind: tr.kind, size: tr.size, mime: tr.mime, s: tr.summary))
             if tr.peers.values.contains(where: { $0.path == "relay" }), let u = sh.relay.usage {
                 out.append("Relay used this month: \(human(Double(intv(u["used"])))) of \(human(Double(intv(u["limit"]))))")
             }
@@ -116,7 +116,7 @@ final class HoverView: NSView {
             let who = lc.peers.map { e.nameOf($0) }.joined(separator: ", ")
             out.append("Last copy: \(ago(lc.at)), \(lc.direction) \(lc.direction == "received" ? "from" : "to") \(who.isEmpty ? "nobody" : who)"
                        + (lc.paths.isEmpty ? "" : " by \(lc.paths.joined(separator: ", "))"))
-            out.append("\(lc.kind), \(human(Double(lc.size))), \(lc.chars) characters, \(lc.words) words, \(lc.lines) lines")
+            out.append(describe(kind: lc.kind, size: lc.size, mime: lc.mime, s: lc.summary))
             if lc.secs > 0 { out.append(String(format: "Took %.2f s at %@/s", lc.secs, human(lc.rate))) }
         } else {
             out.append("No copies yet")
@@ -506,7 +506,7 @@ final class Shell: NSObject, EngineUI, NSMenuDelegate {
     }
 
     static func format(_ line: [String: Any]) -> String {
-        let keys = ["what", "src", "peer_name", "size", "sha", "ctr", "clip_counter", "counter_after_read", "read_ms", "types",
+        let keys = ["what", "src", "kind", "peer_name", "size", "sha", "ctr", "clip_counter", "counter_after_read", "read_ms", "types",
                     "secs", "rate", "to", "note", "content"]
         let t = strv(line["time"])
         return String(t.suffix(12)) + "  " + keys.compactMap { k in line[k].map { "\(k)=\($0)" } }.joined(separator: "  ")

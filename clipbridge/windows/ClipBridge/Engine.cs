@@ -19,6 +19,19 @@ namespace ClipBridge
         public static int Order(string kind) => kind == "network" ? 0 : kind == "bluetooth" ? 1 : kind == "relay" ? 2 : 9;
     }
 
+    static class Kinds
+    {
+        public static readonly string[] ImageMimes = { "image/png", "image/jpeg" };
+        public static string ImageKey(long w, long h) => $"img:{w}x{h}";
+
+        /// One line for the hover and the log: what a copy was, never what it said.
+        public static string Describe(string kind, long size, string mime, long chars, long words, long lines, long width, long height)
+        {
+            if (kind == "image") return $"image ({(mime == "image/png" ? "PNG" : mime == "image/jpeg" ? "JPEG" : "image")}), {Art.Human(size)}, {width} × {height}";
+            return $"{kind}, {Art.Human(size)}, {chars} characters, {words} words, {lines} lines";
+        }
+    }
+
     static class T
     {
         public static double Now() => (DateTime.UtcNow - new DateTime(1970, 1, 1)).TotalSeconds;
@@ -31,7 +44,8 @@ namespace ClipBridge
     sealed class Transfer
     {
         public readonly string Id, Direction, Kind; public readonly int Size;
-        public readonly int Chars, Words, Lines;
+        public readonly int Chars, Words, Lines, Width, Height;
+        public readonly string Mime;
         public readonly Dictionary<string, PeerState> Peers = new Dictionary<string, PeerState>();
         public readonly double Started = T.Now();
         public double? Finished;
@@ -43,7 +57,9 @@ namespace ClipBridge
         {
             Id = id; Direction = direction; Kind = meta.Str("kind"); Size = (int)meta.Int("size");
             Chars = (int)meta.Int("chars"); Words = (int)meta.Int("words"); Lines = (int)meta.Int("lines");
+            Width = (int)meta.Int("width"); Height = (int)meta.Int("height"); Mime = meta.Str("mime");
         }
+        public string Describe() => Kinds.Describe(Kind, Size, Mime, Chars, Words, Lines, Width, Height);
         public int DoneBytes { get { lock (Peers) return Peers.Values.Sum(p => p.Done); } }
         public int TotalBytes { get { lock (Peers) return Size * Math.Max(1, Peers.Count); } }
         public double Fraction => TotalBytes == 0 ? 1 : Math.Min(1.0, (double)DoneBytes / TotalBytes);
@@ -73,7 +89,7 @@ namespace ClipBridge
         void RemovedFromGroup();
     }
 
-    interface IClipboardWriter { void WriteText(string s); }
+    interface IClipboardWriter { void WriteText(string s); void WriteImage(byte[] data, string mime); }
 
     interface ITransport
     {
@@ -93,7 +109,8 @@ namespace ClipBridge
 
     sealed class LastCopy
     {
-        public double At, Secs, Rate; public string Direction, Kind; public List<string> Peers, Paths; public int Size, Chars, Words, Lines;
+        public double At, Secs, Rate; public string Direction, Kind, Mime; public List<string> Peers, Paths; public int Size, Chars, Words, Lines, Width, Height;
+        public string Describe() => Kinds.Describe(Kind, Size, Mime, Chars, Words, Lines, Width, Height);
     }
 
     sealed class Engine
@@ -427,7 +444,8 @@ namespace ClipBridge
                     break;
                 case "start":
                     var size = (int)m.Int("size");
-                    if (size > (s.Kind == "network" ? Limits.Network : Limits.Bluetooth) || m.Str("kind") != "text")
+                    bool okKind = m.Str("kind") == "text" || (m.Str("kind") == "image" && Kinds.ImageMimes.Contains(m.Str("mime")));
+                    if (size > (s.Kind == "network" ? Limits.Network : Limits.Bluetooth) || !okKind)
                     { try { s.SendJson(new D { ["t"] = "cancel", ["id"] = id }); } catch { } return; }
                     var tr = new Transfer(id, "recv", m);
                     tr.Peers[s.PeerId] = new PeerState(s.Kind);
@@ -514,13 +532,16 @@ namespace ClipBridge
                     BumpCtr(ctr);
                     latestMeta = meta; latestData = data; latestAt = T.Now();
                     wrote[sha] = T.Now();
+                    if (meta.Str("kind") == "image") wrote[Kinds.ImageKey(meta.Int("width"), meta.Int("height"))] = T.Now();
                 }
             }
-            var text = Encoding.UTF8.GetString(data);
-            if (what == "applied" && !WatchOnly) { Clip?.WriteText(text); SetLastCopy(meta, "received", new List<string> { peer }, new List<string> { path }, tr); }
+            bool isText = meta.Str("kind") == "text";
+            var text = isText ? Encoding.UTF8.GetString(data) : "";
+            if (what == "applied" && !WatchOnly) { if (isText) Clip?.WriteText(text); else Clip?.WriteImage(data, meta.Str("mime")); SetLastCopy(meta, "received", new List<string> { peer }, new List<string> { path }, tr); }
             double dur = tr != null && tr.Finished.HasValue ? tr.Finished.Value - tr.Started : 0;
             var line = new D { ["what"] = what, ["src"] = path, ["peer"] = peer, ["size"] = data.Length, ["sha"] = sha.Substring(0, Math.Min(12, sha.Length)), ["ctr"] = ctr, ["secs"] = Math.Round(dur, 3), ["rate"] = dur > 0 ? (int)(data.Length / dur) : 0 };
-            if (ShowContent) line["content"] = text;
+            line["kind"] = meta.Str("kind");
+            if (ShowContent && isText) line["content"] = text;
             Log(line);
             return what;
         }
@@ -543,21 +564,39 @@ namespace ClipBridge
         }
 
         // ---- sending -------------------------------------------------------------------------------------
-        /// Called by the shell's clipboard watcher for every change it sees.
+        /// Called by the shell's clipboard watcher for every text change it sees.
         public void ClipboardChanged(string text, bool secret = false, string source = "this machine", D extra = null)
         {
-            var b0 = new D { ["src"] = source };
-            if (extra != null) foreach (var kv in extra) b0[kv.Key] = kv.Value;
-            if (text == null) { b0["what"] = "seen"; b0["note"] = "no text"; Log(b0); return; }
-            var data = Encoding.UTF8.GetBytes(text);
+            if (text == null)
+            {
+                var l = new D { ["what"] = "seen", ["src"] = source, ["note"] = "no text or picture" };
+                if (extra != null) foreach (var kv in extra) l[kv.Key] = kv.Value;
+                Log(l); return;
+            }
+            Offer("text", Encoding.UTF8.GetBytes(text), C.TextSummary(text), secret, source, extra, ShowContent && !secret ? text : null);
+        }
+
+        /// Called by the shell's clipboard watcher for a change that holds a picture and no text.
+        public void ClipboardImage(byte[] data, string mime, int width, int height, string source = "this machine", D extra = null)
+        {
+            if (!Kinds.ImageMimes.Contains(mime) || data == null || data.Length == 0)
+            { Log(new D { ["what"] = "seen", ["src"] = source, ["note"] = "picture in a format not sent (" + mime + ")" }); return; }
+            Offer("image", data, new D { ["mime"] = mime, ["width"] = width, ["height"] = height }, false, source, extra, null);
+        }
+
+        void Offer(string kind, byte[] data, D summary, bool secret, string source, D extra, string content)
+        {
             var sha = C.Hex(C.Sha256(data));
-            b0["size"] = data.Length; b0["sha"] = sha.Substring(0, 12);
-            if (ShowContent && !secret) b0["content"] = text;
+            var b0 = new D { ["src"] = source, ["kind"] = kind, ["size"] = data.Length, ["sha"] = sha.Substring(0, 12) };
+            if (extra != null) foreach (var kv in extra) b0[kv.Key] = kv.Value;
+            if (content != null) b0["content"] = content;
+            string ikey = kind == "image" ? Kinds.ImageKey(summary.Int("width"), summary.Int("height")) : null;
             double t = T.Now(), w = -1;
             lock (gate)
             {
                 foreach (var k in wrote.Where(kv => t - kv.Value > KeepSeconds).Select(kv => kv.Key).ToList()) wrote.Remove(k);
                 if (wrote.TryGetValue(sha, out var ww)) w = ww;
+                else if (ikey != null && source != "this machine" && wrote.TryGetValue(ikey, out var wi)) w = wi;
             }
             if (w >= 0 && (t - w < EchoSeconds || source != "this machine")) { b0["what"] = "dropped as echo"; Log(b0); return; }
             if (secret) { b0.Remove("sha"); b0["what"] = "skipped as secret"; Log(b0); return; }
@@ -569,8 +608,8 @@ namespace ClipBridge
                 var g = Group ?? new D();
                 long ctr = Math.Max(g.Int("ctr"), appliedCtr) + 1;
                 g["ctr"] = ctr; Store.Set("group", g);
-                meta = new D { ["id"] = C.Hex(C.Random(8)), ["ctr"] = ctr, ["origin"] = MeId, ["kind"] = "text", ["size"] = data.Length, ["sha256"] = sha, ["ts"] = T.NowMs() };
-                foreach (var kv in C.TextSummary(text)) meta[kv.Key] = kv.Value;
+                meta = new D { ["id"] = C.Hex(C.Random(8)), ["ctr"] = ctr, ["origin"] = MeId, ["kind"] = kind, ["size"] = data.Length, ["sha256"] = sha, ["ts"] = T.NowMs() };
+                foreach (var kv in summary) meta[kv.Key] = kv.Value;
                 appliedCtr = ctr; appliedOrigin = MeId;
                 latestMeta = meta; latestData = data; latestAt = t;
                 if (outCurrent != null && outCurrent.State == "active") outCurrent.Cancelled = true;
@@ -593,6 +632,7 @@ namespace ClipBridge
             {
                 var mid = m.Str("id"); var path = Route(mid);
                 if (path == null) continue;
+                if (path == "relay" && meta.Str("kind") != "text") { Log(new D { ["what"] = "pictures do not go through the relay", ["peer"] = mid, ["src"] = b0.Str("src"), ["size"] = data.Length }); continue; }
                 if (data.Length > LimitFor(mid, path)) { Log(new D { ["what"] = "too big for " + path, ["peer"] = mid, ["src"] = b0.Str("src"), ["size"] = data.Length }); continue; }
                 tr.Peers[mid] = new PeerState(path);
                 plan.Add(Tuple.Create(m, path));
@@ -704,6 +744,7 @@ namespace ClipBridge
             {
                 At = T.Now(), Direction = direction, Peers = peers, Paths = paths.Distinct().OrderBy(x => x).ToList(), Kind = meta.Str("kind"),
                 Size = (int)meta.Int("size"), Chars = (int)meta.Int("chars"), Words = (int)meta.Int("words"), Lines = (int)meta.Int("lines"),
+                Mime = meta.Str("mime"), Width = (int)meta.Int("width"), Height = (int)meta.Int("height"),
                 Secs = tr != null && tr.Finished.HasValue ? tr.Finished.Value - tr.Started : 0, Rate = tr?.AvgRate() ?? 0,
             };
             UI?.StateChanged();

@@ -76,6 +76,8 @@ enum Vectors {
             var text: String?
             weak var engine: Engine?
             func writeText(_ s: String) { text = s; engine?.clipboardChanged(s) }
+            var image: Data?
+            func writeImage(_ d: Data, mime: String) { image = d; engine?.clipboardImage(d, mime: mime, width: 4032, height: 3024) }
         }
         final class UI: EngineUI {
             var sas = ""
@@ -122,6 +124,11 @@ enum Vectors {
         let big = String(repeating: "0123456789abcdef\n", count: 60000)
         cb.text = big; b.clipboardChanged(big)
         if !wait({ ca.text == big }, 20) { bad.append("large copy b to a") }
+        let photo = C.random(3 * 1024 * 1024)
+        ca.image = photo
+        a.clipboardImage(photo, mime: "image/jpeg", width: 4032, height: 3024)
+        if !wait({ cb.image == photo }, 20) { bad.append("picture a to b") }
+        if b.lastCopy?.kind != "image" || b.lastCopy?.width != 4032 { bad.append("picture summary") }
         // an outsider with its own group is refused
         let (o, _, _) = make("outsider")
         o.createGroup()

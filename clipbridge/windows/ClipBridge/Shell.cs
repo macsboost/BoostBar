@@ -86,27 +86,70 @@ namespace ClipBridge
         {
             uint seq = GetClipboardSequenceNumber();
             if (seq == ignore) return;             // our own write is not a new copy
-            string text = null; bool secret = false; var sw = Stopwatch.StartNew();
+            string text = null; bool secret = false; byte[] pic = null; string mime = null; int w = 0, h = 0, fmts = 0;
+            var sw = Stopwatch.StartNew();
             for (int i = 0; i < 5; i++)
             {
                 try
                 {
                     var data = Clipboard.GetDataObject();
                     if (data == null) break;
+                    fmts = data.GetFormats().Length;
                     secret = data.GetDataPresent("ExcludeClipboardContentFromMonitorProcessing") || IsZero(data, "CanIncludeInClipboardHistory");
-                    text = secret ? "" : data.GetDataPresent(DataFormats.UnicodeText) ? data.GetData(DataFormats.UnicodeText) as string : null;
+                    if (secret) { text = ""; break; }
+                    text = data.GetDataPresent(DataFormats.UnicodeText) ? data.GetData(DataFormats.UnicodeText) as string : null;
+                    if (text == null) ReadPicture(data, out pic, out mime, out w, out h);
                     break;
                 }
                 catch { System.Threading.Thread.Sleep(30); }     // another program has the clipboard open
             }
-            var extra = new D { ["clip_counter"] = (long)seq, ["read_ms"] = sw.ElapsedMilliseconds };
-            var e = Engine; bool sec = secret; string t = text;
-            T.Spawn(() => e?.ClipboardChanged(t, sec, "this machine", extra));
+            var extra = new D { ["clip_counter"] = (long)seq, ["read_ms"] = sw.ElapsedMilliseconds, ["formats"] = fmts };
+            var e = Engine; bool sec = secret; string t = text; byte[] p = pic; string mm = mime; int ww = w, hh = h;
+            if (t == null && p != null) T.Spawn(() => e?.ClipboardImage(p, mm, ww, hh, "this machine", extra));
+            else T.Spawn(() => e?.ClipboardChanged(t, sec, "this machine", extra));
+        }
+
+        /// Takes the picture as copied when the app offered PNG or JPEG; otherwise converts the bitmap to PNG.
+        static void ReadPicture(IDataObject d, out byte[] data, out string mime, out int w, out int h)
+        {
+            data = null; mime = null; w = h = 0;
+            foreach (var f in new[] { Tuple.Create("PNG", "image/png"), Tuple.Create("image/png", "image/png"), Tuple.Create("JFIF", "image/jpeg") })
+            {
+                if (!d.GetDataPresent(f.Item1)) continue;
+                if (d.GetData(f.Item1) is MemoryStream ms && ms.Length > 0) { data = ms.ToArray(); mime = f.Item2; break; }
+            }
+            if (data == null && d.GetDataPresent(DataFormats.Bitmap) && d.GetData(DataFormats.Bitmap) is Image img)
+                using (var o = new MemoryStream()) { img.Save(o, System.Drawing.Imaging.ImageFormat.Png); data = o.ToArray(); mime = "image/png"; }
+            if (data == null) return;
+            try { using (var ms = new MemoryStream(data)) using (var im = Image.FromStream(ms, false, false)) { w = im.Width; h = im.Height; } }
+            catch { data = null; }
         }
 
         static bool IsZero(IDataObject d, string fmt)
         {
             try { return d.GetDataPresent(fmt) && d.GetData(fmt) is MemoryStream ms && ms.Length >= 4 && BitConverter.ToInt32(ms.ToArray(), 0) == 0; } catch { return false; }
+        }
+
+        /// Puts the picture on the clipboard as a bitmap (what most Windows apps paste) and as it arrived.
+        public void WriteImage(byte[] data, string mime)
+        {
+            BeginInvoke((Action)(() =>
+            {
+                try
+                {
+                    var obj = new DataObject();
+                    using (var ms = new MemoryStream(data))
+                    using (var img = Image.FromStream(ms))
+                        obj.SetData(DataFormats.Bitmap, true, new Bitmap(img));
+                    obj.SetData(mime == "image/png" ? "PNG" : "JFIF", false, new MemoryStream(data));
+                    for (int i = 0; i < 5; i++)
+                    {
+                        try { Clipboard.SetDataObject(obj, true, 3, 50); ignore = GetClipboardSequenceNumber(); return; }
+                        catch { System.Threading.Thread.Sleep(40); }
+                    }
+                }
+                catch (Exception ex) { Engine?.Log(new D { ["what"] = "failed", ["note"] = "could not put the picture on the clipboard: " + ex.Message }); }
+            }));
         }
 
         public void WriteText(string s)
@@ -235,7 +278,7 @@ namespace ClipBridge
                 o.Add($"{tr.Fraction * 100:0}%  {Art.Human(tr.DoneBytes)} of {Art.Human(tr.TotalBytes)}   {Art.Human(tr.Rate())}/s now, {Art.Human(tr.AvgRate())}/s average");
                 var left = tr.SecondsLeft();
                 o.Add($"{T.Now() - tr.Started:0} s elapsed" + (left.HasValue ? $", {left.Value:0} s left" : ""));
-                o.Add($"{tr.Kind}, {Art.Human(tr.Size)}, {tr.Chars} characters, {tr.Words} words, {tr.Lines} lines");
+                o.Add(tr.Describe());
                 return o;
             }
             switch (e.Status())
@@ -252,7 +295,7 @@ namespace ClipBridge
             {
                 var who = string.Join(", ", lc.Peers.Select(e.NameOf));
                 o.Add($"Last copy: {Art.Ago(lc.At)}, {lc.Direction} {(lc.Direction == "received" ? "from" : "to")} {(who.Length == 0 ? "nobody" : who)}" + (lc.Paths.Count == 0 ? "" : " by " + string.Join(", ", lc.Paths)));
-                o.Add($"{lc.Kind}, {Art.Human(lc.Size)}, {lc.Chars} characters, {lc.Words} words, {lc.Lines} lines");
+                o.Add(lc.Describe());
                 if (lc.Secs > 0) o.Add($"Took {lc.Secs:0.00} s at {Art.Human(lc.Rate)}/s");
             }
             else o.Add("No copies yet");
@@ -426,7 +469,7 @@ namespace ClipBridge
 
         public static string Format(D line)
         {
-            var keys = new[] { "what", "src", "peer_name", "size", "sha", "ctr", "clip_counter", "read_ms", "secs", "rate", "to", "note", "content" };
+            var keys = new[] { "what", "src", "kind", "peer_name", "size", "sha", "ctr", "clip_counter", "read_ms", "secs", "rate", "to", "note", "content" };
             var t = line.Str("time");
             return (t.Length > 12 ? t.Substring(t.Length - 12) : t) + "  " + string.Join("  ", keys.Where(line.ContainsKey).Select(k => $"{k}={line[k]}"));
         }

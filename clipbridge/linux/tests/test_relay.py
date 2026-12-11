@@ -63,6 +63,11 @@ def test_relay():
     cb.user_copies("and back")
     assert wait(lambda: ca.text == "and back", 10)
 
+    # pictures stay off the relay
+    ca.text = ("image/png", b"x" * 100)
+    a.clipboard_image(b"x" * 100, "image/png", 10, 10)
+    assert wait(lambda: any(l.get("what") == "pictures do not go through the relay" for l in a.log_lines))
+
     # the server never saw the text
     assert b"across town" not in repr(st.inbox).encode()
 
