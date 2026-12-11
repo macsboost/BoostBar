@@ -4,6 +4,7 @@ import threading
 from gi.repository import GLib, Gtk
 
 from . import alerts as alerts_mod, corners as corners_mod, lights as lights_mod, power, prefs as prefs_mod
+from . import radar as radar_mod
 from .weather import geocode
 
 
@@ -192,7 +193,8 @@ class SettingsWindow(Gtk.Window):
                                        'from Open-Meteo; severe weather alerts (US only) from the National Weather Service.')
         self.header(b, 'In the hover')
         self.check(b, 'Show the radar loop (rain in the last hour, from RainViewer)', 'weather_radar')
-        self.note(b, 'The radar is fetched only when you point at the weather. State lines show in the US only.')
+        self.combo(b, 'Radar zoom', radar_mod.SPANS, 'weather_radar_span')
+        self.note(b, 'The radar is fetched only when you point at the weather. RainViewer covers the whole world; state lines show in the US only.')
         self.header(b, 'Units')
         self.check(b, 'Fahrenheit and mph (off: Celsius and km/h)', 'fahrenheit')
         return b
