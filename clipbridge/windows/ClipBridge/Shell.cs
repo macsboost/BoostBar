@@ -1,0 +1,461 @@
+// The tray shell: paperclip icon (with the transfer bar drawn inside it), hover panel, menu, pairing prompts,
+// the clipboard listener and the log window.
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Windows.Forms;
+using D = System.Collections.Generic.Dictionary<string, object>;
+
+namespace ClipBridge
+{
+    static class Art
+    {
+        public static string Human(double n) => n < 1024 ? $"{n:0} bytes" : n < 1024 * 1024 ? $"{n / 1024:0.0} KB" : $"{n / 1024 / 1024:0.0} MB";
+
+        public static string Ago(double t)
+        {
+            var d = Math.Max(0, T.Now() - t);
+            var when = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddSeconds(t).ToLocalTime().ToString("h:mm tt");
+            return d < 60 ? $"just now, {when}" : d < 3600 ? $"{(int)(d / 60)} min ago, {when}" : when;
+        }
+
+        /// The paperclip in a `size` square. `bar` (0..1) draws the transfer bar along the bottom.
+        public static Bitmap Paperclip(int size, string state, double? bar, string direction, bool failed, Color ink)
+        {
+            var bmp = new Bitmap(size, size);
+            using (var g = Graphics.FromImage(bmp))
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                float s = size / 24f;
+                g.ScaleTransform(s, s);
+                var col = Color.FromArgb(state == "ready" ? 255 : 115, ink);
+                var st = g.Save();
+                g.TranslateTransform(12, bar.HasValue ? 10f : 11.5f);
+                g.RotateTransform(35);
+                g.TranslateTransform(-12, -11);
+                using (var pen = new Pen(col, 1.9f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
+                using (var path = new GraphicsPath())
+                {
+                    path.AddLine(8, 7, 8, 15.5f);
+                    path.AddArc(8, 11.5f, 8, 8, 180, -180);
+                    path.AddLine(16, 15.5f, 16, 5.5f);
+                    path.AddArc(10.5f, 2.75f, 5.5f, 5.5f, 0, -180);
+                    path.AddLine(10.5f, 5.5f, 10.5f, 14.5f);
+                    path.AddArc(10.5f, 13f, 3, 3, 180, -180);
+                    path.AddLine(13.5f, 14.5f, 13.5f, 8);
+                    g.DrawPath(pen, path);
+                }
+                g.Restore(st);
+                if (state == "paused") using (var pen = new Pen(Color.FromArgb(240, 80, 80), 2f)) g.DrawLine(pen, 4, 20, 20, 3);
+                if (bar.HasValue)
+                {
+                    using (var back = new SolidBrush(Color.FromArgb(90, ink))) g.FillRectangle(back, 1, 20, 22, 3.5f);
+                    float w = 22 * (float)Math.Max(0, Math.Min(1, bar.Value));
+                    using (var fill = new SolidBrush(failed ? Color.FromArgb(240, 80, 80) : Color.FromArgb(64, 190, 255)))
+                        g.FillRectangle(fill, direction == "send" ? 1 : 23 - w, 20, w, 3.5f);
+                }
+            }
+            return bmp;
+        }
+    }
+
+    /// Hidden window that hears clipboard changes and owns clipboard writes (both must happen on an STA thread).
+    sealed class ClipboardWatcher : Form, IClipboardWriter
+    {
+        [DllImport("user32.dll")] static extern bool AddClipboardFormatListener(IntPtr hwnd);
+        [DllImport("user32.dll")] static extern uint GetClipboardSequenceNumber();
+        public Engine Engine;
+        uint ignore;
+
+        public ClipboardWatcher() { var _ = Handle; AddClipboardFormatListener(Handle); }
+        protected override void SetVisibleCore(bool value) => base.SetVisibleCore(false);
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == 0x031D) OnChange();      // WM_CLIPBOARDUPDATE
+            base.WndProc(ref m);
+        }
+
+        void OnChange()
+        {
+            uint seq = GetClipboardSequenceNumber();
+            if (seq == ignore) return;             // our own write is not a new copy
+            string text = null; bool secret = false; var sw = Stopwatch.StartNew();
+            for (int i = 0; i < 5; i++)
+            {
+                try
+                {
+                    var data = Clipboard.GetDataObject();
+                    if (data == null) break;
+                    secret = data.GetDataPresent("ExcludeClipboardContentFromMonitorProcessing") || IsZero(data, "CanIncludeInClipboardHistory");
+                    text = secret ? "" : data.GetDataPresent(DataFormats.UnicodeText) ? data.GetData(DataFormats.UnicodeText) as string : null;
+                    break;
+                }
+                catch { System.Threading.Thread.Sleep(30); }     // another program has the clipboard open
+            }
+            var extra = new D { ["clip_counter"] = (long)seq, ["read_ms"] = sw.ElapsedMilliseconds };
+            var e = Engine; bool sec = secret; string t = text;
+            T.Spawn(() => e?.ClipboardChanged(t, sec, "this machine", extra));
+        }
+
+        static bool IsZero(IDataObject d, string fmt)
+        {
+            try { return d.GetDataPresent(fmt) && d.GetData(fmt) is MemoryStream ms && ms.Length >= 4 && BitConverter.ToInt32(ms.ToArray(), 0) == 0; } catch { return false; }
+        }
+
+        public void WriteText(string s)
+        {
+            BeginInvoke((Action)(() =>
+            {
+                for (int i = 0; i < 5; i++)
+                {
+                    try { Clipboard.SetDataObject(s, true, 3, 50); ignore = GetClipboardSequenceNumber(); return; }
+                    catch { System.Threading.Thread.Sleep(40); }
+                }
+            }));
+        }
+    }
+
+    sealed class HoverForm : Form
+    {
+        public Shell Shell;
+        public HoverForm()
+        {
+            FormBorderStyle = FormBorderStyle.None; ShowInTaskbar = false; TopMost = true; StartPosition = FormStartPosition.Manual;
+            BackColor = Color.FromArgb(32, 32, 36); DoubleBuffered = true; Font = new Font("Segoe UI", 9f);
+        }
+        protected override bool ShowWithoutActivation => true;
+        protected override CreateParams CreateParams { get { var p = base.CreateParams; p.ExStyle |= 0x08000000 | 0x80; return p; } }   // no activate, tool window
+
+        public Size Wanted()
+        {
+            int chart = Shell.Engine.ActiveTransfer() == null ? 0 : 92;
+            return new Size(LogicalToDeviceUnits(420), LogicalToDeviceUnits(Shell.Lines().Count * 18 + 18 + chart));
+        }
+
+        protected override void OnPaint(PaintEventArgs pe)
+        {
+            var g = pe.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias;
+            float k = DeviceDpi / 96f; g.ScaleTransform(k, k);
+            float y = 9, W = Width / k;
+            var tr = Shell.Engine.ActiveTransfer();
+            if (tr != null)
+            {
+                var r = new RectangleF(10, y, W - 20, 62);
+                using (var b = new SolidBrush(Color.FromArgb(20, 20, 22))) g.FillRectangle(b, r);
+                var s = tr.SamplesCopy(); var pts = new List<PointF>(); var rates = new List<Tuple<double, double>>();
+                if (s.Count > 1)
+                {
+                    var prev = s[0];
+                    foreach (var x in s.Skip(1)) if (x.Item1 - prev.Item1 >= 0.25) { rates.Add(Tuple.Create(x.Item1, (x.Item2 - prev.Item2) / (x.Item1 - prev.Item1))); prev = x; }
+                }
+                if (rates.Count > 1)
+                {
+                    double top = Math.Max(1, rates.Max(p => p.Item2)), span = Math.Max(1, rates.Last().Item1);
+                    foreach (var p in rates) pts.Add(new PointF(r.Left + 3 + (float)(p.Item1 / span) * (r.Width - 6), r.Bottom - 3 - (float)(p.Item2 / top) * (r.Height - 10)));
+                    using (var pen = new Pen(Color.FromArgb(64, 190, 255), 1.6f)) g.DrawLines(pen, pts.ToArray());
+                    using (var f = new Font("Segoe UI", 7.5f)) g.DrawString($"peak {Art.Human(top)}/s", f, Brushes.Gray, r.Left + 3, r.Top + 1);
+                }
+                y += 68;
+                using (var b = new SolidBrush(Color.FromArgb(70, 70, 76))) g.FillRectangle(b, 10, y, W - 20, 8);
+                using (var b = new SolidBrush(Color.FromArgb(64, 190, 255))) g.FillRectangle(b, 10, y, (W - 20) * (float)tr.Fraction, 8);
+                y += 16;
+            }
+            int i = 0;
+            foreach (var line in Shell.Lines())
+            {
+                using (var f = new Font("Segoe UI", 9f, i == 0 ? FontStyle.Bold : FontStyle.Regular)) g.DrawString(line, f, Brushes.White, 10, y);
+                y += 18; i++;
+            }
+        }
+    }
+
+    sealed class Shell : ApplicationContext, IEngineUI
+    {
+        public readonly Engine Engine;
+        readonly ClipboardWatcher clip = new ClipboardWatcher();
+        readonly Lan lan; readonly Ble ble; readonly RelayClient relay;
+        readonly NotifyIcon icon = new NotifyIcon();
+        readonly HoverForm hover = new HoverForm();
+        readonly Timer timer = new Timer { Interval = 100 };
+        readonly Control ui;
+        volatile bool dirty = true;
+        double lastHover; string lastIconKey = ""; IntPtr lastHicon = IntPtr.Zero;
+        Form logForm; TextBox logBox; Form note; Label noteLabel; string noteKey = "";
+        static readonly string[] Levels = { "Nothing in the tray", "Paperclip and bar", "Paperclip, bar and time left", "Also open the chart by itself" };
+        [DllImport("user32.dll")] static extern bool DestroyIcon(IntPtr h);
+
+        public Shell(Store store, string dir)
+        {
+            ui = clip;
+            Engine = new Engine(store, clip, this) { LogPath = Path.Combine(dir, "log.jsonl"), EchoSeconds = 15 };
+            clip.Engine = Engine;
+            lan = new Lan(Engine);
+            ble = new Ble(Engine);
+            relay = new RelayClient(Engine);
+            hover.Shell = this;
+            icon.Visible = true;
+            icon.ContextMenuStrip = new ContextMenuStrip();
+            icon.ContextMenuStrip.Opening += (s, a) => BuildMenu();
+            icon.MouseMove += (s, a) => { lastHover = T.Now(); dirty = true; };
+            timer.Tick += (s, a) => Tick();
+            timer.Start();
+            Engine.Log(new D { ["what"] = "started", ["note"] = "ClipBridge Beta " + Application.ProductVersion + ", " + Environment.OSVersion });
+        }
+
+        // ---- engine callbacks (any thread) ---------------------------------------------------------------
+        public void StateChanged() => dirty = true;
+        public void TransferChanged(Transfer t) => dirty = true;
+        public void RemovedFromGroup() => Post(() => Info("This PC was removed from the group."));
+        public void Log(D line) => Post(() => AppendLog(line));
+        void Post(Action a) { try { ui.BeginInvoke(a); } catch { } }
+
+        public void JoinRequest(D peer, string sas, Action<bool> respond) => Post(() =>
+        {
+            var r = MessageBox.Show($"{peer.Str("name")} wants to join.\n\nCheck that it shows the same number:\n\n{sas.Substring(0, 3)} {sas.Substring(3)}\n\nApprove?",
+                "ClipBridge", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2, MessageBoxOptions.DefaultDesktopOnly);
+            respond(r == DialogResult.Yes);
+        });
+
+        // ---- status text shared by the hover panel and the menu ------------------------------------------
+        public List<string> Lines()
+        {
+            var e = Engine; var o = new List<string>();
+            var tr = e.ActiveTransfer();
+            if (tr != null)
+            {
+                List<string> who; lock (tr.Peers) who = tr.Peers.Select(p => $"{e.NameOf(p.Key)} by {p.Value.Path}").OrderBy(x => x).ToList();
+                o.Add((tr.Direction == "send" ? "Sending to " : "Receiving from ") + string.Join(", ", who));
+                o.Add($"{tr.Fraction * 100:0}%  {Art.Human(tr.DoneBytes)} of {Art.Human(tr.TotalBytes)}   {Art.Human(tr.Rate())}/s now, {Art.Human(tr.AvgRate())}/s average");
+                var left = tr.SecondsLeft();
+                o.Add($"{T.Now() - tr.Started:0} s elapsed" + (left.HasValue ? $", {left.Value:0} s left" : ""));
+                o.Add($"{tr.Kind}, {Art.Human(tr.Size)}, {tr.Chars} characters, {tr.Words} words, {tr.Lines} lines");
+                return o;
+            }
+            switch (e.Status())
+            {
+                case "off": o.Add("ClipBridge is off (no group yet)"); break;
+                case "paused": o.Add("Paused"); break;
+                case "alone": o.Add("On. No other machine is reachable."); break;
+                default: o.Add("ClipBridge is on"); break;
+            }
+            var inv = e.InviteOpen();
+            if (inv != null) o.Add($"Invite code: {inv.Code.Substring(0, 4)} {inv.Code.Substring(4)}  ({(int)(inv.Until - T.Now())} s left)");
+            var lc = e.Last;
+            if (lc != null)
+            {
+                var who = string.Join(", ", lc.Peers.Select(e.NameOf));
+                o.Add($"Last copy: {Art.Ago(lc.At)}, {lc.Direction} {(lc.Direction == "received" ? "from" : "to")} {(who.Length == 0 ? "nobody" : who)}" + (lc.Paths.Count == 0 ? "" : " by " + string.Join(", ", lc.Paths)));
+                o.Add($"{lc.Kind}, {Art.Human(lc.Size)}, {lc.Chars} characters, {lc.Words} words, {lc.Lines} lines");
+                if (lc.Secs > 0) o.Add($"Took {lc.Secs:0.00} s at {Art.Human(lc.Rate)}/s");
+            }
+            else o.Add("No copies yet");
+            foreach (var m in e.Members()) { var r = e.Route(m.Str("id")); o.Add($"{m.Str("name")}: {(r == null ? "Not reachable" : char.ToUpper(r[0]) + r.Substring(1))}"); }
+            if (relay.Linked && relay.Usage != null) o.Add($"Relay used this month: {Art.Human(relay.Usage.Num("used"))} of {Art.Human(relay.Usage.Num("limit"))}");
+            if (ble.Note != "on") o.Add("Bluetooth: " + ble.Note);
+            if (e.WatchOnly) o.Add("Watch only: logging, sending nothing");
+            return o;
+        }
+
+        // ---- tray icon and hover panel -------------------------------------------------------------------
+        Transfer Shown()
+        {
+            var t = Engine.ActiveTransfer();
+            if (t != null) return T.Now() - t.Started > 0.3 ? t : null;
+            return Engine.RecentTransfers().Where(x => x.Finished.HasValue && T.Now() - x.Finished.Value < 1.0 && x.Finished.Value - x.Started > 0.3)
+                .OrderByDescending(x => x.Finished.Value).FirstOrDefault();
+        }
+
+        void Tick()
+        {
+            var active = Engine.ActiveTransfer();
+            bool hovering = T.Now() - lastHover < 1.5;
+            if (active == null && !dirty && !hovering && !hover.Visible) return;
+            dirty = false;
+            var st = Engine.Status(); int level = (int)Engine.Store.Int("display_level");
+            icon.Visible = level >= 2 || Engine.Group == null;
+            var show = level >= 2 ? Shown() : null;
+            var state = st == "off" ? "alone" : st;
+            var left = show != null && show.State == "active" ? show.SecondsLeft() : null;
+            string key = state + "|" + (show == null ? "" : $"{(int)(show.Fraction * 22)}{show.Direction}{show.State}");
+            if (key != lastIconKey)
+            {
+                lastIconKey = key;
+                using (var bmp = Art.Paperclip(32, state, show?.Fraction, show?.Direction ?? "send", show != null && (show.State == "failed" || show.State == "cancelled"), Color.White))
+                {
+                    var h = bmp.GetHicon();
+                    icon.Icon = Icon.FromHandle(h);
+                    if (lastHicon != IntPtr.Zero) DestroyIcon(lastHicon);
+                    lastHicon = h;
+                }
+            }
+            var tip = show != null && show.State == "active"
+                ? $"ClipBridge: {(show.Direction == "send" ? "sending" : "receiving")} {show.Fraction * 100:0}%" + (level >= 3 && left.HasValue ? $", {left.Value:0} s left" : "")
+                : "ClipBridge: " + st;
+            icon.Text = tip.Length > 63 ? tip.Substring(0, 63) : tip;
+            bool want = hovering || (level >= 4 && active != null && T.Now() - active.Started > 0.3);
+            if (want && !(icon.ContextMenuStrip?.Visible ?? false))
+            {
+                var size = hover.Wanted();
+                var area = Screen.FromPoint(Cursor.Position).WorkingArea;
+                var at = hovering ? Cursor.Position : new Point(area.Right - size.Width - 12, area.Bottom);
+                hover.Bounds = new Rectangle(Math.Max(area.Left + 4, Math.Min(at.X - size.Width / 2, area.Right - size.Width - 4)), area.Bottom - size.Height - 8, size.Width, size.Height);
+                if (!hover.Visible) hover.Show();
+                hover.Invalidate();
+            }
+            else if (hover.Visible) hover.Hide();
+            var inv = Engine.InviteOpen();
+            if (inv != null) Note($"Invite code\n\n{inv.Code.Substring(0, 4)} {inv.Code.Substring(4)}\n\n{(int)(inv.Until - T.Now())} s left. Type it on the other machine.", "invite");
+            else if (noteKey == "invite") CloseNote();
+        }
+
+        // ---- menu ----------------------------------------------------------------------------------------
+        void BuildMenu()
+        {
+            hover.Hide(); lastHover = 0;
+            var m = icon.ContextMenuStrip; m.Items.Clear();
+            ToolStripMenuItem Add(ToolStripItemCollection c, string title, Action a, bool on = false)
+            {
+                var it = new ToolStripMenuItem(title) { Checked = on, Enabled = a != null };
+                if (a != null) it.Click += (s, x) => a();
+                c.Add(it);
+                return it;
+            }
+            foreach (var l in Lines().Take(4)) Add(m.Items, l, null);
+            m.Items.Add(new ToolStripSeparator());
+            Add(m.Items, "Add a machine...", AddMachine);
+            Add(m.Items, "Join a group...", JoinGroup);
+            if (Engine.Group != null)
+            {
+                var g = Add(m.Items, "Group", () => { });
+                foreach (var mem in Engine.Members()) { var id = mem.Str("id"); Add(g.DropDownItems, $"Remove {mem.Str("name")}...", () => { if (Confirm($"Remove {Engine.NameOf(id)} from the group?")) T.Spawn(() => Engine.RemoveMember(id)); }); }
+                Add(g.DropDownItems, "Leave group...", () => { if (Confirm("Leave the group? This PC stops sharing its clipboard.")) T.Spawn(Engine.LeaveGroup); });
+            }
+            Add(m.Items, "Pause", () => { Engine.Store.Set("paused", !Engine.Store.Bool("paused")); dirty = true; }, Engine.Store.Bool("paused"));
+            var tr = Engine.ActiveTransfer();
+            if (tr != null) Add(m.Items, "Cancel transfer", () => Engine.CancelTransfer(tr.Id));
+            m.Items.Add(new ToolStripSeparator());
+            Add(m.Items, relay.Linked ? "Unlink from biz-cord" : "Link to biz-cord...", ToggleLink);
+            var d = Add(m.Items, "Show in tray", () => { });
+            for (int i = 0; i < Levels.Length; i++) { int lv = i + 1; Add(d.DropDownItems, Levels[i], () => { Engine.Store.Set("display_level", lv); dirty = true; }, Engine.Store.Int("display_level") == lv); }
+            var k = Add(m.Items, "Keep copies available for", () => { });
+            foreach (var kv in new[] { Tuple.Create(120, "2 minutes"), Tuple.Create(300, "5 minutes"), Tuple.Create(900, "15 minutes") })
+            { int secs = kv.Item1; Add(k.DropDownItems, kv.Item2, () => Engine.Store.Set("keep_seconds", secs), (int)Engine.KeepSeconds == secs); }
+            m.Items.Add(new ToolStripSeparator());
+            Add(m.Items, "Watch only (log, send nothing)", () => { Engine.WatchOnly = !Engine.WatchOnly; dirty = true; }, Engine.WatchOnly);
+            Add(m.Items, "Show content in log", () => Engine.ShowContent = !Engine.ShowContent, Engine.ShowContent);
+            Add(m.Items, "Show log...", ShowLog);
+            Add(m.Items, "Export log...", ExportLog);
+            m.Items.Add(new ToolStripSeparator());
+            Add(m.Items, "Quit ClipBridge Beta", () => { icon.Visible = false; Application.Exit(); });
+        }
+
+        void AddMachine()
+        {
+            // The Windows beta asks for a plain confirmation here; Windows Hello comes with BoostBar integration.
+            if (Confirm("Add a machine to your ClipBridge group?\n\nA code will be shown for two minutes.")) { Engine.StartInvite(); dirty = true; }
+        }
+
+        void JoinGroup()
+        {
+            using (var f = new Form { Text = "Join a group", FormBorderStyle = FormBorderStyle.FixedDialog, StartPosition = FormStartPosition.CenterScreen, ClientSize = new Size(340, 150), MaximizeBox = false, MinimizeBox = false, TopMost = true })
+            {
+                var l = new Label { Text = "On a machine already in the group choose Add a machine, then type its code here.", Left = 12, Top = 10, Width = 316, Height = 34 };
+                var code = new TextBox { Left = 12, Top = 50, Width = 316 };
+                var ip = new TextBox { Left = 12, Top = 80, Width = 316 };
+                var ok = new Button { Text = "Join", Left = 172, Top = 112, Width = 75, DialogResult = DialogResult.OK };
+                var no = new Button { Text = "Cancel", Left = 253, Top = 112, Width = 75, DialogResult = DialogResult.Cancel };
+                f.Controls.AddRange(new Control[] { l, code, ip, ok, no }); f.AcceptButton = ok; f.CancelButton = no;
+                f.Shown += (s, a) => { SetCue(code, "Invite code"); SetCue(ip, "Optional: that machine's IP address"); };
+                if (f.ShowDialog() != DialogResult.OK || C.NormalizeCode(code.Text).Length != 8) return;
+                string c = code.Text, addr = ip.Text.Trim();
+                Note("Looking for the other machine...", "join");
+                T.Spawn(() =>
+                {
+                    Action<string, D> onSas = (sas, peer) => Post(() => Note($"Joining {peer.Str("name")}\n\n{sas.Substring(0, 3)} {sas.Substring(3)}\n\nCheck this number on that machine, then press Approve there.", "join"));
+                    string res;
+                    if (addr.Length > 0) { var p = lan.FindInvite(C.InviteKey(c), 5, addr); res = p == null ? "not found" : Engine.JoinWithPipe(p, C.InviteKey(c), onSas) ? "ok" : "failed"; }
+                    else res = Engine.Join(c, onSas);
+                    Post(() =>
+                    {
+                        CloseNote();
+                        Info(res == "ok" ? "Joined." : res == "failed" ? "Joining did not complete: it was declined, timed out, or the numbers did not match."
+                            : "No machine with that code was found. If both machines are on the same network, this network may block machines from talking to each other. Try Bluetooth range, a phone hotspot, or linking both to biz-cord.");
+                    });
+                });
+            }
+        }
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessage(IntPtr h, int msg, IntPtr w, string l);
+        static void SetCue(TextBox t, string cue) => SendMessage(t.Handle, 0x1501, (IntPtr)1, cue);
+
+        void ToggleLink()
+        {
+            if (relay.Linked) { T.Spawn(relay.Unlink); return; }
+            T.Spawn(() =>
+            {
+                try { relay.Link(url => { try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); } catch { } }); }
+                catch (Exception ex) { Post(() => Info("Could not reach biz-cord: " + ex.Message)); }
+            });
+        }
+
+        // ---- small windows -------------------------------------------------------------------------------
+        void Note(string text, string key)
+        {
+            if (note == null)
+            {
+                note = new Form { Text = "ClipBridge", FormBorderStyle = FormBorderStyle.FixedToolWindow, StartPosition = FormStartPosition.CenterScreen, ClientSize = new Size(380, 170), TopMost = true, ShowInTaskbar = false };
+                noteLabel = new Label { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter, Font = new Font("Segoe UI", 12f) };
+                note.Controls.Add(noteLabel);
+                note.FormClosing += (s, a) => { a.Cancel = true; note.Hide(); if (noteKey == "invite") Engine.CancelInvite(); noteKey = ""; };
+            }
+            noteKey = key;
+            if (noteLabel.Text != text) noteLabel.Text = text;
+            if (!note.Visible) note.Show();
+        }
+
+        void CloseNote() { noteKey = ""; note?.Hide(); }
+        void Info(string text) => MessageBox.Show(text, "ClipBridge", MessageBoxButtons.OK, MessageBoxIcon.Information, MessageBoxDefaultButton.Button1, MessageBoxOptions.DefaultDesktopOnly);
+        bool Confirm(string text) => MessageBox.Show(text, "ClipBridge", MessageBoxButtons.OKCancel, MessageBoxIcon.Question, MessageBoxDefaultButton.Button1, MessageBoxOptions.DefaultDesktopOnly) == DialogResult.OK;
+
+        public static string Format(D line)
+        {
+            var keys = new[] { "what", "src", "peer_name", "size", "sha", "ctr", "clip_counter", "read_ms", "secs", "rate", "to", "note", "content" };
+            var t = line.Str("time");
+            return (t.Length > 12 ? t.Substring(t.Length - 12) : t) + "  " + string.Join("  ", keys.Where(line.ContainsKey).Select(k => $"{k}={line[k]}"));
+        }
+
+        void AppendLog(D line)
+        {
+            if (logBox == null || logBox.IsDisposed) return;
+            logBox.AppendText(Format(line) + "\r\n");
+        }
+
+        void ShowLog()
+        {
+            if (logForm == null || logForm.IsDisposed)
+            {
+                logForm = new Form { Text = "ClipBridge Log", ClientSize = new Size(980, 480), StartPosition = FormStartPosition.CenterScreen };
+                logBox = new TextBox { Multiline = true, ReadOnly = true, Dock = DockStyle.Fill, ScrollBars = ScrollBars.Both, WordWrap = false, Font = new Font("Consolas", 9f), BackColor = Color.White };
+                logForm.Controls.Add(logBox);
+                var sb = new StringBuilder();
+                var all = Engine.LogSnapshot();
+                foreach (var l in all.Skip(Math.Max(0, all.Count - 500))) sb.Append(Format(l)).Append("\r\n");
+                logBox.Text = sb.ToString();
+            }
+            logForm.Show(); logForm.Activate();
+        }
+
+        void ExportLog()
+        {
+            using (var d = new SaveFileDialog { FileName = $"clipbridge-log-{Engine.Me.Str("name").Replace(' ', '_')}-{DateTime.Now:yyyyMMdd-HHmmss}.jsonl", Filter = "Log (*.jsonl)|*.jsonl" })
+                if (d.ShowDialog() == DialogResult.OK) File.WriteAllText(d.FileName, string.Join("\n", Engine.LogSnapshot().Select(J.Write)) + "\n");
+        }
+    }
+}

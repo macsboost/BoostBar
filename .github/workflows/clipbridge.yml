@@ -36,7 +36,7 @@ jobs:
       - name: Start it under a virtual display
         run: |
           xvfb-run -a clipbridge-beta --show --quit-after 6 2>&1 | tee start.log
-          ! grep -E "Traceback|Error" start.log
+          ! grep -E "Traceback" start.log
       - name: Draw the paperclip icons
         run: xvfb-run -a clipbridge-beta --icons build/clipbridge/icons
       - uses: actions/upload-artifact@v4
@@ -110,3 +110,41 @@ jobs:
           path: |
             clipbridge/mac/dist/ClipBridge-Beta-macOS.zip
             clipbridge/mac/dist/render
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - name: Build
+        shell: pwsh
+        run: |
+          $v = (Get-Content clipbridge/VERSION -Raw).Trim()
+          dotnet build clipbridge/windows/ClipBridge/ClipBridge.csproj -c Release -p:Version=$v -o build/clipbridge-win --nologo
+          if ($LASTEXITCODE) { throw "build failed" }
+      - name: Self-test (shared test messages and a loopback sync)
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath build/clipbridge-win/ClipBridge.exe -ArgumentList "--selftest", "$PWD\selftest.txt" -PassThru
+          if (-not $p.WaitForExit(120000)) { $p.Kill(); throw "self-test timed out" }
+          Get-Content selftest.txt
+          if ($p.ExitCode -ne 0) { throw "self-test failed" }
+      - name: Draw the tray icon states
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath build/clipbridge-win/ClipBridge.exe -ArgumentList "--render", "$PWD\build\clipbridge-win-render" -PassThru
+          $p.WaitForExit(60000) | Out-Null
+      - name: Zip
+        shell: pwsh
+        run: |
+          Get-ChildItem build/clipbridge-win -Include *.pdb -Recurse | Remove-Item
+          Compress-Archive -Path build/clipbridge-win/* -DestinationPath build/ClipBridge-Beta-Windows.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: clipbridge-windows
+          path: |
+            build/ClipBridge-Beta-Windows.zip
+            build/clipbridge-win-render

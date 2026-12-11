@@ -187,6 +187,13 @@ class Shell:
         self.level.connect("changed", lambda c: (self.e.store.set("display_level", c.get_active() + 1), self.state_changed()))
         row.pack_start(self.level, False, False, 0)
 
+        self.keep = Gtk.ComboBoxText()
+        for secs, label in ((120, "Keep copies 2 min"), (300, "Keep copies 5 min"), (900, "Keep copies 15 min")):
+            self.keep.append(str(secs), label)
+        self.keep.set_active_id(str(self.e.keep_seconds())) or self.keep.set_active(2)
+        self.keep.connect("changed", lambda c: c.get_active_id() and self.e.store.set("keep_seconds", int(c.get_active_id())))
+        row.pack_start(self.keep, False, False, 0)
+
         row = Gtk.Box(spacing=6)
         box.pack_start(row, False, False, 0)
         wo = Gtk.CheckButton(label="Watch only (log, send nothing)")

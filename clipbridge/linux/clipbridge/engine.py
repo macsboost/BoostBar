@@ -16,7 +16,8 @@ LIMIT_RELAY = 256 * 1024
 BLUETOOTH_SECONDS = 60
 DEFAULT_BLE_RATE = 20_000.0
 CHUNK = {"network": 32 * 1024, "bluetooth": 2 * 1024, "relay": 32 * 1024}
-FRESH_SECONDS = 120
+KEEP_DEFAULT = 900        # how long a copy stays available to hand to a machine that reconnects; settable lower
+KEEP_CHOICES = (120, 300, 900)
 INVITE_SECONDS = 120
 INVITE_TRIES = 5
 ROUTE_ORDER = {"network": 0, "bluetooth": 1, "relay": 2}
@@ -92,7 +93,7 @@ class Engine:
         self.transfers = {}           # tid -> Transfer (recent)
         self._recv = {}               # tid -> {"meta", "buf", "peer", "t"}
         self._out_current = None      # the outgoing Transfer in progress, if any
-        self.latest = None            # {"meta", "data", "at"} newest copy seen, kept FRESH_SECONDS
+        self.latest = None            # {"meta", "data", "at"} newest copy seen, kept self.keep_seconds()
         self.applied = (0, "")        # (ctr, origin) of the newest copy applied or sent
         self._wrote = {}              # sha256 hex -> time we wrote it to the clipboard
         self.last_copy = None         # summary for the idle hover
@@ -104,6 +105,12 @@ class Engine:
         self.log_path = log_path
         self.show_content = False
         self.watch_only = False
+
+    def keep_seconds(self):
+        try:
+            return max(30, min(KEEP_DEFAULT, int(self.store.get("keep_seconds", KEEP_DEFAULT))))
+        except Exception:
+            return KEEP_DEFAULT
 
     # ---- group -------------------------------------------------------------------------------------------
     @property
@@ -429,7 +436,7 @@ class Engine:
             self._merge_members(m, from_id=s.peer_id)
         elif t == "hello":
             lat = self.latest
-            if lat and time.time() - lat["at"] < FRESH_SECONDS and \
+            if lat and time.time() - lat["at"] < self.keep_seconds() and \
                     (lat["meta"]["ctr"], lat["meta"]["origin"]) > (int(m.get("ctr", 0)), str(m.get("origin", ""))):
                 threading.Thread(target=self._send_to_session, args=(s, lat["meta"], lat["data"], None), daemon=True).start()
         elif t == "start":
@@ -519,7 +526,7 @@ class Engine:
         with self.lock:
             if key <= self.applied:
                 what = "dropped as echo" if self.latest and self.latest["meta"]["sha256"] == sha else "dropped as old"
-            elif abs(now_ms() - int(meta.get("ts", 0))) > FRESH_SECONDS * 1000:
+            elif abs(now_ms() - int(meta.get("ts", 0))) > self.keep_seconds() * 1000:
                 what = "dropped as old"
             else:
                 what = "applied"
@@ -572,7 +579,7 @@ class Engine:
                     content=text if self.show_content and not secret else None)
         now = time.time()
         with self.lock:
-            for h in [h for h, t in self._wrote.items() if now - t > FRESH_SECONDS]:
+            for h in [h for h, t in self._wrote.items() if now - t > self.keep_seconds()]:
                 del self._wrote[h]
             wrote = self._wrote.get(sha)
         if wrote is not None and (now - wrote < 1.5 or source != "this machine"):

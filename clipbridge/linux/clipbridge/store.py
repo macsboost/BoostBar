@@ -24,6 +24,7 @@ class Store:
         self.d.setdefault("enabled", True)
         self.d.setdefault("paused", False)
         self.d.setdefault("display_level", 2)
+        self.d.setdefault("keep_seconds", 900)
         self.d.setdefault("relay_url", "https://biz-cord.com/api/clipbridge/v1")
         self.d.setdefault("linked", False)
         self.d.setdefault("group", None)

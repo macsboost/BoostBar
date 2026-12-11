@@ -1,0 +1,137 @@
+// Checks clipbridge/vectors/v1.json, the test messages every platform's core must reproduce, and a loopback sync.
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Threading;
+using D = System.Collections.Generic.Dictionary<string, object>;
+
+namespace ClipBridge
+{
+    static class Vectors
+    {
+        public static List<string> Check(D v)
+        {
+            var bad = new List<string>();
+            void Eq(string name, string got, string want) { if (got != want) bad.Add(name); }
+            byte[] H(string s) => C.Unhex(s);
+            string Try(Func<byte[]> f) { try { return C.Hex(f()); } catch (Exception e) { return "error: " + e.Message; } }
+            var K = new Dictionary<string, Key>();
+            foreach (var kv in v.Dict("keys"))
+            {
+                var e = (D)kv.Value;
+                try { K[kv.Key] = new Key(H(e.Str("priv")), H(e.Str("pub"))); Eq("pub " + kv.Key, C.Hex(K[kv.Key].Pub), e.Str("pub")); } catch { bad.Add("key " + kv.Key); }
+            }
+            if (K.Count < 7) { bad.Add("keys missing"); return bad; }
+            Key sA = K["signA"], aA = K["agreeA"], sB = K["signB"], aB = K["agreeB"], eI = K["ephI"], eR = K["ephR"], eS = K["ephSeal"];
+            var h = v.Dict("hkdf");
+            Eq("hkdf", C.Hex(C.Hkdf(H(h.Str("ikm")), H(h.Str("salt")), H(h.Str("info")), (int)h.Int("len"))), h.Str("out"));
+            Eq("dh", Try(() => eI.Dh(eR.Pub)), v.Dict("dh").Str("out"));
+            Eq("dh other side", Try(() => eR.Dh(eI.Pub)), v.Dict("dh").Str("out"));
+            string idA = C.MemberId(sA.Pub, aA.Pub), idB = C.MemberId(sB.Pub, aB.Pub);
+            Eq("member id A", idA, v.Dict("member_id").Str("A"));
+            Eq("member id B", idB, v.Dict("member_id").Str("B"));
+            var t = v.Dict("tags"); var secret = H(t.Str("group_secret")); var w = (ulong)t.Int("window");
+            Eq("group tag", C.Hex(C.GroupTag(secret, w)), t.Str("group_tag"));
+            Eq("group ble uuid", C.GroupBleUuid(secret, w), t.Str("group_ble_uuid"));
+            var i = v.Dict("invite");
+            Eq("code", C.NormalizeCode(i.Str("code_typed")), i.Str("code"));
+            var ik = C.InviteKey(i.Str("code_typed"));
+            Eq("invite key", C.Hex(ik), i.Str("key"));
+            Eq("invite tag", C.Hex(C.InviteTag(ik)), i.Str("tag"));
+            Eq("invite ble uuid", C.InviteBleUuid(ik), i.Str("ble_uuid"));
+            var a = v.Dict("aead"); var ctr = (ulong)a.Int("counter");
+            Eq("aead seal", Try(() => C.Seal(H(a.Str("key")), ctr, H(a.Str("plain")), H(a.Str("aad")))), a.Str("boxed"));
+            Eq("aead open", Try(() => C.Open(H(a.Str("key")), ctr, H(a.Str("boxed")), H(a.Str("aad")))), a.Str("plain"));
+            var s = v.Dict("sign");
+            if (!C.Verify(sA.Pub, H(s.Str("msg")), H(s.Str("sig")))) bad.Add("verify");
+            if (C.Verify(sB.Pub, H(s.Str("msg")), H(s.Str("sig")))) bad.Add("verify rejects");
+            try { if (!C.Verify(sA.Pub, H(s.Str("msg")), sA.Sign(H(s.Str("msg"))))) bad.Add("sign then verify"); } catch { bad.Add("sign"); }
+            var se = v.Dict("session"); byte[] nI = H(se.Str("nI")), nR = H(se.Str("nR"));
+            var th = C.Sha256(C.Cat(C.U("CB1 session"), eI.Pub, nI, eR.Pub, nR));
+            Eq("session th", C.Hex(th), se.Str("th"));
+            byte[] shared; try { shared = eI.Dh(eR.Pub); } catch { shared = new byte[32]; }
+            var k = C.Hkdf(shared, secret, th, 64);
+            Eq("session kI", C.Hex(C.Sub(k, 0, 32)), se.Str("kI"));
+            Eq("session kR", C.Hex(C.Sub(k, 32, 32)), se.Str("kR"));
+            Eq("session frame", Try(() => C.Cat(new byte[] { 0x10 }, C.Seal(C.Sub(k, 0, 32), 1, H(se.Str("frame_plain"))))), se.Str("frame"));
+            var p = v.Dict("pairing");
+            var commit = C.Sha256(C.Cat(eI.Pub, nI));
+            Eq("pair commit", C.Hex(commit), p.Str("commit"));
+            Eq("pair proof", C.Hex(C.Hmac(ik, C.Cat(C.U("CB1 pair"), commit))), p.Str("proof"));
+            var pth = C.Sha256(C.Cat(C.U("CB1 pairing"), commit, eR.Pub, nR, eI.Pub, nI));
+            Eq("pair th", C.Hex(pth), p.Str("th"));
+            var pk = C.Hkdf(shared, ik, pth, 64);
+            Eq("pair kJ", C.Hex(C.Sub(pk, 0, 32)), p.Str("kJ"));
+            Eq("pair kV", C.Hex(C.Sub(pk, 32, 32)), p.Str("kV"));
+            Eq("pair sas", C.Sas(pth, sA.Pub, sB.Pub), p.Str("sas"));
+            var sl = v.Dict("sealed");
+            Eq("seal_to", Try(() => C.SealTo(aA, idA, aB.Pub, idB, H(sl.Str("plain")), eS)), sl.Str("boxed"));
+            Eq("open_from", Try(() => C.OpenFrom(aB, idB, aA.Pub, idA, H(sl.Str("boxed")))), sl.Str("plain"));
+            var hp = v.Dict("http");
+            Eq("http message", Encoding.UTF8.GetString(C.HttpSigMessage(hp.Str("method"), hp.Str("path"), hp.Int("time"), H(hp.Str("body")))), hp.Str("message"));
+            var sm = v.Dict("summary"); var got = C.TextSummary(sm.Str("text"));
+            if (got.Int("chars") != sm.Int("chars") || got.Int("words") != sm.Int("words") || got.Int("lines") != sm.Int("lines")) bad.Add("summary");
+            return bad;
+        }
+
+        sealed class Clip : IClipboardWriter { public volatile string Text; public Engine E; public void WriteText(string s) { Text = s; E?.ClipboardChanged(s); } }
+        sealed class UI : IEngineUI
+        {
+            public volatile string Sas = "";
+            public void StateChanged() { }
+            public void TransferChanged(Transfer t) { }
+            public void JoinRequest(D peer, string sas, Action<bool> respond) { Sas = sas; respond(true); }
+            public void Log(D line) { }
+            public void RemovedFromGroup() { }
+        }
+
+        /// Two engines in one process over in-memory pipes: pair, copy both ways, refuse an outsider.
+        public static List<string> Loopback()
+        {
+            var bad = new List<string>();
+            var tmp = Path.Combine(Path.GetTempPath(), "clipbridge-selftest-" + Guid.NewGuid().ToString("N"));
+            bool Wait(Func<bool> cond, double secs = 8) { var end = DateTime.UtcNow.AddSeconds(secs); while (DateTime.UtcNow < end) { if (cond()) return true; Thread.Sleep(20); } return false; }
+            Tuple<Engine, Clip, UI> Make(string name)
+            {
+                var clip = new Clip(); var ui = new UI();
+                var e = new Engine(new Store(Path.Combine(tmp, name), name, "windows"), clip, ui);
+                clip.E = e;
+                return Tuple.Create(e, clip, ui);
+            }
+            Tuple<QueuePipe, QueuePipe> Pair()
+            {
+                QueuePipe x = null, y = null;
+                x = new QueuePipe("network", f => y.Feed(f)); y = new QueuePipe("network", f => x.Feed(f));
+                return Tuple.Create(x, y);
+            }
+            try
+            {
+                var A = Make("alpha"); var B = Make("bravo"); Engine a = A.Item1, b = B.Item1;
+                var code = a.StartInvite();
+                var jv = Pair();
+                T.Spawn(() => a.HandlePipe(jv.Item2, false));
+                string seen = "";
+                if (!b.JoinWithPipe(jv.Item1, C.InviteKey(code), (s, p) => seen = s)) bad.Add("pairing");
+                if (seen.Length != 6 || seen != A.Item3.Sas) bad.Add("matching number");
+                var ss = Pair();
+                T.Spawn(() => a.HandlePipe(ss.Item1, true));
+                T.Spawn(() => b.HandlePipe(ss.Item2, false));
+                if (!Wait(() => a.HasSession(b.MeId) && b.HasSession(a.MeId))) bad.Add("session");
+                A.Item2.Text = "hello"; a.ClipboardChanged("hello");
+                if (!Wait(() => B.Item2.Text == "hello")) bad.Add("copy a to b");
+                var big = string.Concat(Enumerable.Repeat("0123456789abcdef\n", 60000));
+                B.Item2.Text = big; b.ClipboardChanged(big);
+                if (!Wait(() => A.Item2.Text == big, 20)) bad.Add("large copy b to a");
+                var O = Make("outsider"); O.Item1.CreateGroup();
+                var oo = Pair();
+                T.Spawn(() => a.HandlePipe(oo.Item2, false));
+                try { Handshake.Member(oo.Item1, true, O.Item1.MeId, O.Item1.Store.Sign, O.Item1.GroupSecret(), O.Item1.LookupSignPub); bad.Add("outsider got in"); } catch { }
+            }
+            catch (Exception e) { bad.Add("exception: " + e.Message); }
+            try { Directory.Delete(tmp, true); } catch { }
+            return bad;
+        }
+    }
+}

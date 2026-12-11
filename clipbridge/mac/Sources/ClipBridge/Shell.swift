@@ -355,6 +355,17 @@ final class Shell: NSObject, EngineUI, NSMenuDelegate {
         let di = NSMenuItem(title: "Show in Menu Bar", action: nil, keyEquivalent: "")
         di.submenu = disp
         menu.addItem(di)
+        let keep = NSMenu()
+        for (secs, name) in [(120, "2 minutes (like Apple's own clipboard sync)"), (300, "5 minutes"), (900, "15 minutes")] {
+            let it = NSMenuItem(title: name, action: #selector(setKeep(_:)), keyEquivalent: "")
+            it.target = self
+            it.tag = secs
+            it.state = Int(engine.keepSeconds) == secs ? .on : .off
+            keep.addItem(it)
+        }
+        let ki = NSMenuItem(title: "Keep Copies Available For", action: nil, keyEquivalent: "")
+        ki.submenu = keep
+        menu.addItem(ki)
         menu.addItem(.separator())
         add("Watch Only (log, send nothing)", #selector(toggleWatch), on: engine.watchOnly)
         add("Show Content in Log", #selector(toggleContent), on: engine.showContent)
@@ -367,6 +378,7 @@ final class Shell: NSObject, EngineUI, NSMenuDelegate {
     @objc private func togglePause() { engine.store.set("paused", !engine.store.bool("paused")); dirty = true }
     @objc private func toggleWatch() { engine.watchOnly.toggle(); dirty = true }
     @objc private func toggleContent() { engine.showContent.toggle() }
+    @objc private func setKeep(_ s: NSMenuItem) { engine.store.set("keep_seconds", s.tag) }
     @objc private func setLevel(_ s: NSMenuItem) { engine.store.set("display_level", s.tag); dirty = true }
     @objc private func quit() { NSApp.terminate(nil) }
     @objc private func cancelTransfer(_ s: NSMenuItem) { if let id = s.representedObject as? String { engine.cancelTransfer(id) } }

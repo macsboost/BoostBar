@@ -87,7 +87,7 @@ member with the smaller id and close the other.
 | `t` | Fields | Meaning |
 |---|---|---|
 | `members` | `group_id`, `members` (entries), `removed` (id to ms) | Sent first on every session and on every change. Merge: add unknown entries whose id matches their keys; add unknown removals. A member that finds itself removed leaves the group. |
-| `hello` | `ctr`, `origin` | The newest copy this side has applied. If the receiver holds a newer copy less than 120 s old it sends it. |
+| `hello` | `ctr`, `origin` | The newest copy this side has applied. If the receiver holds a newer copy younger than its keep time it sends it. |
 | `start` | `id` (16 hex), `ctr`, `origin`, `kind` ("text"), `size`, `sha256`, `chars`, `words`, `lines`, `ts` (ms) | A copy begins. |
 | `end` | `id` | All pieces sent. |
 | `cancel` | `id` | Either side stops a transfer. |
@@ -98,10 +98,14 @@ member with the smaller id and close the other.
 - Only the member where the copy happened sends it, to every member it can reach. Receivers never forward (the
   `hello` catch-up above is the one exception, and the ordering rule makes it loop-free).
 - Order is `(ctr, origin)`. A new local copy takes `ctr = max(seen) + 1`. A receiver applies a copy only if it is
-  greater than the newest it has applied and `ts` is within 120 s; it writes the clipboard only after the whole
-  copy arrived and the SHA-256 matches.
+  greater than the newest it has applied and `ts` is within the keep time; it writes the clipboard only after the
+  whole copy arrived and the SHA-256 matches.
+- Keep time: each member keeps the newest copy in memory for 15 minutes by default (settable to 5 or 2 minutes; 2
+  matches Apple's own clipboard sync) so that a member that wakes, unlocks or reconnects inside that time still
+  gets it. Once written to a machine's clipboard a copy can be pasted any number of times; ClipBridge never
+  clears the clipboard.
 - After writing text with hash H to the clipboard, a member ignores a clipboard change with hash H for 1.5 s (its
-  own write), and for 120 s when the platform marks the change as coming from another device (Apple, Windows
+  own write), and for the keep time when the platform marks the change as coming from another device (Apple, Windows
   cloud clipboard).
 - A new local copy cancels this member's older outgoing transfer.
 - Limits: network 16 MB; Bluetooth `min(4 MB, measured rate × 60 s)` (20 KB/s assumed until measured); relay 256 KB.

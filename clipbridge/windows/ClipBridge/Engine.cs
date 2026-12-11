@@ -1,0 +1,741 @@
+// The ClipBridge core: group membership, the sync rules, transfers and their progress.
+// Mirrors clipbridge/linux/clipbridge/engine.py function for function.
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Threading;
+using D = System.Collections.Generic.Dictionary<string, object>;
+
+namespace ClipBridge
+{
+    static class Limits
+    {
+        public const int Network = 16 * 1024 * 1024, Bluetooth = 4 * 1024 * 1024, Relay = 256 * 1024;
+        public const double BluetoothSeconds = 60, DefaultBleRate = 20000, Invite = 120;
+        public const int InviteTries = 5, KeepDefault = 900;
+        public static int Chunk(string kind) => kind == "bluetooth" ? 2 * 1024 : 32 * 1024;
+        public static int Order(string kind) => kind == "network" ? 0 : kind == "bluetooth" ? 1 : kind == "relay" ? 2 : 9;
+    }
+
+    static class T
+    {
+        public static double Now() => (DateTime.UtcNow - new DateTime(1970, 1, 1)).TotalSeconds;
+        public static long NowMs() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        public static void Spawn(Action f) { var t = new Thread(() => { try { f(); } catch { } }) { IsBackground = true }; t.Start(); }
+    }
+
+    sealed class PeerState { public string Path, State = "active", Note; public int Done; public PeerState(string path) { Path = path; } }
+
+    sealed class Transfer
+    {
+        public readonly string Id, Direction, Kind; public readonly int Size;
+        public readonly int Chars, Words, Lines;
+        public readonly Dictionary<string, PeerState> Peers = new Dictionary<string, PeerState>();
+        public readonly double Started = T.Now();
+        public double? Finished;
+        readonly List<Tuple<double, int>> samples = new List<Tuple<double, int>>();
+        public volatile string State = "active";     // active | done | failed | cancelled
+        public volatile bool Cancelled;
+
+        public Transfer(string id, string direction, D meta)
+        {
+            Id = id; Direction = direction; Kind = meta.Str("kind"); Size = (int)meta.Int("size");
+            Chars = (int)meta.Int("chars"); Words = (int)meta.Int("words"); Lines = (int)meta.Int("lines");
+        }
+        public int DoneBytes { get { lock (Peers) return Peers.Values.Sum(p => p.Done); } }
+        public int TotalBytes { get { lock (Peers) return Size * Math.Max(1, Peers.Count); } }
+        public double Fraction => TotalBytes == 0 ? 1 : Math.Min(1.0, (double)DoneBytes / TotalBytes);
+
+        public double Rate(double over = 1.0)
+        {
+            lock (samples)
+            {
+                if (samples.Count < 2) return 0;
+                var last = samples[samples.Count - 1]; var first = samples[0];
+                for (int i = samples.Count - 1; i >= 0; i--) { first = samples[i]; if (last.Item1 - first.Item1 >= over) break; }
+                return last.Item1 > first.Item1 ? (last.Item2 - first.Item2) / (last.Item1 - first.Item1) : 0;
+            }
+        }
+        public double AvgRate() { var dur = (Finished ?? T.Now()) - Started; return dur > 0 ? DoneBytes / dur : 0; }
+        public double? SecondsLeft() { var r = Rate(2.0); if (r <= 0) r = AvgRate(); return r > 0 ? (TotalBytes - DoneBytes) / r : (double?)null; }
+        public void Sample() { lock (samples) { samples.Add(Tuple.Create(T.Now() - Started, DoneBytes)); if (samples.Count > 2400) samples.RemoveRange(0, 1200); } }
+        public List<Tuple<double, int>> SamplesCopy() { lock (samples) return samples.ToList(); }
+    }
+
+    interface IEngineUI
+    {
+        void StateChanged();
+        void TransferChanged(Transfer t);
+        void JoinRequest(D peer, string sas, Action<bool> respond);
+        void Log(D line);
+        void RemovedFromGroup();
+    }
+
+    interface IClipboardWriter { void WriteText(string s); }
+
+    interface ITransport
+    {
+        void GroupChanged();
+        void InviteChanged();
+        Pipe FindInvite(byte[] ikey, double timeout);
+    }
+
+    interface IRelay
+    {
+        bool CanReach(string mid);
+        void SendCopy(D member, D obj);
+        void SendMembers(D msg);
+    }
+
+    sealed class Invite { public string Code; public byte[] Key; public double Until; public int Tries; }
+
+    sealed class LastCopy
+    {
+        public double At, Secs, Rate; public string Direction, Kind; public List<string> Peers, Paths; public int Size, Chars, Words, Lines;
+    }
+
+    sealed class Engine
+    {
+        public readonly Store Store;
+        public IClipboardWriter Clip;
+        public IEngineUI UI;
+        readonly object gate = new object();
+        public readonly D Me;
+        public string MeId => Me.Str("id");
+        readonly Dictionary<string, List<Session>> sessions = new Dictionary<string, List<Session>>();
+        readonly Dictionary<string, Transfer> transfers = new Dictionary<string, Transfer>();
+        sealed class Recv { public D Meta; public MemoryStream Buf = new MemoryStream(); public Session Session; public Transfer Tr; }
+        readonly Dictionary<string, Recv> recvs = new Dictionary<string, Recv>();
+        Transfer outCurrent;
+        D latestMeta; byte[] latestData; double latestAt;
+        long appliedCtr; string appliedOrigin = "";
+        readonly Dictionary<string, double> wrote = new Dictionary<string, double>();
+        public LastCopy Last { get; private set; }
+        public readonly Dictionary<string, double> BleRate = new Dictionary<string, double>();
+        public Invite Invite { get; private set; }
+        public IRelay Relay;
+        public readonly List<ITransport> Transports = new List<ITransport>();
+        readonly List<D> logLines = new List<D>();
+        public string LogPath;
+        public volatile bool ShowContent, WatchOnly;
+        /// How long after writing text to the clipboard a change with the same content counts as our own echo.
+        /// Longer on Windows, where the cloud clipboard can hand the same text back a few seconds later.
+        public double EchoSeconds = 1.5;
+
+        public Engine(Store store, IClipboardWriter clip, IEngineUI ui) { Store = store; Clip = clip; UI = ui; Me = store.Me; }
+
+        public double KeepSeconds { get { var v = Store.Int("keep_seconds"); return Math.Max(30, Math.Min(Limits.KeepDefault, v == 0 ? Limits.KeepDefault : v)); } }
+
+        static int Cmp(long c1, string o1, long c2, string o2) => c1 != c2 ? c1.CompareTo(c2) : string.CompareOrdinal(o1, o2);
+
+        // ---- group ---------------------------------------------------------------------------------------
+        public D Group => Store.Group;
+        public byte[] GroupSecret() { var g = Group; return g == null ? null : C.Unb64(g.Str("secret")); }
+        static D GM(D g) => g.Dict("members") ?? new D();
+        static D GR(D g) => g.Dict("removed") ?? new D();
+
+        public List<D> Members()
+        {
+            var g = Group; var o = new List<D>();
+            if (g == null) return o;
+            var rem = GR(g);
+            foreach (var v in GM(g).Values) if (v is D m && !rem.ContainsKey(m.Str("id")) && m.Str("id") != MeId) o.Add(m);
+            return o.OrderBy(m => m.Str("name"), StringComparer.Ordinal).ToList();
+        }
+
+        public byte[] LookupSignPub(string mid)
+        {
+            var g = Group;
+            if (g == null || GR(g).ContainsKey(mid)) return null;
+            var m = GM(g).Dict(mid);
+            return m == null ? null : C.Unb64(m.Str("sign_pub"));
+        }
+
+        public void CreateGroup()
+        {
+            lock (gate)
+            {
+                if (Group == null)
+                    Store.Set("group", new D { ["id"] = C.Hex(C.Random(16)), ["secret"] = C.B64(C.Random(32)), ["members"] = new D { [MeId] = Me }, ["removed"] = new D(), ["ctr"] = 0 });
+            }
+            GroupDidChange();
+        }
+
+        public void LeaveGroup()
+        {
+            List<Session> all;
+            lock (gate) { Store.Set("group", null); all = sessions.Values.SelectMany(x => x).ToList(); sessions.Clear(); }
+            foreach (var s in all) s.Close();
+            GroupDidChange();
+        }
+
+        public void RemoveMember(string mid)
+        {
+            List<Session> gone;
+            lock (gate)
+            {
+                var g = Group;
+                if (g == null || mid == MeId) return;
+                var rem = GR(g); rem[mid] = T.NowMs(); g["removed"] = rem;
+                Store.Set("group", g);
+                sessions.TryGetValue(mid, out gone); sessions.Remove(mid);
+            }
+            gone = gone ?? new List<Session>();
+            BroadcastMembers(null, gone);
+            foreach (var s in gone) s.Close();
+            GroupDidChange();
+        }
+
+        D Bundle()
+        {
+            var g = Group;
+            if (g == null) return new D();
+            return new D { ["t"] = "members", ["group_id"] = g.Str("id"), ["members"] = GM(g).Values.ToList(), ["removed"] = GR(g) };
+        }
+
+        public void MergeMembers(D msg, string from)
+        {
+            bool changed = false, removedMe; var drop = new List<Session>();
+            lock (gate)
+            {
+                var g = Group;
+                if (g == null || msg.Str("group_id") != g.Str("id")) return;
+                D mem = GM(g), rem = GR(g);
+                foreach (var e in msg.List("members"))
+                {
+                    var id = e.Str("id"); byte[] sp = C.Unb64(e.Str("sign_pub")), ap = C.Unb64(e.Str("agree_pub"));
+                    if (sp == null || ap == null || sp.Length != 65 || ap.Length != 65 || id != C.MemberId(sp, ap) || mem.ContainsKey(id)) continue;
+                    mem[id] = new D { ["id"] = id, ["sign_pub"] = e.Str("sign_pub"), ["agree_pub"] = e.Str("agree_pub"), ["name"] = e.Str("name"), ["platform"] = e.Str("platform"), ["added"] = e.Int("added") };
+                    changed = true;
+                }
+                var r = msg.Dict("removed");
+                if (r != null) foreach (var kv in r) if (!rem.ContainsKey(kv.Key)) { rem[kv.Key] = Convert.ToInt64(kv.Value); changed = true; }
+                if (changed) { g["members"] = mem; g["removed"] = rem; Store.Set("group", g); }
+                removedMe = rem.ContainsKey(MeId);
+                foreach (var mid in rem.Keys.ToList()) if (sessions.TryGetValue(mid, out var l)) { drop.AddRange(l); sessions.Remove(mid); }
+            }
+            foreach (var s in drop) s.Close();
+            if (removedMe) { LeaveGroup(); UI?.RemovedFromGroup(); }
+            else if (changed) { BroadcastMembers(from, null); GroupDidChange(); }
+        }
+
+        void BroadcastMembers(string skip, List<Session> also)
+        {
+            if (Group == null) return;
+            var msg = Bundle();
+            List<Session> targets;
+            lock (gate) targets = (also ?? new List<Session>()).Concat(sessions.Where(kv => kv.Key != skip && kv.Value.Count > 0).Select(kv => kv.Value[0])).ToList();
+            foreach (var s in targets) try { s.SendJson(msg); } catch { }
+            Relay?.SendMembers(msg);
+        }
+
+        void GroupDidChange() { foreach (var t in Transports.ToList()) try { t.GroupChanged(); } catch { } UI?.StateChanged(); }
+
+        // ---- pairing -------------------------------------------------------------------------------------
+        public string StartInvite()
+        {
+            if (Group == null) CreateGroup();
+            var code = C.NewCode();
+            Invite = new Invite { Code = code, Key = C.InviteKey(code), Until = T.Now() + Limits.Invite };
+            InviteDidChange();
+            return code;
+        }
+
+        public void CancelInvite() { Invite = null; InviteDidChange(); }
+
+        public Invite InviteOpen()
+        {
+            var inv = Invite;
+            if (inv != null && T.Now() > inv.Until) { Invite = null; InviteDidChange(); return null; }
+            return inv;
+        }
+
+        void InviteDidChange() { foreach (var t in Transports.ToList()) try { t.InviteChanged(); } catch { } UI?.StateChanged(); }
+
+        /// Inviter side: a pipe whose first frame is 0x21. Blocks until done.
+        public void HandlePairingPipe(Pipe pipe)
+        {
+            var inv = InviteOpen();
+            if (inv == null) { pipe.Close(); return; }
+            var hs = new PairingInviter(pipe, inv.Key, Me, Store.Sign);
+            try { hs.Start(); }
+            catch (Exception e)
+            {
+                if (e.Message.Contains("wrong code") && Invite != null) { Invite.Tries++; if (Invite.Tries >= Limits.InviteTries) CancelInvite(); }
+                Log(new D { ["what"] = "refused", ["src"] = pipe.Kind, ["note"] = "pairing: " + e.Message });
+                pipe.Close();
+                return;
+            }
+            var done = new ManualResetEventSlim(); bool ok = false;
+            if (UI != null) { UI.JoinRequest(hs.Peer, hs.Sas, a => { ok = a; done.Set(); }); done.Wait(TimeSpan.FromSeconds(Limits.Invite + 60)); }
+            try
+            {
+                if (ok)
+                {
+                    D g;
+                    lock (gate)
+                    {
+                        g = Group ?? new D();
+                        D mem = GM(g), rem = GR(g); var pid = hs.Peer.Str("id");
+                        mem[pid] = hs.Peer; rem.Remove(pid); g["members"] = mem; g["removed"] = rem;
+                        Store.Set("group", g);
+                    }
+                    var b = Bundle(); b["secret"] = g.Str("secret");
+                    hs.Approve(b);
+                    CancelInvite();
+                    Log(new D { ["what"] = "member added", ["src"] = pipe.Kind, ["note"] = hs.Peer.Str("name") });
+                    BroadcastMembers(null, null);
+                    GroupDidChange();
+                }
+                else hs.Decline();
+            }
+            finally { pipe.Close(); }
+        }
+
+        /// Joiner side. `onSas` lets the shell show the number. Blocks until decided.
+        public bool JoinWithPipe(Pipe pipe, byte[] ikey, Action<string, D> onSas)
+        {
+            var hs = new PairingJoiner(pipe, ikey, Me, Store.Sign);
+            try
+            {
+                var sas = hs.Start();
+                onSas(sas, hs.Peer);
+                var b = hs.Finish();
+                var mem = new D();
+                foreach (var e in b.List("members")) mem[e.Str("id")] = e;
+                mem[MeId] = Me;
+                Store.Set("group", new D { ["id"] = b.Str("group_id"), ["secret"] = b.Str("secret"), ["members"] = mem, ["removed"] = b.Dict("removed") ?? new D(), ["ctr"] = 0 });
+                Log(new D { ["what"] = "joined group", ["src"] = pipe.Kind, ["note"] = hs.Peer.Str("name") });
+                GroupDidChange();
+                return true;
+            }
+            catch (Exception e) { Log(new D { ["what"] = "join failed", ["src"] = pipe.Kind, ["note"] = e.Message }); return false; }
+            finally { pipe.Close(); }
+        }
+
+        /// Finds the inviting machine on every transport and joins. Returns "ok", "not found" or "failed".
+        public string Join(string code, Action<string, D> onSas, double timeout = 10)
+        {
+            var ikey = C.InviteKey(code);
+            var found = new ManualResetEventSlim(); var l = new object(); Pipe winner = null;
+            foreach (var t in Transports.ToList())
+                T.Spawn(() =>
+                {
+                    var p = t.FindInvite(ikey, timeout);
+                    if (p == null) return;
+                    bool first;
+                    lock (l) { first = winner == null; if (first) winner = p; }
+                    if (first) found.Set(); else p.Close();
+                });
+            found.Wait(TimeSpan.FromSeconds(timeout + 1));
+            Pipe pipe; lock (l) pipe = winner;
+            if (pipe == null) return "not found";
+            return JoinWithPipe(pipe, ikey, onSas) ? "ok" : "failed";
+        }
+
+        // ---- sessions ------------------------------------------------------------------------------------
+        /// Run by a transport for every new connection. Blocks for the life of the connection.
+        public void HandlePipe(Pipe pipe, bool initiator)
+        {
+            if (!initiator)
+            {
+                byte[] first;
+                try { first = pipe.Recv(Pipe.HsTimeout); } catch { pipe.Close(); return; }
+                var replay = new ReplayPipe(pipe, first);
+                if (first.Length > 0 && first[0] == 0x21) { HandlePairingPipe(replay); return; }
+                pipe = replay;
+            }
+            var secret = GroupSecret();
+            if (secret == null) { pipe.Close(); return; }
+            Session s;
+            try { s = Handshake.Member(pipe, initiator, MeId, Store.Sign, secret, LookupSignPub); }
+            catch (Exception e) { Log(new D { ["what"] = "refused", ["src"] = pipe.Kind, ["note"] = e.Message }); pipe.Close(); return; }
+            RunSession(s);
+        }
+
+        string InitiatorId(Session s) => s.Initiator ? MeId : s.PeerId;
+
+        void RunSession(Session s)
+        {
+            Session loser = null;
+            lock (gate)
+            {
+                if (!sessions.TryGetValue(s.PeerId, out var lst)) sessions[s.PeerId] = lst = new List<Session>();
+                var twin = lst.FirstOrDefault(x => x.Kind == s.Kind);
+                if (twin != null) loser = string.CompareOrdinal(InitiatorId(twin), InitiatorId(s)) <= 0 ? s : twin;
+                if (loser != s)
+                {
+                    lst.Add(s);
+                    lst.Sort((a, b) => Limits.Order(a.Kind) != Limits.Order(b.Kind) ? Limits.Order(a.Kind).CompareTo(Limits.Order(b.Kind)) : string.CompareOrdinal(InitiatorId(a), InitiatorId(b)));
+                }
+            }
+            if (loser == s) { s.Close(); return; }
+            loser?.Close();
+            Log(new D { ["what"] = "connected", ["src"] = s.Kind, ["peer"] = s.PeerId });
+            UI?.StateChanged();
+            string reason = "";
+            try
+            {
+                s.SendJson(Bundle());
+                long c; string o; lock (gate) { c = appliedCtr; o = appliedOrigin; }
+                s.SendJson(new D { ["t"] = "hello", ["ctr"] = c, ["origin"] = o });
+                if (s.Kind == "bluetooth" && s.Initiator) Probe(s);
+                while (true)
+                {
+                    var m = s.Recv(0);
+                    if (m is D json) OnJson(s, json);
+                    else if (m is Tuple<byte[], byte[]> ch) OnChunk(s, ch.Item1, ch.Item2);
+                }
+            }
+            catch (Exception e) { reason = e.Message; }
+            List<string> dead;
+            lock (gate)
+            {
+                if (sessions.TryGetValue(s.PeerId, out var l)) { l.Remove(s); if (l.Count == 0) sessions.Remove(s.PeerId); }
+                dead = recvs.Where(kv => kv.Value.Session == s).Select(kv => kv.Key).ToList();
+            }
+            foreach (var tid in dead) FailRecv(tid, "connection lost");
+            s.Close();
+            Log(new D { ["what"] = "disconnected", ["src"] = s.Kind, ["peer"] = s.PeerId, ["note"] = reason });
+            UI?.StateChanged();
+        }
+
+        public bool HasSession(string mid, string kind = null) { lock (gate) return sessions.TryGetValue(mid, out var l) && l.Any(x => kind == null || x.Kind == kind); }
+        Session First(string mid) { lock (gate) return sessions.TryGetValue(mid, out var l) && l.Count > 0 ? l[0] : null; }
+
+        public string Route(string mid)
+        {
+            var s = First(mid);
+            if (s != null) return s.Kind;
+            return Relay != null && Relay.CanReach(mid) ? "relay" : null;
+        }
+
+        // ---- receiving -----------------------------------------------------------------------------------
+        void OnJson(Session s, D m)
+        {
+            var id = m.Str("id");
+            switch (m.Str("t"))
+            {
+                case "members": MergeMembers(m, s.PeerId); break;
+                case "hello":
+                    D lm; byte[] ld; double la;
+                    lock (gate) { lm = latestMeta; ld = latestData; la = latestAt; }
+                    if (lm != null && T.Now() - la < KeepSeconds && Cmp(lm.Int("ctr"), lm.Str("origin"), m.Int("ctr"), m.Str("origin")) > 0)
+                        T.Spawn(() => SendToSession(s, lm, ld, null));
+                    break;
+                case "start":
+                    var size = (int)m.Int("size");
+                    if (size > (s.Kind == "network" ? Limits.Network : Limits.Bluetooth) || m.Str("kind") != "text")
+                    { try { s.SendJson(new D { ["t"] = "cancel", ["id"] = id }); } catch { } return; }
+                    var tr = new Transfer(id, "recv", m);
+                    tr.Peers[s.PeerId] = new PeerState(s.Kind);
+                    lock (gate) { recvs[id] = new Recv { Meta = m, Session = s, Tr = tr }; transfers[id] = tr; }
+                    tr.Sample();
+                    UI?.TransferChanged(tr);
+                    break;
+                case "end": FinishRecv(id); break;
+                case "cancel":
+                    bool has; Transfer t2;
+                    lock (gate) { has = recvs.ContainsKey(id); transfers.TryGetValue(id, out t2); }
+                    if (has) FailRecv(id, "cancelled", "cancelled");
+                    if (t2 != null && t2.Direction == "send") lock (t2.Peers) if (t2.Peers.TryGetValue(s.PeerId, out var ps)) ps.State = "cancelled";
+                    break;
+                case "probe": try { s.SendJson(new D { ["t"] = "probe_ack", ["n"] = m.Str("n") }); } catch { } break;
+                case "probe_ack":
+                    var p = s.Probe;
+                    if (p != null && p.Item1 == m.Str("n"))
+                    {
+                        var dt = (DateTime.UtcNow - p.Item2).TotalSeconds;
+                        if (dt > 0) lock (BleRate) BleRate[s.PeerId] = p.Item3 / dt;
+                        s.Probe = null;
+                    }
+                    break;
+            }
+        }
+
+        void OnChunk(Session s, byte[] tidRaw, byte[] data)
+        {
+            var tid = C.Hex(tidRaw);
+            Recv r; int n;
+            lock (gate)
+            {
+                if (!recvs.TryGetValue(tid, out r) || r.Session != s) return;
+                r.Buf.Write(data, 0, data.Length);
+                n = (int)r.Buf.Length;
+            }
+            if (n > r.Tr.Size) { FailRecv(tid, "too long"); return; }
+            lock (r.Tr.Peers) if (r.Tr.Peers.TryGetValue(s.PeerId, out var ps)) ps.Done = n;
+            r.Tr.Sample();
+            UI?.TransferChanged(r.Tr);
+        }
+
+        void FailRecv(string tid, string note, string state = "failed")
+        {
+            Recv r;
+            lock (gate) { if (!recvs.TryGetValue(tid, out r)) return; recvs.Remove(tid); }
+            r.Tr.State = state; r.Tr.Finished = T.Now();
+            UI?.TransferChanged(r.Tr);
+            Log(new D { ["what"] = state, ["src"] = r.Session.Kind, ["peer"] = r.Session.PeerId, ["size"] = r.Tr.Size, ["note"] = note });
+        }
+
+        void FinishRecv(string tid)
+        {
+            Recv r;
+            lock (gate) { if (!recvs.TryGetValue(tid, out r)) return; recvs.Remove(tid); }
+            var tr = r.Tr; var s = r.Session; var data = r.Buf.ToArray();
+            tr.Finished = T.Now();
+            if (data.Length != tr.Size || C.Hex(C.Sha256(data)) != r.Meta.Str("sha256"))
+            {
+                tr.State = "failed"; UI?.TransferChanged(tr);
+                Log(new D { ["what"] = "failed", ["src"] = s.Kind, ["peer"] = s.PeerId, ["size"] = tr.Size, ["note"] = "hash mismatch" });
+                return;
+            }
+            var what = Apply(r.Meta, data, s.Kind, s.PeerId, tr);
+            tr.State = "done";
+            lock (tr.Peers) if (tr.Peers.TryGetValue(s.PeerId, out var ps)) ps.State = "done";
+            UI?.TransferChanged(tr);
+            try { s.SendJson(new D { ["t"] = "ack", ["id"] = tid, ["what"] = what }); } catch { }
+        }
+
+        /// Applies a complete, verified copy from another member. Returns what was done.
+        string Apply(D meta, byte[] data, string path, string peer, Transfer tr)
+        {
+            long ctr = meta.Int("ctr"); string origin = meta.Str("origin"), sha = meta.Str("sha256"), what = "applied";
+            lock (gate)
+            {
+                if (Cmp(ctr, origin, appliedCtr, appliedOrigin) <= 0)
+                    what = latestMeta != null && latestMeta.Str("sha256") == sha ? "dropped as echo" : "dropped as old";
+                else if (Math.Abs(T.NowMs() - meta.Int("ts")) > KeepSeconds * 1000) what = "dropped as old";
+                else
+                {
+                    appliedCtr = ctr; appliedOrigin = origin;
+                    BumpCtr(ctr);
+                    latestMeta = meta; latestData = data; latestAt = T.Now();
+                    wrote[sha] = T.Now();
+                }
+            }
+            var text = Encoding.UTF8.GetString(data);
+            if (what == "applied" && !WatchOnly) { Clip?.WriteText(text); SetLastCopy(meta, "received", new List<string> { peer }, new List<string> { path }, tr); }
+            double dur = tr != null && tr.Finished.HasValue ? tr.Finished.Value - tr.Started : 0;
+            var line = new D { ["what"] = what, ["src"] = path, ["peer"] = peer, ["size"] = data.Length, ["sha"] = sha.Substring(0, Math.Min(12, sha.Length)), ["ctr"] = ctr, ["secs"] = Math.Round(dur, 3), ["rate"] = dur > 0 ? (int)(data.Length / dur) : 0 };
+            if (ShowContent) line["content"] = text;
+            Log(line);
+            return what;
+        }
+
+        void BumpCtr(long seen) { var g = Group; if (g != null && seen > g.Int("ctr")) { g["ctr"] = seen; Store.Set("group", g); } }
+
+        /// A sealed copy that arrived through the relay, already opened and attributed to `from`.
+        public void OnRelayCopy(string from, D m)
+        {
+            var data = C.Unb64(m.Str("data"));
+            if (data == null || m.Str("kind") != "text" || data.Length != m.Int("size") || C.Hex(C.Sha256(data)) != m.Str("sha256"))
+            { Log(new D { ["what"] = "failed", ["src"] = "relay", ["peer"] = from, ["note"] = "bad copy" }); return; }
+            var meta = new D(m); meta.Remove("data");
+            var tr = new Transfer(m.Str("id"), "recv", meta);
+            tr.Peers[from] = new PeerState("relay") { Done = data.Length, State = "done" };
+            tr.State = "done"; tr.Finished = T.Now();
+            Apply(meta, data, "relay", from, tr);
+            lock (gate) transfers[tr.Id] = tr;
+            UI?.TransferChanged(tr);
+        }
+
+        // ---- sending -------------------------------------------------------------------------------------
+        /// Called by the shell's clipboard watcher for every change it sees.
+        public void ClipboardChanged(string text, bool secret = false, string source = "this machine", D extra = null)
+        {
+            var b0 = new D { ["src"] = source };
+            if (extra != null) foreach (var kv in extra) b0[kv.Key] = kv.Value;
+            if (text == null) { b0["what"] = "seen"; b0["note"] = "no text"; Log(b0); return; }
+            var data = Encoding.UTF8.GetBytes(text);
+            var sha = C.Hex(C.Sha256(data));
+            b0["size"] = data.Length; b0["sha"] = sha.Substring(0, 12);
+            if (ShowContent && !secret) b0["content"] = text;
+            double t = T.Now(), w = -1;
+            lock (gate)
+            {
+                foreach (var k in wrote.Where(kv => t - kv.Value > KeepSeconds).Select(kv => kv.Key).ToList()) wrote.Remove(k);
+                if (wrote.TryGetValue(sha, out var ww)) w = ww;
+            }
+            if (w >= 0 && (t - w < EchoSeconds || source != "this machine")) { b0["what"] = "dropped as echo"; Log(b0); return; }
+            if (secret) { b0.Remove("sha"); b0["what"] = "skipped as secret"; Log(b0); return; }
+            if (data.Length == 0) return;
+            if (WatchOnly || Group == null || Store.Bool("paused") || !Store.Bool("enabled")) { b0["what"] = "seen"; Log(b0); return; }
+            D meta;
+            lock (gate)
+            {
+                var g = Group ?? new D();
+                long ctr = Math.Max(g.Int("ctr"), appliedCtr) + 1;
+                g["ctr"] = ctr; Store.Set("group", g);
+                meta = new D { ["id"] = C.Hex(C.Random(8)), ["ctr"] = ctr, ["origin"] = MeId, ["kind"] = "text", ["size"] = data.Length, ["sha256"] = sha, ["ts"] = T.NowMs() };
+                foreach (var kv in C.TextSummary(text)) meta[kv.Key] = kv.Value;
+                appliedCtr = ctr; appliedOrigin = MeId;
+                latestMeta = meta; latestData = data; latestAt = t;
+                if (outCurrent != null && outCurrent.State == "active") outCurrent.Cancelled = true;
+            }
+            SendCopy(meta, data, b0);
+        }
+
+        int LimitFor(string mid, string path)
+        {
+            if (path == "network") return Limits.Network;
+            if (path == "bluetooth") { double r; lock (BleRate) if (!BleRate.TryGetValue(mid, out r)) r = Limits.DefaultBleRate; return (int)Math.Min(Limits.Bluetooth, r * Limits.BluetoothSeconds); }
+            return Limits.Relay;
+        }
+
+        void SendCopy(D meta, byte[] data, D b0)
+        {
+            var tr = new Transfer(meta.Str("id"), "send", meta);
+            var plan = new List<Tuple<D, string>>();
+            foreach (var m in Members())
+            {
+                var mid = m.Str("id"); var path = Route(mid);
+                if (path == null) continue;
+                if (data.Length > LimitFor(mid, path)) { Log(new D { ["what"] = "too big for " + path, ["peer"] = mid, ["src"] = b0.Str("src"), ["size"] = data.Length }); continue; }
+                tr.Peers[mid] = new PeerState(path);
+                plan.Add(Tuple.Create(m, path));
+            }
+            if (plan.Count == 0) { var l0 = new D(b0) { ["what"] = "no one reachable" }; Log(l0); SetLastCopy(meta, "not sent", new List<string>(), new List<string>(), tr); return; }
+            lock (gate)
+            {
+                transfers[tr.Id] = tr; outCurrent = tr;
+                if (transfers.Count > 20) foreach (var old in transfers.Values.OrderBy(x => x.Started).Take(transfers.Count - 20).ToList()) transfers.Remove(old.Id);
+            }
+            tr.Sample();
+            UI?.TransferChanged(tr);
+            var left = new CountdownEvent(plan.Count);
+            foreach (var pl in plan)
+            {
+                var m = pl.Item1; var path = pl.Item2; var mid = m.Str("id");
+                T.Spawn(() =>
+                {
+                    try
+                    {
+                        if (path == "relay") SendViaRelay(m, meta, data, tr);
+                        else { var s = First(mid); if (s != null) SendToSession(s, meta, data, tr); else tr.Peers[mid].State = "failed"; }
+                    }
+                    finally { left.Signal(); }
+                });
+            }
+            T.Spawn(() =>
+            {
+                left.Wait();
+                tr.Finished = T.Now();
+                List<PeerState> ps; lock (tr.Peers) ps = tr.Peers.Values.ToList();
+                tr.State = tr.Cancelled ? "cancelled" : ps.Any(p => p.State == "done") ? "done" : "failed";
+                tr.Sample();
+                UI?.TransferChanged(tr);
+                var dur = tr.Finished.Value - tr.Started;
+                var line = new D(b0) { ["what"] = tr.State == "done" ? "sent" : tr.State, ["ctr"] = meta.Int("ctr"), ["secs"] = Math.Round(dur, 3), ["rate"] = dur > 0 ? (int)(tr.DoneBytes / dur) : 0 };
+                var to = new D();
+                lock (tr.Peers) foreach (var kv in tr.Peers) to[NameOf(kv.Key)] = kv.Value.Path + ":" + kv.Value.State + (kv.Value.Note != null ? " (" + kv.Value.Note + ")" : "");
+                line["to"] = J.Write(to);
+                Log(line);
+                lock (tr.Peers) SetLastCopy(meta, "sent", tr.Peers.Keys.ToList(), tr.Peers.Values.Select(p => p.Path).ToList(), tr);
+            });
+        }
+
+        void SendToSession(Session s, D meta, byte[] data, Transfer tr)
+        {
+            PeerState peer = null;
+            if (tr != null) lock (tr.Peers) tr.Peers.TryGetValue(s.PeerId, out peer);
+            var t0 = T.Now();
+            try
+            {
+                s.SendJson(new D(meta) { ["t"] = "start" });
+                int step = Limits.Chunk(s.Kind); var tid = C.Unhex(meta.Str("id"));
+                for (int i = 0; i < data.Length; i += step)
+                {
+                    if (tr != null && (tr.Cancelled || peer?.State == "cancelled"))
+                    {
+                        s.SendJson(new D { ["t"] = "cancel", ["id"] = meta.Str("id") });
+                        if (peer != null) peer.State = "cancelled";
+                        return;
+                    }
+                    s.SendChunk(tid, C.Sub(data, i, Math.Min(step, data.Length - i)));
+                    if (peer != null) { peer.Done = Math.Min(data.Length, i + step); tr.Sample(); UI?.TransferChanged(tr); }
+                }
+                s.SendJson(new D { ["t"] = "end", ["id"] = meta.Str("id") });
+                if (peer != null) { peer.Done = data.Length; peer.State = "done"; }
+                var dt = T.Now() - t0;
+                if (s.Kind == "bluetooth" && data.Length >= 8192 && dt > 0)
+                    lock (BleRate) { var r = data.Length / dt; BleRate[s.PeerId] = BleRate.TryGetValue(s.PeerId, out var old) ? 0.5 * old + 0.5 * r : r; }
+            }
+            catch { if (peer != null) peer.State = "failed"; }
+        }
+
+        void SendViaRelay(D member, D meta, byte[] data, Transfer tr)
+        {
+            PeerState peer; lock (tr.Peers) tr.Peers.TryGetValue(member.Str("id"), out peer);
+            try
+            {
+                if (Relay == null) throw new ProtoError("no relay");
+                Relay.SendCopy(member, new D(meta) { ["t"] = "copy", ["data"] = C.B64(data) });
+                if (peer != null) { peer.Done = data.Length; peer.State = "done"; }
+            }
+            catch (Exception e) { if (peer != null) { peer.State = "failed"; peer.Note = e.Message; } }
+            tr.Sample();
+            UI?.TransferChanged(tr);
+        }
+
+        public void CancelTransfer(string tid)
+        {
+            Transfer tr; Recv r;
+            lock (gate) { transfers.TryGetValue(tid, out tr); recvs.TryGetValue(tid, out r); }
+            if (tr == null || tr.State != "active") return;
+            if (tr.Direction == "send") tr.Cancelled = true;
+            else if (r != null) { try { r.Session.SendJson(new D { ["t"] = "cancel", ["id"] = tid }); } catch { } FailRecv(tid, "cancelled here", "cancelled"); }
+        }
+
+        /// Measures a Bluetooth link's speed with one padded message.
+        public void Probe(Session s, int size = 8192)
+        {
+            var n = C.Hex(C.Random(4));
+            s.Probe = Tuple.Create(n, DateTime.UtcNow, size);
+            try { s.SendJson(new D { ["t"] = "probe", ["n"] = n, ["pad"] = new string('0', size) }); } catch { }
+        }
+
+        // ---- status for the shell ------------------------------------------------------------------------
+        void SetLastCopy(D meta, string direction, List<string> peers, List<string> paths, Transfer tr)
+        {
+            Last = new LastCopy
+            {
+                At = T.Now(), Direction = direction, Peers = peers, Paths = paths.Distinct().OrderBy(x => x).ToList(), Kind = meta.Str("kind"),
+                Size = (int)meta.Int("size"), Chars = (int)meta.Int("chars"), Words = (int)meta.Int("words"), Lines = (int)meta.Int("lines"),
+                Secs = tr != null && tr.Finished.HasValue ? tr.Finished.Value - tr.Started : 0, Rate = tr?.AvgRate() ?? 0,
+            };
+            UI?.StateChanged();
+        }
+
+        public Transfer ActiveTransfer() { lock (gate) return transfers.Values.Where(t => t.State == "active").OrderByDescending(t => t.Started).FirstOrDefault(); }
+        public List<Transfer> RecentTransfers() { lock (gate) return transfers.Values.ToList(); }
+
+        /// "off" | "paused" | "alone" (no member reachable) | "ready"
+        public string Status()
+        {
+            if (!Store.Bool("enabled") || Group == null) return "off";
+            if (Store.Bool("paused")) return "paused";
+            return Members().Any(m => Route(m.Str("id")) != null) ? "ready" : "alone";
+        }
+
+        public string NameOf(string mid)
+        {
+            var g = Group; var m = g == null ? null : GM(g).Dict(mid);
+            return m != null ? m.Str("name") : mid.Substring(0, Math.Min(8, mid.Length));
+        }
+
+        public void Log(D fields)
+        {
+            var line = new D { ["time"] = DateTime.Now.ToString("yyyy-MM-ddTHH:mm:ss.fff"), ["machine"] = Me.Str("name") };
+            foreach (var kv in fields) if (kv.Value != null) line[kv.Key] = kv.Value;
+            if (line.TryGetValue("peer", out var p) && p is string ps) line["peer_name"] = NameOf(ps);
+            lock (logLines) { logLines.Add(line); if (logLines.Count > 5000) logLines.RemoveRange(0, 1000); }
+            if (LogPath != null) try { lock (logLines) File.AppendAllText(LogPath, J.Write(line) + "\n"); } catch { }
+            UI?.Log(line);
+        }
+
+        public List<D> LogSnapshot() { lock (logLines) return logLines.ToList(); }
+    }
+}

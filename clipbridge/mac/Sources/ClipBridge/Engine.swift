@@ -8,7 +8,7 @@ enum Limits {
     static let relay = 256 * 1024
     static let bluetoothSeconds = 60.0
     static let defaultBleRate = 20_000.0
-    static let fresh: TimeInterval = 120
+    static let keepDefault = 900        // how long a copy stays available to a machine that reconnects; settable lower
     static let invite: TimeInterval = 120
     static let inviteTries = 5
     static func chunk(_ kind: String) -> Int { kind == "bluetooth" ? 2 * 1024 : 32 * 1024 }
@@ -137,6 +137,11 @@ final class Engine {
     init(store: Store, clip: ClipboardWriter?, ui: EngineUI?) {
         self.store = store; self.clip = clip; self.ui = ui
         me = store.me
+    }
+
+    var keepSeconds: TimeInterval {
+        let v = intv(store.get("keep_seconds"))
+        return TimeInterval(max(30, min(Limits.keepDefault, v == 0 ? Limits.keepDefault : v)))
     }
 
     // MARK: group
@@ -449,7 +454,7 @@ final class Engine {
             mergeMembers(m, from: s.peerId)
         case "hello":
             lock.lock(); let lat = latest; lock.unlock()
-            if let lat = lat, now() - lat.at < Limits.fresh,
+            if let lat = lat, now() - lat.at < keepSeconds,
                (intv(lat.meta["ctr"]), strv(lat.meta["origin"])) > (intv(m["ctr"]), strv(m["origin"])) {
                 spawn { self.sendToSession(s, lat.meta, lat.data, nil) }
             }
@@ -535,7 +540,7 @@ final class Engine {
         lock.lock()
         if key <= applied {
             what = (latest.map { strv($0.meta["sha256"]) == sha } ?? false) ? "dropped as echo" : "dropped as old"
-        } else if abs(nowMs() - intv(meta["ts"])) > Int(Limits.fresh * 1000) {
+        } else if abs(nowMs() - intv(meta["ts"])) > Int(keepSeconds * 1000) {
             what = "dropped as old"
         } else {
             applied = key
@@ -599,7 +604,7 @@ final class Engine {
         if showContent && !secret { base["content"] = text }
         let t = now()
         lock.lock()
-        wrote = wrote.filter { t - $0.value <= Limits.fresh }
+        wrote = wrote.filter { t - $0.value <= keepSeconds }
         let w = wrote[sha]
         lock.unlock()
         if let w = w, t - w < 1.5 || source != "this machine" {

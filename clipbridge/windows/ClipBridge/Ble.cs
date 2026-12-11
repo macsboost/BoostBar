@@ -1,0 +1,252 @@
+// Bluetooth Low Energy transport (Windows 10 APIs), central and peripheral. See PROTOCOL.md section 3.
+// NOT YET RUN ON REAL HARDWARE: the test log's "bluetooth" lines say what happens.
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Runtime.InteropServices.WindowsRuntime;
+using System.Threading;
+using Windows.Devices.Bluetooth;
+using Windows.Devices.Bluetooth.Advertisement;
+using Windows.Devices.Bluetooth.GenericAttributeProfile;
+using Windows.Foundation;
+using D = System.Collections.Generic.Dictionary<string, object>;
+
+namespace ClipBridge
+{
+    sealed class Ble : ITransport
+    {
+        static readonly Guid Rx = Guid.Parse("c1b0b001-7a3c-4c1b-9b1d-626f6f737462"), Tx = Guid.Parse("c1b0b002-7a3c-4c1b-9b1d-626f6f737462");
+        readonly Engine e;
+        public string Note { get; private set; } = "starting";
+        public bool CanAdvertise { get; private set; }
+        bool ok;
+        readonly object gate = new object();
+
+        sealed class Served { public GattServiceProvider Provider; public GattLocalCharacteristic TxChar; }
+        sealed class Incoming { public QueuePipe Pipe; public Deframer De = new Deframer(); public bool Knocked; }
+        readonly Dictionary<string, Served> services = new Dictionary<string, Served>();
+        readonly Dictionary<string, Incoming> inPipes = new Dictionary<string, Incoming>();     // "device|service"
+        BluetoothLEAdvertisementWatcher watcher;
+        HashSet<string> scanning = new HashSet<string>();
+        readonly HashSet<ulong> connecting = new HashSet<ulong>();
+        Tuple<string, ManualResetEventSlim, Func<Pipe, bool>> waiter;
+
+        static TR Wait<TR>(IAsyncOperation<TR> op) => op.AsTask().GetAwaiter().GetResult();
+
+        public Ble(Engine engine)
+        {
+            e = engine;
+            e.Transports.Add(this);
+            T.Spawn(() =>
+            {
+                try
+                {
+                    var adapter = Wait(BluetoothAdapter.GetDefaultAsync());
+                    if (adapter == null || !adapter.IsLowEnergySupported) { Note = "This PC has no Bluetooth Low Energy"; e.UI?.StateChanged(); return; }
+                    CanAdvertise = adapter.IsPeripheralRoleSupported;
+                    ok = true;
+                    Note = CanAdvertise ? "on" : "on (this adapter cannot advertise; it can still connect to machines that do)";
+                }
+                catch (Exception ex) { Note = "Bluetooth not available: " + ex.Message; }
+                e.UI?.StateChanged();
+                while (true) { Sync(); Thread.Sleep(15000); }
+            });
+        }
+
+        void Log(string s) => e.Log(new D { ["what"] = "bluetooth", ["note"] = s });
+
+        List<string> Wanted()
+        {
+            var ids = new List<string>();
+            var secret = e.GroupSecret();
+            if (secret != null && e.Store.Bool("enabled")) ids.Add(C.GroupBleUuid(secret));
+            var inv = e.InviteOpen();
+            if (inv != null) ids.Add(C.InviteBleUuid(inv.Key));
+            var w = waiter;
+            if (w != null && !ids.Contains(w.Item1)) ids.Add(w.Item1);      // joining: advertise too
+            return ids;
+        }
+
+        string MyInviteUuid() { var inv = e.InviteOpen(); return inv == null ? null : C.InviteBleUuid(inv.Key); }
+
+        public void GroupChanged() => T.Spawn(Sync);
+        public void InviteChanged() => T.Spawn(Sync);
+
+        void Sync()
+        {
+            if (!ok) return;
+            lock (gate)
+            {
+                var want = Wanted();
+                try { if (CanAdvertise) SyncPeripheral(want); } catch (Exception ex) { Log("cannot advertise: " + ex.Message); }
+                try { SyncScan(want); } catch (Exception ex) { Log("cannot scan: " + ex.Message); }
+            }
+        }
+
+        // ---- peripheral ----------------------------------------------------------------------------------
+        void SyncPeripheral(List<string> want)
+        {
+            foreach (var u in services.Keys.Where(k => !want.Contains(k)).ToList())
+            {
+                try { services[u].Provider.StopAdvertising(); } catch { }
+                services.Remove(u);
+                lock (inPipes) foreach (var k in inPipes.Keys.Where(k => k.EndsWith("|" + u)).ToList()) { inPipes[k].Pipe.Close(); inPipes.Remove(k); }
+            }
+            foreach (var u in want.Where(x => !services.ContainsKey(x)))
+            {
+                var res = Wait(GattServiceProvider.CreateAsync(Guid.Parse(u)));
+                if (res.Error != BluetoothError.Success) { Log("cannot create service: " + res.Error); continue; }
+                var sp = res.ServiceProvider;
+                var rx = Wait(sp.Service.CreateCharacteristicAsync(Rx, new GattLocalCharacteristicParameters
+                { CharacteristicProperties = GattCharacteristicProperties.Write, WriteProtectionLevel = GattProtectionLevel.Plain })).Characteristic;
+                var tx = Wait(sp.Service.CreateCharacteristicAsync(Tx, new GattLocalCharacteristicParameters
+                { CharacteristicProperties = GattCharacteristicProperties.Indicate, ReadProtectionLevel = GattProtectionLevel.Plain })).Characteristic;
+                var uuid = u;
+                rx.WriteRequested += async (s, a) =>
+                {
+                    var def = a.GetDeferral();
+                    try
+                    {
+                        var req = await a.GetRequestAsync();
+                        OnWrite(uuid, a.Session.DeviceId.Id, tx, req.Value.ToArray());
+                        if (req.Option == GattWriteOption.WriteWithResponse) req.Respond();
+                    }
+                    catch { }
+                    finally { def.Complete(); }
+                };
+                tx.SubscribedClientsChanged += (s, a) =>
+                {
+                    var live = new HashSet<string>(s.SubscribedClients.Select(c => c.Session.DeviceId.Id + "|" + uuid));
+                    lock (inPipes) foreach (var k in inPipes.Keys.Where(k => k.EndsWith("|" + uuid) && !live.Contains(k)).ToList()) { inPipes[k].Pipe.Close(); inPipes.Remove(k); }
+                };
+                sp.StartAdvertising(new GattServiceProviderAdvertisingParameters { IsConnectable = true, IsDiscoverable = true });
+                services[u] = new Served { Provider = sp, TxChar = tx };
+            }
+        }
+
+        void OnWrite(string uuid, string device, GattLocalCharacteristic tx, byte[] data)
+        {
+            var key = device + "|" + uuid;
+            Incoming inc; bool created = false;
+            lock (inPipes)
+            {
+                if (!inPipes.TryGetValue(key, out inc) || inc.Pipe.Closed)
+                {
+                    var pipe = new QueuePipe("bluetooth", frame =>
+                    {
+                        var client = tx.SubscribedClients.FirstOrDefault(c => c.Session.DeviceId.Id == device);
+                        if (client == null) throw new PipeClosed("not subscribed");
+                        var all = Pipe.Frame(frame);
+                        int step = Math.Max(20, Math.Min(500, client.Session.MaxPduSize - 3));
+                        for (int i = 0; i < all.Length; i += step)
+                        {
+                            var r = Wait(tx.NotifyValueAsync(C.Sub(all, i, Math.Min(step, all.Length - i)).AsBuffer(), client));
+                            if (r.Status != GattCommunicationStatus.Success) throw new PipeClosed("bluetooth send failed: " + r.Status);
+                        }
+                    });
+                    inPipes[key] = inc = new Incoming { Pipe = pipe };
+                    created = true;
+                }
+            }
+            if (created)
+            {
+                var w = waiter; var p = inc.Pipe;
+                if (w != null && w.Item1 == uuid) { if (w.Item3(p)) w.Item2.Set(); }      // we are the joiner and the inviter connected to us
+                else T.Spawn(() => e.HandlePipe(p, false));
+            }
+            try
+            {
+                foreach (var f in inc.De.Push(data))
+                {
+                    if (!inc.Knocked) { inc.Knocked = true; if (f.Length == 1 && f[0] == 0) continue; }
+                    inc.Pipe.Feed(f);
+                }
+            }
+            catch { inc.Pipe.Close(); }
+        }
+
+        // ---- central -------------------------------------------------------------------------------------
+        void SyncScan(List<string> want)
+        {
+            var set = new HashSet<string>(want);
+            if (set.SetEquals(scanning) && (watcher != null || set.Count == 0)) return;
+            if (watcher != null) { try { watcher.Stop(); } catch { } watcher = null; }
+            scanning = set;
+            if (set.Count == 0) return;
+            watcher = new BluetoothLEAdvertisementWatcher { ScanningMode = BluetoothLEScanningMode.Active };
+            watcher.Received += (w, a) =>
+            {
+                var hit = a.Advertisement.ServiceUuids.Select(g => g.ToString().ToLowerInvariant()).FirstOrDefault(u => scanning.Contains(u));
+                if (hit == null) return;
+                lock (connecting) { if (!connecting.Add(a.BluetoothAddress)) return; }
+                T.Spawn(() => { try { Connect(a.BluetoothAddress, hit); } catch (Exception ex) { Log("connect failed: " + ex.Message); } finally { lock (connecting) connecting.Remove(a.BluetoothAddress); } });
+            };
+            watcher.Start();
+        }
+
+        void Connect(ulong address, string uuid)
+        {
+            var dev = Wait(BluetoothLEDevice.FromBluetoothAddressAsync(address));
+            if (dev == null) throw new Exception("device went away");
+            GattDeviceService svc = null;
+            try
+            {
+                var sr = Wait(dev.GetGattServicesForUuidAsync(Guid.Parse(uuid), BluetoothCacheMode.Uncached));
+                svc = sr.Status == GattCommunicationStatus.Success ? sr.Services.FirstOrDefault() : null;
+                if (svc == null) throw new Exception("ClipBridge service not found on the device");
+                var rx = Wait(svc.GetCharacteristicsForUuidAsync(Rx, BluetoothCacheMode.Uncached)).Characteristics.FirstOrDefault();
+                var tx = Wait(svc.GetCharacteristicsForUuidAsync(Tx, BluetoothCacheMode.Uncached)).Characteristics.FirstOrDefault();
+                if (rx == null || tx == null) throw new Exception("ClipBridge characteristics not found");
+                int step = Math.Max(20, Math.Min(500, svc.Session.MaxPduSize - 3));
+                QueuePipe pipe = null;
+                pipe = new QueuePipe("bluetooth", frame =>
+                {
+                    var all = Pipe.Frame(frame);
+                    for (int i = 0; i < all.Length; i += step)
+                    {
+                        var r = Wait(rx.WriteValueWithResultAsync(C.Sub(all, i, Math.Min(step, all.Length - i)).AsBuffer(), GattWriteOption.WriteWithResponse));
+                        if (r.Status != GattCommunicationStatus.Success) throw new PipeClosed("bluetooth write failed: " + r.Status);
+                    }
+                });
+                var de = new Deframer();
+                tx.ValueChanged += (c, a) => { try { foreach (var f in de.Push(a.CharacteristicValue.ToArray())) pipe.Feed(f); } catch { pipe.Close(); } };
+                dev.ConnectionStatusChanged += (d, a) => { if (d.ConnectionStatus == BluetoothConnectionStatus.Disconnected) pipe.Close(); };
+                var st = Wait(tx.WriteClientCharacteristicConfigurationDescriptorAsync(GattClientCharacteristicConfigurationDescriptorValue.Indicate));
+                if (st != GattCommunicationStatus.Success) throw new Exception("cannot subscribe: " + st);
+                pipe.Send(new byte[] { 0x00 });      // knock: opens the pipe on the peripheral
+                var w = waiter;
+                if (w != null && w.Item1 == uuid)
+                {
+                    if (w.Item3(new OwningPipe(pipe, svc, dev))) { w.Item2.Set(); svc = null; dev = null; }      // we are the joiner; the pipe now owns the connection
+                    return;
+                }
+                // Connecting to our own open invitation means the joiner is advertising: it speaks first.
+                e.HandlePipe(pipe, uuid != MyInviteUuid());
+            }
+            finally { try { svc?.Dispose(); } catch { } try { dev?.Dispose(); } catch { } }
+        }
+
+        /// Keeps the Bluetooth connection alive for as long as the joiner's pipe is in use.
+        sealed class OwningPipe : Pipe
+        {
+            readonly QueuePipe p; readonly IDisposable a, b;
+            public OwningPipe(QueuePipe p, IDisposable a, IDisposable b) { this.p = p; this.a = a; this.b = b; }
+            public override string Kind => p.Kind;
+            public override void Send(byte[] x) => p.Send(x);
+            public override byte[] Recv(double timeout) => p.Recv(timeout);
+            public override void Close() { p.Close(); try { a.Dispose(); } catch { } try { b.Dispose(); } catch { } }
+        }
+
+        public Pipe FindInvite(byte[] ikey, double timeout)
+        {
+            if (!ok) return null;
+            var ev = new ManualResetEventSlim(); Pipe got = null; var l = new object();
+            waiter = Tuple.Create(C.InviteBleUuid(ikey), ev, new Func<Pipe, bool>(p => { lock (l) { if (got == null) { got = p; return true; } return false; } }));
+            Sync();
+            ev.Wait(TimeSpan.FromSeconds(timeout));
+            waiter = null;
+            T.Spawn(Sync);
+            lock (l) return got;
+        }
+    }
+}
