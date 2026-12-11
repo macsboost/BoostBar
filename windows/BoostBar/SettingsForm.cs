@@ -547,9 +547,18 @@ namespace BoostBar
             p.Note("A glyph and one number: the sky and the temperature. When the weather turns, the glyph shows the worst thing happening and the number becomes the one worth acting on: see What Takes Over the Tile below. The tile greys out after 20 minutes without a fresh reading.");
 
             p.Header("Location");
-            p.Popup("Weather for", new[] { "This PC's location", "A place I type in" }, () => Prefs.WeatherManual ? 1 : 0, i => { Prefs.WeatherManual = i == 1; Again(); });
-            if (Prefs.WeatherManual) p.Text("Place", "ZIP code, town, or latitude, longitude", () => Prefs.WeatherPlaceText, v => Prefs.WeatherPlaceText = v);
+            p.Popup("Weather for", new[] { "This PC's location", "A place I type in", "My Tempest station" }, () => Prefs.WeatherFollowStation ? 2 : Prefs.WeatherManual ? 1 : 0,
+                i => { Prefs.WeatherManual = i == 1; Prefs.WeatherFollowStation = i == 2; Again(); });
+            if (Prefs.WeatherManual && !Prefs.WeatherFollowStation) p.Text("Place", "ZIP code, town, or latitude, longitude", () => Prefs.WeatherPlaceText, v => Prefs.WeatherPlaceText = v);
+            if (Prefs.WeatherFollowStation)
+            {
+                p.Text("Station ID", "the number in your station's page address, e.g. 12345", () => Prefs.WeatherTempestID, v => Prefs.WeatherTempestID = v);
+                p.Text("Access token", "from tempestwx.com ▸ Settings ▸ Data Authorizations", () => Prefs.WeatherTempestToken, v => Prefs.WeatherTempestToken = v);
+                p.Dynamic(() => Prefs.ShowWeather ? w?.StationStatus ?? "" : "");
+                p.Dynamic(() => Prefs.ShowWeather ? w?.StationReadings ?? "" : "");
+            }
             p.Dynamic(() => Prefs.ShowWeather ? w?.Location.Status ?? "" : "");
+            p.Note("This PC's location: the weather where the PC is. If a weather station is chosen below, its readings take over while its hub is on this network, and away from it you get the weather where you are. My Tempest station: your station's weather wherever the PC is. At home it comes from the hub on your network, with no account. Away, BoostBar reads it from Tempest about once a minute, which needs the Station ID and an access token from your Tempest account (Tempest only gives a station's readings to its owner). The forecast, alerts and radar are then for the station's location. The token is kept encrypted for your Windows account.", small: true);
             p.Note("BoostBar asks Windows for this PC's location, keeps it to the nearest kilometre, and sends it to the forecast source below and nowhere else. A place you type is looked up with Open-Meteo's place search; latitude, longitude needs no lookup.");
 
             p.Header("Forecast");
@@ -557,13 +566,16 @@ namespace BoostBar
             if (Prefs.WeatherProvider == 1) p.Text("Open-Meteo key", "optional, from an Open-Meteo subscription", () => Prefs.WeatherOpenMeteoKey, v => Prefs.WeatherOpenMeteoKey = v);
             p.Note("The Weather Service is public-domain data and needs no key. Open-Meteo covers the whole world and adds a minutes-until-rain countdown; without a key its free service is for non-commercial use only (see open-meteo.com/en/terms), and with a key from one of its subscriptions BoostBar uses your account instead. Severe-weather alerts come from US sources whichever you choose. RainViewer radar covers most of the world; NEXRAD radar covers the United States only.");
 
-            p.Header("Weather Station");
-            p.Popup("Station", StationKinds.All.Select(StationKinds.Title).ToArray(), () => (int)Prefs.WeatherStation, i => { Prefs.WeatherStation = (StationKind)i; Again(); });
-            if (StationKinds.NeedsHost(Prefs.WeatherStation))
-                p.Text("Address", "the station's address on your network, e.g. 192.168.1.50", () => Prefs.WeatherStationHost, v => Prefs.WeatherStationHost = v);
-            p.Dynamic(() => w?.StationStatus ?? "");
-            p.Dynamic(() => w?.StationReadings ?? "");
-            p.Note("A station on your own network supplies what's happening right now: temperature, wind, rain and lightning (Tempest, or Ecowitt with its lightning sensor). The forecast, alerts and radar still come from the source above. If the station falls silent for three minutes the tile goes back to the forecast source. For a Tempest, Windows Firewall asks once to let BoostBar receive on your network.");
+            if (!Prefs.WeatherFollowStation)
+            {
+                p.Header("Weather Station");
+                p.Popup("Station", StationKinds.All.Select(StationKinds.Title).ToArray(), () => (int)Prefs.WeatherStation, i => { Prefs.WeatherStation = (StationKind)i; Again(); });
+                if (StationKinds.NeedsHost(Prefs.WeatherStation))
+                    p.Text("Address", "the station's address on your network, e.g. 192.168.1.50", () => Prefs.WeatherStationHost, v => Prefs.WeatherStationHost = v);
+                p.Dynamic(() => w?.StationStatus ?? "");
+                p.Dynamic(() => w?.StationReadings ?? "");
+                p.Note("A station on your own network supplies what's happening right now: temperature, wind, rain and lightning (Tempest, or Ecowitt with its lightning sensor). The forecast, alerts and radar still come from the source above. If the station falls silent for three minutes the tile goes back to the forecast source. For a Tempest, Windows Firewall asks once to let BoostBar receive on your network.");
+            }
 
             p.Header("What Takes Over the Tile");
             p.Check("Always show the temperature", () => Prefs.WeatherTempOnly, v => Prefs.WeatherTempOnly = v);

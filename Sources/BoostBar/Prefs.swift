@@ -365,6 +365,17 @@ enum Prefs {
     static var weatherOpenMeteoKey: String { get { d.string(forKey: K.weatherOpenMeteoKey) ?? "" } set { d.set(newValue, forKey: K.weatherOpenMeteoKey) } }
     /// False = this Mac's location (Location Services); true = the place typed into Settings.
     static var weatherManual: Bool { get { bool(K.weatherManual) } set { set(newValue, K.weatherManual) } }
+    /// Weather for "My Tempest station": the station's own weather wherever this Mac is (its hub at home, Tempest's
+    /// online service away), with the forecast, alerts and radar for the station's location.
+    static var weatherFollowStation: Bool { get { d.bool(forKey: "weatherFollowStation") } set { d.set(newValue, forKey: "weatherFollowStation") } }
+    static var weatherTempestID: String { get { d.string(forKey: "weatherTempestID") ?? "" } set { d.set(newValue, forKey: "weatherTempestID") } }
+    /// The weather is for where this Mac is (not a typed place, not the station's place).
+    static var weatherUsesMac: Bool { !weatherManual && !weatherStationPlace }
+    /// "My Tempest station" with what it takes to learn the station's place (an ID and a token). Until both are in, the
+    /// weather is for where this Mac is.
+    static var weatherStationPlace: Bool {
+        weatherFollowStation && !weatherTempestID.trimmingCharacters(in: .whitespaces).isEmpty && !TempestToken.value.isEmpty
+    }
     static var weatherPlaceText: String { get { d.string(forKey: K.weatherPlaceText) ?? "" } set { d.set(newValue, forKey: K.weatherPlaceText) } }
     /// The manual text the stored coordinate was looked up from (so it's only looked up again when it changes).
     static var weatherResolved: String { get { d.string(forKey: K.weatherResolved) ?? "" } set { d.set(newValue, forKey: K.weatherResolved) } }

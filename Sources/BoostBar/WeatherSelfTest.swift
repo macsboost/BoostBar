@@ -161,6 +161,28 @@ enum WeatherSelfTest {
         check("Tempest lightning strike", tempest.strikes.count == 1 && near(tempest.strikes.first?.km, 27))
         check("Tempest ignores other chatter", !tempest.apply(Data(#"{"type":"hub_status","serial_number":"HB-00013030","uptime":1670133}"#.utf8), now: now)
               && !tempest.apply(Data("not json".utf8), now: now))
+        // with a station ID: only that station's serials count
+        var mine = TempestState()
+        let other = mine.apply(Data(#"{"serial_number":"ST-00099999","type":"rapid_wind","hub_sn":"HB-00099999","ob":[1588948620,9.9,10]}"#.utf8), now: now, only: ["ST-00000512", "HB-00013030"])
+        let own = mine.apply(Data(#"{"serial_number":"ST-00000512","type":"rapid_wind","hub_sn":"HB-00013030","ob":[1588948620,2.3,128]}"#.utf8), now: now, only: ["ST-00000512", "HB-00013030"])
+        check("Tempest keeps to its own station", !other && own && near(mine.reading.windMS, 2.3))
+        // Tempest's online service (observations/station/<id> and stations/<id>)
+        var cloud = TempestCloudState()
+        let obs = (try? JSONSerialization.jsonObject(with: Data("""
+        {"station_id":12345,"station_name":"Back Yard","public_name":"Back Yard","latitude":35.4868,"longitude":-80.8601,"timezone":"America/New_York",
+         "status":{"status_code":0,"status_message":"SUCCESS"},"station_units":{"units_temp":"f","units_wind":"mph"},
+         "obs":[{"timestamp":1588948614,"air_temperature":22.4,"barometric_pressure":990.1,"station_pressure":990.1,"sea_level_pressure":1017.6,
+                 "relative_humidity":50,"precip":0.25,"precip_accum_local_day":3.5,"wind_avg":2.1,"wind_direction":144,"wind_gust":4.0,"wind_lull":0.5,
+                 "feels_like":22.9,"lightning_strike_last_epoch":1588948000,"lightning_strike_last_distance":12,"lightning_strike_count":1}]}
+        """.utf8))) as? [String: Any] ?? [:]
+        let got = cloud.apply(observation: obs, now: now)
+        check("Tempest online observation", all(got, near(cloud.reading.tempC, 22.4), near(cloud.reading.humidity, 50), near(cloud.reading.pressureHPa, 1017.6),
+              near(cloud.reading.windMS, 2.1), near(cloud.reading.gustMS, 4.0), near(cloud.reading.rainRateMMH, 15), near(cloud.reading.rainTodayMM, 3.5),
+              near(cloud.reading.feelsC, 22.9), cloud.name == "Back Yard", near(cloud.coordinate?.lat, 35.4868), cloud.strikes.count == 1), "\(cloud.reading)")
+        let refused = (try? JSONSerialization.jsonObject(with: Data(#"{"status":{"status_code":401,"status_message":"UNAUTHORIZED"}}"#.utf8))) as? [String: Any] ?? [:]
+        check("Tempest online refusal", TempestCloudState.refusal(refused) == "UNAUTHORIZED" && TempestCloudState.refusal(obs) == nil)
+        let meta = (try? JSONSerialization.jsonObject(with: Data(#"{"stations":[{"station_id":12345,"name":"Back Yard","devices":[{"device_id":1,"serial_number":"HB-00013030","device_type":"HB"},{"device_id":2,"serial_number":"ST-00000512","device_type":"ST"}]}],"status":{"status_code":0}}"#.utf8))) as? [String: Any] ?? [:]
+        check("Tempest station serials", TempestCloudState.serials(station: meta) == ["HB-00013030", "ST-00000512"])
 
         // Ecowitt gateway, set to US units, with the lightning sensor
         var eco = EcowittState()

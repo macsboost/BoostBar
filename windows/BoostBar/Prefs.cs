@@ -182,6 +182,40 @@ namespace BoostBar
         public static int WeatherProvider { get => Math.Min(1, Math.Max(0, GetInt("weatherProvider", 0))); set => SetInt("weatherProvider", value); }
         public static string WeatherOpenMeteoKey { get => GetString("weatherOpenMeteoKey", ""); set => SetString("weatherOpenMeteoKey", value); }
         public static bool WeatherManual { get => GetBool("weatherLocationManual", false); set => SetBool("weatherLocationManual", value); }
+        /// Weather for "My Tempest station": the station's own weather wherever this PC is (its hub at home, Tempest's
+        /// online service away), with the forecast, alerts and radar for the station's location.
+        public static bool WeatherFollowStation { get => GetBool("weatherFollowStation", false); set => SetBool("weatherFollowStation", value); }
+        public static string WeatherTempestID { get => GetString("weatherTempestID", ""); set => SetString("weatherTempestID", (value ?? "").Trim()); }
+        /// The Tempest access token, kept encrypted for this Windows account (DPAPI), not as plain text.
+        public static string WeatherTempestToken
+        {
+            get
+            {
+                try
+                {
+                    var s = GetString("weatherTempestToken", "");
+                    if (s == "") return "";
+                    return System.Text.Encoding.UTF8.GetString(System.Security.Cryptography.ProtectedData.Unprotect(Convert.FromBase64String(s), null,
+                        System.Security.Cryptography.DataProtectionScope.CurrentUser));
+                }
+                catch { return ""; }
+            }
+            set
+            {
+                var v = (value ?? "").Trim();
+                try
+                {
+                    SetString("weatherTempestToken", v == "" ? "" : Convert.ToBase64String(System.Security.Cryptography.ProtectedData.Protect(
+                        System.Text.Encoding.UTF8.GetBytes(v), null, System.Security.Cryptography.DataProtectionScope.CurrentUser)));
+                }
+                catch { }
+            }
+        }
+        /// "My Tempest station" with what it takes to learn the station's place (an ID and a token). Until both are in,
+        /// the weather is for where this PC is.
+        public static bool WeatherStationPlace => WeatherFollowStation && WeatherTempestID.Trim() != "" && WeatherTempestToken != "";
+        /// The weather is for where this PC is (not a typed place, not the station's place).
+        public static bool WeatherUsesPC => !WeatherManual && !WeatherStationPlace;
         public static string WeatherPlaceText { get => GetString("weatherLocationText", ""); set => SetString("weatherLocationText", value); }
         public static string WeatherResolved => GetString("weatherLocationResolvedFrom", "");
         public static string WeatherPlace => GetString("weatherPlaceName", "");

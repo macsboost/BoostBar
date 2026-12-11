@@ -26,13 +26,30 @@ namespace BoostBar
             {
                 if (Problem != null) return Problem;
                 var c = Prefs.WeatherCoordinate;
+                if (Prefs.WeatherStationPlace && !Prefs.WeatherResolved.StartsWith("tempest:")) return "Waiting for your station's location from Tempest…";
                 if (!c.HasValue) return Prefs.WeatherManual ? (looking != null ? "Looking up “" + looking + "”…" : "Type a ZIP code, a town, or latitude, longitude.") : "Finding this PC's location…";
                 var place = Prefs.WeatherPlace;
                 return (place == "" ? "" : place + ", ") + c.Value.Lat.ToString("0.00", CultureInfo.InvariantCulture) + ", " + c.Value.Lon.ToString("0.00", CultureInfo.InvariantCulture);
             }
         }
 
-        public void Refresh() { if (Prefs.WeatherManual) { StopWatching(); ResolveManual(); } else Locate(); }
+        public void Refresh()
+        {
+            if (Prefs.WeatherStationPlace) { StopWatching(); Problem = null; }      // the place comes from Tempest (UseStation)
+            else if (Prefs.WeatherManual) { StopWatching(); ResolveManual(); }
+            else Locate();
+        }
+
+        /// "My Tempest station": the station's own location and name, from Tempest's online service.
+        public void UseStation((double Lat, double Lon) c, string name, string id)
+        {
+            if (!Prefs.WeatherStationPlace) return;
+            var key = "tempest:" + id;
+            var old = Prefs.WeatherCoordinate;
+            if (Prefs.WeatherResolved == key && old.HasValue && Math.Abs(old.Value.Lat - c.Lat) < 0.011 && Math.Abs(old.Value.Lon - c.Lon) < 0.011
+                && (Prefs.WeatherPlace == name || string.IsNullOrEmpty(name))) return;
+            Store(c, name ?? "", key);
+        }
 
         async void ResolveManual()
         {
@@ -86,7 +103,7 @@ namespace BoostBar
 
         void StatusChanged(GeoPositionStatus status)
         {
-            if (Prefs.WeatherManual || !watching) return;
+            if (!Prefs.WeatherUsesPC || !watching) return;
             var before = Problem;
             if (status == GeoPositionStatus.Disabled || (watcher != null && watcher.Permission == GeoPositionPermission.Denied))
                 Problem = "Location is off for this PC or for desktop apps (Windows Settings ▸ Privacy & security ▸ Location). Choose “A place I type in” instead.";
@@ -98,11 +115,11 @@ namespace BoostBar
 
         void Found(GeoCoordinate l)
         {
-            if (Prefs.WeatherManual || l == null || l.IsUnknown) return;
+            if (!Prefs.WeatherUsesPC || l == null || l.IsUnknown) return;
             StopWatching();                      // one fix is enough: no need to keep the PC's location sensor busy
             var old = Prefs.WeatherCoordinate;
-            // the same spot to within a kilometre or so: keep what's stored (and its name)
-            if (old.HasValue && Math.Abs(old.Value.Lat - l.Latitude) < 0.011 && Math.Abs(old.Value.Lon - l.Longitude) < 0.011) { Problem = null; return; }
+            // the same spot to within a kilometre or so: keep what's stored (and its name), unless what's stored is the station's place
+            if (!Prefs.WeatherResolved.StartsWith("tempest:") && old.HasValue && Math.Abs(old.Value.Lat - l.Latitude) < 0.011 && Math.Abs(old.Value.Lon - l.Longitude) < 0.011) { Problem = null; return; }
             Store((l.Latitude, l.Longitude), "", "");
         }
 
@@ -188,13 +205,23 @@ namespace BoostBar
                 lastForecastTry = DateTime.MinValue;
             }
 
-            var kind = Prefs.WeatherStation;
-            var sk = (int)kind + "|" + (StationKinds.NeedsHost(kind) ? Prefs.WeatherStationHost : "");
+            // "My Tempest station" is always the Tempest, with its ID and token for when the hub isn't on this network
+            var follow = Prefs.WeatherFollowStation;
+            var kind = follow ? StationKind.Tempest : Prefs.WeatherStation;
+            var tempestId = Prefs.WeatherTempestID.Trim();
+            var tempestToken = follow ? Prefs.WeatherTempestToken : "";
+            var sk = follow ? "follow|" + tempestId + "|" + tempestToken.GetHashCode() : (int)kind + "|" + (StationKinds.NeedsHost(kind) ? Prefs.WeatherStationHost : "");
             if (sk != stationKey)
             {
                 stationKey = sk;
                 station?.Stop();
-                station = StationKinds.Make(kind, Prefs.WeatherStationHost);
+                if (follow)
+                {
+                    var ts = new TempestStation(tempestId, tempestToken);
+                    ts.OnPlace = (c, name) => Location.UseStation(c, name, tempestId);
+                    station = ts;
+                }
+                else station = StationKinds.Make(kind, Prefs.WeatherStationHost);
                 if (station != null)
                 {
                     var first = true; var told = DateTime.MinValue;
@@ -228,7 +255,7 @@ namespace BoostBar
         {
             if (!Running) return;
             var now = DateTime.UtcNow;
-            if (!Prefs.WeatherManual && (now - lastLocationTry).TotalSeconds > 3 * 3600) { lastLocationTry = now; Location.Refresh(); }
+            if (Prefs.WeatherUsesPC && (now - lastLocationTry).TotalSeconds > 3 * 3600) { lastLocationTry = now; Location.Refresh(); }
             var c = Prefs.WeatherCoordinate;
             if (c.HasValue)
             {

@@ -154,6 +154,29 @@ namespace BoostBar
             Check("Tempest lightning strike", tempest.Strikes.Count == 1 && Near(tempest.Strikes[0].Km, 27));
             Check("Tempest ignores other chatter", !tempest.Apply(@"{""type"":""hub_status"",""serial_number"":""HB-00013030"",""uptime"":1670133}", now) && !tempest.Apply("not json", now));
 
+            // with a station ID: only that station's serials count
+            var mine = new TempestState();
+            var only = new HashSet<string> { "ST-00000512", "HB-00013030" };
+            var other = mine.Apply(@"{""serial_number"":""ST-00099999"",""type"":""rapid_wind"",""hub_sn"":""HB-00099999"",""ob"":[1588948620,9.9,10]}", now, only);
+            var own = mine.Apply(@"{""serial_number"":""ST-00000512"",""type"":""rapid_wind"",""hub_sn"":""HB-00013030"",""ob"":[1588948620,2.3,128]}", now, only);
+            Check("Tempest keeps to its own station", !other && own && Near(mine.Reading.WindMS, 2.3));
+            // Tempest's online service (observations/station/<id> and stations/<id>)
+            var cloud = new TempestCloudState();
+            var obs = J.Parse(@"{""station_id"":12345,""station_name"":""Back Yard"",""latitude"":35.4868,""longitude"":-80.8601,
+              ""status"":{""status_code"":0,""status_message"":""SUCCESS""},""station_units"":{""units_temp"":""f""},
+              ""obs"":[{""timestamp"":1588948614,""air_temperature"":22.4,""station_pressure"":990.1,""sea_level_pressure"":1017.6,
+                ""relative_humidity"":50,""precip"":0.25,""precip_accum_local_day"":3.5,""wind_avg"":2.1,""wind_direction"":144,""wind_gust"":4.0,
+                ""feels_like"":22.9,""lightning_strike_last_epoch"":1588948000,""lightning_strike_last_distance"":12}]}");
+            var got = cloud.Apply(obs, now);
+            var cr = cloud.Reading;
+            Check("Tempest online observation", All(got, Near(cr.TempC, 22.4), Near(cr.Humidity, 50), Near(cr.PressureHPa, 1017.6), Near(cr.WindMS, 2.1), Near(cr.GustMS, 4.0),
+                  Near(cr.RainRateMMH, 15), Near(cr.RainTodayMM, 3.5), Near(cr.FeelsC, 22.9), cloud.Name == "Back Yard",
+                  cloud.Coordinate.HasValue && Near(cloud.Coordinate.Value.Lat, 35.4868), cloud.Strikes.Count == 1));
+            Check("Tempest online refusal", TempestCloudState.Refusal(J.Parse(@"{""status"":{""status_code"":401,""status_message"":""UNAUTHORIZED""}}")) == "UNAUTHORIZED"
+                  && TempestCloudState.Refusal(obs) == null);
+            var meta = J.Parse(@"{""stations"":[{""station_id"":12345,""devices"":[{""serial_number"":""HB-00013030""},{""serial_number"":""ST-00000512""}]}],""status"":{""status_code"":0}}");
+            Check("Tempest station serials", TempestCloudState.Serials(meta).SetEquals(new[] { "HB-00013030", "ST-00000512" }));
+
             // Ecowitt gateway, set to US units, with the lightning sensor
             var eco = new EcowittState();
             var e1 = eco.Apply(J.Parse(@"{""common_list"":[{""id"":""0x02"",""val"":""64.4"",""unit"":""F""},{""id"":""0x07"",""val"":""79%""},{""id"":""0x03"",""val"":""57.7"",""unit"":""F""},

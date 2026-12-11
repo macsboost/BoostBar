@@ -20,7 +20,10 @@ final class WeatherLocation: NSObject, CLLocationManagerDelegate {
 
     var status: String {
         if let problem { return problem }
-        guard let c = Prefs.weatherCoordinate else { return Prefs.weatherManual ? "Type a ZIP code, a town, or latitude, longitude." : "Finding this Mac's location…" }
+        guard let c = Prefs.weatherCoordinate else {
+            if Prefs.weatherStationPlace { return "Waiting for your station's location from Tempest…" }
+            return Prefs.weatherManual ? "Type a ZIP code, a town, or latitude, longitude." : "Finding this Mac's location…"
+        }
         let place = Prefs.weatherPlace
         return (place.isEmpty ? "" : "\(place), ") + String(format: "%.2f, %.2f", c.lat, c.lon)
     }
@@ -33,7 +36,24 @@ final class WeatherLocation: NSObject, CLLocationManagerDelegate {
     }
 
     func refresh() {
-        if Prefs.weatherManual { resolveManual() } else { locate() }
+        if Prefs.weatherStationPlace {
+            problem = nil
+            // another place's coordinate must not stand in for the station's
+            if !Prefs.weatherResolved.hasPrefix("tempest:"), Prefs.weatherCoordinate != nil { Prefs.weatherCoordinate = nil; Prefs.weatherPlace = ""; onChange?() }
+        } else if Prefs.weatherManual { resolveManual() } else {
+            // coming back from the station's place: find this Mac afresh
+            if Prefs.weatherResolved.hasPrefix("tempest:") { Prefs.weatherCoordinate = nil; Prefs.weatherPlace = ""; Prefs.weatherResolved = ""; lastRequest = .distantPast }
+            locate()
+        }
+    }
+
+    /// "My Tempest station": the station's own location and name, from Tempest's online service.
+    func useStation(_ c: (lat: Double, lon: Double), name: String, id: String) {
+        guard Prefs.weatherStationPlace else { return }
+        let key = "tempest:" + id
+        if Prefs.weatherResolved == key, let o = Prefs.weatherCoordinate, abs(o.lat - c.lat) < 0.011, abs(o.lon - c.lon) < 0.011,
+           Prefs.weatherPlace == name || name.isEmpty { return }
+        store(c, place: name, resolvedFrom: key)
     }
 
     private func resolveManual() {
@@ -108,7 +128,7 @@ final class WeatherLocation: NSObject, CLLocationManagerDelegate {
     }
 
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
-        guard !Prefs.weatherManual, let l = locations.last else { return }
+        guard Prefs.weatherUsesMac, let l = locations.last else { return }
         let c = (lat: l.coordinate.latitude, lon: l.coordinate.longitude)
         let old = Prefs.weatherCoordinate
         // the same spot to within a kilometre or so: keep what's stored (and its name)
@@ -118,7 +138,7 @@ final class WeatherLocation: NSObject, CLLocationManagerDelegate {
     }
 
     func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
-        if Prefs.weatherCoordinate == nil, !Prefs.weatherManual {
+        if Prefs.weatherCoordinate == nil, Prefs.weatherUsesMac {
             problem = "Couldn't get this Mac's location (\(error.localizedDescription)). Type a place below instead."
             onChange?()
         }
@@ -126,7 +146,7 @@ final class WeatherLocation: NSObject, CLLocationManagerDelegate {
 
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
         if manager.authorizationStatus != .notDetermined, let f = answered { answered = nil; f() }
-        guard Prefs.showWeather, !Prefs.weatherManual else { return }
+        guard Prefs.showWeather, Prefs.weatherUsesMac else { return }
         locate()
         onChange?()
     }
@@ -210,12 +230,21 @@ final class WeatherCenter {
             lastForecastTry = .distantPast
         }
 
-        let kind = Prefs.weatherStation
-        let sk = "\(kind.rawValue)|\(kind.needsHost ? Prefs.weatherStationHost : "")"
+        // "My Tempest station" is always the Tempest, with its ID and token for when the hub isn't on this network
+        let follow = Prefs.weatherFollowStation
+        let kind = follow ? StationKind.tempest : Prefs.weatherStation
+        let id = Prefs.weatherTempestID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let sk = follow ? "follow|\(id)|\(TempestToken.value.hashValue)" : "\(kind.rawValue)|\(kind.needsHost ? Prefs.weatherStationHost : "")"
         if sk != stationKey {
             stationKey = sk
             station?.stop()
-            station = kind.make(host: Prefs.weatherStationHost)
+            if follow {
+                let t = TempestStation(stationID: id, token: TempestToken.value)
+                t.onPlace = { [weak self] c, name in self?.location.useStation(c, name: name, id: id) }
+                station = t
+            } else {
+                station = kind.make(host: Prefs.weatherStationHost)
+            }
             var first = true
             var told = Date.distantPast
             station?.onUpdate = { [weak self] in
@@ -244,7 +273,7 @@ final class WeatherCenter {
     func tick() {
         guard running else { return }
         let now = Date()
-        if !Prefs.weatherManual, now.timeIntervalSince(lastLocationTry) > 3 * 3600 {
+        if Prefs.weatherUsesMac, now.timeIntervalSince(lastLocationTry) > 3 * 3600 {
             lastLocationTry = now
             location.refresh()
         }

@@ -34,7 +34,7 @@ enum StationKind: Int, CaseIterable {
     func make(host: String) -> StationProvider? {
         switch self {
         case .none: return nil
-        case .tempest: return TempestStation()
+        case .tempest: return TempestStation()      // "My Tempest station" builds its own, with the ID and token (WeatherCenter)
         case .ecowitt: return EcowittStation(host: host)
         case .davis: return DavisStation(host: host)
         }
@@ -59,8 +59,13 @@ struct TempestState {
 
     /// Returns true when the packet changed something worth redrawing for.
     @discardableResult
-    mutating func apply(_ data: Data, now: Date = Date(), calendar: Calendar = .current) -> Bool {
+    mutating func apply(_ data: Data, now: Date = Date(), calendar: Calendar = .current, only: Set<String>? = nil) -> Bool {
         guard let o = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any], let type = o["type"] as? String else { return false }
+        // with a station ID, only that station's hub and devices count (another Tempest on the network is ignored)
+        if let only, !only.isEmpty {
+            let from = [o["serial_number"] as? String, o["hub_sn"] as? String].compactMap { $0 }
+            guard from.contains(where: only.contains) else { return false }
+        }
         let j = JSONPath(o)
         switch type {
         case "obs_st":
@@ -165,32 +170,104 @@ final class UDPListener {
 
 final class TempestStation: StationProvider {
     static let port: UInt16 = 50222
+    /// How long the hub can be silent before the local feed counts as gone (and the online one may take over).
+    static let localSilence: TimeInterval = 90
     let name = "Tempest"
     let capabilities: StationCapabilities = [.temperature, .wind, .rain, .lightning, .pressure]
     var onUpdate: (() -> Void)?
-    private var state = TempestState()
+    /// The station's own name and location, once the online service has told us (only with an ID and a token).
+    var onPlace: ((_ coordinate: (lat: Double, lon: Double), _ name: String) -> Void)?
     private let listener = UDPListener()
+    private var state = TempestState()
     private var listening = false
 
-    var reading: WeatherNow { state.reading }
-    var strikes: [LightningStrike] { state.strikes }
-    var lastHeard: Date? { state.lastHeard }
+    // the online side: only with a station ID and the owner's access token
+    private let stationID: String
+    private let token: String
+    private var cloud = TempestCloudState()
+    private var cloudHeard: Date?
+    private var cloudError: String?
+    private var serials = Set<String>()
+    private var askedSerials = Date.distantPast
+    private var timer: Timer?
+    private var fetching = false
+
+    init(stationID: String = "", token: String = "") {
+        self.stationID = stationID.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.token = token.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var online: Bool { !stationID.isEmpty && !token.isEmpty }
+    private var localIsLive: Bool { state.lastHeard.map { Date().timeIntervalSince($0) < Self.localSilence } ?? false }
+
+    var reading: WeatherNow { localIsLive || cloudHeard == nil ? state.reading : cloud.reading }
+    var strikes: [LightningStrike] { localIsLive || cloudHeard == nil ? state.strikes : cloud.strikes }
+    var lastHeard: Date? { localIsLive ? state.lastHeard : (cloudHeard ?? state.lastHeard) }
     var status: String {
+        let who = cloud.name ?? state.serial ?? "station"
+        if localIsLive { return "Hub on this network: Tempest \(who), \(ago(state.lastHeard))." }
+        if online {
+            if let h = cloudHeard, Date().timeIntervalSince(h) < 180 { return "Away from the hub: Tempest \(who) read online, \(ago(cloud.observedAt))." }
+            if let e = cloudError { return "The hub isn't on this network, and Tempest's online service said: \(e)" }
+            return "The hub isn't on this network. Asking Tempest's online service…"
+        }
         guard listening else { return "Couldn't open UDP port \(Self.port) on this Mac." }
         if state.lastHeard == nil {
             return "Listening on UDP port \(Self.port), nothing heard yet. The hub must be on this network, and macOS must allow BoostBar under Privacy & Security ▸ Local Network."
         }
-        return "Tempest \(state.serial ?? "station"), \(ago(state.lastHeard))."
+        return "Tempest \(who): the hub isn't on this network now (\(ago(state.lastHeard)))."
     }
 
     func start() {
         listening = listener.start(port: Self.port) { [weak self] data in
             guard let self else { return }
-            if self.state.apply(data) { self.onUpdate?() }
+            if self.state.apply(data, only: self.serials) { self.onUpdate?() }
         }
+        guard online else { return }
+        poll()
+        let t = Timer(timeInterval: 60, repeats: true) { [weak self] _ in self?.poll() }
+        t.tolerance = 6
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
     }
 
-    func stop() { listener.stop(); listening = false }
+    func stop() { listener.stop(); listening = false; timer?.invalidate(); timer = nil }
+
+    /// Once a minute: the station's serials if we don't have them (hourly retries), and, while the hub is silent, its
+    /// latest observation from the online service.
+    private func poll() {
+        if serials.isEmpty, Date().timeIntervalSince(askedSerials) > 3600, let u = TempestCloudState.url("stations/\(stationID)", token: token) {
+            askedSerials = Date()
+            WeatherHTTP.json(u) { [weak self] r in
+                if case .success(let o) = r, TempestCloudState.refusal(o) == nil { self?.serials = TempestCloudState.serials(station: o) }
+            }
+        }
+        // the first time we always ask, for the station's name and location
+        guard !fetching, !localIsLive || cloud.coordinate == nil,
+              let u = TempestCloudState.url("observations/station/\(stationID)", token: token) else { return }
+        fetching = true
+        WeatherHTTP.json(u) { [weak self] r in
+            guard let self else { return }
+            self.fetching = false
+            switch r {
+            case .failure(let e):
+                let m = e.localizedDescription
+                self.cloudError = m.contains("401") || m.contains("403") ? "that access token isn't accepted for station \(self.stationID). Check both." : m
+            case .success(let o):
+                if let no = TempestCloudState.refusal(o) {
+                    self.cloudError = no.uppercased().contains("UNAUTHORIZED") ? "that access token isn't accepted for station \(self.stationID). Check both." : no
+                    return
+                }
+                let now = Date()
+                let got = self.cloud.apply(observation: o, now: now)
+                if let c = self.cloud.coordinate { self.onPlace?(c, self.cloud.name ?? "") }
+                // a station that hasn't reported for 20 minutes isn't "now"
+                if got, let t = self.cloud.observedAt, now.timeIntervalSince(t) < 1200 { self.cloudHeard = now; self.cloudError = nil }
+                else { self.cloudHeard = nil; self.cloudError = got ? "the station hasn't reported for a while." : "no readings for station \(self.stationID)." }
+                self.onUpdate?()
+            }
+        }
+    }
 }
 
 // MARK: - Stations polled over HTTP on the local network

@@ -1048,12 +1048,22 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             p.note("A glyph and one number: the sky and the temperature. When the weather turns, the glyph shows the worst thing happening and the number becomes the one worth acting on: see What Takes Over the Tile below. The tile greys out after 20 minutes without a fresh reading.")
 
             p.header("Location")
-            p.popup("Weather for", items: ["This Mac's location", "A place I type in"],
-                    get: { Prefs.weatherManual ? 1 : 0 }, set: { Prefs.weatherManual = $0 == 1; app.applySettings(); p.refresh() })
+            p.popup("Weather for", items: ["This Mac's location", "A place I type in", "My Tempest station"],
+                    get: { Prefs.weatherFollowStation ? 2 : Prefs.weatherManual ? 1 : 0 },
+                    set: { Prefs.weatherManual = $0 == 1; Prefs.weatherFollowStation = $0 == 2; app.applySettings(); p.refresh() })
             p.text("Place", placeholder: "ZIP code, town, or latitude, longitude",
                    get: { Prefs.weatherPlaceText }, set: { Prefs.weatherPlaceText = $0; app.applySettings(); p.refresh() },
                    visible: { Prefs.weatherManual })
+            p.text("Station ID", placeholder: "the number in your station's page address, e.g. 12345", width: 260,
+                   get: { Prefs.weatherTempestID }, set: { Prefs.weatherTempestID = $0; app.applySettings(); p.refresh() },
+                   visible: { Prefs.weatherFollowStation })
+            p.text("Access token", placeholder: "from tempestwx.com ▸ Settings ▸ Data Authorizations", width: 340,
+                   get: { TempestToken.value }, set: { TempestToken.value = $0; app.applySettings(); p.refresh() },
+                   visible: { Prefs.weatherFollowStation })
+            p.label { on() && Prefs.weatherFollowStation ? app.weather.stationStatus : "" }
+            p.label { on() && Prefs.weatherFollowStation ? app.weather.stationReadings : "" }
             p.label { on() ? app.weather.location.status : "" }
+            p.note("This Mac's location: the weather where the Mac is. If a weather station is chosen below, its readings take over while its hub is on this network, and away from it you get the weather where you are. My Tempest station: your station's weather wherever the Mac is. At home it comes from the hub on your network, with no account. Away, BoostBar reads it from Tempest about once a minute, which needs the Station ID and an access token from your Tempest account (Tempest only gives a station's readings to its owner). The forecast, alerts and radar are then for the station's location. The token is kept in your Keychain.")
             p.note("BoostBar asks macOS for a location to the nearest kilometre, keeps only that, and sends it to the forecast source below and nowhere else. A place you type is looked up with Apple's geocoder.")
 
             p.header("Forecast")
@@ -1064,7 +1074,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
                    visible: { Prefs.weatherProvider == 1 })
             p.note("The Weather Service is public-domain data and needs no key. Open-Meteo covers the whole world and adds a minutes-until-rain countdown; without a key its free service is for non-commercial use only (see open-meteo.com/en/terms), and with a key from one of its subscriptions BoostBar uses your account instead. Severe-weather alerts come from US sources whichever you choose. RainViewer radar covers most of the world; NEXRAD radar covers the United States only.")
 
-            p.header("Weather Station")
+            p.header("Weather Station", visible: { !Prefs.weatherFollowStation })
             let kinds = StationKind.allCases
             p.popup("Station", items: kinds.map(\.title), get: { kinds.firstIndex(of: Prefs.weatherStation) ?? 0 },
                     set: { Prefs.weatherStation = kinds[$0]; app.applySettings(); p.refresh() })
