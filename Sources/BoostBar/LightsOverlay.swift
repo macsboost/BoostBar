@@ -160,6 +160,7 @@ final class LightsController {
 
     /// Bring everything in line with the settings (called at launch, on any change, and when the screens change).
     func apply() {
+        LightPrefs.migrate()       // cheap; catches the first December day on a Mac that stays running
         watch()
         syncMotion()
         guard LightPrefs.enabled else {

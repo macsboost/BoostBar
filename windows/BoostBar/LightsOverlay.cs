@@ -736,6 +736,7 @@ namespace BoostBar
         /// Bring everything in line with the settings (called at launch and on any change).
         public void Apply()
         {
+            LightPrefs.Migrate();      // cheap; catches the first December day on a PC that stays running
             if (!watching)
             {
                 watching = true;

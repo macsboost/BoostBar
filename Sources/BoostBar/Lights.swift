@@ -119,7 +119,7 @@ enum LightPrefs {
     /// 0 = a toggle lever, 1 = a decorator rocker.
     static var switchStyle: Int { get { i("lights.switchStyle", 0) } set { d.set(newValue, forKey: "lights.switchStyle") } }
     /// 0 = the switch turns the lights on and off, 1 = it hangs them and takes them down.
-    static var switchMode: Int { get { i("lights.switchMode", 0) } set { d.set(newValue, forKey: "lights.switchMode") } }
+    static var switchMode: Int { get { i("lights.switchMode", 1) } set { d.set(newValue, forKey: "lights.switchMode") } }
     static var type: BulbType { get { BulbType(rawValue: i("lights.type", 0)) ?? .c9 } set { d.set(newValue.rawValue, forKey: "lights.type") } }
     /// 0 = realistic, 1 = 8-bit retro.
     static var retro: Bool { get { b("lights.retro", false) } set { d.set(newValue, forKey: "lights.retro") } }
@@ -156,10 +156,19 @@ enum LightPrefs {
 
     /// Once per install: strings along the top of each app window became the default in 1.3.163, so they come on once
     /// for everyone (even where they had been turned off). After that the user's choice stands.
+    ///
+    /// Also once per install, the first time BoostBar runs in a December: light snow, switched on. After that the
+    /// snow settings are the user's and nothing changes them again.
     static func migrate() {
-        guard !d.bool(forKey: "lights.onWindowsDefaulted") else { return }
-        d.set(true, forKey: "lights.onWindows")
-        d.set(true, forKey: "lights.onWindowsDefaulted")
+        if !d.bool(forKey: "lights.onWindowsDefaulted") {
+            d.set(true, forKey: "lights.onWindows")
+            d.set(true, forKey: "lights.onWindowsDefaulted")
+        }
+        if !d.bool(forKey: "lights.decemberSnowSet"), Calendar.current.component(.month, from: Date()) == 12 {
+            d.set(1, forKey: "lights.snow")
+            d.set(true, forKey: "lights.snowOn")
+            d.set(true, forKey: "lights.decemberSnowSet")
+        }
     }
     /// The screen-edge choice the way the scene takes it: 0 = top, 1 = all round, 2 = no edge string.
     static var placement: Int { [2, 0, 1][max(0, min(2, edge))] }
@@ -210,7 +219,7 @@ enum LightPrefs {
     /// Where OpenRGB's SDK server is: "host:port".
     static var openRGBAddress: String { get { d.string(forKey: "lights.openRGBAddress") ?? "127.0.0.1:6742" } set { d.set(newValue, forKey: "lights.openRGBAddress") } }
     /// 0 = off, 1 = light, 2 = medium, 3 = heavy, 4 = whatever the weather is doing.
-    static var snow: Int { get { i("lights.snow", 4) } set { d.set(newValue, forKey: "lights.snow") } }
+    static var snow: Int { get { i("lights.snow", 1) } set { d.set(newValue, forKey: "lights.snow") } }
     /// The weather's wind blows the falling snow (when the weather gauge is on).
     static var snowWind: Bool { get { b("lights.snowWind", true) } set { d.set(newValue, forKey: "lights.snowWind") } }
     /// How fast the snow drifts sideways, in points a second, for a wind of `speedMS` metres a second blowing from
