@@ -12,7 +12,7 @@ namespace ClipBridge
 {
     static class Limits
     {
-        public const int Network = 16 * 1024 * 1024, Bluetooth = 4 * 1024 * 1024, Relay = 256 * 1024;
+        public const int Network = 128 * 1024 * 1024, Bluetooth = 4 * 1024 * 1024, Relay = 256 * 1024;
         public const double BluetoothSeconds = 60, DefaultBleRate = 20000, Invite = 120;
         public const int InviteTries = 5, KeepDefault = 900;
         public static int Chunk(string kind) => kind == "bluetooth" ? 2 * 1024 : 32 * 1024;
@@ -620,7 +620,7 @@ namespace ClipBridge
         int LimitFor(string mid, string path)
         {
             if (path == "network") return Limits.Network;
-            if (path == "bluetooth") { double r; lock (BleRate) if (!BleRate.TryGetValue(mid, out r)) r = Limits.DefaultBleRate; return (int)Math.Min(Limits.Bluetooth, r * Limits.BluetoothSeconds); }
+            if (path == "bluetooth") return Limits.Bluetooth;
             return Limits.Relay;
         }
 

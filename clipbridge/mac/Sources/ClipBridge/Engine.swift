@@ -3,7 +3,7 @@
 import Foundation
 
 enum Limits {
-    static let network = 16 * 1024 * 1024
+    static let network = 128 * 1024 * 1024
     static let bluetooth = 4 * 1024 * 1024
     static let relay = 256 * 1024
     static let bluetoothSeconds = 60.0
@@ -686,7 +686,7 @@ final class Engine {
     private func limitFor(_ mid: String, _ path: String) -> Int {
         switch path {
         case "network": return Limits.network
-        case "bluetooth": return Int(min(Double(Limits.bluetooth), (bleRate[mid] ?? Limits.defaultBleRate) * Limits.bluetoothSeconds))
+        case "bluetooth": return Limits.bluetooth
         default: return Limits.relay
         }
     }

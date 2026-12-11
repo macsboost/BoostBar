@@ -10,7 +10,7 @@ import time
 from . import crypto as C
 from . import proto as P
 
-LIMIT_NETWORK = 16 * 1024 * 1024
+LIMIT_NETWORK = 128 * 1024 * 1024
 LIMIT_BLUETOOTH = 4 * 1024 * 1024
 LIMIT_RELAY = 256 * 1024
 BLUETOOTH_SECONDS = 60
@@ -648,7 +648,7 @@ class Engine:
         if path == "network":
             return LIMIT_NETWORK
         if path == "bluetooth":
-            return int(min(LIMIT_BLUETOOTH, self.ble_rate.get(mid, DEFAULT_BLE_RATE) * BLUETOOTH_SECONDS))
+            return LIMIT_BLUETOOTH
         return LIMIT_RELAY
 
     def _send_copy(self, meta, data, base):

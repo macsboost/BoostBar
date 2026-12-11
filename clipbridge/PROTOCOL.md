@@ -110,11 +110,12 @@ member with the smaller id and close the other.
 - A new local copy cancels this member's older outgoing transfer.
 - Kinds: `text` (UTF-8) and `image` with `mime` `image/png` or `image/jpeg`, the bytes as copied. A receiver
   refuses any other kind or format with `cancel`. A machine that copies a picture in another format (TIFF, HEIC,
-  a Windows bitmap) converts it to PNG, or to JPEG if the PNG would pass the network limit. Pictures never go
+  a Windows bitmap) converts it to PNG, or to JPEG if the PNG would pass the 128 MB network limit. Pictures never go
   through the relay. When a copy holds both text and a picture, the text is sent.
 - A picture can come back re-encoded through Apple's or Windows' own clipboard sync, so a member also ignores,
   for the keep time, a picture from another device with the same width and height as one it just wrote.
-- Limits: network 16 MB; Bluetooth `min(4 MB, measured rate × 60 s)` (20 KB/s assumed until measured); relay 256 KB.
+- Limits, the same for text and pictures: network 128 MB; Bluetooth 4 MB; relay 256 KB (text only). The `probe`
+  message still measures a Bluetooth link's speed, for the log and the time-left estimate.
 - Piece sizes: 32 KB on the network, 2 KB on Bluetooth.
 
 ## 6. Pairing (types 0x21 to 0x27)
