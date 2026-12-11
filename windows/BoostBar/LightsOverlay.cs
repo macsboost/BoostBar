@@ -165,6 +165,8 @@ namespace BoostBar
         public int Level; bool retro, piles;
         readonly double[] wind = new double[GW * GH * 2]; bool windAlive;
         readonly double[] heights; readonly int[] drawn;
+        // the drifts' surface, one screen pixel column at a time (a smooth line instead of 4-point steps)
+        int[] drawnPx = new int[0]; double[] smooth = new double[0];
         const double Col = 4;
         Point? lastMouse;
         /// The weather's wind: a steady sideways drift (points a second) and how much stronger the gusts are than usual.
@@ -200,12 +202,14 @@ namespace BoostBar
             e.Graphics.Clear(BackColor);
             for (var i = 0; i < flakes.Length; i++) flakes[i].Ls = 0;
             Array.Clear(drawn, 0, drawn.Length);
+            Array.Clear(drawnPx, 0, drawnPx.Length);
         }
 
         public void Configure(int level, bool retro, bool piles)
         {
             this.piles = piles;
             if (level == Level && retro == this.retro) return;
+            if (retro != this.retro && IsHandleCreated) Invalidate();   // the drifts switch between steps and a smooth line
             Level = level; this.retro = retro;
             var want = level == 0 ? 0 : Math.Min(900, (int)(w * h / 9000 * new[] { 0, 1, 2.2, 4.5 }[Math.Min(3, level)]));
             var old = flakes.Length;
@@ -356,6 +360,7 @@ namespace BoostBar
                     }
                 }
                 int gpx = (int)(ground * scale), colPx = Math.Max(1, (int)Math.Round(Col * scale));
+                if (!retro) { DrawSmoothDrifts(dc, gpx, colPx); return Level > 0 || heights.Max() > 0.3; }
                 for (var i = 0; i < heights.Length; i++)
                 {
                     var hp = (int)(heights[i] * scale);
@@ -368,6 +373,34 @@ namespace BoostBar
             }
             finally { Native.ReleaseDC(Handle, dc); }
             return Level > 0 || heights.Max() > 0.3;
+        }
+
+        /// The drifts as a smooth surface: the column heights eased (a light 1-2-1 blur) and joined by straight runs,
+        /// filled one pixel column at a time. Only the pixel columns whose height changed are touched.
+        void DrawSmoothDrifts(IntPtr dc, int gpx, int colPx)
+        {
+            int n = heights.Length, px = n * colPx;
+            if (drawnPx.Length != px) { drawnPx = new int[px]; smooth = new double[n]; }
+            for (var i = 0; i < n; i++)
+            {
+                double l = heights[Math.Max(0, i - 1)], r = heights[Math.Min(n - 1, i + 1)];
+                smooth[i] = (l + 2 * heights[i] + r) * 0.25;
+            }
+            var unitCol = 1.0 / colPx;
+            for (var x = 0; x < px; x++)
+            {
+                var u = (x + 0.5) * unitCol - 0.5;          // column centres sit at whole numbers
+                int i0 = (int)Math.Floor(u); double f = u - i0;
+                if (i0 < 0) { i0 = 0; f = 0; } else if (i0 >= n - 1) { i0 = n - 1; f = 0; }
+                var hv = i0 + 1 < n ? smooth[i0] + (smooth[i0 + 1] - smooth[i0]) * f : smooth[i0];
+                var hp = hv < 0.25 ? 0 : (int)Math.Round(hv * scale);
+                var was = drawnPx[x];
+                if (hp == was) continue;
+                var r = new Native.RECT { Left = x, Right = x + 1, Top = gpx - Math.Max(hp, was), Bottom = gpx - Math.Min(hp, was) };
+                LightsNative.FillRect(dc, ref r, hp > was ? pileBrush : keyBrush);
+                drawnPx[x] = hp;
+            }
+            Array.Clear(drawn, 0, drawn.Length);           // the stepped drawing is not on screen now
         }
 
         protected override void Dispose(bool disposing)
