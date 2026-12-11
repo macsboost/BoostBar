@@ -16,6 +16,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// The memory gauge's and the extra boost gauge's needles glide to each reading like the GPU's.
     private var memShown = 0.0, boostShown = 0.0, boostTarget = 0.0
     private var startupDisk: (name: String, freeFraction: Double, free: Int64)?
+    /// The fullest disk the almost-full alert watches: the startup disk, or an external drive when those are included.
+    private var fullestDisk: (name: String, freeFraction: Double, free: Int64)?
     private var diskCheckedAt: TimeInterval = -100
     /// The CPU meter runs on its own fast clock: load is sampled Prefs.cpuRate times a second and the needle and bars
     /// glide toward each reading at 20 frames a second, redrawing only the meter (and only while something moves).
@@ -566,10 +568,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                let free = v.volumeAvailableCapacityForImportantUsage, let total = v.volumeTotalCapacity, total > 0 {
                 startupDisk = (name: v.volumeName ?? "Startup disk", freeFraction: Double(free) / Double(total), free: free)
             }
+            fullestDisk = startupDisk
+            if Prefs.alertExternalDisks {
+                // external drives too: the fullest of them all is the one the alert speaks for. Not read-only ones,
+                // network shares, Time Machine backups or anything under a gigabyte (installers, disk images).
+                let more: [URLResourceKey] = [.volumeNameKey, .volumeAvailableCapacityKey, .volumeTotalCapacityKey, .volumeIsInternalKey,
+                                              .volumeIsReadOnlyKey, .volumeIsLocalKey, .volumeIsRootFileSystemKey]
+                for u in FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: more, options: [.skipHiddenVolumes]) ?? [] {
+                    guard let v = try? u.resourceValues(forKeys: Set(more)), v.volumeIsRootFileSystem != true, v.volumeIsInternal != true,
+                          v.volumeIsReadOnly != true, v.volumeIsLocal != false, let total = v.volumeTotalCapacity, total > 1_000_000_000,
+                          let free = v.volumeAvailableCapacity else { continue }
+                    let name = v.volumeName ?? u.lastPathComponent
+                    if name.localizedCaseInsensitiveContains("time machine") || name.hasPrefix("Backups of ") { continue }
+                    let f = Double(free) / Double(total)
+                    if fullestDisk == nil || f < fullestDisk!.freeFraction { fullestDisk = (name: name, freeFraction: f, free: Int64(free)) }
+                }
+            }
         }
         let b = battery
         alerts.evaluate(AlertInputs(cpu: cpu.total, memory: memory.pressure, cpuTemp: thermal.cpu, batteryPercent: b?.percent,
-                                    onCharger: b?.externalConnected ?? true, disk: startupDisk,
+                                    onCharger: b?.externalConnected ?? true, disk: fullestDisk ?? startupDisk,
                                     netBytesPerSecond: net.currentUp + net.currentDown))
     }
 
@@ -1355,6 +1373,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return ["\(title): \(first)"] + (rest.isEmpty ? [] : ["      \(rest)"])
     }
 
+    /// The network panel's extra lines: this Mac's address and VPN, the latency, and the apps moving the most data.
+    private func networkExtras(_ rate: (Double) -> String) -> [String] {
+        var lines: [String] = []
+        if Prefs.netDetails { lines.append(NetAddresses.line); lines.append(LatencyProbe.shared.line) }
+        #if !APPSTORE
+        if Prefs.topApps { lines += NetTop.shared.lines(rate) }
+        #endif
+        return lines
+    }
+
     private func hoverContent(for t: StatusGraphView.Target) -> HoverContent? {
         let bits = Prefs.useBits
         let rate: (Double) -> String = { NetworkMonitor.format($0, bits: bits) }
@@ -1369,6 +1397,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     "All connections: ▲ \(rate(net.currentUp))  ▼ \(rate(net.currentDown))",
                 ]
                 if l.kind == .wifi, let w = WiFiInfo.shared.line(for: l.id) { lines.insert(w, at: 0) }
+                lines += networkExtras(rate)
                 return HoverContent(
                     title: "\(l.short): \(l.name) (\(l.id))",
                     lines: lines,
@@ -1388,6 +1417,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if active.count > 1 {
                 for l in active { lines.append("\(l.short): ▲ \(rate(l.currentUp))  ▼ \(rate(l.currentDown))") }
             }
+            lines += networkExtras(rate)
             if lidSleepDisabled { lines.append("Sleep disabled (incl. lid closed)") }
             else if sleep.isPreventing { lines.append("Keeping Mac awake") }
             return HoverContent(
@@ -1407,6 +1437,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if let c = b.cycleCount { health.append("Cycle count: \(c)") }
             if let h = b.healthPercent { health.append("Health: \(h)% of original capacity") }
             if !health.isEmpty { lines.append(health.joined(separator: "  ·  ")) }
+            #if !APPSTORE
+            if Prefs.bluetoothBatteries { lines += BluetoothBatteries.shared.lines }
+            #endif
             return HoverContent(
                 title: "Battery" + (b.percent.map { ": \($0)%" } ?? ""),
                 lines: lines,
@@ -1441,6 +1474,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                              + (gpu.unifiedMemory ? " shared with the Mac" : " VRAM"))
             }
             lines.append("Peak in the \(spanLabel): \(pct(gpu.history.values.suffix(spanSeconds).max() ?? 0))")
+            if Prefs.topApps { lines += GPUTop.shared.lines(appLines) }
             if let g = thermal.gpu, thermal.available { lines.append("Temperature: \(Self.deg(g))") }
             return HoverContent(
                 title: "GPU: \(pct(gpu.utilization))",

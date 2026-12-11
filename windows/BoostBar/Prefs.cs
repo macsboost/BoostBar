@@ -235,6 +235,12 @@ namespace BoostBar
         /// How far back the hover graphs reach: 5, 15 or 60 minutes (the battery's is 10 at the 5-minute setting).
         public static int HoverMinutes { get { var m = GetInt("hoverGraphMinutes", 5); return m == 15 || m == 60 ? m : 5; } set => SetInt("hoverGraphMinutes", value); }
         public static bool TopApps { get => GetBool("hoverTopApps", true); set => SetBool("hoverTopApps", value); }
+        /// The network panel also shows this PC's address, whether a VPN is up, and the latency to biz-cord.com.
+        public static bool NetDetails { get => GetBool("netDetails", true); set => SetBool("netDetails", value); }
+        /// The battery panel lists Bluetooth devices' batteries.
+        public static bool BluetoothBatteries { get => GetBool("bluetoothBatteries", true); set => SetBool("bluetoothBatteries", value); }
+        /// The almost-full alert also watches the other drives (off unless turned on).
+        public static bool AlertOtherDrives { get => GetBool("alertExternalDisks", false); set => SetBool("alertExternalDisks", value); }
 
         // Disks
         public static bool ShowDisks { get => GetBool("showDisks", true); set => SetBool("showDisks", value); }

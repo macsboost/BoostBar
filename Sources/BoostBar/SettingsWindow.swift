@@ -928,7 +928,10 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             p.header("Hover Graphs")
             p.popup("Reach back", items: ["5 minutes (10 for the battery)", "15 minutes", "1 hour"],
                     get: { [5, 15, 60].firstIndex(of: Prefs.hoverMinutes) ?? 0 }, set: { Prefs.hoverMinutes = [5, 15, 60][$0] })
-            p.check("List the busiest apps in the CPU and memory graphs", get: { Prefs.topApps }, set: { Prefs.topApps = $0 })
+            p.check("List the busiest apps in the CPU, GPU, memory and network panels", get: { Prefs.topApps }, set: { Prefs.topApps = $0 })
+            #if !APPSTORE
+            p.check("List Bluetooth devices' batteries in the battery panel", get: { Prefs.bluetoothBatteries }, set: { Prefs.bluetoothBatteries = $0 })
+            #endif
             p.buttons([p.makeButton("Export the Last Hour as CSV…") { app.exportHistory() }])
             p.note("Hover over any piece for its graph. BoostBar keeps the last hour of readings in memory (CPU, GPU, memory, swap, network, battery and temperatures, one a second) and writes nothing to disk unless you export it.")
         })
@@ -1004,6 +1007,8 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
                     get: { Prefs.netUnit == .mega ? 1 : 0 }, set: { Prefs.netUnit = $0 == 1 ? .mega : .auto; app.applySettings() },
                     enabled: { Prefs.netDisplay == 0 || Prefs.netDisplay == 2 })   // the numbers' unit: nothing to set without numbers
             p.check("Show bits per second (Kb/s, Mb/s) instead of bytes", get: { Prefs.useBits }, set: { Prefs.useBits = $0; app.applySettings() })
+            p.check("Show this Mac's address, VPN and latency in the network panel", get: { Prefs.netDetails }, set: { Prefs.netDetails = $0 })
+            p.note("The latency is how long biz-cord.com takes to answer, checked every 5 seconds only while the panel is open.", indent: true)
             p.check("Glow red when there's no internet", get: { Prefs.netInternetGlow }, set: { Prefs.netInternetGlow = $0; app.applySettings() })
             p.note("A red glow around the network graph or bar while the internet can't be reached. BoostBar asks biz-cord.com for a few hundred bytes when the network changes and every 5 minutes after that (every minute while it's failing).", indent: true)
             p.popup("Connections", items: ["Combined (all connections together)", "Separate (one each for LAN, Wi‑Fi, …)"],
@@ -1141,6 +1146,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
                      value: { String(format: "%.0f%%", $0.rounded()) }, caption: "on battery power", enabled: on(.battery))
             p.divider()
             p.check(AlertKind.disk.title, get: on(.disk), set: setOn(.disk))
+            p.check("Also watch external drives", indent: true, get: { Prefs.alertExternalDisks }, set: { Prefs.alertExternalDisks = $0 }, enabled: on(.disk))
             p.slider("Free space", min: 2, max: 30, get: { Prefs.alertThreshold(.disk) }, set: { Prefs.setAlertThreshold(.disk, $0.rounded()) },
                      value: { String(format: "%.0f%%", $0.rounded()) }, caption: "or less", enabled: on(.disk))
             p.divider()

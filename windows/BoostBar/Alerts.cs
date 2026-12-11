@@ -21,7 +21,7 @@ namespace BoostBar
                 case AlertKind.Cpu: return "CPU stays busy";
                 case AlertKind.Memory: return "Memory pressure";
                 case AlertKind.Battery: return "Battery low";
-                case AlertKind.Disk: return "System drive almost full";
+                case AlertKind.Disk: return "Drive almost full";
                 default: return "Network spike";
             }
         }
