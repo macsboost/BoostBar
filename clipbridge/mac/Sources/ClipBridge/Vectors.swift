@@ -85,7 +85,7 @@ enum Vectors {
             func log(_ line: [String: Any]) {}
             func removedFromGroup() {}
         }
-        func wait(_ secs: Double = 8, _ cond: () -> Bool) -> Bool {
+        func wait(_ cond: () -> Bool, _ secs: Double = 8) -> Bool {
             let end = Date().addingTimeInterval(secs)
             while Date() < end { if cond() { return true }; Thread.sleep(forTimeInterval: 0.02) }
             return false
@@ -121,7 +121,7 @@ enum Vectors {
         if !wait({ cb.text == "hello" }) { bad.append("copy a to b") }
         let big = String(repeating: "0123456789abcdef\n", count: 60000)
         cb.text = big; b.clipboardChanged(big)
-        if !wait(20, { ca.text == big }) { bad.append("large copy b to a") }
+        if !wait({ ca.text == big }, 20) { bad.append("large copy b to a") }
         // an outsider with its own group is refused
         let (o, _, _) = make("outsider")
         o.createGroup()
