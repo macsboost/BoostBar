@@ -380,6 +380,9 @@ namespace BoostBar
             p.Text("OpenRGB address", "127.0.0.1:6742", () => LightPrefs.OpenRGBAddress, v => LightPrefs.OpenRGBAddress = v.Trim().Length == 0 ? "127.0.0.1:6742" : v.Trim(), 160);
             p.Note(LightPrefs.OpenRGB ? LightsController.Shared.OpenRGB.Status : "", true);
             p.Header("Snow");
+            p.Check("Give snow its own switch", () => LightPrefs.SnowOwnSwitch, v => LightPrefs.SnowOwnSwitch = v);
+            p.Check("Snow", () => LightPrefs.SnowOn, v => LightPrefs.SnowOn = v, indent: true, enabled: () => LightPrefs.SnowOwnSwitch);
+            p.Note("Off: the snow comes and goes with the lights, and the light switch turns both off. On: snow has its own switch here and in the menu, so it can fall without the lights (or with them switched off).", true);
             p.Popup("Snow", new[] { "Off", "Light", "Medium", "Heavy", "Use the weather" }, () => Math.Min(4, LightPrefs.Snow), i => LightPrefs.Snow = i);
             p.Note("Use the weather: it snows on the desktop when the weather gauge reports snow (light, medium or heavy by how fast it is falling; light for sleet), and stops when it stops. The weather gauge has to be on.", true);
             p.Check("The weather's wind blows the snow (needs the weather gauge on)", () => LightPrefs.SnowWind, v => LightPrefs.SnowWind = v);

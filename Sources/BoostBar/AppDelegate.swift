@@ -236,6 +236,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self?.refreshStatus()
         }
         Prefs.registerDefaults()
+        LightPrefs.migrate()
         if let i = CommandLine.arguments.firstIndex(of: "--snapshot-settings"), i + 1 < CommandLine.arguments.count {
             settingsWindow.snapshot(to: CommandLine.arguments[i + 1])   // layout check: render every Settings tab, then quit
             SupportWindow.shared.snapshot(to: CommandLine.arguments[i + 1])
@@ -272,6 +273,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         graphView.onEyesClick = { [weak self] in self?.hideHover(); self?.eyesClicked() }
         graphView.onLightsClick = { [weak self] in self?.hideHover(); self?.toggleLights() }
+        graphView.onSnowClick = { [weak self] in self?.hideHover(); self?.toggleSnowMenu() }
         LightsController.shared.reading = { [weak self] m in self?.reading(BoostMetric(rawValue: m) ?? Prefs.boostMetric) ?? 0 }
         LightsController.shared.weatherSnow = { [weak self] in
             guard Prefs.showWeather, let c = self?.weather.current else { return 0 }
@@ -700,7 +702,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         graphView.pirate = Prefs.pirate
         graphView.lashes = Prefs.lashes
         graphView.santaMode = Prefs.santaHat
-        graphView.showLights = LightPrefs.enabled
+        graphView.showLights = LightPrefs.enabled || LightPrefs.snowOwnSwitch
+        graphView.showLightSwitch = LightPrefs.enabled
+        graphView.showSnowSwitch = LightPrefs.snowOwnSwitch
+        graphView.snowOn = LightPrefs.snowOn
         graphView.lightsOn = LightPrefs.on
         graphView.lightsDecorator = LightPrefs.switchStyle == 1
         graphView.ledSize = diskSettings.ledSize
@@ -1534,6 +1539,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .weather:
             return weather.hoverContent()
 
+        case .lightSwitch, .snowSwitch:
+            let s = Self.switchHover(snow: t == .snowSwitch, level: LightsController.shared.snowLevel)
+            var c = HoverContent(title: s.title, lines: s.lines,
+                                 top: .init(label: "", values: [], color: .clear, format: { _ in "" }),
+                                 bottom: .init(label: "", values: [], color: .clear, format: { _ in "" }), timespan: "")
+            c.showsChart = false
+            return c
+
         case .alerts:
             guard !alerts.isEmpty else { return nil }
             var c = HoverContent(title: alerts.active.count == 1 ? "Alert" : "\(alerts.active.count) alerts",
@@ -1683,7 +1696,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .thermal: return Prefs.showThermal && thermal.available
         case .boost: return Prefs.showBoost
         case .weather: return Prefs.showWeather
-        case .lights: return LightPrefs.enabled
+        case .lights: return LightPrefs.enabled || LightPrefs.snowOwnSwitch
         }
     }
 
@@ -1801,9 +1814,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(item("Stay Awake With Lid Closed", #selector(toggleLidSleep), on: lidSleepDisabled, key: "l"))
 #endif
 
-        if LightPrefs.enabled {
+        if LightPrefs.enabled || LightPrefs.snowOwnSwitch {
             menu.addItem(.separator())
-            menu.addItem(item("Holiday Lights", #selector(toggleLightsMenu), on: LightPrefs.on))
+            if LightPrefs.enabled { menu.addItem(item("Holiday Lights", #selector(toggleLightsMenu), on: LightPrefs.on)) }
+            if LightPrefs.snowOwnSwitch { menu.addItem(item("Snow", #selector(toggleSnowMenu), on: LightPrefs.snowOn)) }
         }
 
         menu.addItem(.separator())
@@ -1936,6 +1950,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NotificationCenter.default.post(name: .boostBarStateChanged, object: nil)
     }
     @objc private func toggleLightsMenu() { toggleLights() }
+    @objc private func toggleSnowMenu() {
+        LightsController.shared.toggleSnow()
+        refreshStatus()
+        NotificationCenter.default.post(name: .boostBarStateChanged, object: nil)
+    }
+
+    /// What the bar's two switches say when the pointer rests on them: what a click does, and how things stand.
+    static func switchHover(snow: Bool, level: Int) -> (title: String, lines: [String]) {
+        let settings = "Change these in Settings ▸ Lights."
+        if snow {
+            var lines = [LightPrefs.snowOn ? "Click to stop the snow." : "Click to let it snow.",
+                         "Snow has its own switch, so it falls whether the lights are on, off or put away."]
+            if LightPrefs.snowOn {
+                if LightPrefs.snow == 0 { lines.append("The amount is set to Off, so none falls.") }
+                else if LightPrefs.snow >= 4 { lines.append(level > 0 ? "Following the weather: it is snowing." : "Following the weather: it snows when the weather gauge reports snow.") }
+            }
+            let state = !LightPrefs.snowOn ? "off" : level > 0 ? "on, falling" : "on, waiting for snow"
+            return ("Snow: \(state)", lines + [settings])
+        }
+        let takes = LightPrefs.switchMode == 1
+        var lines = [LightPrefs.on ? (takes ? "Click to switch the lights off and take them down." : "Click to switch the lights off.")
+                                   : (takes ? "Click to hang the lights and switch them on." : "Click to switch the lights on.")]
+        if !LightPrefs.snowOwnSwitch && LightPrefs.snow != 0 {
+            lines.append(LightPrefs.on ? "The snow goes off with them." : "The snow comes back with them.")
+        }
+        return ("Holiday lights: \(LightPrefs.on ? "on" : "off")", lines + [settings])
+    }
 
     /// MacsBoost's pages on biz-cord.com, opened in the browser: the About page with Shop at Amazon, and the Santa toy
     /// picks. The Amazon links (with the Associates tag) live on those pages, not in the app: Amazon doesn't allow them

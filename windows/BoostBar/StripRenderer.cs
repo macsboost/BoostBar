@@ -12,7 +12,7 @@ namespace BoostBar
     /// What the strip is pointing at under the mouse.
     class HoverTarget : IEquatable<HoverTarget>
     {
-        public enum K { Network, Battery, Disk, Cpu, Memory, Boost, Alerts, Gpu, Thermal, Weather }
+        public enum K { Network, Battery, Disk, Cpu, Memory, Boost, Alerts, Gpu, Thermal, Weather, LightSwitch, SnowSwitch }
         public K Kind; public string Id;
         public bool Equals(HoverTarget o) => o != null && o.Kind == Kind && o.Id == Id;
         public override bool Equals(object o) => Equals(o as HoverTarget);
@@ -111,7 +111,10 @@ namespace BoostBar
         static readonly SizeF[] EyeSizes = { new SizeF(9, 13), new SizeF(12, 17), new SizeF(15, 20) };
         public RectangleF NetworkRect, BatteryRect, DiskRect, EyesRect, CpuRect, MemoryRect, BoostRect, AlertRect, GpuRect, ThermalRect, WeatherRect, LightsRect;
         /// The holiday lights' wall switch (see LightSwitchArt): shown, its position, and toggle or decorator.
-        public bool ShowLights, LightsOn, LightsDecorator;
+        /// ShowLights: the piece is shown, holding the light switch (lights hung) and, with snow on its own switch, a
+        /// snow switch right beside it.
+        public bool ShowLights, LightsOn, LightsDecorator, ShowLightSwitch = true, ShowSnowSwitch, SnowOn;
+        public RectangleF LightSwitchRect, SnowSwitchRect;
         const float SparkWidth = 16, WeatherGlyphWidth = 15;
         const float BadgeWidth = 9;
         readonly List<(string Id, RectangleF Rect)> netRowRects = new List<(string, RectangleF)>();
@@ -192,7 +195,7 @@ namespace BoostBar
         {
             const float h = BandHeight;
             float x = Pad;
-            NetworkRect = BatteryRect = DiskRect = EyesRect = CpuRect = MemoryRect = BoostRect = AlertRect = GpuRect = ThermalRect = WeatherRect = LightsRect = RectangleF.Empty;
+            NetworkRect = BatteryRect = DiskRect = EyesRect = CpuRect = MemoryRect = BoostRect = AlertRect = GpuRect = ThermalRect = WeatherRect = LightsRect = LightSwitchRect = SnowSwitchRect = RectangleF.Empty;
             if (AlertBadge) { AlertRect = new RectangleF(x, 0, BadgeWidth, h); x += BadgeWidth + 1; }
             if (ShowsAwakeDot || !ShowsAnything) x += DotWidth;
             netRowRects.Clear(); labelRects.Clear(); ledRects.Clear(); EyeRects.Clear();
@@ -295,8 +298,15 @@ namespace BoostBar
                     case Segment.Lights:
                         if (!ShowLights) break;
                         Gap(5);
-                        LightsRect = new RectangleF(x, 0, LightSwitchArt.Width, h);
-                        x = LightsRect.Right;
+                        {
+                            // the two plates sit shoulder to shoulder (each plate is narrower than its column)
+                            var sw = LightSwitchArt.Width;
+                            LightSwitchRect = ShowLightSwitch ? new RectangleF(x, 0, sw, h) : RectangleF.Empty;
+                            var sx = ShowLightSwitch ? x + sw - 1 : x;
+                            SnowSwitchRect = ShowSnowSwitch ? new RectangleF(sx, 0, sw, h) : RectangleF.Empty;
+                            LightsRect = LightSwitchRect.IsEmpty ? SnowSwitchRect : SnowSwitchRect.IsEmpty ? LightSwitchRect : RectangleF.Union(LightSwitchRect, SnowSwitchRect);
+                            x = LightsRect.Right;
+                        }
                         break;
                     case Segment.Weather:
                         if (!ShowWeather) break;
@@ -378,12 +388,25 @@ namespace BoostBar
             if (InX(ThermalRect, p, 2)) return new HoverTarget { Kind = HoverTarget.K.Thermal };
             if (InX(WeatherRect, p, 2)) return new HoverTarget { Kind = HoverTarget.K.Weather };
             if (InX(AlertRect, p, 2)) return new HoverTarget { Kind = HoverTarget.K.Alerts };
+            var sw = SwitchAt(p);
+            if (sw != null) return new HoverTarget { Kind = sw.Value };
             if (InX(DiskRect, p, 2) && ledRects.Count > 0)
             {
                 var best = ledRects.OrderBy(l => Math.Pow(l.Rect.X + l.Rect.Width / 2 - p.X, 2) + Math.Pow(l.Rect.Y + l.Rect.Height / 2 - p.Y, 2)).First();
                 return new HoverTarget { Kind = HoverTarget.K.Disk, Id = best.Key };
             }
             return null;
+        }
+
+        /// Which of the two switches is under the pointer (the nearer one, so the seam between them never misses).
+        public HoverTarget.K? SwitchAt(PointF p)
+        {
+            if (!ShowLights || LightsRect.IsEmpty || !InX(LightsRect, p, 2)) return null;
+            if (SnowSwitchRect.IsEmpty) return LightSwitchRect.IsEmpty ? (HoverTarget.K?)null : HoverTarget.K.LightSwitch;
+            if (LightSwitchRect.IsEmpty) return HoverTarget.K.SnowSwitch;
+            var ds = Math.Abs(p.X - (SnowSwitchRect.X + SnowSwitchRect.Width / 2));
+            var dl = Math.Abs(p.X - (LightSwitchRect.X + LightSwitchRect.Width / 2));
+            return ds < dl ? HoverTarget.K.SnowSwitch : HoverTarget.K.LightSwitch;
         }
 
         public RectangleF RectFor(HoverTarget t)
@@ -399,6 +422,8 @@ namespace BoostBar
                 case HoverTarget.K.Thermal: return ThermalRect;
                 case HoverTarget.K.Weather: return WeatherRect;
                 case HoverTarget.K.Alerts: return AlertRect;
+                case HoverTarget.K.LightSwitch: return LightSwitchRect;
+                case HoverTarget.K.SnowSwitch: return SnowSwitchRect;
                 default:
                     var l = ledRects.FirstOrDefault(r => r.Key == t.Id).Rect;
                     return l.IsEmpty ? DiskRect : RectangleF.Inflate(l, 4, 8);
@@ -447,7 +472,8 @@ namespace BoostBar
             if (ShowBoost && !BoostRect.IsEmpty) DrawGauge(g, BoostRect, BoostLevel, BoostLabel);
             if (ShowThermal && !ThermalRect.IsEmpty) DrawThermal(g, ThermalRect, ink);
             if (ShowWeather && !WeatherRect.IsEmpty) DrawWeather(g, WeatherRect, ink);
-            if (ShowLights && !LightsRect.IsEmpty) LightSwitchArt.Draw(g, LightsRect, LightsOn, LightsDecorator);
+            if (ShowLights && !LightSwitchRect.IsEmpty) LightSwitchArt.Draw(g, LightSwitchRect, LightsOn, LightsDecorator);
+            if (ShowLights && !SnowSwitchRect.IsEmpty) LightSwitchArt.Draw(g, SnowSwitchRect, SnowOn, LightsDecorator, true);
             if (ShowNetwork)
             {
                 if (NetSlim)

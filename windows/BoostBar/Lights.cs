@@ -72,7 +72,7 @@ namespace BoostBar
         /// 0 = a toggle lever, 1 = a decorator rocker.
         public static int SwitchStyle { get => Prefs.GetInt("lights.switchStyle", 0); set => Prefs.SetInt("lights.switchStyle", value); }
         /// 0 = the switch turns the lights on and off, 1 = it hangs them and takes them down.
-        public static int SwitchMode { get => Prefs.GetInt("lights.switchMode", 0); set => Prefs.SetInt("lights.switchMode", value); }
+        public static int SwitchMode { get => Prefs.GetInt("lights.switchMode", 1); set => Prefs.SetInt("lights.switchMode", value); }
         public static BulbType Type { get => (BulbType)Clamp(Prefs.GetInt("lights.type", 0), 7); set => Prefs.SetInt("lights.type", (int)value); }
         public static bool Retro { get => Prefs.GetBool("lights.retro", false); set => Prefs.SetBool("lights.retro", value); }
         public static LightPattern Pattern { get => (LightPattern)Clamp(Prefs.GetInt("lights.pattern", 0), 9); set => Prefs.SetInt("lights.pattern", (int)value); }
@@ -90,7 +90,32 @@ namespace BoostBar
             set => Prefs.SetInt("lights.edge", value);
         }
         /// A string along the top of each app window as well (on its own, or with the screen's).
-        public static bool OnWindows { get => Prefs.GetBool("lights.onWindows", Prefs.GetInt("lights.placement", 0) == 2); set => Prefs.SetBool("lights.onWindows", value); }
+        public static bool OnWindows { get => Prefs.GetBool("lights.onWindows", true); set => Prefs.SetBool("lights.onWindows", value); }
+        /// Snow has its own switch (Settings and the menu) instead of following the light switch.
+        public static bool SnowOwnSwitch { get => Prefs.GetBool("lights.snowOwnSwitch", false); set => Prefs.SetBool("lights.snowOwnSwitch", value); }
+        /// Snow's own switch, used when SnowOwnSwitch is on.
+        public static bool SnowOn { get => Prefs.GetBool("lights.snowOn", true); set => Prefs.SetBool("lights.snowOn", value); }
+        /// Whether snow may fall: with its own switch, that switch alone (lights or not); otherwise the lights have to
+        /// be up and switched on, so the light switch turns the snow off too.
+        public static bool SnowActive => SnowOwnSwitch ? SnowOn : (Enabled && On);
+        /// Once per install: strings along the top of each app window became the default in 1.3.163, so they come on
+        /// once for everyone (even where they had been turned off). After that the user's choice stands.
+        /// Also once per install, the first time BoostBar runs in a December: light snow, switched on. After that the
+        /// snow settings are the user's and nothing changes them again.
+        public static void Migrate()
+        {
+            if (!Prefs.GetBool("lights.onWindowsDefaulted", false))
+            {
+                Prefs.SetBool("lights.onWindows", true);
+                Prefs.SetBool("lights.onWindowsDefaulted", true);
+            }
+            if (!Prefs.GetBool("lights.decemberSnowSet", false) && DateTime.Now.Month == 12)
+            {
+                Prefs.SetInt("lights.snow", 1);
+                Prefs.SetBool("lights.snowOn", true);
+                Prefs.SetBool("lights.decemberSnowSet", true);
+            }
+        }
         /// The screen-edge choice the way the scene takes it: 0 = top, 1 = all round, 2 = no edge string.
         public static int Placement => new[] { 2, 0, 1 }[Clamp(Edge, 3)];
         /// In December the lights go up without being asked (until the user says otherwise).
@@ -138,7 +163,8 @@ namespace BoostBar
         /// Where OpenRGB's SDK server is: "host:port".
         public static string OpenRGBAddress { get => Prefs.GetString("lights.openRGBAddress", "127.0.0.1:6742"); set => Prefs.SetString("lights.openRGBAddress", value); }
         /// 0 = off, 1 = light, 2 = medium, 3 = heavy, 4 = whatever the weather is doing.
-        public static int Snow { get => Prefs.GetInt("lights.snow", 4); set => Prefs.SetInt("lights.snow", value); }
+        /// Untouched, Light in December and Use the weather otherwise; the first December writes Light once (see Migrate).
+        public static int Snow { get => Prefs.GetInt("lights.snow", DateTime.Now.Month == 12 ? 1 : 4); set => Prefs.SetInt("lights.snow", value); }
         /// The weather's wind blows the falling snow (when the weather gauge is on).
         public static bool SnowWind { get => Prefs.GetBool("lights.snowWind", true); set => Prefs.SetBool("lights.snowWind", value); }
         /// How fast the snow drifts sideways, in points a second, for a wind of `speedMS` metres a second blowing from

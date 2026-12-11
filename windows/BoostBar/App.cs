@@ -65,6 +65,7 @@ namespace BoostBar
             renderTimer.Start();
         }
         HoverTarget hoverTarget, pendingHover;
+        HoverTarget.K? downSwitch;
 
         // CPU meter animation
         readonly Stopwatch clock = Stopwatch.StartNew();
@@ -81,6 +82,7 @@ namespace BoostBar
             ui = SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext();
             Updater = new Updater();
             Prefs.RegisterDefaults();
+            LightPrefs.Migrate();
             Prefs.Changed += () => ui.Post(_ => ApplySettings(), null);
 
             // the tray icon at the size Windows uses for small icons at this screen scale (16, 20, 24 or 32 px)
@@ -199,7 +201,8 @@ namespace BoostBar
             strip.CpuBackdrop = Prefs.CpuBackdrop; strip.BackdropTint = Prefs.BackdropTint;
             strip.ShowThermal = Prefs.ShowThermal && Thermal.Available;
             strip.ShowWeather = Prefs.ShowWeather;
-            strip.ShowLights = LightPrefs.Enabled; strip.LightsOn = LightPrefs.On; strip.LightsDecorator = LightPrefs.SwitchStyle == 1;
+            strip.ShowLights = LightPrefs.Enabled || LightPrefs.SnowOwnSwitch; strip.ShowLightSwitch = LightPrefs.Enabled;
+            strip.ShowSnowSwitch = LightPrefs.SnowOwnSwitch; strip.SnowOn = LightPrefs.SnowOn; strip.LightsOn = LightPrefs.On; strip.LightsDecorator = LightPrefs.SwitchStyle == 1;
             LightsController.Shared.Reading = m => Reading(m < 0 ? Prefs.BoostMetric : (BoostMetric)m);
             LightsController.Shared.WeatherSnow = () => { var c = Prefs.ShowWeather ? Weather.Current : null; return c == null ? 0 : LightPrefs.SnowFor(c.Sky == Sky.Snow, c.Sky == Sky.Sleet, c.RainRateMMH); };
             LightsController.Shared.WeatherWind = () => { var c = Prefs.ShowWeather ? Weather.Current : null; return c?.WindMS == null ? null : new[] { c.WindMS.Value, c.WindDir ?? 270, c.GustMS ?? c.WindMS.Value }; };
@@ -646,6 +649,7 @@ namespace BoostBar
         {
             downAt = px;
             downSeg = strip.SegmentAt(ToUnits(px));
+            downSwitch = strip.SwitchAt(ToUnits(px));
             Native.GetCursorPos(out var sp);
             dragLast = new Point(sp.X, sp.Y);
             dragging = false; reordering = false;
@@ -665,11 +669,41 @@ namespace BoostBar
                 return;
             }
             if (seg == Segment.Eyes) { HideHover(); EyesClicked(); }
-            else if (seg == Segment.Lights) { HideHover(); LightPrefs.On = !LightPrefs.On; }
+            else if (seg == Segment.Lights)
+            {
+                HideHover();
+                if (downSwitch == HoverTarget.K.SnowSwitch) LightPrefs.SnowOn = !LightPrefs.SnowOn; else LightPrefs.On = !LightPrefs.On;
+            }
             else ShowMenu(Cursor.Position);
         }
 
         // ---------------- hover ----------------
+
+        /// What the bar's two switches say when the pointer rests on them: what a click does, and how things stand.
+        static Tuple<string, string[]> SwitchHover(bool snow, int level)
+        {
+            const string settings = "Change these in Settings ▸ Lights.";
+            var lines = new List<string>();
+            if (snow)
+            {
+                lines.Add(LightPrefs.SnowOn ? "Click to stop the snow." : "Click to let it snow.");
+                lines.Add("Snow has its own switch, so it falls whether the lights are on, off or put away.");
+                if (LightPrefs.SnowOn)
+                {
+                    if (LightPrefs.Snow == 0) lines.Add("The amount is set to Off, so none falls.");
+                    else if (LightPrefs.Snow >= 4) lines.Add(level > 0 ? "Following the weather: it is snowing." : "Following the weather: it snows when the weather gauge reports snow.");
+                }
+                lines.Add(settings);
+                var state = !LightPrefs.SnowOn ? "off" : level > 0 ? "on, falling" : "on, waiting for snow";
+                return Tuple.Create("Snow: " + state, lines.ToArray());
+            }
+            var takes = LightPrefs.SwitchMode == 1;
+            lines.Add(LightPrefs.On ? (takes ? "Click to switch the lights off and take them down." : "Click to switch the lights off.")
+                                    : (takes ? "Click to hang the lights and switch them on." : "Click to switch the lights on."));
+            if (!LightPrefs.SnowOwnSwitch && LightPrefs.Snow != 0) lines.Add(LightPrefs.On ? "The snow goes off with them." : "The snow comes back with them.");
+            lines.Add(settings);
+            return Tuple.Create("Holiday lights: " + (LightPrefs.On ? "on" : "off"), lines.ToArray());
+        }
 
         void HoverChanged(HoverTarget t)
         {
@@ -889,6 +923,13 @@ namespace BoostBar
                         case BoostMetric.Battery: return HoverContentFor(new HoverTarget { Kind = HoverTarget.K.Battery });
                         default: return HoverContentFor(new HoverTarget { Kind = HoverTarget.K.Cpu });
                     }
+                case HoverTarget.K.LightSwitch:
+                case HoverTarget.K.SnowSwitch:
+                {
+                    var empty = new HoverContent.Series { Label = "", Values = new double[0], Color = Color.Transparent, Format = v => "" };
+                    var s = SwitchHover(t.Kind == HoverTarget.K.SnowSwitch, LightsController.Shared.SnowLevel);
+                    return new HoverContent { Title = s.Item1, Lines = s.Item2, Top = empty, Bottom = empty, Timespan = "", ShowsChart = false };
+                }
                 case HoverTarget.K.Alerts:
                 {
                     if (Alerts.Active.Count == 0) return null;
@@ -1048,7 +1089,12 @@ namespace BoostBar
             menu.Items.Add(forItem);
             menu.Items.Add(Item("    Keep Display On Too", () => SetKeepDisplayAwake(!Sleep.KeepDisplayAwake), Sleep.KeepDisplayAwake));
             if (LidSleep.Available) menu.Items.Add(Item("Stay Awake With Lid Closed", ToggleLidSleep, LidDisabled));
-            if (LightPrefs.Enabled) { menu.Items.Add(new ToolStripSeparator()); menu.Items.Add(Item("Holiday Lights", () => LightPrefs.On = !LightPrefs.On, LightPrefs.On)); }
+            if (LightPrefs.Enabled || LightPrefs.SnowOwnSwitch)
+            {
+                menu.Items.Add(new ToolStripSeparator());
+                if (LightPrefs.Enabled) menu.Items.Add(Item("Holiday Lights", () => LightPrefs.On = !LightPrefs.On, LightPrefs.On));
+                if (LightPrefs.SnowOwnSwitch) menu.Items.Add(Item("Snow", () => LightPrefs.SnowOn = !LightPrefs.SnowOn, LightPrefs.SnowOn));
+            }
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(Item("Settings…", () => SettingsForm.ShowShared(null)));
             menu.Items.Add(Item("Check for Updates…", () => Updater.Check(true)));
@@ -1135,7 +1181,7 @@ namespace BoostBar
                 case Segment.Boost: return Prefs.ShowBoost;
                 case Segment.Thermal: return Prefs.ShowThermal && Thermal.Available;
                 case Segment.Weather: return Prefs.ShowWeather;
-                case Segment.Lights: return LightPrefs.Enabled;
+                case Segment.Lights: return LightPrefs.Enabled || LightPrefs.SnowOwnSwitch;
                 default: return Prefs.ShowCPU;
             }
         }
