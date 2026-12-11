@@ -13,7 +13,7 @@ enum AlertKind: String, CaseIterable {
         case .memory: return "Memory pressure"
         case .heat: return "Running hot"
         case .battery: return "Battery low"
-        case .disk: return "Startup disk almost full"
+        case .disk: return "Disk almost full"
         case .network: return "Network spike"
         }
     }

@@ -434,7 +434,8 @@ namespace BoostBar
             p.Header("Hover Graphs");
             p.Popup("Reach back", new[] { "5 minutes (10 for the battery)", "15 minutes", "1 hour" }, () => Array.IndexOf(new[] { 5, 15, 60 }, Prefs.HoverMinutes),
                 i => Prefs.HoverMinutes = new[] { 5, 15, 60 }[i]);
-            p.Check("List the busiest apps in the CPU and memory graphs", () => Prefs.TopApps, v => Prefs.TopApps = v);
+            p.Check("List the busiest apps in the CPU, GPU, memory and network panels", () => Prefs.TopApps, v => Prefs.TopApps = v);
+            p.Check("List Bluetooth devices' batteries in the battery panel", () => Prefs.BluetoothBatteries, v => Prefs.BluetoothBatteries = v);
             p.Buttons(("Export the Last Hour as CSV…", () => App.Shared?.ExportHistory()));
             p.Note("Hover over any piece for its graph. BoostBar keeps the last hour of readings in memory (CPU, memory, network and battery, one a second) and writes nothing to disk unless you export it.");
         }
@@ -469,6 +470,8 @@ namespace BoostBar
             p.Popup("Smallest unit", new[] { "KB/s and up", "MB/s and up" }, () => Prefs.NetUnit == Fmt.NetUnit.Mega ? 1 : 0, i => Prefs.NetUnit = i == 1 ? Fmt.NetUnit.Mega : Fmt.NetUnit.Auto);
             p.Popup("Connections", new[] { "Separate (one each for LAN, Wi-Fi, …)", "Combined (all connections together)" }, () => Prefs.NetSplit ? 0 : 1, i => Prefs.NetSplit = i == 0);
             p.Check("Show bits per second (Kb/s, Mb/s) instead of bytes", () => Prefs.UseBits, v => Prefs.UseBits = v);
+            p.Check("Show this PC's address, VPN and latency in the network panel", () => Prefs.NetDetails, v => Prefs.NetDetails = v);
+            p.Note("The latency is how long biz-cord.com takes to answer, checked every 5 seconds only while the panel is open.", small: true);
             p.Check("Glow red when there's no internet", () => Prefs.NetInternetGlow, v => Prefs.NetInternetGlow = v);
             p.Note("A red glow around the network graph or bar while the internet can't be reached. BoostBar asks biz-cord.com for a few hundred bytes when the network changes and every 5 minutes after that (every minute while it's failing).", small: true);
             p.Dynamic(() => App.Shared?.NetworkSummary() ?? "");
@@ -624,6 +627,7 @@ namespace BoostBar
                 p.Slider("At or below", 5, 50, () => AlertInfo.Threshold(AlertKind.Battery), v => AlertInfo.SetThreshold(AlertKind.Battery, Math.Round(v)), v => Math.Round(v).ToString("0") + "% on battery");
             }
             p.Check(AlertInfo.Title(AlertKind.Disk), () => AlertInfo.On(AlertKind.Disk), v => AlertInfo.SetOn(AlertKind.Disk, v));
+            p.Check("Also watch the other drives (USB and external ones too)", () => Prefs.AlertOtherDrives, v => Prefs.AlertOtherDrives = v);
             p.Slider("Free space", 2, 30, () => AlertInfo.Threshold(AlertKind.Disk), v => AlertInfo.SetThreshold(AlertKind.Disk, Math.Round(v)), v => Math.Round(v).ToString("0") + "% or less");
             p.Check(AlertInfo.Title(AlertKind.Network), () => AlertInfo.On(AlertKind.Network), v => AlertInfo.SetOn(AlertKind.Network, v));
             var rates = new double[] { 1, 5, 10, 25, 50, 100, 250, 500, 1000 };

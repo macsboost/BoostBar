@@ -359,6 +359,23 @@ namespace BoostBar
                     if (d.IsReady && d.TotalSize > 0)
                         systemDrive = ((string.IsNullOrEmpty(d.VolumeLabel) ? "System drive" : d.VolumeLabel) + " (" + root.TrimEnd('\\') + ")",
                                        d.AvailableFreeSpace / (double)d.TotalSize, d.AvailableFreeSpace);
+                    if (Prefs.AlertOtherDrives)
+                    {
+                        // the other drives too (USB and external ones included): the fullest of them all is the one the
+                        // alert speaks for. Not network or optical drives, or anything under a gigabyte.
+                        foreach (var o in System.IO.DriveInfo.GetDrives())
+                        {
+                            try
+                            {
+                                if (!o.IsReady || o.TotalSize < 1_000_000_000L || string.Equals(o.Name, root, StringComparison.OrdinalIgnoreCase)) continue;
+                                if (o.DriveType != System.IO.DriveType.Fixed && o.DriveType != System.IO.DriveType.Removable) continue;
+                                var f = o.AvailableFreeSpace / (double)o.TotalSize;
+                                if (!systemDrive.HasValue || f < systemDrive.Value.Fraction)
+                                    systemDrive = ((string.IsNullOrEmpty(o.VolumeLabel) ? "Drive" : o.VolumeLabel) + " (" + o.Name.TrimEnd('\\') + ")", f, o.AvailableFreeSpace);
+                            }
+                            catch { }
+                        }
+                    }
                 }
                 catch { }
             }
@@ -712,6 +729,15 @@ namespace BoostBar
             if (items.Count > 3) yield return "      " + string.Join("  ·  ", items.Skip(3));
         }
 
+        /// The network panel's extra lines: this PC's address and VPN, the latency, and the apps with the most connections.
+        static List<string> NetworkExtras()
+        {
+            var lines = new List<string>();
+            if (Prefs.NetDetails) { lines.Add(NetAddresses.Line); lines.Add(LatencyProbe.Line); }
+            if (Prefs.TopApps) lines.AddRange(NetTop.Lines);
+            return lines;
+        }
+
         HoverContent HoverContentFor(HoverTarget t)
         {
             var bits = Prefs.UseBits;
@@ -731,6 +757,7 @@ namespace BoostBar
                             "All connections: ▲ " + rate(Net.CurrentUp) + "  ▼ " + rate(Net.CurrentDown),
                         };
                         if (l.Kind == NetLink.LinkKind.WiFi) { var w = NetworkMonitor.WiFiLine(); if (w != null) lines.Insert(0, w); }
+                        lines.AddRange(NetworkExtras());
                         return new HoverContent
                         {
                             Title = l.Short + ": " + l.Name, Lines = lines.ToArray(), Timespan = SpanLabel,
@@ -746,6 +773,7 @@ namespace BoostBar
                     var active = Net.ActiveLinks;
                     if (active.Any(a => a.Kind == NetLink.LinkKind.WiFi)) { var w = NetworkMonitor.WiFiLine(); if (w != null) ls.Insert(0, active.Count > 1 ? w.Replace("Network: ", "Wi‑Fi network: ") : w); }
                     if (active.Count > 1) foreach (var a in active) ls.Add(a.Short + ": ▲ " + rate(a.CurrentUp) + "  ▼ " + rate(a.CurrentDown));
+                    ls.AddRange(NetworkExtras());
                     if (LidDisabled) ls.Add("Staying awake with the lid closed");
                     else if (Sleep.IsPreventing) ls.Add("Keeping PC awake");
                     return new HoverContent
@@ -764,6 +792,7 @@ namespace BoostBar
                     if (b.CycleCount.HasValue) health.Add("Cycle count: " + b.CycleCount);
                     if (b.HealthPercent.HasValue) health.Add("Health: " + b.HealthPercent + "% of original capacity");
                     if (health.Count > 0) lines.Add(string.Join("  ·  ", health));
+                    if (Prefs.BluetoothBatteries) lines.AddRange(BluetoothBatteries.Lines);
                     var secs = Prefs.HoverMinutes == 5 ? 600 : SpanSeconds;
                     var vals = Span(batteryHistory, secs);
                     Func<double, string> watts = Fmt.Watts;
@@ -803,6 +832,7 @@ namespace BoostBar
                     var lines = new List<string> { Gpu.Name };
                     lines.Add("Memory in use: " + bytes(Gpu.Dedicated) + " dedicated" + (Gpu.MemoryTotal > 0 ? " of " + bytes(Gpu.MemoryTotal) : "") + "  ·  " + bytes(Gpu.Shared) + " shared");
                     lines.Add("Peak in the " + SpanLabel + ": " + pct(Gpu.History.Suffix(SpanSeconds).DefaultIfEmpty(0).Max()));
+                    if (Prefs.TopApps) lines.AddRange(AppLines("Top apps", GpuTop.Entries, v => (v * 100).ToString("0") + "%"));
                     lines.Add("Load is the busiest engine (3D, video, copy or compute), as in Task Manager.");
                     return new HoverContent
                     {

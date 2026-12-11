@@ -197,6 +197,12 @@ enum Prefs {
         get { d.object(forKey: "keepWifiLidClosed") == nil ? true : d.bool(forKey: "keepWifiLidClosed") }
         set { d.set(newValue, forKey: "keepWifiLidClosed") }
     }
+    /// The network panel also shows this Mac's address, whether a VPN is up, and the latency to biz-cord.com.
+    static var netDetails: Bool { get { d.object(forKey: "netDetails") == nil ? true : d.bool(forKey: "netDetails") } set { d.set(newValue, forKey: "netDetails") } }
+    /// The battery panel lists Bluetooth devices' batteries.
+    static var bluetoothBatteries: Bool { get { d.object(forKey: "bluetoothBatteries") == nil ? true : d.bool(forKey: "bluetoothBatteries") } set { d.set(newValue, forKey: "bluetoothBatteries") } }
+    /// The almost-full alert also watches external drives (off unless turned on).
+    static var alertExternalDisks: Bool { get { d.bool(forKey: "alertExternalDisks") } set { d.set(newValue, forKey: "alertExternalDisks") } }
     /// A red glow around the network meter when there's no internet (off unless turned on).
     static var netInternetGlow: Bool { get { d.bool(forKey: "netInternetGlow") } set { d.set(newValue, forKey: "netInternetGlow") } }
     static var netUnit: NetworkMonitor.Unit {
