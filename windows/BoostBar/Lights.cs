@@ -109,6 +109,12 @@ namespace BoostBar
                 Prefs.SetBool("lights.onWindows", true);
                 Prefs.SetBool("lights.onWindowsDefaulted", true);
             }
+            // snow piling up became the default in 1.3.164: on once for everyone, then the user's choice stands
+            if (!Prefs.GetBool("lights.snowPilesDefaulted", false))
+            {
+                Prefs.SetBool("lights.snowPiles", true);
+                Prefs.SetBool("lights.snowPilesDefaulted", true);
+            }
             if (!Prefs.GetBool("lights.decemberSnowSet", false) && DateTime.Now.Month == 12)
             {
                 Prefs.SetInt("lights.snow", 1);
@@ -182,7 +188,7 @@ namespace BoostBar
         /// Icicle lights drip: every moving pattern runs down all the drops, instead of along the string drop by drop.
         public static bool Drip { get => Prefs.GetBool("lights.drip", true); set => Prefs.SetBool("lights.drip", value); }
         public static bool SnowWisps { get => Prefs.GetBool("lights.snowWisps", true); set => Prefs.SetBool("lights.snowWisps", value); }
-        public static bool SnowPiles { get => Prefs.GetBool("lights.snowPiles", false); set => Prefs.SetBool("lights.snowPiles", value); }
+        public static bool SnowPiles { get => Prefs.GetBool("lights.snowPiles", true); set => Prefs.SetBool("lights.snowPiles", value); }
     }
 
     /// A string of lights the user hung: two ends, as fractions of a display's width and height.
