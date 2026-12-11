@@ -74,7 +74,7 @@ final class WelcomeWindow: NSObject, NSWindowDelegate {
             "The bar shows your network, CPU, memory, battery and more. Point at any piece for a detailed chart.",
             "Click the bar to open its menu. Settings is in that menu, where you can turn each piece on or off.",
         ]
-        if Prefs.showWeather, !Prefs.weatherManual, CLLocationManager().authorizationStatus == .notDetermined {
+        if Prefs.showWeather, Prefs.weatherUsesMac, CLLocationManager().authorizationStatus == .notDetermined {
             lines.append("Next, macOS asks to use your location so the weather gauge shows local weather. "
                 + "You can type a place in Settings instead.")
         }

@@ -78,11 +78,17 @@ namespace BoostBar
         static DateTime Unix(double t) => new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddSeconds(t);
 
         /// Returns true when the packet changed something worth redrawing for.
-        public bool Apply(string json, DateTime now)
+        public bool Apply(string json, DateTime now, HashSet<string> only = null)
         {
             var j = J.Parse(json);
             var type = j["type"].Str;
             if (type == null) return false;
+            // with a station ID, only that station's hub and devices count (another Tempest on the network is ignored)
+            if (only != null && only.Count > 0)
+            {
+                string a = j["serial_number"].Str, b = j["hub_sn"].Str;
+                if (!((a != null && only.Contains(a)) || (b != null && only.Contains(b)))) return false;
+            }
             switch (type)
             {
                 case "obs_st":
@@ -149,27 +155,120 @@ namespace BoostBar
         }
     }
 
+    /// A Tempest station read from Tempest's online service, for when its hub isn't on this network. Tempest gives a
+    /// station's readings only to its owner, so this needs the owner's access token (tempestwx.com ▸ Settings ▸ Data
+    /// Authorizations) along with the station ID. Personal use; at most one request a minute.
+    class TempestCloudState
+    {
+        public WeatherNow Reading = new WeatherNow();
+        public List<LightningStrike> Strikes = new List<LightningStrike>();
+        public string Name;
+        public (double Lat, double Lon)? Coordinate;
+        /// When the station itself last reported.
+        public DateTime? ObservedAt;
+
+        static DateTime Unix(double t) => new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddSeconds(t);
+        public static string Url(string path, string token) => "https://swd.weatherflow.com/swd/rest/" + path + "?token=" + Uri.EscapeDataString(token);
+
+        /// Tempest's own words for a refused request, or null when the reply is fine.
+        public static string Refusal(J o)
+        {
+            var s = o["status"];
+            var code = s["status_code"].Int;
+            if (!code.HasValue || code.Value == 0) return null;
+            return s["status_message"].Str ?? "error " + code.Value;
+        }
+
+        /// The latest observation: observations/station/<id>. Values are metric whatever units the owner displays.
+        /// False when the reply holds no observation.
+        public bool Apply(J j, DateTime now)
+        {
+            var n = j["station_name"].Str ?? j["public_name"].Str;
+            if (!string.IsNullOrEmpty(n)) Name = n;
+            double? la = j["latitude"].Num, lo = j["longitude"].Num;
+            if (la.HasValue && lo.HasValue && Math.Abs(la.Value) <= 90 && Math.Abs(lo.Value) <= 180 && (la.Value != 0 || lo.Value != 0)) Coordinate = (la.Value, lo.Value);
+            var ob = j["obs"][0];
+            if (!(ob.V is Dictionary<string, object>)) return false;
+            var r = new WeatherNow
+            {
+                TempC = ob["air_temperature"].Num, Humidity = ob["relative_humidity"].Num, WindMS = ob["wind_avg"].Num, GustMS = ob["wind_gust"].Num,
+                WindDir = ob["wind_direction"].Num,
+                PressureHPa = ob["sea_level_pressure"].Num ?? ob["barometric_pressure"].Num ?? ob["station_pressure"].Num,
+                RainTodayMM = ob["precip_accum_local_day"].Num,
+            };
+            if (ob["precip"].Num.HasValue) r.RainRateMMH = ob["precip"].Num.Value * 60;        // rain in the last minute
+            if (r.TempC.HasValue) r.FeelsC = ob["feels_like"].Num ?? WMath.FeelsLike(r.TempC.Value, r.Humidity, r.WindMS);
+            var t = ob["timestamp"].Num.HasValue ? Unix(ob["timestamp"].Num.Value) : now;
+            r.ObservedAt = t; ObservedAt = t;
+            Reading = r;
+            Strikes = new List<LightningStrike>();
+            if (ob["lightning_strike_last_epoch"].Num.HasValue && ob["lightning_strike_last_distance"].Num.HasValue)
+            {
+                var when = Unix(ob["lightning_strike_last_epoch"].Num.Value);
+                if ((now - when).TotalSeconds < 3600) Strikes.Add(new LightningStrike { Time = when, Km = ob["lightning_strike_last_distance"].Num.Value });
+            }
+            return r.TempC.HasValue || r.WindMS.HasValue;
+        }
+
+        /// The serial numbers of a station's hub and devices: stations/<id>. The local feed names its senders by serial,
+        /// so this is how the hub on the network is matched to the station ID.
+        public static HashSet<string> Serials(J o)
+        {
+            var set = new HashSet<string>();
+            foreach (var s in o["stations"].Arr) foreach (var d in s["devices"].Arr) { var n = d["serial_number"].Str; if (!string.IsNullOrEmpty(n)) set.Add(n); }
+            return set;
+        }
+    }
+
     class TempestStation : Station
     {
         public const int Port = 50222;
+        /// How long the hub can be silent before the local feed counts as gone (and the online one may take over).
+        const double LocalSilence = 90;
         readonly TempestState state = new TempestState();
         UdpClient udp;
         SynchronizationContext ui;
         bool listening;
 
+        // the online side: only with a station ID and the owner's access token
+        readonly string stationId, token;
+        TempestCloudState cloud = new TempestCloudState();
+        DateTime? cloudHeard;
+        string cloudError;
+        HashSet<string> serials = new HashSet<string>();
+        DateTime askedSerials = DateTime.MinValue;
+        System.Windows.Forms.Timer timer;
+        bool fetching;
+        /// The station's own name and location, once the online service has told us (only with an ID and a token).
+        public Action<(double Lat, double Lon), string> OnPlace;
+
+        public TempestStation(string stationId = "", string token = "") { this.stationId = (stationId ?? "").Trim(); this.token = (token ?? "").Trim(); }
+
+        bool Online => stationId != "" && token != "";
+        bool LocalIsLive => state.LastHeard.HasValue && (DateTime.UtcNow - state.LastHeard.Value).TotalSeconds < LocalSilence;
+        bool UseLocal => LocalIsLive || !cloudHeard.HasValue;
+
         public override string Name => "Tempest";
         public override StationCaps Capabilities => StationCaps.Temperature | StationCaps.Wind | StationCaps.Rain | StationCaps.Lightning | StationCaps.Pressure;
-        public override WeatherNow Reading => state.Reading;
-        public override List<LightningStrike> Strikes => state.Strikes;
-        public override DateTime? LastHeard => state.LastHeard;
+        public override WeatherNow Reading => UseLocal ? state.Reading : cloud.Reading;
+        public override List<LightningStrike> Strikes => UseLocal ? state.Strikes : cloud.Strikes;
+        public override DateTime? LastHeard => LocalIsLive ? state.LastHeard : (cloudHeard ?? state.LastHeard);
         public override string Status
         {
             get
             {
+                var who = cloud.Name ?? state.Serial ?? "station";
+                if (LocalIsLive) return "Hub on this network: Tempest " + who + ", " + Ago(state.LastHeard) + ".";
+                if (Online)
+                {
+                    if (cloudHeard.HasValue && (DateTime.UtcNow - cloudHeard.Value).TotalSeconds < 180) return "Away from the hub: Tempest " + who + " read online, " + Ago(cloud.ObservedAt) + ".";
+                    if (cloudError != null) return "The hub isn't on this network, and Tempest's online service said: " + cloudError;
+                    return "The hub isn't on this network. Asking Tempest's online service…";
+                }
                 if (!listening) return "Couldn't open UDP port " + Port + " on this PC.";
                 if (!state.LastHeard.HasValue)
-                    return "Listening on UDP port " + Port + ", nothing heard yet. The hub must be on this network, and Windows Firewall must let BoostBar receive (answer Allow when it asks, on Private networks).";
-                return "Tempest " + (state.Serial ?? "station") + ", " + Ago(state.LastHeard) + ".";
+                    return "Listening on UDP port " + Port + ", nothing heard yet. The hub must be on this network, and Windows Firewall must let BoostBar receive (answer Allow when Windows asks).";
+                return "Tempest " + who + ": the hub isn't on this network now (" + Ago(state.LastHeard) + ").";
             }
         }
 
@@ -189,6 +288,48 @@ namespace BoostBar
                 Receive(u);
             }
             catch { listening = false; udp = null; }
+            if (!Online) return;
+            Poll();
+            timer = new System.Windows.Forms.Timer { Interval = 60000 };
+            timer.Tick += (s, e) => Poll();
+            timer.Start();
+        }
+
+        /// Once a minute: the station's serials if we don't have them (hourly retries), and, while the hub is silent, its
+        /// latest observation from the online service.
+        async void Poll()
+        {
+            if (serials.Count == 0 && (DateTime.UtcNow - askedSerials).TotalSeconds > 3600)
+            {
+                askedSerials = DateTime.UtcNow;
+                try
+                {
+                    var o = await WeatherHttp.Get(TempestCloudState.Url("stations/" + Uri.EscapeDataString(stationId), token));
+                    if (TempestCloudState.Refusal(o) == null) serials = TempestCloudState.Serials(o);
+                }
+                catch { }
+            }
+            // the first time we always ask, for the station's name and location
+            if (fetching || (LocalIsLive && cloud.Coordinate.HasValue)) return;
+            fetching = true;
+            try
+            {
+                var o = await WeatherHttp.Get(TempestCloudState.Url("observations/station/" + Uri.EscapeDataString(stationId), token));
+                var no = TempestCloudState.Refusal(o);
+                if (no != null) { cloudError = no.ToUpperInvariant().Contains("UNAUTHORIZED") ? "that access token isn't accepted for station " + stationId + ". Check both." : no; return; }
+                var now = DateTime.UtcNow;
+                var got = cloud.Apply(o, now);
+                if (cloud.Coordinate.HasValue) OnPlace?.Invoke(cloud.Coordinate.Value, cloud.Name ?? "");
+                // a station that hasn't reported for 20 minutes isn't "now"
+                if (got && cloud.ObservedAt.HasValue && (now - cloud.ObservedAt.Value).TotalSeconds < 1200) { cloudHeard = now; cloudError = null; }
+                else { cloudHeard = null; cloudError = got ? "the station hasn't reported for a while." : "no readings for station " + stationId + "."; }
+                OnUpdate?.Invoke();
+            }
+            catch (Exception e)
+            {
+                cloudError = e.Message.Contains("401") || e.Message.Contains("403") ? "that access token isn't accepted for station " + stationId + ". Check both." : e.Message;
+            }
+            finally { fetching = false; }
         }
 
         void Receive(UdpClient u)
@@ -204,7 +345,7 @@ namespace BoostBar
                     if (!ReferenceEquals(u, udp)) return;
                     if (text != null)
                     {
-                        void Handle() { if (ReferenceEquals(u, udp) && state.Apply(text, DateTime.UtcNow)) OnUpdate?.Invoke(); }
+                        void Handle() { if (ReferenceEquals(u, udp) && state.Apply(text, DateTime.UtcNow, serials)) OnUpdate?.Invoke(); }
                         if (ui != null) ui.Post(_ => Handle(), null); else Handle();
                     }
                     Receive(u);
@@ -217,6 +358,7 @@ namespace BoostBar
         {
             var u = udp; udp = null; listening = false;
             try { u?.Close(); } catch { }
+            timer?.Stop(); timer?.Dispose(); timer = null;
         }
     }
 
