@@ -582,27 +582,21 @@ namespace BoostBar
 
         /// The red frame and glow around a network graph, bar or numbers. It stays within the meter's own box (the frame
         /// on the graph's edge, the glow in the 3 points above and below and 2 at the sides), so nothing moves.
-        void DrawNoInternet(Graphics g, RectangleF gr, bool slim = false)
+        void DrawNoInternet(Graphics g, RectangleF gr)
         {
             if (!NoInternet) return;
             var red = LightBar ? Color.FromArgb(219, 13, 20) : Color.FromArgb(255, 59, 48);
-            if (slim)
-            {
-                // the slim bar is too narrow for a glow: just a red border, fading two pixels into the bar
-                var st = g.Save();
-                g.SetClip(gr, CombineMode.Intersect);
-                g.SmoothingMode = SmoothingMode.AntiAlias;
-                foreach (var (inset, w, a) in new[] { (0.5f, 1f, 1.0), (1.25f, 0.5f, 0.5), (1.75f, 0.5f, 0.22) })
-                    using (var p = new Pen(A(red, a), w)) g.DrawRectangle(p, gr.X + inset, gr.Y + inset, gr.Width - 2 * inset, gr.Height - 2 * inset);
-                g.Restore(st);
-                return;
-            }
             var state = g.Save();
-            g.SetClip(RectangleF.Inflate(gr, 2, 3), CombineMode.Intersect);
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            // the glow: wider, fainter strokes under the frame
+            // the glow only outside the meter, so the graph inside stays as clear as ever (most of all on the slim bar)
+            g.SetClip(RectangleF.Inflate(gr, 2, 3), CombineMode.Intersect);
+            g.SetClip(gr, CombineMode.Exclude);
             foreach (var (w, a) in new[] { (6f, 0.16), (4f, 0.28), (2.4f, 0.45) })
                 using (var p = new Pen(A(red, a), w) { LineJoin = LineJoin.Round }) g.DrawRectangle(p, gr.X + 0.5f, gr.Y + 0.5f, gr.Width - 1, gr.Height - 1);
+            g.Restore(state);
+            // the red frame itself, sharp, on the meter's edge
+            state = g.Save();
+            g.SetClip(gr, CombineMode.Intersect);
             using (var p = new Pen(red, 1f)) g.DrawRectangle(p, gr.X + 0.5f, gr.Y + 0.5f, gr.Width - 1, gr.Height - 1);
             g.Restore(state);
         }
@@ -847,7 +841,7 @@ namespace BoostBar
             if (ld > 0)
                 using (var b = new SolidBrush(PlateTrace(DownColor))) g.FillRectangle(b, gr.X, mid + 0.5f, gr.Width, Math.Max(1, half * ld));
             using (var b = new SolidBrush(Color.Black)) g.FillRectangle(b, gr.X, mid - 0.5f, gr.Width, 1);
-            DrawNoInternet(g, gr, slim: true);
+            DrawNoInternet(g, gr);
         }
 
         void DrawSingleBar(Graphics g, RectangleF r, double value, Color? color)

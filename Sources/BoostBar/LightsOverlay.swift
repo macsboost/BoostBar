@@ -279,6 +279,28 @@ final class LightsController {
         return out
     }
 
+    /// What the screen's own string is doing about the windows over it right now, for Settings: which layer it is
+    /// really on, how many windows it is being hidden behind, and whether a second BoostBar is drawing lights as well.
+    var layerStatus: String {
+        guard LightPrefs.enabled, LightPrefs.edge != 0 else { return "" }
+        var parts: [String] = []
+        let me = NSRunningApplication.current
+        let others = NSWorkspace.shared.runningApplications.filter { $0.bundleIdentifier == me.bundleIdentifier && $0.processIdentifier != me.processIdentifier }
+        if let o = others.first {
+            parts.append("Another copy of BoostBar is running too (\(o.bundleURL?.path ?? "from somewhere else")) and draws its own lights over these: quit that one.")
+        }
+        if LightPrefs.layer == 0 {
+            parts.append("Now: in front of everything.")
+        } else {
+            let n = displays.reduce(0) { $0 + $1.edgeHoles.count }
+            let level = displays.compactMap { $0.back?.level.rawValue }.first
+            parts.append("Now: " + (LightPrefs.layer == 1 ? "behind app windows" : "on the desktop")
+                         + (n == 0 ? ", with no window over it" : n == 1 ? ", hidden behind 1 window" : ", hidden behind \(n) windows")
+                         + (level.map { " (window level \($0))." } ?? " (waiting for its window)."))
+        }
+        return parts.joined(separator: " ")
+    }
+
     /// Behind the app windows, the screen-edge string is hidden wherever one of them lies over it. (Its own window
     /// sits below theirs as well; this makes sure of it, and costs nothing while no window touches the string.)
     private func hideEdgeBehindWindows(_ d: Display) {

@@ -1720,34 +1720,31 @@ final class StatusGraphView: NSView {
 
     /// The red frame and glow around a network graph, bar or numbers. It stays within the meter's own box (the frame
     /// on the graph's edge, the glow in the 3 points above and below and 2 at the sides), so nothing moves.
-    private func drawNoInternet(around g: NSRect, slim: Bool = false) {
+    private func drawNoInternet(around g: NSRect) {
         guard noInternet else { return }
-        if slim {
-            // the slim bar is too narrow for a glow: just a red border, fading two pixels into the bar
-            let red = barIsLight ? NSColor(srgbRed: 0.86, green: 0.05, blue: 0.08, alpha: 1) : NSColor(srgbRed: 1, green: 0.23, blue: 0.19, alpha: 1)
-            NSGraphicsContext.saveGraphicsState()
-            NSBezierPath(rect: g).addClip()
-            for (inset, width, alpha) in [(0.5, 1.0, 1.0), (1.25, 0.5, 0.5), (1.75, 0.5, 0.22)] as [(CGFloat, CGFloat, CGFloat)] {
-                red.withAlphaComponent(alpha).setStroke()
-                let p = NSBezierPath(rect: g.insetBy(dx: inset, dy: inset))
-                p.lineWidth = width
-                p.stroke()
-            }
-            NSGraphicsContext.restoreGraphicsState()
-            return
-        }
-        NSGraphicsContext.saveGraphicsState()
-        NSBezierPath(rect: g.insetBy(dx: -2, dy: -3)).addClip()
         let red = barIsLight ? NSColor(srgbRed: 0.86, green: 0.05, blue: 0.08, alpha: 1) : NSColor(srgbRed: 1, green: 0.23, blue: 0.19, alpha: 1)
+        let frame = NSBezierPath(roundedRect: g.insetBy(dx: 0.5, dy: 0.5), xRadius: 1.5, yRadius: 1.5)
+        frame.lineWidth = 1
+        // the glow only outside the meter, so the graph inside stays as clear as ever (most of all on the slim bar,
+        // which is 6 points wide)
+        NSGraphicsContext.saveGraphicsState()
+        let outside = NSBezierPath(rect: g.insetBy(dx: -2, dy: -3))
+        outside.append(NSBezierPath(rect: g).reversed)
+        outside.windingRule = .evenOdd
+        outside.addClip()
         let glow = NSShadow()
         glow.shadowColor = red
         glow.shadowBlurRadius = 3
         glow.shadowOffset = .zero
         glow.set()
         red.setStroke()
-        let frame = NSBezierPath(roundedRect: g.insetBy(dx: 0.5, dy: 0.5), xRadius: 1.5, yRadius: 1.5)
-        frame.lineWidth = 1
         frame.stroke(); frame.stroke()      // twice: a fuller glow
+        NSGraphicsContext.restoreGraphicsState()
+        // the red frame itself, sharp, on the meter's edge
+        NSGraphicsContext.saveGraphicsState()
+        NSBezierPath(rect: g).addClip()
+        red.setStroke()
+        frame.stroke()
         NSGraphicsContext.restoreGraphicsState()
     }
 
@@ -1822,7 +1819,7 @@ final class StatusGraphView: NSView {
         }
         NSColor.black.setFill()
         NSBezierPath(rect: NSRect(x: g.minX, y: mid - 0.5, width: g.width, height: 1)).fill()
-        drawNoInternet(around: g, slim: true)
+        drawNoInternet(around: g)
     }
 
     private func drawBattery(_ b: BatteryReading, in r: NSRect, label: NSColor, font: NSFont) {

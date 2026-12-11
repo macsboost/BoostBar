@@ -76,6 +76,9 @@ namespace BoostBar
         byte[] kernel = new byte[0]; int kr;
         List<double> glowX = new List<double>(), glowY = new List<double>();
         long lastSig = -1; double lift;
+        /// The screen's own string comes first: this many bulbs and wires. A strip draws only its own kind (the screen's
+        /// string, or the strings on windows and the ones hung by hand), because the two can sit on different layers.
+        int edgeBulbs, edgeWires;
 
         // Swinging: each bulb is a little pendulum about its socket, with its own weight (so its own pace). Swing is
         // how far it has turned from the way it hangs at rest.
@@ -328,6 +331,7 @@ namespace BoostBar
                 dripBase = db.ToArray(); dripRow = dr.ToArray(); dropOf = dof.ToArray();
             }
             var edgeCount = all.Count;
+            edgeBulbs = all.Count; edgeWires = Wires.Count;
             var starts = Enumerable.Repeat(0, all.Count).ToList(); var lens = Enumerable.Repeat(all.Count, all.Count).ToList();
             var glowR = (5 + 14 * look.Glow) * look.Size * sh.Glow;
             var reach = Math.Max(glowR + (sh.Sh + sh.Len) * look.Size * 0.6, (sh.Sh + sh.Len) * look.Size) + 6;
@@ -715,7 +719,7 @@ namespace BoostBar
                         var c = new byte[st.Buf.Length];
                         // (an icicle's drops are left out: their cords bend, so they are drawn each frame)
                         var skip = Look.Type == BulbType.Icicle ? Math.Max(0, liftWires - 1) : 0;
-                        fixed (byte* p = c) for (var wi = skip; wi < Wires.Count; wi++) DrawWire(st, p, Wires[wi]);
+                        fixed (byte* p = c) for (var wi = skip; wi < Wires.Count; wi++) if ((wi < edgeWires) == st.Edge) DrawWire(st, p, Wires[wi]);
                         st.WireCache = c;
                     }
                     Buffer.BlockCopy(st.WireCache, 0, st.Buf, 0, st.Buf.Length);
@@ -727,8 +731,9 @@ namespace BoostBar
                         var c = new byte[st.Buf.Length];
                         fixed (byte* p = c)
                         {
-                            foreach (var w in Wires) DrawWire(st, p, w);
+                            for (var wi = 0; wi < Wires.Count; wi++) if ((wi < edgeWires) == st.Edge) DrawWire(st, p, Wires[wi]);
                             for (var i = 0; i < n; i++)
+                            if ((i < edgeBulbs) == st.Edge)
                             {
                                 if (Look.Retro) DrawRetro(st, p, Bulbs[i].X, Bulbs[i].Y, Bulbs[i].Angle, col[i], 0, inten, true, false);
                                 else DrawSocket(st, p, i, Bulbs[i].X, Bulbs[i].Y);
@@ -743,24 +748,25 @@ namespace BoostBar
                 {
                     if (moving)
                     {
-                        for (var wi = 0; wi < liftWires; wi++) DrawWire(st, p, drops != null && wi < drops.Length ? drops[wi] : Wires[wi], -gone * lift);
+                        for (var wi = 0; wi < liftWires; wi++) if ((wi < edgeWires) == st.Edge) DrawWire(st, p, drops != null && wi < drops.Length ? drops[wi] : Wires[wi], -gone * lift);
                         for (var i = liftCount; i < n;)
                         {
                             var end = runStart[i] + runLen[i];
+                            var own = (i < edgeBulbs) == st.Edge;
                             var line = new List<double>();
                             for (; i < end; i++) if (show[i]) { line.Add(px[i]); line.Add(py[i]); }
-                            DrawWire(st, p, line.ToArray());
+                            if (own) DrawWire(st, p, line.ToArray());
                         }
                     }
                     if (!Look.Retro && swung && !moving)
                     {
-                        if (Look.Type == BulbType.Icicle) for (var wi = 0; wi < Math.Max(0, liftWires - 1); wi++) DrawWire(st, p, drops != null && wi < drops.Length ? drops[wi] : Wires[wi]);
-                        for (var i = 0; i < n; i++) DrawSocket(st, p, i, px[i], py[i]);
+                        if (Look.Type == BulbType.Icicle && st.Edge) for (var wi = 0; wi < Math.Max(0, liftWires - 1); wi++) DrawWire(st, p, drops != null && wi < drops.Length ? drops[wi] : Wires[wi]);
+                        for (var i = 0; i < n; i++) if ((i < edgeBulbs) == st.Edge) DrawSocket(st, p, i, px[i], py[i]);
                     }
-                    if (!Look.Retro) for (var i = 0; i < n; i++) if (show[i]) DrawGlass(st, p, i, px[i], py[i], col[i], br[i], inten, true);
+                    if (!Look.Retro) for (var i = 0; i < n; i++) if (show[i] && (i < edgeBulbs) == st.Edge) DrawGlass(st, p, i, px[i], py[i], col[i], br[i], inten, true);
                     for (var i = 0; i < n; i++)
                     {
-                        if (!show[i]) continue;
+                        if (!show[i] || (i < edgeBulbs) != st.Edge) continue;
                         if (Look.Retro) DrawRetro(st, p, px[i], py[i], Bulbs[i].Angle, col[i], br[i], inten, false, !moving);
                         else
                         {

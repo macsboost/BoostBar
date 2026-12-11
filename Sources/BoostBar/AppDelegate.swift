@@ -713,7 +713,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // the room beside the notch is measured by the fit check (see runFitCheck), not on every tick
         if split || Prefs.fitBar { if graphView.splitBudget == nil { updateBudget() } } else { graphView.splitBudget = nil }
         let slots = split ? graphView.slots(totalWidth: width) : []
-        let layoutKey = "\(split)|\(graphView.compact)|\(slots.map { "\($0.id):\($0.spans)" }.joined(separator: ","))|\(width)|\(graphView.networkRect)|\(graphView.batteryRect)|\(graphView.diskRect)|\(graphView.eyesRect)|\(graphView.cpuRect)|\(graphView.gpuRect)|\(graphView.memoryRect)|\(graphView.thermalRect)|\(graphView.boostRect)|\(graphView.weatherRect)|\(graphView.alertRect)|\(Prefs.netUnit.rawValue)|pin=\(pinEligible)|join=\(graphView.joinWhole)|left=\(graphView.leftSet.map(\.rawValue).sorted())"
+        let layoutKey = "\(split)|\(graphView.isDragging)|\(graphView.compact)|\(slots.map { "\($0.id):\($0.spans)" }.joined(separator: ","))|\(width)|\(graphView.networkRect)|\(graphView.batteryRect)|\(graphView.diskRect)|\(graphView.eyesRect)|\(graphView.cpuRect)|\(graphView.gpuRect)|\(graphView.memoryRect)|\(graphView.thermalRect)|\(graphView.boostRect)|\(graphView.weatherRect)|\(graphView.alertRect)|\(Prefs.netUnit.rawValue)|pin=\(pinEligible)|join=\(graphView.joinWhole)|left=\(graphView.leftSet.map(\.rawValue).sorted())"
         if layoutKey != lastLayoutKey {
             lastLayoutKey = layoutKey
             if split { showSplit(slots, width: width, height: h) } else { showSingle(width: width) }
@@ -774,7 +774,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             slices[slot.id] = (item, view)
         }
         let showing = Set(asItems.map { $0.id })
-        for (id, s) in slices where !showing.contains(id) && s.item.isVisible { s.item.isVisible = false }
+        for (id, s) in slices where !showing.contains(id) && s.item.isVisible {
+            // Empty it first, so no picture of a piece can stay behind in it. And not in the middle of a drag: the
+            // press may have started on this very item, and an item hidden while its button is still tracking the
+            // press could leave its last picture (a dragged piece, highlighted) on the menu bar. It waits, empty and
+            // narrow, and goes once the piece is dropped (the drop lays the bar out again).
+            s.view.spans = []
+            s.view.display()
+            if graphView.isDragging { s.item.length = BarSliceView.length(for: []); continue }
+            s.item.isVisible = false
+        }
         for slot in asItems {
             guard let s = slices[slot.id] else { continue }
             s.view.spans = slot.spans
@@ -856,6 +865,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func hidePinned(_ why: String) {
         pinnedTimer?.invalidate(); pinnedTimer = nil
         guard let p = pinned, p.isVisible else { return }
+        p.slice.spans = []      // empty it first, so no picture of a piece stays behind in it
+        p.slice.display()
         p.orderOut(nil)
         let state = "pinned left half hidden: \(why)"
         if state != pinnedState { pinnedState = state; BarLog.shared.event(state) }

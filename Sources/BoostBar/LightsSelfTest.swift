@@ -240,6 +240,25 @@ enum LightsSelfTest {
             check("icicle drops hang with gravity: a lean turns every stretch of cord, and the picture follows",
                   leaning && redrawn && ice.strips[0].buf != straight)
         }
+        do {
+            // a string on a window that sits under the screen's string: the window's strip (always in front) must not
+            // carry the screen's bulbs, or they would show over the window when the screen's string hangs behind
+            var lk = LightLook.current; lk.type = .c9; lk.retro = false; lk.flush = false; lk.placement = 0
+            let e = LightEngine(seed: 3); e.pattern = .steady
+            func windowStrip(_ withEdge: Bool) -> [UInt8] {
+                var k = lk; k.placement = withEdge ? 0 : 2
+                let sc = LightScene(width: 800, height: 500, top: 0, bottom: 500, pixelScale: 1, look: k,
+                                    spans: [LightScene.Span(x0: 100, y0: 12, x1: 700, y1: 12, sag: 0, tag: 7, holes: [])])
+                e.resize(sc.bulbs.count); e.step(0.1)
+                var leds = e.leds
+                for i in leds.indices { leds[i].c = LRGB(255, 255, 255); leds[i].b = 1 }
+                sc.render(leds: leds, hang: 1, lit: 1, inten: 0.7, scaleBrightness: false)
+                return sc.strips.first { !$0.edge }?.buf ?? []
+            }
+            let alone = windowStrip(false), under = windowStrip(true)
+            check("a window's strip carries only the window's string, never the screen's bulbs that hang across it",
+                  !alone.isEmpty && alone == under)
+        }
         print(fails == 0 ? "lights self-test: all passed" : "lights self-test: \(fails) FAILED")
         exit(fails == 0 ? 0 : 1)
     }

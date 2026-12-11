@@ -1236,6 +1236,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
                     get: { LightPrefs.edge }, set: { LightPrefs.edge = $0; changed(); p.refresh() },
                     trailing: p.makePopup(["Foreground", "Mid", "Background"], get: { LightPrefs.layer }, set: { LightPrefs.layer = $0; changed() }, visible: { LightPrefs.edge != 0 }))
             p.note("Foreground hangs the screen's string over everything. Mid hangs it behind app windows. Background hangs it on the desktop, behind the desktop's icons and widgets as well.")
+            p.label { lights.layerStatus }
             p.check("Along the top of each app window too", get: { LightPrefs.onWindows }, set: { LightPrefs.onWindows = $0; changed() })
             p.label { lights.trackingStatus }
             p.check("The bulbs swing (dragging a window, the pointer brushing past)", get: { LightPrefs.physics }, set: { LightPrefs.physics = $0; changed(); p.refresh() })
