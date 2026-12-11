@@ -188,6 +188,8 @@ final class NetTop {
                 continue
             }
             guard !blocks.isEmpty, f.count > max(inCol, outCol), f.count > 1, let i = Double(f[inCol]), let o = Double(f[outCol]) else { continue }
+            // some macOS versions print the header once only: a process seen a second time starts the next reading
+            if blocks[blocks.count - 1][f[1]] != nil { blocks.append([:]) }
             blocks[blocks.count - 1][f[1]] = (i, o)
         }
         return blocks
@@ -196,10 +198,15 @@ final class NetTop {
     /// The busiest apps between two readings, as bytes a second.
     static func top(_ blocks: [[String: (Double, Double)]], seconds: Double, count: Int = 5) -> [(name: String, down: Double, up: Double)] {
         guard blocks.count >= 2, let a = blocks.first, let b = blocks.last else { return [] }
+        // The first reading is each process's total so far. The second is either the new total (never smaller) or, on
+        // some macOS versions, just what moved since the first. Totals that went down mean it is the second kind.
+        var totalA = 0.0, totalB = 0.0
+        for (key, now) in b { if let before = a[key] { totalA += before.0 + before.1; totalB += now.0 + now.1 } }
+        let changes = totalB < totalA
         var out: [(name: String, down: Double, up: Double)] = []
         for (key, now) in b {
             guard let before = a[key] else { continue }
-            let down = max(0, now.0 - before.0) / seconds, up = max(0, now.1 - before.1) / seconds
+            let down = (changes ? now.0 : max(0, now.0 - before.0)) / seconds, up = (changes ? now.1 : max(0, now.1 - before.1)) / seconds
             guard down + up >= 1 else { continue }
             // "Google Chrome H.1234" → the name without the process number
             let name = key.split(separator: ".").dropLast().joined(separator: ".")
@@ -211,7 +218,7 @@ final class NetTop {
     func lines(_ rate: (Double) -> String) -> [String] {
         if !running, Date().timeIntervalSince(lastRun) >= 4 { run() }
         guard measured else { return ["Top apps: measuring…"] }
-        guard !entries.isEmpty else { return ["Top apps: nothing is using the network"] }
+        guard !entries.isEmpty else { return [] }
         let items = entries.map { "\($0.name.count > 20 ? String($0.name.prefix(19)) + "…" : $0.name) ▼\(rate($0.down)) ▲\(rate($0.up))" }
         var out = ["Top apps: " + items.prefix(2).joined(separator: "  ·  ")]
         if items.count > 2 { out.append("      " + items.dropFirst(2).prefix(3).joined(separator: "  ·  ")) }
