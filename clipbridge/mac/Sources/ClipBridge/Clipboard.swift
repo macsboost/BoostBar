@@ -64,7 +64,7 @@ final class ClipboardWatcher: ClipboardWriter {
             let raw = (types.contains(ClipboardWatcher.heic.rawValue) ? pb.data(forType: ClipboardWatcher.heic) : nil)
                 ?? pb.data(forType: .tiff)
             guard let r = raw, let rep = NSBitmapImageRep(data: r) else { return nil }
-            if let p = rep.representation(using: .png, properties: [:]), p.count <= Limits.network {
+            if let p = rep.representation(using: .png, properties: [:]), p.count <= (engine?.networkLimit ?? Limits.network) {
                 choices.append((p, "image/png"))
             } else if let j = rep.representation(using: .jpeg, properties: [.compressionFactor: 0.85]) {
                 choices.append((j, "image/jpeg"))
@@ -72,7 +72,7 @@ final class ClipboardWatcher: ClipboardWriter {
             note = "converted from \(types.contains(ClipboardWatcher.heic.rawValue) ? "HEIC" : "TIFF")"
         }
         guard var best = choices.min(by: { $0.0.count < $1.0.count }) else { return nil }
-        if best.0.count > Limits.network, let rep = NSBitmapImageRep(data: best.0),
+        if best.0.count > (engine?.networkLimit ?? Limits.network), let rep = NSBitmapImageRep(data: best.0),
            let j = rep.representation(using: .jpeg, properties: [.compressionFactor: 0.85]) {
             best = (j, "image/jpeg")
             note = "made smaller as JPEG"

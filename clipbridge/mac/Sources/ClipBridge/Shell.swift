@@ -98,9 +98,7 @@ final class HoverView: NSView {
             out.append(l)
             out.append(String(format: "%.0f s elapsed", now() - tr.started) + (tr.secondsLeft().map { String(format: ", %.0f s left", $0) } ?? ""))
             out.append(describe(kind: tr.kind, size: tr.size, mime: tr.mime, s: tr.summary))
-            if tr.peers.values.contains(where: { $0.path == "relay" }), let u = sh.relay.usage {
-                out.append("Relay used this month: \(human(Double(intv(u["used"])))) of \(human(Double(intv(u["limit"]))))")
-            }
+            if tr.peers.values.contains(where: { $0.path == "relay" }), let l = relayLine() { out.append(l) }
             return out
         }
         switch e.status() {
@@ -124,17 +122,30 @@ final class HoverView: NSView {
         for m in e.members() {
             out.append("\(strv(m["name"])): \((e.route(strv(m["id"])) ?? "not reachable").capitalized)")
         }
-        if sh.relay.linked, let u = sh.relay.usage {
-            out.append("Relay used this month: \(human(Double(intv(u["used"])))) of \(human(Double(intv(u["limit"]))))")
+        if e.routeMode != "auto" {
+            out.append("Sending by \(["network": "network", "bluetooth": "Bluetooth", "relay": "biz-cord relay"][e.routeMode] ?? e.routeMode) only")
         }
+        if let l = relayLine() { out.append(l) }
         if sh.ble.note != "on" { out.append(sh.ble.note) }
         if e.watchOnly { out.append("Watch only: logging, sending nothing") }
         return out
     }
 
+    /// Fraction of this month's biz-cord relay allowance still left, when linked.
+    func relayLeft() -> (left: Double, limit: Double)? {
+        guard let sh = shell, sh.relay.linked, let u = sh.relay.usage else { return nil }
+        let limit = Double(intv(u["limit"])), used = Double(intv(u["used"]))
+        return limit > 0 ? (max(0, limit - used), limit) : nil
+    }
+
+    func relayLine() -> String? {
+        relayLeft().map { String(format: "biz-cord relay: %.1f MB left of %.0f MB this month", $0.left / 1_048_576, $0.limit / 1_048_576) }
+    }
+
     var wantedSize: NSSize {
         let chart: CGFloat = shell?.engine.activeTransfer() == nil ? 0 : 84
-        return NSSize(width: 380, height: CGFloat(lines().count) * 17 + 20 + chart)
+        let meter: CGFloat = relayLeft() == nil ? 0 : 12
+        return NSSize(width: 380, height: CGFloat(lines().count) * 17 + 20 + chart + meter)
     }
 
     override func draw(_ dirty: NSRect) {
@@ -174,10 +185,20 @@ final class HoverView: NSView {
             NSBezierPath(roundedRect: NSRect(x: bar.minX, y: bar.minY, width: bar.width * CGFloat(tr.fraction), height: 8), xRadius: 3, yRadius: 3).fill()
             y += 18
         }
+        let rl = relayLine()
         for (i, l) in lines().enumerated() {
             (l as NSString).draw(at: NSPoint(x: 12, y: y), withAttributes: [
                 .font: NSFont.systemFont(ofSize: 12, weight: i == 0 ? .semibold : .regular), .foregroundColor: NSColor.labelColor])
             y += 17
+            if l == rl, let r = relayLeft() {          // the relay meter sits under its line
+                let bar = NSRect(x: 12, y: y, width: bounds.width - 24, height: 6)
+                NSColor.labelColor.withAlphaComponent(0.15).setFill()
+                NSBezierPath(roundedRect: bar, xRadius: 3, yRadius: 3).fill()
+                let f = r.left / r.limit
+                (f < 0.2 ? NSColor.systemRed : NSColor.systemGreen).setFill()
+                NSBezierPath(roundedRect: NSRect(x: bar.minX, y: bar.minY, width: bar.width * CGFloat(f), height: 6), xRadius: 3, yRadius: 3).fill()
+                y += 12
+            }
         }
     }
 }
@@ -366,6 +387,30 @@ final class Shell: NSObject, EngineUI, NSMenuDelegate {
         let ki = NSMenuItem(title: "Keep Copies Available For", action: nil, keyEquivalent: "")
         ki.submenu = keep
         menu.addItem(ki)
+        let route = NSMenu()
+        for (key, name) in [("auto", "Automatic (fastest connected)"), ("network", "Network Only"), ("bluetooth", "Bluetooth Only"),
+                            ("relay", "biz-cord Relay Only")] {
+            let it = NSMenuItem(title: name, action: #selector(setRoute(_:)), keyEquivalent: "")
+            it.target = self
+            it.representedObject = key
+            it.state = engine.routeMode == key ? .on : .off
+            route.addItem(it)
+        }
+        let ri = NSMenuItem(title: "Send By", action: nil, keyEquivalent: "")
+        ri.submenu = route
+        menu.addItem(ri)
+        let lim = NSMenu()
+        for mb in Limits.networkChoicesMB {
+            let it = NSMenuItem(title: mb == 1024 ? "1 GB" : "\(mb) MB", action: #selector(setNetLimit(_:)), keyEquivalent: "")
+            it.target = self
+            it.tag = mb
+            it.state = engine.networkLimit == mb * 1024 * 1024 ? .on : .off
+            lim.addItem(it)
+        }
+        let li = NSMenuItem(title: "Largest Copy on the Network", action: nil, keyEquivalent: "")
+        li.submenu = lim
+        menu.addItem(li)
+        add("Test Bluetooth Speed…", #selector(speedTest))
         menu.addItem(.separator())
         add("Watch Only (log, send nothing)", #selector(toggleWatch), on: engine.watchOnly)
         add("Show Content in Log", #selector(toggleContent), on: engine.showContent)
@@ -378,6 +423,32 @@ final class Shell: NSObject, EngineUI, NSMenuDelegate {
     @objc private func togglePause() { engine.store.set("paused", !engine.store.bool("paused")); dirty = true }
     @objc private func toggleWatch() { engine.watchOnly.toggle(); dirty = true }
     @objc private func toggleContent() { engine.showContent.toggle() }
+    @objc private func setRoute(_ s: NSMenuItem) { engine.store.set("route_mode", s.representedObject as? String ?? "auto"); dirty = true }
+    @objc private func setNetLimit(_ s: NSMenuItem) { engine.store.set("network_limit_mb", s.tag) }
+
+    @objc private func speedTest() {
+        let ble = engine.members().filter { engine.hasSession(strv($0["id"]), kind: "bluetooth") }
+        if ble.isEmpty {
+            info("No machine is connected by Bluetooth right now. Choose Send By ▸ Bluetooth Only, or turn Wi-Fi off on one machine, wait for it to connect, then test again.")
+            return
+        }
+        note("Testing Bluetooth speed\n256 KB each way per machine…", key: "speed")
+        spawn {
+            var lines: [String] = []
+            let fmt = { (v: Double?) in v.map { String(format: "%.1f KB/s", $0 / 1024) } ?? "timed out" }
+            for m in ble {
+                guard let r = self.engine.speedTest(strv(m["id"]), kind: "bluetooth") else { continue }
+                var l = "\(strv(m["name"])): sending \(fmt(r.up)), receiving \(fmt(r.down))"
+                if let up = r.up, up > 0 { l += String(format: ". A 4 MB copy would take about %.0f s.", 4 * 1_048_576 / up) }
+                lines.append(l)
+            }
+            DispatchQueue.main.async {
+                self.closeNote()
+                self.info(lines.isEmpty ? "The test did not run." : lines.joined(separator: "\n"))
+            }
+        }
+    }
+
     @objc private func setKeep(_ s: NSMenuItem) { engine.store.set("keep_seconds", s.tag) }
     @objc private func setLevel(_ s: NSMenuItem) { engine.store.set("display_level", s.tag); dirty = true }
     @objc private func quit() { NSApp.terminate(nil) }

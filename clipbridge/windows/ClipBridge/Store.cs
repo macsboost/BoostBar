@@ -29,7 +29,7 @@ namespace ClipBridge
             }
             var defaults = new Dictionary<string, object>
             {
-                ["name"] = name, ["platform"] = platform, ["enabled"] = true, ["paused"] = false, ["display_level"] = 2,
+                ["name"] = name, ["platform"] = platform, ["enabled"] = true, ["paused"] = false, ["display_level"] = 2, ["route_mode"] = "auto", ["network_limit_mb"] = 128,
                 ["relay_url"] = "https://biz-cord.com/api/clipbridge/v1", ["linked"] = false, ["added"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
             };
             foreach (var kv in defaults) if (!d.ContainsKey(kv.Key)) d[kv.Key] = kv.Value;

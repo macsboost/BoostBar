@@ -10,7 +10,11 @@ import time
 from . import crypto as C
 from . import proto as P
 
-LIMIT_NETWORK = 128 * 1024 * 1024
+LIMIT_NETWORK = 128 * 1024 * 1024          # default largest copy sent on the network; the user may choose more
+NETWORK_CHOICES_MB = (128, 256, 512, 1024)
+LIMIT_NETWORK_MAX = 1024 * 1024 * 1024     # largest copy a member accepts on the network, whatever the sender chose
+ROUTE_MODES = ("auto", "network", "bluetooth", "relay")
+SPEED_TEST_BYTES = 256 * 1024
 LIMIT_BLUETOOTH = 4 * 1024 * 1024
 LIMIT_RELAY = 256 * 1024
 BLUETOOTH_SECONDS = 60
@@ -118,6 +122,7 @@ class Engine:
         self._wrote = {}              # sha256 hex -> time we wrote it to the clipboard
         self.last_copy = None         # summary for the idle hover
         self.ble_rate = {}            # peer_id -> bytes/s
+        self._probes = {}             # probe id -> threading.Event, for the speed test
         self.invite = None            # {"code", "key", "until", "tries"}
         self.relay = None             # set by relay.RelayClient
         self.transports = []          # objects with invite_changed(), group_changed(), find_invite(...)
@@ -441,13 +446,31 @@ class Engine:
     def has_session(self, mid, kind=None):
         return any(kind is None or s.kind == kind for s in self.sessions.get(mid, []))
 
+    def route_mode(self):
+        m = self.store.get("route_mode", "auto")
+        return m if m in ROUTE_MODES else "auto"
+
+    def network_limit(self):
+        try:
+            mb = int(self.store.get("network_limit_mb", 128))
+        except Exception:
+            mb = 128
+        return (mb if mb in NETWORK_CHOICES_MB else 128) * 1024 * 1024
+
     def route(self, mid):
-        ss = self.sessions.get(mid)
-        if ss:
+        """The path a copy to this member takes: the fastest one connected, or only the one the user chose."""
+        mode = self.route_mode()
+        ss = list(self.sessions.get(mid, []))
+        if mode in ("network", "bluetooth"):
+            return mode if any(x.kind == mode for x in ss) else None
+        if mode == "auto" and ss:
             return ss[0].kind
         if self.relay and self.relay.can_reach(mid):
             return "relay"
         return None
+
+    def session_for(self, mid, kind):
+        return next((x for x in self.sessions.get(mid, []) if x.kind == kind), None)
 
     # ---- receiving ---------------------------------------------------------------------------------------
     def _on_json(self, s, m):
@@ -461,7 +484,7 @@ class Engine:
                 threading.Thread(target=self._send_to_session, args=(s, lat["meta"], lat["data"], None), daemon=True).start()
         elif t == "start":
             size = int(m["size"])
-            limit = LIMIT_NETWORK if s.kind == "network" else LIMIT_BLUETOOTH
+            limit = LIMIT_NETWORK_MAX if s.kind == "network" else LIMIT_BLUETOOTH
             ok_kind = m.get("kind") == "text" or (m.get("kind") == "image" and m.get("mime") in IMAGE_MIMES)
             if size > limit or not ok_kind:
                 s.send_json({"t": "cancel", "id": m["id"]})
@@ -486,8 +509,12 @@ class Engine:
             if tr and s.peer_id in tr.peers:
                 tr.peers[s.peer_id]["acked"] = True
         elif t == "probe":
-            s.send_json({"t": "probe_ack", "n": m.get("n")})
+            want = max(0, min(int(m.get("want", 0) or 0), SPEED_TEST_BYTES))
+            s.send_json({"t": "probe_ack", "n": m.get("n"), "pad": "0" * want})
         elif t == "probe_ack":
+            ev = self._probes.get(m.get("n"))
+            if ev:
+                ev.set()
             p = getattr(s, "_probe", None)
             if p and p[0] == m.get("n"):
                 dt = time.time() - p[1]
@@ -646,7 +673,7 @@ class Engine:
 
     def _limit_for(self, mid, path):
         if path == "network":
-            return LIMIT_NETWORK
+            return self.network_limit()
         if path == "bluetooth":
             return LIMIT_BLUETOOTH
         return LIMIT_RELAY
@@ -682,7 +709,7 @@ class Engine:
             if path == "relay":
                 th = threading.Thread(target=self._send_via_relay, args=(m, meta, data, tr), daemon=True)
             else:
-                s = self.sessions[m["id"]][0]
+                s = self.session_for(m["id"], path)
                 th = threading.Thread(target=self._send_to_session, args=(s, meta, data, tr), daemon=True)
             th.start()
             threads.append(th)
@@ -756,6 +783,33 @@ class Engine:
                 except Exception:
                     pass
                 self._fail_recv(tid, "cancelled here", state="cancelled")
+
+    def speed_test(self, mid, kind="bluetooth", size=SPEED_TEST_BYTES, timeout=90):
+        """Times `size` bytes each way over this member's connection of the given kind. Blocks. Returns
+        {"up": bytes/s or None, "down": ...}, or None if there is no such connection."""
+        s = self.session_for(mid, kind)
+        if s is None:
+            return None
+        res = {}
+        for direction, pad, want in (("up", size, 0), ("down", 0, size)):
+            n = os.urandom(4).hex()
+            ev = threading.Event()
+            self._probes[n] = ev
+            t0 = time.time()
+            try:
+                s.send_json({"t": "probe", "n": n, "pad": "0" * pad, "want": want})
+                ok = ev.wait(timeout)
+            except Exception:
+                ok = False
+            finally:
+                self._probes.pop(n, None)
+            dt = time.time() - t0
+            res[direction] = size / dt if ok and dt > 0 else None
+        if res.get("up"):
+            self.ble_rate[mid] = res["up"] if kind == "bluetooth" else self.ble_rate.get(mid)
+        self._log(what="speed test", src=kind, peer=mid, size=size,
+                  note=" ".join(f"{d} {res[d] / 1024:.1f} KB/s" if res[d] else f"{d} timed out" for d in ("up", "down")))
+        return res
 
     def probe(self, s, size=8192):
         """Measures a Bluetooth link's speed with one padded message."""

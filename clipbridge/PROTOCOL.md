@@ -92,7 +92,7 @@ member with the smaller id and close the other.
 | `end` | `id` | All pieces sent. |
 | `cancel` | `id` | Either side stops a transfer. |
 | `ack` | `id`, `what` | The receiver finished (`applied`, `dropped as echo`, `dropped as old`). |
-| `probe` / `probe_ack` | `n`, `pad` | Measures a Bluetooth link's speed. |
+| `probe` / `probe_ack` | `n`, `pad`, `want` | Speed test. The receiver answers `probe_ack` with the same `n` and a `pad` of `want` bytes (at most 256 KB). Timing a large `pad` measures sending; timing a large `want` measures receiving. |
 
 ### Copy rules
 - Only the member where the copy happened sends it, to every member it can reach. Receivers never forward (the
@@ -114,7 +114,11 @@ member with the smaller id and close the other.
   through the relay. When a copy holds both text and a picture, the text is sent.
 - A picture can come back re-encoded through Apple's or Windows' own clipboard sync, so a member also ignores,
   for the keep time, a picture from another device with the same width and height as one it just wrote.
-- Limits, the same for text and pictures: network 128 MB; Bluetooth 4 MB; relay 256 KB (text only). The `probe`
+- Limits, the same for text and pictures: network 128 MB by default, and each user may raise what their machine
+  sends to 256 MB, 512 MB or 1 GB (every member accepts up to 1 GB on the network); Bluetooth 4 MB; relay 256 KB
+  (text only), inside the account's monthly allowance.
+- Path: by default the fastest connected path (network, then Bluetooth, then the relay). A user may fix their
+  machine to one path; members not reachable on it are then skipped. The `probe`
   message still measures a Bluetooth link's speed, for the log and the time-left estimate.
 - Piece sizes: 32 KB on the network, 2 KB on Bluetooth.
 

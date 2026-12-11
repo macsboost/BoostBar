@@ -125,6 +125,21 @@ def test_everything():
     b.clipboard_image(b"re-encoded", "image/png", 4032, 3024, source="apple remote")
     assert "dropped as echo" == b.log_lines[-1]["what"]
 
+    # --- speed test over the network connection, both directions
+    r = a.speed_test(b.me["id"], kind="network", size=64 * 1024)
+    assert r and r["up"] and r["down"], r
+    assert a.speed_test(b.me["id"], kind="bluetooth") is None
+
+    # --- choosing a path: Bluetooth only, with no Bluetooth connection, leaves nobody reachable
+    a.store.set("route_mode", "bluetooth")
+    assert a.route(b.me["id"]) is None
+    a.store.set("route_mode", "auto")
+    assert a.route(b.me["id"]) == "network"
+
+    # --- a sender that chose a larger network limit than the default is accepted
+    a.store.set("network_limit_mb", 256)
+    assert a.network_limit() == 256 * 1024 * 1024
+
     # --- two copies at nearly the same moment: everyone ends on the same one
     ca.user_copies("race-A"); cb.user_copies("race-B")
     assert wait(lambda: ca.text == cb.text == cc.text and ca.text in ("race-A", "race-B"))

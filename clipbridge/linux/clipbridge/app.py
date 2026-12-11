@@ -14,7 +14,7 @@ from gi.repository import Gdk, GdkPixbuf, GLib, Gtk  # noqa: E402
 import cairo  # noqa: E402
 
 from . import crypto as C  # noqa: E402
-from .engine import Engine, describe  # noqa: E402
+from .engine import NETWORK_CHOICES_MB, Engine, describe  # noqa: E402
 
 try:
     gi.require_version("AyatanaAppIndicator3", "0.1")
@@ -231,6 +231,35 @@ class Shell:
 
         row = Gtk.Box(spacing=6)
         box.pack_start(row, False, False, 0)
+        row.pack_start(Gtk.Label(label="Send by"), False, False, 0)
+        self.route = Gtk.ComboBoxText()
+        for key, label in (("auto", "Automatic"), ("network", "Network only"), ("bluetooth", "Bluetooth only"),
+                           ("relay", "biz-cord relay only")):
+            self.route.append(key, label)
+        self.route.set_active_id(self.e.route_mode())
+        self.route.connect("changed", lambda c: (self.e.store.set("route_mode", c.get_active_id()), self.state_changed()))
+        row.pack_start(self.route, False, False, 0)
+        row.pack_start(Gtk.Label(label="Largest network copy"), False, False, 0)
+        self.netlim = Gtk.ComboBoxText()
+        for mb in NETWORK_CHOICES_MB:
+            self.netlim.append(str(mb), "1 GB" if mb == 1024 else f"{mb} MB")
+        self.netlim.set_active_id(str(self.e.network_limit() // (1024 * 1024)))
+        self.netlim.connect("changed", lambda c: self.e.store.set("network_limit_mb", int(c.get_active_id())))
+        row.pack_start(self.netlim, False, False, 0)
+        speed = Gtk.Button(label="Test Bluetooth speed")
+        speed.connect("clicked", self._speed_test)
+        row.pack_start(speed, False, False, 0)
+
+        self.relay_row = Gtk.Box(spacing=6)
+        box.pack_start(self.relay_row, False, False, 0)
+        self.relay_label = Gtk.Label(xalign=0)
+        self.relay_meter = Gtk.LevelBar()
+        self.relay_meter.set_size_request(200, 10)
+        self.relay_row.pack_start(self.relay_label, False, False, 0)
+        self.relay_row.pack_start(self.relay_meter, False, False, 0)
+
+        row = Gtk.Box(spacing=6)
+        box.pack_start(row, False, False, 0)
         wo = Gtk.CheckButton(label="Watch only (log, send nothing)")
         wo.connect("toggled", lambda b: setattr(self.e, "watch_only", b.get_active()))
         sc = Gtk.CheckButton(label="Show content in log")
@@ -335,10 +364,17 @@ class Shell:
             if self.relay.link_state:
                 head += f"\nWaiting for approval in the browser. Code {self.relay.link_state['code']}."
             elif self.relay.linked:
-                u = self.relay.usage
-                head += "\nLinked to biz-cord." + (f" Relay used this month: {human(u['used'])} of {human(u['limit'])}." if u else "")
+                head += "\nLinked to biz-cord."
                 if self.relay.error:
                     head += f" ({self.relay.error})"
+            u = self.relay.usage if self.relay.linked else None
+            if u and u.get("limit"):
+                left = max(0, u["limit"] - u["used"])
+                self.relay_label.set_text(f"biz-cord relay: {left / 1048576:.1f} MB left of {u['limit'] / 1048576:.0f} MB this month")
+                self.relay_meter.set_value(left / u["limit"])
+                self.relay_row.show_all()
+            else:
+                self.relay_row.hide()
             self.link_btn.set_label("Unlink biz-cord" if self.relay.linked else "Link to biz-cord")
         if self.ble is not None and not getattr(self.ble, "ok", False):
             head += f"\n{self.ble.note}"
@@ -466,6 +502,25 @@ class Shell:
                 self.relay.link(lambda url: subprocess.Popen(["xdg-open", url]))
             except Exception as ex:
                 GLib.idle_add(self._info, f"Could not reach biz-cord: {ex}")
+        threading.Thread(target=run, daemon=True).start()
+
+    def _speed_test(self, *a):
+        ble = [m for m in self.e.members() if self.e.has_session(m["id"], "bluetooth")]
+        if not ble:
+            return self._info("No machine is connected by Bluetooth right now. Choose \"Bluetooth only\" or "
+                              "turn Wi-Fi off on one machine, wait for it to connect, then test again.")
+        self.status.set_text("Testing Bluetooth speed (256 KB each way per machine)...")
+
+        def run():
+            lines = []
+            for m in ble:
+                r = self.e.speed_test(m["id"], "bluetooth")
+                fmt = lambda v: f"{v / 1024:.1f} KB/s" if v else "timed out"
+                if r:
+                    up = r["up"]
+                    lines.append(f"{m['name']}: sending {fmt(up)}, receiving {fmt(r['down'])}"
+                                 + (f". A 4 MB copy would take about {4 * 1048576 / up:.0f} s." if up else ""))
+            GLib.idle_add(self._info, "\n".join(lines) or "The test did not run.")
         threading.Thread(target=run, daemon=True).start()
 
     def _export(self, *a):

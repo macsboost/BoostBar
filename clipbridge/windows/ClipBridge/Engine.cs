@@ -13,6 +13,9 @@ namespace ClipBridge
     static class Limits
     {
         public const int Network = 128 * 1024 * 1024, Bluetooth = 4 * 1024 * 1024, Relay = 256 * 1024;
+        public const int NetworkMax = 1024 * 1024 * 1024, SpeedTestBytes = 256 * 1024;
+        public static readonly int[] NetworkChoicesMB = { 128, 256, 512, 1024 };
+        public static readonly string[] RouteModes = { "auto", "network", "bluetooth", "relay" };
         public const double BluetoothSeconds = 60, DefaultBleRate = 20000, Invite = 120;
         public const int InviteTries = 5, KeepDefault = 900;
         public static int Chunk(string kind) => kind == "bluetooth" ? 2 * 1024 : 32 * 1024;
@@ -131,6 +134,7 @@ namespace ClipBridge
         readonly Dictionary<string, double> wrote = new Dictionary<string, double>();
         public LastCopy Last { get; private set; }
         public readonly Dictionary<string, double> BleRate = new Dictionary<string, double>();
+        readonly Dictionary<string, ManualResetEventSlim> probes = new Dictionary<string, ManualResetEventSlim>();
         public Invite Invite { get; private set; }
         public IRelay Relay;
         public readonly List<ITransport> Transports = new List<ITransport>();
@@ -422,11 +426,41 @@ namespace ClipBridge
         public bool HasSession(string mid, string kind = null) { lock (gate) return sessions.TryGetValue(mid, out var l) && l.Any(x => kind == null || x.Kind == kind); }
         Session First(string mid) { lock (gate) return sessions.TryGetValue(mid, out var l) && l.Count > 0 ? l[0] : null; }
 
+        public string RouteMode { get { var m = Store.Str("route_mode"); return Limits.RouteModes.Contains(m) ? m : "auto"; } }
+        public int NetworkLimit { get { var mb = (int)Store.Int("network_limit_mb"); return (Limits.NetworkChoicesMB.Contains(mb) ? mb : 128) * 1024 * 1024; } }
+
+        /// The path a copy to this member takes: the fastest one connected, or only the one the user chose.
         public string Route(string mid)
         {
-            var s = First(mid);
-            if (s != null) return s.Kind;
+            var mode = RouteMode;
+            if (mode == "network" || mode == "bluetooth") return SessionFor(mid, mode) != null ? mode : null;
+            if (mode == "auto") { var s = First(mid); if (s != null) return s.Kind; }
             return Relay != null && Relay.CanReach(mid) ? "relay" : null;
+        }
+
+        public Session SessionFor(string mid, string kind) { lock (gate) return sessions.TryGetValue(mid, out var l) ? l.FirstOrDefault(x => x.Kind == kind) : null; }
+
+        /// Times `size` bytes each way over this member's connection of the given kind. Blocks.
+        /// Returns {up, down} in bytes per second (null where it timed out), or null if there is no such connection.
+        public double?[] SpeedTest(string mid, string kind = "bluetooth", int size = Limits.SpeedTestBytes, double timeout = 90)
+        {
+            var s = SessionFor(mid, kind);
+            if (s == null) return null;
+            var o = new double?[2];
+            for (int i = 0; i < 2; i++)
+            {
+                var n = C.Hex(C.Random(4)); var ev = new ManualResetEventSlim();
+                lock (probes) probes[n] = ev;
+                var t0 = T.Now(); bool ok = false;
+                try { s.SendJson(new D { ["t"] = "probe", ["n"] = n, ["pad"] = new string('0', i == 0 ? size : 0), ["want"] = i == 0 ? 0 : size }); ok = ev.Wait(TimeSpan.FromSeconds(timeout)); } catch { }
+                lock (probes) probes.Remove(n);
+                var dt = T.Now() - t0;
+                o[i] = ok && dt > 0 ? size / dt : (double?)null;
+            }
+            if (kind == "bluetooth" && o[0].HasValue) lock (BleRate) BleRate[mid] = o[0].Value;
+            string F(string d, double? v) => v.HasValue ? $"{d} {v.Value / 1024:0.0} KB/s" : d + " timed out";
+            Log(new D { ["what"] = "speed test", ["src"] = kind, ["peer"] = mid, ["size"] = size, ["note"] = F("up", o[0]) + " " + F("down", o[1]) });
+            return o;
         }
 
         // ---- receiving -----------------------------------------------------------------------------------
@@ -445,7 +479,7 @@ namespace ClipBridge
                 case "start":
                     var size = (int)m.Int("size");
                     bool okKind = m.Str("kind") == "text" || (m.Str("kind") == "image" && Kinds.ImageMimes.Contains(m.Str("mime")));
-                    if (size > (s.Kind == "network" ? Limits.Network : Limits.Bluetooth) || !okKind)
+                    if (size > (s.Kind == "network" ? Limits.NetworkMax : Limits.Bluetooth) || !okKind)
                     { try { s.SendJson(new D { ["t"] = "cancel", ["id"] = id }); } catch { } return; }
                     var tr = new Transfer(id, "recv", m);
                     tr.Peers[s.PeerId] = new PeerState(s.Kind);
@@ -460,8 +494,13 @@ namespace ClipBridge
                     if (has) FailRecv(id, "cancelled", "cancelled");
                     if (t2 != null && t2.Direction == "send") lock (t2.Peers) if (t2.Peers.TryGetValue(s.PeerId, out var ps)) ps.State = "cancelled";
                     break;
-                case "probe": try { s.SendJson(new D { ["t"] = "probe_ack", ["n"] = m.Str("n") }); } catch { } break;
+                case "probe":
+                    var want = (int)Math.Max(0, Math.Min(m.Int("want"), Limits.SpeedTestBytes));
+                    try { s.SendJson(new D { ["t"] = "probe_ack", ["n"] = m.Str("n"), ["pad"] = new string('0', want) }); } catch { }
+                    break;
                 case "probe_ack":
+                    ManualResetEventSlim pev; lock (probes) probes.TryGetValue(m.Str("n"), out pev);
+                    pev?.Set();
                     var p = s.Probe;
                     if (p != null && p.Item1 == m.Str("n"))
                     {
@@ -619,7 +658,7 @@ namespace ClipBridge
 
         int LimitFor(string mid, string path)
         {
-            if (path == "network") return Limits.Network;
+            if (path == "network") return NetworkLimit;
             if (path == "bluetooth") return Limits.Bluetooth;
             return Limits.Relay;
         }
@@ -654,7 +693,7 @@ namespace ClipBridge
                     try
                     {
                         if (path == "relay") SendViaRelay(m, meta, data, tr);
-                        else { var s = First(mid); if (s != null) SendToSession(s, meta, data, tr); else tr.Peers[mid].State = "failed"; }
+                        else { var s = SessionFor(mid, path); if (s != null) SendToSession(s, meta, data, tr); else tr.Peers[mid].State = "failed"; }
                     }
                     finally { left.Signal(); }
                 });

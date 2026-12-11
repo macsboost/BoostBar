@@ -3,7 +3,11 @@
 import Foundation
 
 enum Limits {
-    static let network = 128 * 1024 * 1024
+    static let network = 128 * 1024 * 1024          // default largest copy sent on the network; the user may choose more
+    static let networkChoicesMB = [128, 256, 512, 1024]
+    static let networkMax = 1024 * 1024 * 1024      // largest copy a member accepts on the network, whatever the sender chose
+    static let routeModes = ["auto", "network", "bluetooth", "relay"]
+    static let speedTestBytes = 256 * 1024
     static let bluetooth = 4 * 1024 * 1024
     static let relay = 256 * 1024
     static let bluetoothSeconds = 60.0
@@ -147,6 +151,7 @@ final class Engine {
     private var wrote: [String: TimeInterval] = [:]
     private(set) var lastCopy: LastCopy?
     var bleRate: [String: Double] = [:]
+    private var probes: [String: DispatchSemaphore] = [:]
     private(set) var invite: Invite?
     weak var relay: RelayLike?
     var transports: [Transport] = []
@@ -460,11 +465,54 @@ final class Engine {
         return (sessions[mid] ?? []).contains { kind == nil || $0.kind == kind }
     }
 
+    var routeMode: String {
+        let m = strv(store.get("route_mode"))
+        return Limits.routeModes.contains(m) ? m : "auto"
+    }
+
+    var networkLimit: Int {
+        let mb = intv(store.get("network_limit_mb"))
+        return (Limits.networkChoicesMB.contains(mb) ? mb : 128) * 1024 * 1024
+    }
+
+    /// The path a copy to this member takes: the fastest one connected, or only the one the user chose.
     func route(_ mid: String) -> String? {
-        lock.lock(); let s = sessions[mid]?.first; lock.unlock()
-        if let s = s { return s.kind }
+        lock.lock(); let ss = sessions[mid] ?? []; lock.unlock()
+        let mode = routeMode
+        if mode == "network" || mode == "bluetooth" { return ss.contains { $0.kind == mode } ? mode : nil }
+        if mode == "auto", let s = ss.first { return s.kind }
         if let r = relay, r.canReach(mid) { return "relay" }
         return nil
+    }
+
+    func sessionFor(_ mid: String, _ kind: String) -> Session? {
+        lock.lock(); defer { lock.unlock() }
+        return sessions[mid]?.first { $0.kind == kind }
+    }
+
+    /// Times `size` bytes each way over this member's connection of the given kind. Blocks.
+    /// Returns (up, down) in bytes per second (nil where it timed out), or nil if there is no such connection.
+    func speedTest(_ mid: String, kind: String = "bluetooth", size: Int = Limits.speedTestBytes,
+                   timeout: TimeInterval = 90) -> (up: Double?, down: Double?)? {
+        guard let s = sessionFor(mid, kind) else { return nil }
+        var out: [Double?] = []
+        for (pad, want) in [(size, 0), (0, size)] {
+            let n = C.hex(C.random(4))
+            let sem = DispatchSemaphore(value: 0)
+            lock.lock(); probes[n] = sem; lock.unlock()
+            let t0 = Date()
+            var ok = false
+            if (try? s.sendJSON(["t": "probe", "n": n, "pad": String(repeating: "0", count: pad), "want": want])) != nil {
+                ok = sem.wait(timeout: .now() + timeout) == .success
+            }
+            lock.lock(); probes.removeValue(forKey: n); lock.unlock()
+            let dt = Date().timeIntervalSince(t0)
+            out.append(ok && dt > 0 ? Double(size) / dt : nil)
+        }
+        if kind == "bluetooth", let up = out[0] { bleRate[mid] = up }
+        let fmt = { (d: String, v: Double?) in v.map { String(format: "%@ %.1f KB/s", d, $0 / 1024) } ?? "\(d) timed out" }
+        log(["what": "speed test", "src": kind, "peer": mid, "size": size, "note": fmt("up", out[0]) + " " + fmt("down", out[1])])
+        return (out[0], out[1])
     }
 
     // MARK: receiving
@@ -481,7 +529,7 @@ final class Engine {
             }
         case "start":
             let size = intv(m["size"])
-            let limit = s.kind == "network" ? Limits.network : Limits.bluetooth
+            let limit = s.kind == "network" ? Limits.networkMax : Limits.bluetooth
             let okKind = strv(m["kind"]) == "text" || (strv(m["kind"]) == "image" && imageMimes.contains(strv(m["mime"])))
             if size > limit || !okKind {
                 try? s.sendJSON(["t": "cancel", "id": id])
@@ -502,8 +550,11 @@ final class Engine {
             if has { failRecv(id, note: "cancelled", state: "cancelled") }
             if let tr = tr, tr.direction == "send" { tr.peers[s.peerId]?.state = "cancelled" }
         case "probe":
-            try? s.sendJSON(["t": "probe_ack", "n": strv(m["n"])])
+            let want = max(0, min(intv(m["want"]), Limits.speedTestBytes))
+            try? s.sendJSON(["t": "probe_ack", "n": strv(m["n"]), "pad": String(repeating: "0", count: want)])
         case "probe_ack":
+            lock.lock(); let sem = probes[strv(m["n"])]; lock.unlock()
+            sem?.signal()
             if let p = s.probe, p.0 == strv(m["n"]) {
                 let dt = Date().timeIntervalSince(p.1)
                 if dt > 0 { bleRate[s.peerId] = Double(p.2) / dt }
@@ -685,7 +736,7 @@ final class Engine {
 
     private func limitFor(_ mid: String, _ path: String) -> Int {
         switch path {
-        case "network": return Limits.network
+        case "network": return networkLimit
         case "bluetooth": return Limits.bluetooth
         default: return Limits.relay
         }
@@ -732,7 +783,7 @@ final class Engine {
                 if path == "relay" {
                     self.sendViaRelay(m, meta, data, tr)
                 } else {
-                    self.lock.lock(); let s = self.sessions[mid]?.first; self.lock.unlock()
+                    let s = self.sessionFor(mid, path)
                     if let s = s { self.sendToSession(s, meta, data, tr) } else { tr.peers[mid]?.state = "failed" }
                 }
                 group.leave()
