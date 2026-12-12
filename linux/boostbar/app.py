@@ -19,6 +19,7 @@ from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
 from . import alerts as alerts_mod, corners as corners_mod, dbus_api, lights as lights_mod, logfile, monitors, \
     power, prefs as prefs_mod, render, updater  # noqa: E402
 from .radar import Radar, width_for  # noqa: E402
+from . import radar_window  # noqa: E402
 
 
 def radar_width(span, w):
@@ -177,8 +178,11 @@ class BarWindow(Gtk.Window):
     def on_release(self, w, ev):
         if ev.button == 1 and self.press and not self.dragging:
             self.app.popup.hide_now()
-            if self.app.strip.piece_at(ev.x / self.scale) == 'lights':
+            piece = self.app.strip.piece_at(ev.x / self.scale)
+            if piece == 'lights':
                 self.app.prefs['lights_on'] = not self.app.prefs['lights_on']   # the switch flips the lights
+            elif piece == 'weather' and radar_window.open_window(self.app.prefs):
+                pass                                                            # the radar window
             else:
                 self.app.popup_menu(ev)
         self.press = None

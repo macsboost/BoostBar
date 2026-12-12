@@ -12,7 +12,7 @@ PKG="$OUT/pkg"
 rm -rf "$PKG"
 mkdir -p "$PKG/DEBIAN" "$PKG/usr/bin" "$PKG/usr/lib/boostbar/boostbar" "$PKG/usr/share/applications" "$PKG/usr/share/doc/boostbar"
 
-cp linux/boostbar/*.py "$PKG/usr/lib/boostbar/boostbar/"
+cp linux/boostbar/*.py linux/boostbar/radar_window.html "$PKG/usr/lib/boostbar/boostbar/"
 echo "$VERSION" > "$PKG/usr/lib/boostbar/boostbar/VERSION"
 echo "$DEBVER" > "$PKG/usr/lib/boostbar/boostbar/DEBVERSION"   # what apt calls this package (the updater compares it)
 cat > "$PKG/usr/bin/boostbar" <<'SH'

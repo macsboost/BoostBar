@@ -37,6 +37,8 @@ def zoom_for(width, lat, size=SIZE):
     z = max(3, min(7, z))
     return z, max(16, int(round(width / (around / (256.0 * 2 ** z)))))
 FRAMES = 6
+BASE_PT = 246            # the OpenStreetMap map's size: the hover's radar picture, drawn at twice that in pixels
+BASE_PX = BASE_PT * 2
 UA = 'BoostBar-Linux (github.com/macsboost/BoostBar)'
 BORDERS = 'https://mesonet.agron.iastate.edu/c/tile.py/1.0.0/usstates/%d/%d/%d.png'
 
@@ -77,6 +79,7 @@ class Radar:
         self.on_change = on_change
         self.frames = []          # [(cairo surface, minutes old)]
         self.borders = None
+        self.base = None          # the OpenStreetMap map under the rain (osm_map); the state lines are the fallback
         self.where = None
         self.zoom, self.px, self.width = ZOOM, SIZE, 0
         self.fetched = 0.0
@@ -91,7 +94,7 @@ class Radar:
             return
         self.busy = True
         if where != self.where:
-            self.frames, self.borders = [], None
+            self.frames, self.borders, self.base = [], None, None
         threading.Thread(target=self._work, args=(lat, lon, where), daemon=True).start()
 
     def _compose(self, lat, lon, url_of):
@@ -119,8 +122,15 @@ class Radar:
                 s = self._compose(lat, lon, lambda x, y, b=base: '%s/256/%d/%d/%d/2/1_1.png' % (b, self.zoom, x, y))
                 if s is not None:
                     frames.append((s, age))
-            borders = self.borders or self._compose(lat, lon, lambda x, y: BORDERS % (self.zoom, x, y))
-            self.frames, self.borders, self.where = frames, borders, where
+            base = self.base
+            if base is None:
+                try:
+                    from . import osm_map
+                    base = osm_map.render(lat, lon, where[2], BASE_PT, 2)   # drawn sharp, whatever the radar's zoom
+                except Exception:
+                    base = None
+            borders = None if base is not None else (self.borders or self._compose(lat, lon, lambda x, y: BORDERS % (self.zoom, x, y)))
+            self.frames, self.borders, self.base, self.where = frames, borders, base, where
             self.problem = '' if frames else 'No radar for this place right now.'
         except Exception as e:
             self.problem = "The radar couldn't be reached (%s)." % e.__class__.__name__
@@ -140,6 +150,12 @@ class Radar:
         k = size / float(self.px)
         cr.translate(x, y)
         cr.scale(k, k)
+        if self.base is not None:               # the OpenStreetMap map goes under the rain
+            cr.save()
+            cr.scale(self.px / float(BASE_PX), self.px / float(BASE_PX))
+            cr.set_source_surface(self.base, 0, 0)
+            cr.paint()
+            cr.restore()
         age = None
         if self.frames:
             surf, age = self.frames[index % len(self.frames)]
@@ -159,6 +175,9 @@ class Radar:
               ('Now' if not age else '%d min ago' % age))
         text(cr, msg, x + 6, y + 13, 9, color=(1, 1, 1, 0.9), bold=True)
         text(cr, 'Radar: RainViewer', x, y + size - 5, 7.5, color=(1, 1, 1, 0.6), w=size - 6, align='right')
+        if self.base is not None:
+            from .osm_map import CREDIT
+            text(cr, CREDIT, x, y + 11, 6.5, color=(1, 1, 1, 0.5), w=size - 6, align='right')
         if self.width and self.frames:
             across = ('%d mi' % (round(self.width / 1609.344 / 10) * 10)) if miles else ('%d km' % (round(self.width / 1000.0 / 10) * 10))
             text(cr, across + ' across', x + 6, y + size - 5, 7.5, color=(1, 1, 1, 0.6))
