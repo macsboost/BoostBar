@@ -36,6 +36,15 @@ IMAGE_MIMES = ("image/png", "image/jpeg")
 SUMMARY_KEYS = ("chars", "words", "lines", "mime", "width", "height")
 
 
+
+REPEAT_SECONDS = 30       # the same content arriving again this soon is not written again (PROTOCOL.md)
+
+
+def ble_grade(ping_ms):
+    """How fast a Bluetooth link is running, from the round trip of a small message (the same on every system:
+    about one connection interval, 18 ms at 15 ms and 63-70 ms at 60 ms in tests)."""
+    return "fast" if ping_ms < 30 else "ok" if ping_ms <= 50 else "slow"
+
 def describe(kind, size, s):
     """One line for the hover and the log: what a copy was, never what it said."""
     sz = human(size)
@@ -128,6 +137,7 @@ class Engine:
         self._recv = {}               # tid -> {"meta", "buf", "peer", "t"}
         self._out_current = None      # the outgoing Transfer in progress, if any
         self.latest = None            # {"meta", "data", "at"} newest copy seen, kept self.keep_seconds()
+        self.ble_testing = 0          # Bluetooth speed tests running here: no dialing unknown devices meanwhile
         self.applied = (0, "")        # (ctr, origin) of the newest copy applied or sent
         self._wrote = {}              # sha256 hex -> time we wrote it to the clipboard
         self.last_copy = None         # summary for the idle hover
@@ -582,10 +592,10 @@ class Engine:
                 why, text = "wait", f"waiting {d['next'] - now:.0f} s before connecting again"
             elif mid and any(x.kind == "bluetooth" and now - x.last_recv < 20 for x in self.sessions.get(mid, [])):
                 why, text = "linked", "already linked"
-            elif mid is None and self.members() and all(
-                    any(x.kind == "bluetooth" and now - x.last_recv < 20 for x in self.sessions.get(m["id"], []))
-                    for m in self.members()):
+            elif mid is None and self._all_ble_linked(now):
                 why, text = "unknown", "not trying an unknown device: every member is already linked"
+            elif mid is None and self.ble_testing:
+                why, text = "unknown", "not trying an unknown device during a Bluetooth speed test"
             elif mid and not self._prefers_me_central(mid) and self._role_fixed(mid):
                 why, text = "yield", "the other side connects (Bluetooth role set for testing)"
             elif mid and not self._prefers_me_central(mid) and now - d["seen"] < self.YIELD_SECONDS:
@@ -597,6 +607,21 @@ class Engine:
         if changed:
             self._log(what="bluetooth", peer=mid, note=f"device {dev[-8:]}: {text}")
         return why == "dial"
+
+    def _all_ble_linked(self, now):
+        ms = self.members()
+        return bool(ms) and all(any(x.kind == "bluetooth" and now - x.last_recv < 20 for x in self.sessions.get(m["id"], []))
+                                for m in ms)
+
+    def ble_keep_dialing(self, dev):
+        """Asked about once a second by a Bluetooth transport while a connection it started is still being set up:
+        False cancels it. A device not yet known to be a member is given up once every member is linked, or while
+        a Bluetooth speed test runs, so it doesn't take radio time from the links in use."""
+        with self.lock:
+            d = self.ble_dev.get(dev)
+            if d and d["mid"]:
+                return True
+            return not (self.ble_testing or self._all_ble_linked(time.time()))
 
     def ble_dial_done(self, dev, pipe, started):
         """Told by a Bluetooth transport when a link it made ends (or never got going)."""
@@ -904,6 +929,14 @@ class Engine:
                 what = "dropped as echo" if self.latest and self.latest["meta"]["sha256"] == sha else "dropped as old"
             elif abs(now_ms() - int(meta.get("ts", 0))) > self.keep_seconds() * 1000:
                 what = "dropped as old"
+            elif (self.latest and self.latest["meta"]["sha256"] == sha and self.latest["meta"]["origin"] != meta["origin"]
+                  and time.time() - self.latest["at"] < REPEAT_SECONDS):
+                # The same content from a different machine within moments: Apple's Universal Clipboard put it on
+                # another Mac, whose ClipBridge sent it on as a new copy. It's already on the clipboard here, so it
+                # isn't written again. (The same text copied again on purpose comes from the same machine: it goes.)
+                what = "dropped as repeat"
+                self.applied = key
+                self._bump_ctr(key[0])
             else:
                 what = "applied"
                 self.applied = key
@@ -1186,9 +1219,13 @@ class Engine:
         if kind == "bluetooth":                     # trace this machine and the other one while the test runs
             self.set_trace(300, f"Bluetooth speed test with {self.name_of(mid)}")
             self._send_quiet(s, {"t": "trace", "secs": 300})
+            with self.lock:
+                self.ble_testing += 1
             try:
                 return self._speed_test(s, mid, kind, progress, cancelled)
             finally:
+                with self.lock:
+                    self.ble_testing -= 1
                 self._send_quiet(s, {"t": "trace", "secs": 0})
                 self.set_trace(0, "speed test finished")
         return self._speed_test(s, mid, kind, progress, cancelled)
@@ -1215,6 +1252,8 @@ class Engine:
             self.ble_rate[mid] = res["up"]
         fmt = lambda v: f"{v / MB:.2f} MB/s" if v and v >= MB else (f"{v / 1024:.1f} KB/s" if v else "failed")
         ping = f"ping {res['ping_ms']:.0f} ms" if res["ping_ms"] else "ping failed"
+        if kind == "bluetooth" and res["ping_ms"]:
+            ping += f" ({ble_grade(res['ping_ms'])} link)"
         self._log(what="speed test", src=kind, peer=mid,
                   note=f"{ping}, sending {fmt(res.get('up'))}, receiving {fmt(res.get('down'))}"
                   + (" (slow link: smaller test)" if res["fallback"] else ""))

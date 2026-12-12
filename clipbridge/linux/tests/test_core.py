@@ -255,6 +255,45 @@ def test_bluetooth_dial_rules():
         assert "device" in " ".join(l.get("note", "") for l in e.log_lines)
 
 
+def test_bluetooth_unknown_devices():
+    """A device not yet known as a member isn't dialed, and a pending connection to one is given up, during a
+    Bluetooth speed test (and, as before, once every member is linked)."""
+    import clipbridge.engine as E
+    with tempfile.TemporaryDirectory() as tmp:
+        e = Engine(Store(os.path.join(tmp, "a.json"), "a", "linux"), FakeClip(), UI())
+        dev = "/org/bluez/hci0/dev_11_22_33_44_55_66"
+        assert e.ble_may_dial(dev) and e.ble_keep_dialing(dev)
+        e.ble_dev[dev]["why"] = None
+        e.ble_testing = 1
+        assert not e.ble_may_dial(dev) and not e.ble_keep_dialing(dev)
+        e.ble_dev[dev]["mid"] = "f" * 32                            # a known member is still worth connecting to
+        assert e.ble_keep_dialing(dev)
+        e.ble_testing = 0
+        assert E.ble_grade(18) == "fast" and E.ble_grade(45) == "ok" and E.ble_grade(63) == "slow"
+
+
+def test_repeat_copy_not_written_again():
+    """The same content arriving again as a new copy within moments (Universal Clipboard put it on another Mac,
+    which sent it on) is not written again, but still counts as seen."""
+    import hashlib
+    with tempfile.TemporaryDirectory() as tmp:
+        clip = FakeClip()
+        e = Engine(Store(os.path.join(tmp, "a.json"), "a", "linux"), clip, UI())
+        clip.engine = e
+        data = b"same words"
+
+        def meta(ctr, origin="o" * 32):
+            return {"id": os.urandom(8).hex(), "ctr": ctr, "origin": origin, "kind": "text", "size": len(data),
+                    "sha256": hashlib.sha256(data).hexdigest(), "ts": int(time.time() * 1000)}
+        assert e._apply(meta(5), data, "network", "p" * 32) == "applied"
+        writes = clip.writes
+        assert e._apply(meta(6, "q" * 32), data, "network", "q" * 32) == "dropped as repeat"
+        assert e.applied[0] == 6 and clip.writes == writes
+        assert e._apply(meta(7), data, "network", "p" * 32) == "applied"   # copied again on purpose: it goes
+        e.latest["at"] -= 60                                         # long after, from another machine: it goes
+        assert e._apply(meta(8, "q" * 32), data, "network", "q" * 32) == "applied"
+
+
 def test_bluetooth_role_override():
     """A testing role set by either member decides who connects, and clearing it goes back to automatic."""
     with tempfile.TemporaryDirectory() as tmp:

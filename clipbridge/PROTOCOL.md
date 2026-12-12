@@ -78,6 +78,18 @@ group id the transport asks the core before each connection, and the core holds 
 A Windows central asks Windows 11 for its throughput-optimized connection parameters and logs the connection
 interval and PHY it gets. A Mac peripheral asks macOS for low connection latency for each central that subscribes,
 and again when a trace starts (0.4.6; macOS otherwise renegotiates the link to about 60 ms).
+The request is granted on a fresh link (at once, or within a second of asking again), but a link that comes up at
+60 ms stays there however often it is asked, which is about 4 times slower (0.4.7 tests). So the Windows central
+asks again while the interval is above 20 ms at 1, 5 and 35 s after connecting, and if it is still above 20 ms
+after that, closes the link for a fresh one once nothing larger than 200 bytes has gone either way for 10 s and no
+trace is running, at most once per 5 minutes per machine (0.4.8). When the Mac connects to a Windows machine
+instead, Windows cannot ask, the link runs at 60 ms and Windows' notifications back up until the Mac's
+acknowledged writes time out: one more reason Windows connects.
+- A device not yet known to be a member is not dialed while this machine runs a Bluetooth speed test, and a
+  connection to one that is still being set up is given up once every member is linked or such a test starts
+  (0.4.8): each pending connection takes radio time from the links in use.
+- Speed test results for Bluetooth grade the link from the ping, about one connection interval on every system:
+  fast under 30 ms, ok up to 50 ms, slow above.
 
 ## 4. Pipes and frames
 
@@ -114,7 +126,7 @@ same way the older one stays.
 | `start` | `id` (16 hex), `ctr`, `origin`, `kind`, `size`, `sha256`, `ts` (ms), and for text `chars`, `words`, `lines`, or for a picture `mime`, `width`, `height` | A copy begins. |
 | `end` | `id` | All pieces sent. |
 | `cancel` | `id` | Either side stops a transfer. |
-| `ack` | `id`, `what` | The receiver finished (`applied`, `dropped as echo`, `dropped as old`). |
+| `ack` | `id`, `what` | The receiver finished (`applied`, `dropped as echo`, `dropped as old`, `dropped as repeat`). |
 | `probe` / `probe_ack` | `n`, `pad`, `want` | Round trip (ping), and the Bluetooth speed estimate at connect. The receiver answers `probe_ack` with the same `n` and a `pad` of `want` bytes (at most 64 KB). Timing a large `pad` measures sending; timing a large `want` measures receiving. |
 | `speed` | `id` (16 hex), `dir` ("up" or "down"), `size` (at most 16 MB), `piece` | Speed test. "up": the tester then sends `size` bytes as pieces (`C` payloads with this `id` as the transfer id), and the receiver answers each piece with `speed_got`. "down": the receiver sends `size` bytes as pieces of `piece` bytes and the tester counts them. Speed-test pieces are never treated as copies. |
 | `speed_got` | `id`, `bytes` | Bytes of an "up" test received so far. |
@@ -135,6 +147,10 @@ same way the older one stays.
 - After writing text with hash H to the clipboard, a member ignores a clipboard change with hash H for 1.5 s (its
   own write), and for the keep time when the platform marks the change as coming from another device (Apple, Windows
   cloud clipboard).
+- A copy with the same SHA-256 as the newest copy a member has, from a different origin, within 30 s of it, is
+  taken as seen (it updates the order) but not written again (`dropped as repeat`, 0.4.8): Apple's Universal
+  Clipboard put the content on another Mac, whose ClipBridge sent it on as a new copy. The same content copied
+  again on purpose comes from the same origin and is written as usual.
 - A new local copy cancels this member's older outgoing transfer.
 - Writing to the clipboard never undoes a copy the user just made: an incoming copy is written only while no
   local clipboard change is still being read; if one is, the write waits, and is made only if that change turns

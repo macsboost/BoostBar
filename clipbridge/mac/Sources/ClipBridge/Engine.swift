@@ -156,6 +156,8 @@ final class Engine {
     private var recvs: [String: Recv] = [:]
     private var outCurrent: Transfer?
     private var latest: (meta: [String: Any], data: Data, at: TimeInterval)?
+    private var bleTesting = 0              // Bluetooth speed tests running here: no dialing unknown devices meanwhile
+    static let repeatSeconds: TimeInterval = 30     // the same content from another machine this soon isn't written again
     private var applied: (Int, String) = (0, "")
     private var wrote: [String: TimeInterval] = [:]
     private(set) var lastCopy: LastCopy?
@@ -272,6 +274,22 @@ final class Engine {
     /// Asked by the Bluetooth transport before it connects to a machine advertising our group: whether to connect
     /// now. Spaces out attempts after short-lived links, doesn't dial a member we already have a live link to,
     /// and lets the preferred side connect first. Logs only when the answer changes.
+    /// Call with the lock held.
+    private func allBleLinked(_ now: Date) -> Bool {
+        let ms = members()
+        return !ms.isEmpty && ms.allSatisfy { m in
+            (sessions[strv(m["id"])] ?? []).contains { $0.kind == "bluetooth" && now.timeIntervalSince($0.lastRecv) < 20 } }
+    }
+
+    /// Asked about once a second by the Bluetooth transport while a connection it started is still being set up:
+    /// false cancels it. A device not yet known to be a member is given up once every member is linked, or while a
+    /// Bluetooth speed test runs, so it doesn't take radio time from the links in use.
+    func bleKeepDialing(_ dev: String) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        if bleDev[dev]?.mid != nil { return true }
+        return !(bleTesting > 0 || allBleLinked(Date()))
+    }
+
     func bleMayDial(_ dev: String) -> Bool {
         let now = Date()
         lock.lock()
@@ -281,9 +299,10 @@ final class Engine {
             why = "wait"; text = String(format: "waiting %.0f s before connecting again", d.next.timeIntervalSince(now))
         } else if let mid = d.mid, (sessions[mid] ?? []).contains(where: { $0.kind == "bluetooth" && now.timeIntervalSince($0.lastRecv) < 20 }) {
             why = "linked"; text = "already linked"
-        } else if d.mid == nil, !members().isEmpty, members().allSatisfy({ m in
-                    (sessions[strv(m["id"])] ?? []).contains { $0.kind == "bluetooth" && now.timeIntervalSince($0.lastRecv) < 20 } }) {
+        } else if d.mid == nil, allBleLinked(now) {
             why = "unknown"; text = "not trying an unknown device: every member is already linked"
+        } else if d.mid == nil, bleTesting > 0 {
+            why = "unknown"; text = "not trying an unknown device during a Bluetooth speed test"
         } else if let mid = d.mid, !prefersMeCentral(mid), roleFixed(mid) {
             why = "yield"; text = "the other side connects (Bluetooth role set for testing)"
         } else if let mid = d.mid, !prefersMeCentral(mid), now.timeIntervalSince(d.seen) < Engine.yieldSeconds {
@@ -803,7 +822,9 @@ final class Engine {
         if kind == "bluetooth" {                    // trace this machine and the other one while the test runs
             setTrace(300, "Bluetooth speed test with \(nameOf(mid))")
             try? s.sendJSON(["t": "trace", "secs": 300])
+            lock.lock(); bleTesting += 1; lock.unlock()
             defer {
+                lock.lock(); bleTesting -= 1; lock.unlock()
                 try? s.sendJSON(["t": "trace", "secs": 0])
                 setTrace(0, "speed test finished")
             }
@@ -837,7 +858,8 @@ final class Engine {
             guard let v = v else { return "failed" }
             return v >= 1_048_576 ? String(format: "%.2f MB/s", v / 1_048_576) : String(format: "%.1f KB/s", v / 1024)
         }
-        let ping = res.pingMs.map { String(format: "ping %.0f ms", $0) } ?? "ping failed"
+        var ping = res.pingMs.map { String(format: "ping %.0f ms", $0) } ?? "ping failed"
+        if kind == "bluetooth", let p = res.pingMs { ping += " (\(bleGrade(p)) link)" }
         log(["what": "speed test", "src": kind, "peer": mid,
              "note": "\(ping), sending \(fmt(res.up)), receiving \(fmt(res.down))" + (res.fallback ? " (slow link: smaller test)" : "")])
         return res
@@ -1048,6 +1070,13 @@ final class Engine {
             what = (latest.map { strv($0.meta["sha256"]) == sha } ?? false) ? "dropped as echo" : "dropped as old"
         } else if abs(nowMs() - intv(meta["ts"])) > Int(keepSeconds * 1000) {
             what = "dropped as old"
+        } else if let l = latest, strv(l.meta["sha256"]) == sha, strv(l.meta["origin"]) != key.1,
+                  now() - l.at < Engine.repeatSeconds {
+            // The same content from a different machine within moments: Universal Clipboard put it on another Mac,
+            // whose ClipBridge sent it on as a new copy. It's already on the clipboard here, so it isn't written again.
+            what = "dropped as repeat"
+            applied = key
+            bumpCtr(key.0)
         } else {
             applied = key
             bumpCtr(key.0)
@@ -1411,3 +1440,7 @@ final class Engine {
 
     func logSnapshot() -> [[String: Any]] { lock.lock(); defer { lock.unlock() }; return logLines }
 }
+
+/// How fast a Bluetooth link is running, from the round trip of a small message (about one connection interval:
+/// 18 ms at 15 ms and 63-70 ms at 60 ms in tests). The same on every system.
+func bleGrade(_ pingMs: Double) -> String { pingMs < 30 ? "fast" : pingMs <= 50 ? "ok" : "slow" }

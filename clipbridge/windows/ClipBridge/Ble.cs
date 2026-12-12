@@ -245,6 +245,19 @@ namespace ClipBridge
             watcher.Start();
         }
 
+        static readonly Dictionary<ulong, DateTime> redone = new Dictionary<ulong, DateTime>();
+
+        /// Whether a slow link to this machine may be dropped for a fresh one now: at most once per 5 minutes.
+        static bool MayRedo(ulong address)
+        {
+            lock (redone)
+            {
+                if (redone.TryGetValue(address, out var t) && (DateTime.UtcNow - t).TotalMinutes < 5) return false;
+                redone[address] = DateTime.UtcNow;
+                return true;
+            }
+        }
+
         static string Short(string id) => id.Length > 17 ? id.Substring(id.Length - 17) : id;
 
         /// Asks Windows 11 for its throughput-optimized connection settings and reports the connection interval.
@@ -344,6 +357,7 @@ namespace ClipBridge
                 QueuePipe pipe = null;
                 var seq = new PieceSeq(0);
                 int sentPieces = 0;
+                var lastBusy = DateTime.UtcNow;      // last time a full piece went either way: the link is in use
                 pipe = new QueuePipe("bluetooth", frame =>
                 {
                     var all = Pipe.Frame(frame);
@@ -355,6 +369,7 @@ namespace ClipBridge
                         // it is queued (0.4.3 queued 262 KB in a second, which took the Mac 14 s to receive); writes are
                         // handled in order, so the reply means the other side has taken everything before it.
                         var o = ++sentPieces % Barrier == 0 ? GattWriteOption.WriteWithResponse : opt;
+                        if (len >= 200) lastBusy = DateTime.UtcNow;
                         var r = Wait(rx.WriteValueWithResultAsync(seq.Tag(C.Sub(all, i, len)).AsBuffer(), o));
                         if (o == GattWriteOption.WriteWithResponse && fast)
                             e.Trace("ble barrier", $"reply after {(DateTime.UtcNow - t0).TotalMilliseconds:0.0} ms ({sentPieces} pieces sent)");
@@ -363,28 +378,37 @@ namespace ClipBridge
                         if (r.Status != GattCommunicationStatus.Success) throw new PipeClosed("bluetooth write failed: " + r.Status);
                     }
                 });
-                // Windows grants the fast connection at connect, but the link was seen back at 60 ms during a test.
-                // Once a second: while a trace runs, log the interval; ask again for the throughput-optimized settings
-                // when a trace starts, or when the interval is above 20 ms, at most 3 times 30 s apart (0.4.5 asked every
-                // 30 s with no effect: the Mac, as peripheral, was setting the interval).
+                // The asked-for 15 ms interval is granted on a fresh link (at once, or within a second of asking again),
+                // but a link that came up at 60 ms stayed there for its whole life however often it was asked (0.4.7
+                // tests: 4 times slower). Once a second: while a trace runs, log the interval; ask again when a trace
+                // starts, and while the interval is above 20 ms at 1, 5 and 35 s; still slow after that, reconnect for a
+                // fresh link, once the link is idle and at most once per 5 minutes for this machine.
                 T.Spawn(() =>
                 {
-                    var lastAsk = DateTime.UtcNow; bool wasTracing = false; int slowAsks = 0;
+                    var started = DateTime.UtcNow; var lastAsk = started; bool wasTracing = false; int slowAsks = 0;
+                    double[] askAt = { 1, 5, 35 };
                     while (!pipe.Closed)
                     {
                         Thread.Sleep(1000);
                         try
                         {
+                            var now = DateTime.UtcNow;
                             bool tr = e.Tracing; double iv = IntervalMs(dev);
                             if (tr) e.Trace("ble link", Interval(dev));
-                            bool slow = iv > 20 && slowAsks < 3 && (DateTime.UtcNow - lastAsk).TotalSeconds > 30;
-                            if ((tr && !wasTracing) || slow)
+                            bool slow = iv > 20;
+                            if ((tr && !wasTracing) || (slow && slowAsks < askAt.Length && (now - started).TotalSeconds >= askAt[slowAsks]))
                             {
-                                if (slow) slowAsks++;
+                                if (!(tr && !wasTracing)) slowAsks++;
                                 var old = speedReq;
                                 speedReq = AskForSpeed(dev);
                                 try { (old as IDisposable)?.Dispose(); } catch { }
-                                lastAsk = DateTime.UtcNow;
+                                lastAsk = now;
+                            }
+                            else if (slow && slowAsks >= askAt.Length && !tr && (now - lastAsk).TotalSeconds > 10
+                                     && (now - lastBusy).TotalSeconds > 10 && MayRedo(address))
+                            {
+                                Log($"connection interval still {iv:0.##} ms after asking {slowAsks} times: reconnecting for a fresh, faster link");
+                                pipe.Close();
                             }
                             wasTracing = tr;
                         }
@@ -394,6 +418,7 @@ namespace ClipBridge
                 var de = new Deframer();
                 tx.ValueChanged += (c, a) =>
                 {
+                    if (a.CharacteristicValue.Length >= 200) lastBusy = DateTime.UtcNow;
                     e.Trace("ble piece in", $"{a.CharacteristicValue.Length} B notified to us");
                     try { foreach (var f in de.Push(seq.Strip(a.CharacteristicValue.ToArray()))) pipe.Feed(f); }
                     catch (Exception ex) { Log("closing the link: " + ex.Message); pipe.Close(); }

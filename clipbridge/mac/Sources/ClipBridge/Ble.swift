@@ -278,11 +278,26 @@ final class Ble: NSObject, Transport, CBCentralManagerDelegate, CBPeripheralDele
         links[p.identifier] = l
         p.delegate = self
         central.connect(p, options: nil)
-        // CoreBluetooth never gives up on a connection by itself: a machine that went away would hold it forever.
-        q.asyncAfter(deadline: .now() + 15) { [weak self] in
+        watchDial(p, l, started: Date())
+    }
+
+    /// CoreBluetooth never gives up on a connection by itself: a machine that went away would hold it forever. Checked
+    /// once a second: given up after 15 s, or sooner for a device not known to be a member once every member is
+    /// linked or a speed test starts (each pending connection takes radio time from the links in use).
+    private func watchDial(_ p: CBPeripheral, _ l: Link, started: Date) {
+        q.asyncAfter(deadline: .now() + 1) { [weak self] in
             guard let self = self, let cur = self.links[p.identifier], cur === l, l.pipe == nil else { return }
-            self.log("connection to \(p.identifier.uuidString.prefix(8)) not set up within 15 s, cancelling")
-            self.central.cancelPeripheralConnection(p)
+            let waited = Date().timeIntervalSince(started)
+            if waited >= 15 {
+                self.log("connection to \(p.identifier.uuidString.prefix(8)) not set up within 15 s, cancelling")
+                self.central.cancelPeripheralConnection(p)
+            } else if l.group && !self.engine.bleKeepDialing(p.identifier.uuidString) {
+                self.log("connection to unknown device \(p.identifier.uuidString.prefix(8)) given up after \(Int(waited)) s: "
+                         + "every member is linked, or a speed test is running")
+                self.central.cancelPeripheralConnection(p)
+            } else {
+                self.watchDial(p, l, started: started)
+            }
         }
     }
 

@@ -142,6 +142,8 @@ namespace ClipBridge
         readonly Dictionary<string, Recv> recvs = new Dictionary<string, Recv>();
         Transfer outCurrent;
         D latestMeta; byte[] latestData; double latestAt;
+        int bleTesting;                       // Bluetooth speed tests running here: no dialing unknown devices meanwhile
+        const double RepeatSeconds = 30;      // the same content from another machine this soon isn't written again
         long appliedCtr; string appliedOrigin = "";
         readonly Dictionary<string, double> wrote = new Dictionary<string, double>();
         public LastCopy Last { get; private set; }
@@ -194,9 +196,11 @@ namespace ClipBridge
             // trace this machine and the other one while the test runs
             SetTrace(300, "Bluetooth speed test with " + NameOf(mid));
             try { s.SendJson(new D { ["t"] = "trace", ["secs"] = 300 }); } catch { }
+            lock (gate) bleTesting++;
             try { return RunSpeedTest(s, mid, kind, progress, cancelled); }
             finally
             {
+                lock (gate) bleTesting--;
                 try { s.SendJson(new D { ["t"] = "trace", ["secs"] = 0 }); } catch { }
                 SetTrace(0, "speed test finished");
             }
@@ -220,7 +224,7 @@ namespace ClipBridge
             }
             if (kind == "bluetooth" && res.Up.HasValue) lock (BleRate) BleRate[mid] = res.Up.Value;
             string F(double? v) => !v.HasValue ? "failed" : v.Value >= 1048576 ? $"{v.Value / 1048576:0.00} MB/s" : $"{v.Value / 1024:0.0} KB/s";
-            Log(new D { ["what"] = "speed test", ["src"] = kind, ["peer"] = mid, ["note"] = (res.PingMs.HasValue ? $"ping {res.PingMs.Value:0} ms" : "ping failed") + $", sending {F(res.Up)}, receiving {F(res.Down)}" + (res.Fallback ? " (slow link: smaller test)" : "") });
+            Log(new D { ["what"] = "speed test", ["src"] = kind, ["peer"] = mid, ["note"] = (res.PingMs.HasValue ? $"ping {res.PingMs.Value:0} ms" + (kind == "bluetooth" ? $" ({BleGrade(res.PingMs.Value)} link)" : "") : "ping failed") + $", sending {F(res.Up)}, receiving {F(res.Down)}" + (res.Fallback ? " (slow link: smaller test)" : "") });
             return res;
         }
 
@@ -375,6 +379,28 @@ namespace ClipBridge
         /// Asked by the Bluetooth transport before it connects to a machine advertising our group: whether to connect
         /// now. Spaces out attempts after short-lived links, doesn't dial a member we already have a live link to,
         /// and lets the preferred side connect first. Logs only when the answer changes.
+        bool AllBleLinked(DateTime now)      // call with gate held
+        {
+            var ms = Members();
+            return ms.Count > 0 && ms.All(m => sessions.TryGetValue(m.Str("id"), out var ml) && ml.Any(x => x.Kind == "bluetooth" && (now - x.LastRecv).TotalSeconds < 20));
+        }
+
+        /// Asked about once a second by the Bluetooth transport while a connection it started is still being set up:
+        /// false cancels it. A device not yet known to be a member is given up once every member is linked, or while a
+        /// Bluetooth speed test runs, so it doesn't take radio time from the links in use.
+        public bool BleKeepDialing(string dev)
+        {
+            lock (gate)
+            {
+                if (bleDev.TryGetValue(dev, out var d) && d.Mid != null) return true;
+                return !(bleTesting > 0 || AllBleLinked(DateTime.UtcNow));
+            }
+        }
+
+        /// How fast a Bluetooth link is running, from the round trip of a small message (about one connection interval:
+        /// 18 ms at 15 ms and 63-70 ms at 60 ms in tests). The same on every system.
+        public static string BleGrade(double pingMs) => pingMs < 30 ? "fast" : pingMs <= 50 ? "ok" : "slow";
+
         public bool BleMayDial(string dev)
         {
             var now = DateTime.UtcNow;
@@ -385,8 +411,8 @@ namespace ClipBridge
                 mid = d.Mid;
                 if (now < d.Next) { why = "wait"; text = $"waiting {(d.Next - now).TotalSeconds:0} s before connecting again"; }
                 else if (mid != null && sessions.TryGetValue(mid, out var l) && l.Any(x => x.Kind == "bluetooth" && (now - x.LastRecv).TotalSeconds < 20)) { why = "linked"; text = "already linked"; }
-                else if (mid == null && Members().Count > 0 && Members().All(m => sessions.TryGetValue(m.Str("id"), out var ml) && ml.Any(x => x.Kind == "bluetooth" && (now - x.LastRecv).TotalSeconds < 20)))
-                { why = "unknown"; text = "not trying an unknown device: every member is already linked"; }
+                else if (mid == null && AllBleLinked(now)) { why = "unknown"; text = "not trying an unknown device: every member is already linked"; }
+                else if (mid == null && bleTesting > 0) { why = "unknown"; text = "not trying an unknown device during a Bluetooth speed test"; }
                 else if (mid != null && !PrefersMeCentral(mid) && RoleFixed(mid)) { why = "yield"; text = "the other side connects (Bluetooth role set for testing)"; }
                 else if (mid != null && !PrefersMeCentral(mid) && (now - d.Seen).TotalSeconds < YieldSeconds) { why = "yield"; text = $"leaving it {YieldSeconds:0} s to connect to us first"; }
                 else { why = "dial"; text = "connecting"; }
@@ -990,6 +1016,14 @@ namespace ClipBridge
                 if (Cmp(ctr, origin, appliedCtr, appliedOrigin) <= 0)
                     what = latestMeta != null && latestMeta.Str("sha256") == sha ? "dropped as echo" : "dropped as old";
                 else if (Math.Abs(T.NowMs() - meta.Int("ts")) > KeepSeconds * 1000) what = "dropped as old";
+                else if (latestMeta != null && latestMeta.Str("sha256") == sha && latestMeta.Str("origin") != origin && T.Now() - latestAt < RepeatSeconds)
+                {
+                    // The same content from a different machine within moments: Universal Clipboard put it on another Mac,
+                    // whose ClipBridge sent it on as a new copy. It's already on the clipboard here: not written again.
+                    what = "dropped as repeat";
+                    appliedCtr = ctr; appliedOrigin = origin;
+                    BumpCtr(ctr);
+                }
                 else
                 {
                     appliedCtr = ctr; appliedOrigin = origin;
