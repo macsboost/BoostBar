@@ -272,6 +272,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.pressedSlice = nil
         }
         graphView.onEyesClick = { [weak self] in self?.hideHover(); self?.eyesClicked() }
+        graphView.onWeatherClick = { [weak self] in
+            guard let self else { return }
+            self.hideHover(); RadarWindow.shared.show(weather: self.weather)
+        }
         graphView.onLightsClick = { [weak self] in self?.hideHover(); self?.toggleLights() }
         graphView.onSnowClick = { [weak self] in self?.hideHover(); self?.toggleSnowMenu() }
         LightsController.shared.reading = { [weak self] m in self?.reading(BoostMetric(rawValue: m) ?? Prefs.boostMetric) ?? 0 }
@@ -323,6 +327,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         #endif
         corners.onCorner = { [weak self] c, screen in self?.hotCorner(c, screen) }
         weather.onChange = { [weak self] in
+            RadarWindow.shared.update()
             self?.refreshStatus()
             NotificationCenter.default.post(name: .boostBarStateChanged, object: nil)
         }
