@@ -109,24 +109,23 @@ namespace ClipBridge
             return items;
         }
 
-        /// Starts the fetch the first time Explorer asks for a file.
+        readonly ManualResetEventSlim ready = new ManualResetEventSlim(false);
+
+        /// Starts the fetch the first time Explorer asks for a file, and waits until it is under way. (0.4.17: the wait
+        /// no longer holds the lock the fetch needs to report back; in 0.4.16 the first paste timed out on it, and only
+        /// a second paste worked.)
         Engine.FetchJob Job()
         {
-            lock (gate)
-            {
-                if (!started)
+            bool start;
+            lock (gate) { start = !started; started = true; }
+            if (start)
+                T.Spawn(() =>
                 {
-                    started = true;
-                    var ready = new ManualResetEventSlim(false);
-                    T.Spawn(() =>
-                    {
-                        try { engine.FetchOffer(Meta, Manifest, Dir, out _, false, j => { lock (gate) job = j; ready.Set(); }); }
-                        finally { ready.Set(); }
-                    });
-                    ready.Wait(10000);
-                }
-                return job;
-            }
+                    try { engine.FetchOffer(Meta, Manifest, Dir, out _, false, j => { lock (gate) job = j; ready.Set(); }); }
+                    finally { ready.Set(); }
+                });
+            ready.Wait(30000);
+            lock (gate) return job;
         }
 
         public bool Started { get { lock (gate) return started; } }
