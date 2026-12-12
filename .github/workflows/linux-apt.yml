@@ -2,7 +2,8 @@ name: Linux apt repository
 
 # The apt repository at https://macsboost.github.io/BoostBar/apt has two channels:
 #   stable  released versions (1.3.166). Published when a release is published: the Publish Release workflow calls
-#           this one with the version, so apt users get each release with the Mac and Windows apps.
+#           this one with the version, so apt users get each release with the Mac and Windows apps. The packages are
+#           the ones on the GitHub release (checked against their .sha256 files), built from the tag only if missing.
 #   beta    <VERSION>~beta<N>, where N is the number in linux/BETA, plus every release (so beta testers move on to
 #           it). Published on a push to main that raises linux/BETA.
 #
@@ -127,15 +128,12 @@ jobs:
       BEFORE: ${{ github.event.before }}
     steps:
       - uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.version != '' && format('v{0}', inputs.version) || github.sha }}
 
       - name: Which channel, and is this version already published?
         id: need
         run: |
           if [[ -n "$RELEASE" ]]; then
             [[ "$RELEASE" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::a release version looks like 1.3.166"; exit 1; }
-            [[ "$(tr -d '[:space:]' < VERSION)" == "$RELEASE" ]] || { echo "::error::tag v$RELEASE has VERSION $(cat VERSION)"; exit 1; }
             SUITE=stable; DEBVER="$RELEASE"
           else
             SUITE=beta; DEBVER="$(tr -d '[:space:]' < VERSION)~beta$(tr -d '[:space:]' < linux/BETA)"
@@ -158,9 +156,34 @@ jobs:
         env:
           APT_SIGNING_KEY: ${{ secrets.APT_SIGNING_KEY }}
           APT_SIGNING_PASSPHRASE: ${{ secrets.APT_SIGNING_PASSPHRASE }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           sudo apt-get update -q && sudo apt-get install -y -q apt-utils gnupg >/dev/null
-          for a in amd64 arm64; do BOOSTBAR_DEB_VERSION="$DEBVER" BOOSTBAR_DEB_ARCH=$a linux/packaging/build-deb.sh; done
+          mkdir -p build/linux
+          if [[ $SUITE == stable ]]; then
+            # a release: the very .deb files on its GitHub release page, checked against their checksums
+            gh release download "v$DEBVER" -R "$GITHUB_REPOSITORY" -D build/linux \
+              -p "boostbar_${DEBVER}_amd64.deb" -p "boostbar_${DEBVER}_amd64.deb.sha256" \
+              -p "boostbar_${DEBVER}_arm64.deb" -p "boostbar_${DEBVER}_arm64.deb.sha256" || true
+            for a in amd64 arm64; do
+              f="build/linux/boostbar_${DEBVER}_$a.deb"
+              if [[ -f "$f" && -f "$f.sha256" ]]; then
+                [[ "$(awk '{print tolower($1); exit}' "$f.sha256")" == "$(sha256sum "$f" | awk '{print $1}')" ]] \
+                  || { echo "::error::$f doesn't match its checksum on the release"; exit 1; }
+                echo "$f: from the v$DEBVER release, checksum matches"
+              else
+                # not on the release: build it from that version's tag
+                echo "$f isn't on the v$DEBVER release: building it from the tag"
+                git fetch -q --depth=1 origin tag "v$DEBVER"
+                rm -rf "$RUNNER_TEMP/tag" && git worktree add -q --detach "$RUNNER_TEMP/tag" "v$DEBVER"
+                [[ -f "$RUNNER_TEMP/tag/linux/packaging/build-deb.sh" ]] || { echo "::error::v$DEBVER has no Linux edition"; exit 1; }
+                (cd "$RUNNER_TEMP/tag" && BOOSTBAR_DEB_VERSION="$DEBVER" BOOSTBAR_DEB_ARCH=$a linux/packaging/build-deb.sh)
+                cp "$RUNNER_TEMP/tag/build/linux/boostbar_${DEBVER}_$a.deb" build/linux/
+              fi
+            done
+          else
+            for a in amd64 arm64; do BOOSTBAR_DEB_VERSION="$DEBVER" BOOSTBAR_DEB_ARCH=$a linux/packaging/build-deb.sh; done
+          fi
           export GNUPGHOME="$(mktemp -d)"; chmod 700 "$GNUPGHOME"
           printf '%s\n' "$APT_SIGNING_KEY" | gpg --batch --import
           if git show-ref -q refs/heads/gh-pages; then git worktree add -q site gh-pages
