@@ -193,6 +193,8 @@ enum LightsSelfTest {
             let h: [(t: Double, l: LightEngine.Led)] = [(0, off), (0.5, off), (1, on), (1.1, on), (1.2, on), (1.3, on)]
             let rows = (0..<4).map { LightScene.dripSample(h, at: 1.15 - Double($0) * 0.1).b }
             check("icicles drip: a change starts at a drop's top bulb and runs down it, one delay a bulb", rows == [1, 1, 0, 0])
+            check("drip speeds: off has no delay, and high drips faster than medium, medium faster than low",
+                  LightPrefs.dripDelay(0) == 0 && LightPrefs.dripDelay(3) < LightPrefs.dripDelay(2) && LightPrefs.dripDelay(2) < LightPrefs.dripDelay(1))
         }
         do {
             var lk = LightLook.current; lk.type = .c9; lk.placement = 1

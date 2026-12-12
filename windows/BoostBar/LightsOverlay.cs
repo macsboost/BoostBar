@@ -1070,8 +1070,8 @@ namespace BoostBar
             foreach (var d in displays)
             {
                 d.Scene.Cap = LightPrefs.SnowPiles && SnowLevel > 0 ? Math.Min(3, (int)(snowing / 40)) : 0;
-                // icicles drip: a bulb's delay below the one above, quicker with the speed
-                d.Scene.DripDelay = LightPrefs.Drip && LightPrefs.Source == LightSource.Pattern && !reduceMotion ? 0.16 - 0.1 * Math.Max(0, Math.Min(1, Engine.Speed)) : 0;
+                // icicles drip: a bulb's delay below the one above, as fast as the drip speed says
+                d.Scene.DripDelay = LightPrefs.Source == LightSource.Pattern && !reduceMotion ? LightPrefs.DripDelay(LightPrefs.DripSpeed) : 0;
                 d.Scene.DripClock = DripWatch.Elapsed.TotalSeconds;
                 if (!d.Scene.Render(frameLeds, hang, lit, Engine.Intensity, scaleBrightness)) continue;
                 changed = true;
@@ -1463,6 +1463,7 @@ namespace BoostBar
                     var dh = new List<(double T, Led L)> { (0, dOff), (0.5, dOff), (1, dOn), (1.1, dOn), (1.2, dOn), (1.3, dOn) };
                     var rows = Enumerable.Range(0, 4).Select(r => LightScene.DripSample(dh, 1.15 - r * 0.1).B).ToArray();
                     Check("icicles drip: a change starts at a drop's top bulb and runs down it, one delay a bulb", rows.SequenceEqual(new double[] { 1, 1, 0, 0 }));
+                    Check("drip speeds: off has no delay, and high drips faster than medium, medium faster than low", LightPrefs.DripDelay(0) == 0 && LightPrefs.DripDelay(3) < LightPrefs.DripDelay(2) && LightPrefs.DripDelay(2) < LightPrefs.DripDelay(1));
                 }
                 {
                     // one bulb let go from the side: it swings through, loses height each swing, and comes to rest

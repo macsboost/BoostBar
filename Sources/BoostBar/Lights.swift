@@ -268,6 +268,14 @@ enum LightPrefs {
     static var flushSways: Bool { physics && (hasTiltSensor ? tilt : true) }
     /// Icicle lights drip: every moving pattern runs down all the drops, instead of along the string drop by drop.
     static var drip: Bool { get { b("lights.drip", true) } set { d.set(newValue, forKey: "lights.drip") } }
+    /// How fast icicle lights drip: 0 = off, 1 = low, 2 = medium, 3 = high. (Before this there was only the Drip tick
+    /// box: ticked counts as medium, unticked as off.)
+    static var dripSpeed: Int {
+        get { max(0, min(3, d.object(forKey: "lights.dripSpeed") as? Int ?? (drip ? 2 : 0))) }
+        set { d.set(newValue, forKey: "lights.dripSpeed") }
+    }
+    /// The delay from one icicle bulb to the next, in seconds, for a drip speed (0 = no drip).
+    static func dripDelay(_ speed: Int) -> Double { [0, 0.2, 0.12, 0.06][max(0, min(3, speed))] }
     static var snowWisps: Bool { get { b("lights.snowWisps", true) } set { d.set(newValue, forKey: "lights.snowWisps") } }
     static var snowPiles: Bool { get { b("lights.snowPiles", true) } set { d.set(newValue, forKey: "lights.snowPiles") } }
 }
