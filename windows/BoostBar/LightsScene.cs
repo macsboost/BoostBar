@@ -71,14 +71,46 @@ namespace BoostBar
         List<Px[]> body = new List<Px[]>(), socket = new List<Px[]>();
         struct Part { public long Tag; public int Start, Count, Wire, Strip; }
         readonly List<Part> parts = new List<Part>();      // each extra string's pieces: its bulbs, its wire and its strip
-        /// Icicles that drip: 0 for the plain order along the string, otherwise the way the pattern travels (-1 or +1),
-        /// so that it runs down every drop. Set by whoever renders.
-        public int DripDir;
+        /// Icicles that drip: each drop follows one point of the pattern, and whatever happens there starts at the
+        /// drop's top bulb and runs down it, DripDelay seconds a bulb (0: no drip). DripClock is the time now. Set by
+        /// whoever renders.
+        public double DripDelay, DripClock;
         int[] dripBase = new int[0], dripRow = new int[0];
+        /// What each drop's point of the pattern has shown lately, oldest first.
+        List<List<(double T, Led L)>> dripHist = new List<List<(double T, Led L)>>();
         static readonly int[] IcicleDrops = { 3, 5, 2, 4, 6, 3, 4 };
-        /// Which of `count` LEDs a dripping icicle bulb shows: its drop's own place on the string, then `row` bulbs
-        /// along in the direction that makes the pattern fall.
-        public static int DripIndex(int b, int row, int dir, int count) => count > 0 ? ((b + dir * row) % count + count) % count : 0;
+        /// What a drop's history showed at time `at` (its oldest if nothing is that old).
+        public static Led DripSample(IList<(double T, Led L)> h, double at)
+        {
+            var pick = h.Count > 0 ? h[0].L : new Led();
+            foreach (var s in h) if (s.T <= at + 1e-9) pick = s.L;
+            return pick;
+        }
+
+        /// The LEDs as the bulbs show them with the drip on: each icicle bulb shows its drop's point of the pattern as
+        /// it was `row` bulbs' delay ago, so every change runs from the top of the drop to its tip. null without the drip.
+        Led[] DripLeds(Led[] leds, int n)
+        {
+            if (DripDelay <= 0 || leds.Length == 0 || Look.Type != BulbType.Icicle || liftCount <= 0 || dropOf.Length != liftCount || dripRow.Length != liftCount)
+            {
+                dripHist.Clear(); return null;
+            }
+            var drops = dropOf[dropOf.Length - 1] + 1;
+            if (dripHist.Count != drops) { dripHist.Clear(); for (var d = 0; d < drops; d++) dripHist.Add(new List<(double T, Led L)>()); }
+            var deepest = IcicleDrops.Max();
+            for (var d = 0; d < drops; d++)
+            {
+                var now = leds[(int)((long)d * leds.Length / drops) % leds.Length];
+                var h = dripHist[d];
+                if (h.Count > 0 && DripClock - h[h.Count - 1].T < 0.004) h[h.Count - 1] = (h[h.Count - 1].T, now); else h.Add((DripClock, now));
+                // keep only what the lowest bulb can still be showing
+                while (h.Count > 2 && h[1].T <= DripClock - DripDelay * deepest - 0.05) h.RemoveAt(0);
+            }
+            var o = new Led[n];
+            for (var i = 0; i < n; i++) o[i] = leds[i % leds.Length];
+            for (var i = 0; i < liftCount; i++) o[i] = DripSample(dripHist[dropOf[i]], DripClock - dripRow[i] * DripDelay);
+            return o;
+        }
         int[] sprite, runStart, runLen; int liftCount, liftWires;      // bulbs with the same tilt share a sprite; a string is reeled in on its own
         byte[] kernel = new byte[0]; int kr;
         List<double> glowX = new List<double>(), glowY = new List<double>();
@@ -664,6 +696,7 @@ namespace BoostBar
             var n = Bulbs.Length;
             if (n == 0) return false;
             var px = new double[n]; var py = new double[n]; var show = new bool[n]; var col = new LRGB[n]; var br = new double[n];
+            var dripped = DripLeds(leds, n);
             var moving = hang < 0.9999;
             var gone = 1 - Math.Max(0, Math.Min(1, hang));
             for (var i = 0; i < n; i++)
@@ -687,7 +720,7 @@ namespace BoostBar
                 }
                 if (leds.Length > 0)
                 {
-                    var l = leds[DripDir != 0 && i < dripBase.Length ? DripIndex(dripBase[i], dripRow[i], DripDir, leds.Length) : i % leds.Length];
+                    var l = dripped != null ? dripped[i] : leds[i % leds.Length];
                     col[i] = Look.Rgbw ? l.C.Rgbw : l.C;
                     if (i < lit * n) br[i] = Math.Max(0, Math.Min(1, l.B)) * (scaleBrightness ? 0.35 + 0.65 * inten : 1);
                 }

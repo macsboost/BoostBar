@@ -710,7 +710,9 @@ final class LightsController {
         var changed = false
         for disp in displays {
             disp.scene.cap = LightPrefs.snowPiles && snowLevel > 0 ? min(3, Int(snowing / 40)) : 0
-            disp.scene.dripDir = LightPrefs.drip && LightPrefs.source == .pattern ? engine.travel : 0
+            // icicles drip: a bulb's delay below the one above, quicker with the speed
+            disp.scene.dripDelay = LightPrefs.drip && LightPrefs.source == .pattern && !reduceMotion ? 0.16 - 0.1 * max(0, min(1, engine.speed)) : 0
+            disp.scene.dripClock = CACurrentMediaTime()
             guard disp.scene.render(leds: frameLeds, hang: hang, lit: lit, inten: engine.intensity, scaleBrightness: scaleBrightness) else { continue }
             changed = true
             CATransaction.begin(); CATransaction.setDisableActions(true)

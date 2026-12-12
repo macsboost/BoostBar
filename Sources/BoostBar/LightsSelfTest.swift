@@ -187,11 +187,12 @@ enum LightsSelfTest {
               LightPrefs.snowDrift(speedMS: 5, fromDeg: 270) > 50 && LightPrefs.snowDrift(speedMS: 5, fromDeg: 90) < -50
               && abs(LightPrefs.snowDrift(speedMS: 5, fromDeg: 0)) < 0.001 && LightPrefs.snowDrift(speedMS: 40, fromDeg: 270) == 120)
         do {
-            // a marquee chase on dripping icicles: the lit bulb of a drop is one lower a step later
-            func litRow(_ off: Int) -> Int? { (0..<3).first { (LightScene.dripIndex(base: 74, row: $0, dir: -1, count: 300) + off) % 3 == 0 } }
-            check("icicles drip: a chase moves down a drop, a meteor's place does too, and the string wraps",
-                  litRow(0) == 2 && litRow(1) == 0 && litRow(2) == 1
-                  && LightScene.dripIndex(base: 74, row: 2, dir: 1, count: 300) == 76 && LightScene.dripIndex(base: 1, row: 3, dir: -1, count: 10) == 8)
+            // a drop's point of the pattern lights up at t = 1: the top bulb shows it at once, each bulb below a delay later
+            var off = LightEngine.Led(); off.b = 0
+            var on = LightEngine.Led(); on.b = 1
+            let h: [(t: Double, l: LightEngine.Led)] = [(0, off), (0.5, off), (1, on), (1.1, on), (1.2, on), (1.3, on)]
+            let rows = (0..<4).map { LightScene.dripSample(h, at: 1.15 - Double($0) * 0.1).b }
+            check("icicles drip: a change starts at a drop's top bulb and runs down it, one delay a bulb", rows == [1, 1, 0, 0])
         }
         do {
             var lk = LightLook.current; lk.type = .c9; lk.placement = 1

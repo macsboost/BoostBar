@@ -707,6 +707,8 @@ namespace BoostBar
         DateTime last = DateTime.UtcNow, snowLast = DateTime.UtcNow, checkedAt, windowsAt, lastDownAt;
         IntPtr dragWindow; Native.RECT dragRect; bool wasDown;
         // swinging: how far the dragged window moved this step and how fast it was going, and the pointer
+        /// The time the icicle drip runs on.
+        static readonly System.Diagnostics.Stopwatch DripWatch = System.Diagnostics.Stopwatch.StartNew();
         double dragMovedX, dragMovedY, dragVelX, dragVelY, pointerVelX, pointerVelY; Point? pointerWas;
 
         /// Lets everything that pushes the bulbs act for `dt` seconds. True while any bulb is still moving.
@@ -1068,7 +1070,9 @@ namespace BoostBar
             foreach (var d in displays)
             {
                 d.Scene.Cap = LightPrefs.SnowPiles && SnowLevel > 0 ? Math.Min(3, (int)(snowing / 40)) : 0;
-                d.Scene.DripDir = LightPrefs.Drip && LightPrefs.Source == LightSource.Pattern ? Engine.Travel : 0;
+                // icicles drip: a bulb's delay below the one above, quicker with the speed
+                d.Scene.DripDelay = LightPrefs.Drip && LightPrefs.Source == LightSource.Pattern && !reduceMotion ? 0.16 - 0.1 * Math.Max(0, Math.Min(1, Engine.Speed)) : 0;
+                d.Scene.DripClock = DripWatch.Elapsed.TotalSeconds;
                 if (!d.Scene.Render(frameLeds, hang, lit, Engine.Intensity, scaleBrightness)) continue;
                 changed = true;
                 var k = d.Scene.Look.Retro ? Math.Max(1, (int)Math.Round(LightScene.RetroPx * d.Scale)) : 1;
@@ -1453,8 +1457,13 @@ namespace BoostBar
                 var tapeScene = new LightScene(800, 500, 24, 480, 2, tapeLook, new[] { new LightScene.Span { X0 = 100, Y0 = 200, X1 = 600, Y1 = 200, Sag = 40 } });
                 Check("an LED strip stays straight however much the string would droop", tapeScene.Bulbs.Select(b => b.Y).Distinct().Count() == 1);
                 Check("the weather's wind: a west wind carries the snow right, an east wind left, a north wind neither, and a gale is capped", LightPrefs.SnowDrift(5, 270) > 50 && LightPrefs.SnowDrift(5, 90) < -50 && Math.Abs(LightPrefs.SnowDrift(5, 0)) < 0.001 && LightPrefs.SnowDrift(40, 270) == 120);
-                Func<int, int> litRow = off => Enumerable.Range(0, 3).First(r => (LightScene.DripIndex(74, r, -1, 300) + off) % 3 == 0);
-                Check("icicles drip: a chase moves down a drop, a meteor's place does too, and the string wraps", litRow(0) == 2 && litRow(1) == 0 && litRow(2) == 1 && LightScene.DripIndex(74, 2, 1, 300) == 76 && LightScene.DripIndex(1, 3, -1, 10) == 8);
+                {
+                    // a drop's point of the pattern lights up at t = 1: the top bulb shows it at once, each bulb below a delay later
+                    var dOff = new Led { B = 0 }; var dOn = new Led { B = 1 };
+                    var dh = new List<(double T, Led L)> { (0, dOff), (0.5, dOff), (1, dOn), (1.1, dOn), (1.2, dOn), (1.3, dOn) };
+                    var rows = Enumerable.Range(0, 4).Select(r => LightScene.DripSample(dh, 1.15 - r * 0.1).B).ToArray();
+                    Check("icicles drip: a change starts at a drop's top bulb and runs down it, one delay a bulb", rows.SequenceEqual(new double[] { 1, 1, 0, 0 }));
+                }
                 {
                     // one bulb let go from the side: it swings through, loses height each swing, and comes to rest
                     double th = 0.4, om = 0, peak = 0, lastTh = 0.4; var crossings = 0;
