@@ -18,7 +18,15 @@ from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
 
 from . import alerts as alerts_mod, corners as corners_mod, dbus_api, lights as lights_mod, logfile, monitors, \
     power, prefs as prefs_mod, render, updater  # noqa: E402
-from .radar import Radar  # noqa: E402
+from .radar import Radar, width_for  # noqa: E402
+
+
+def radar_width(span, w):
+    """Metres across for the radar: the setting, and for Automatic what the weather is doing (raining now, or a
+    50% chance of rain today)."""
+    wet = w.kind() in ('rain', 'snow', 'storm') or bool(w.alerts)
+    pop = w.days[0][4] if w.days and len(w.days[0]) > 4 else None
+    return width_for(span, 'raining' if wet else 'rain_forecast' if (pop or 0) >= 50 else 'clear')
 from . import weather as weather_mod  # noqa: E402
 from .weather import Weather  # noqa: E402
 
@@ -238,7 +246,8 @@ class Popup(Gtk.Window):
         self.resize(self.W, self.H)
         if piece == 'weather' and self.weather_extra()[1]:
             s = self.app.state
-            self.radar.want(s.prefs['weather_lat'], s.prefs['weather_lon'])
+            self.radar.want(s.prefs['weather_lat'], s.prefs['weather_lon'],
+                            radar_width(s.prefs.get('weather_radar_span', 'auto'), s.weather))
             if not self.radar_timer:                      # the loop: two frames a second while the hover is up
                 self.radar_timer = GLib.timeout_add(500, self._radar_tick)
         bx, by = bar.get_position()
@@ -359,7 +368,7 @@ class Popup(Gtk.Window):
                         render.text(cr, '%d%%' % pop, cx, y + 57, 8, color=(0.45, 0.75, 1.0, 1), w=col, align='center')
                 y += 64
             if radar:
-                self.radar.draw(cr, 12, y, self.W - 24, self.radar_frame)
+                self.radar.draw(cr, 12, y, self.W - 24, self.radar_frame, miles=self.app.prefs['fahrenheit'])
         if series and any(series):
             cr.save()
             cr.translate(12, max(y, 72))

@@ -12,6 +12,30 @@ import urllib.request
 
 ZOOM = 6                 # about 300 miles (500 km) across at US latitudes
 SIZE = 256               # the picture, in pixels
+AROUND = 40075017.0      # the equator, in metres
+
+# How much ground the picture spans, side to side, as on the Mac and Windows. 'auto' is the regional view, closing in
+# as rain gets nearer: 260 miles, 100 with rain in the forecast, 50 when it's raining.
+SPANS = [('auto', "Automatic: 260 miles, 100 with rain in the forecast, 50 when it's raining"),
+         ('wide', '500 miles across (800 km)'), ('regional', '260 miles across (420 km)'),
+         ('local', '100 miles across (160 km)'), ('close', '50 miles across (80 km)'), ('tight', '25 miles across (40 km)')]
+METERS = {'wide': 805000, 'regional': 420000, 'local': 161000, 'close': 80500, 'tight': 40250}
+
+
+def width_for(span, outlook):
+    """Metres across for a span setting; outlook is 'clear', 'rain_forecast' or 'raining' (used by 'auto')."""
+    if span in METERS:
+        return METERS[span]
+    return METERS[{'raining': 'close', 'rain_forecast': 'local'}.get(outlook, 'regional')]
+
+
+def zoom_for(width, lat, size=SIZE):
+    """The closest tile zoom whose pixels are no finer than the picture needs (RainViewer's free tiles stop at 7):
+    (zoom, how many of its pixels the width spans)."""
+    around = AROUND * math.cos(math.radians(max(-85.0, min(85.0, lat))))
+    z = int(math.floor(math.log(around * size / (256.0 * max(width, 1)), 2)))
+    z = max(3, min(7, z))
+    return z, max(16, int(round(width / (around / (256.0 * 2 ** z)))))
 FRAMES = 6
 UA = 'BoostBar-Linux (github.com/macsboost/BoostBar)'
 BORDERS = 'https://mesonet.agron.iastate.edu/c/tile.py/1.0.0/usstates/%d/%d/%d.png'
@@ -54,13 +78,15 @@ class Radar:
         self.frames = []          # [(cairo surface, minutes old)]
         self.borders = None
         self.where = None
+        self.zoom, self.px, self.width = ZOOM, SIZE, 0
         self.fetched = 0.0
         self.busy = False
         self.problem = ''
 
-    def want(self, lat, lon):
-        """Called when the hover shows: fetch if there's nothing yet, the place moved, or it's ten minutes old."""
-        where = (round(lat, 2), round(lon, 2))
+    def want(self, lat, lon, width=METERS['regional']):
+        """Called when the hover shows: fetch if there's nothing yet, the place or the view moved, or it's ten minutes
+        old. `width`: metres across."""
+        where = (round(lat, 2), round(lon, 2), int(width))
         if self.busy or (where == self.where and time.time() - self.fetched < 600):
             return
         self.busy = True
@@ -70,10 +96,10 @@ class Radar:
 
     def _compose(self, lat, lon, url_of):
         import cairo
-        surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, SIZE, SIZE)
+        surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, self.px, self.px)
         cr = cairo.Context(surf)
         got = 0
-        for tx, ty, dx, dy in tiles_for(lat, lon):
+        for tx, ty, dx, dy in tiles_for(lat, lon, self.zoom, self.px):
             try:
                 tile = cairo.ImageSurface.create_from_png(io.BytesIO(_get(url_of(tx, ty))))
             except Exception:
@@ -84,14 +110,16 @@ class Radar:
         return surf if got else None
 
     def _work(self, lat, lon, where):
+        self.zoom, self.px = zoom_for(where[2], lat)
+        self.width = where[2]
         try:
             maps = json.loads(_get('https://api.rainviewer.com/public/weather-maps.json').decode('utf-8'))
             frames = []
             for base, age in frame_list(maps):
-                s = self._compose(lat, lon, lambda x, y, b=base: '%s/256/%d/%d/%d/2/1_1.png' % (b, ZOOM, x, y))
+                s = self._compose(lat, lon, lambda x, y, b=base: '%s/256/%d/%d/%d/2/1_1.png' % (b, self.zoom, x, y))
                 if s is not None:
                     frames.append((s, age))
-            borders = self.borders or self._compose(lat, lon, lambda x, y: BORDERS % (ZOOM, x, y))
+            borders = self.borders or self._compose(lat, lon, lambda x, y: BORDERS % (self.zoom, x, y))
             self.frames, self.borders, self.where = frames, borders, where
             self.problem = '' if frames else 'No radar for this place right now.'
         except Exception as e:
@@ -101,7 +129,7 @@ class Radar:
         if self.on_change:
             self.on_change()
 
-    def draw(self, cr, x, y, size, index):
+    def draw(self, cr, x, y, size, index, miles=True):
         """Frame `index` (it wraps) at x, y, scaled to size x size, with the place marked and the credit."""
         from .render import rounded, text
         cr.save()
@@ -109,7 +137,7 @@ class Radar:
         cr.clip()
         cr.set_source_rgb(0.30, 0.35, 0.40)     # light enough for the state lines (drawn in black) to show
         cr.paint()
-        k = size / float(SIZE)
+        k = size / float(self.px)
         cr.translate(x, y)
         cr.scale(k, k)
         age = None
@@ -120,14 +148,17 @@ class Radar:
         if self.borders is not None:            # over the rain, so the coast and state lines stay readable
             cr.set_source_surface(self.borders, 0, 0)
             cr.paint()
-        cr.arc(SIZE / 2, SIZE / 2, 3.5, 0, 2 * math.pi)
+        cr.arc(self.px / 2.0, self.px / 2.0, 3.5 / k, 0, 2 * math.pi)
         cr.set_source_rgb(1, 1, 1)
         cr.fill_preserve()
         cr.set_source_rgb(0, 0, 0)
-        cr.set_line_width(1)
+        cr.set_line_width(1 / k)
         cr.stroke()
         cr.restore()
         msg = 'Loading the radar…' if self.busy and not self.frames else (self.problem if not self.frames else
               ('Now' if not age else '%d min ago' % age))
         text(cr, msg, x + 6, y + 13, 9, color=(1, 1, 1, 0.9), bold=True)
         text(cr, 'Radar: RainViewer', x, y + size - 5, 7.5, color=(1, 1, 1, 0.6), w=size - 6, align='right')
+        if self.width and self.frames:
+            across = ('%d mi' % (round(self.width / 1609.344 / 10) * 10)) if miles else ('%d km' % (round(self.width / 1000.0 / 10) * 10))
+            text(cr, across + ' across', x + 6, y + size - 5, 7.5, color=(1, 1, 1, 0.6))

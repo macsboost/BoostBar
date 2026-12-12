@@ -92,6 +92,12 @@ def selftest():
     maps = {'host': 'https://h', 'radar': {'past': [{'time': 1000 + 600 * i, 'path': '/p%d' % i} for i in range(13)]}}
     fl = radar.frame_list(maps)
     expect(len(fl) == 6 and fl[-1] == ('https://h/p12', 0) and fl[0][1] == 50 and radar.frame_list({}) == [], 'radar frame list')
+    # radar zoom: Automatic closes in with rain; tiles stop at zoom 7, so the tightest view is fewer pixels, scaled up
+    expect(radar.width_for('auto', 'clear') == 420000 and radar.width_for('auto', 'raining') == 80500
+           and radar.width_for('wide', 'raining') == 805000, 'radar zoom setting')
+    z1, n1 = radar.zoom_for(420000, 33.7)
+    z2, n2 = radar.zoom_for(40250, 33.7)
+    expect(3 <= z1 <= 7 and 128 <= n1 <= 256 and z2 == 7 and n2 < 64, 'radar tile zoom for each width (%d/%d, %d/%d)' % (z1, n1, z2, n2))
     # forecast days and severe weather alerts
     days = weather.parse_days({'time': ['2026-12-09', '2026-12-10'], 'weather_code': [3, 61], 'temperature_2m_max': [60.1, 55],
                                'temperature_2m_min': [44, 40], 'precipitation_probability_max': [10, 80]})

@@ -61,6 +61,7 @@ DEFAULTS = {
     'eye_moods': True,
     'santa_hat': 'december',      # december, always, never
     'weather_radar': True,
+    'weather_radar_span': 'auto',  # see radar.SPANS
     # the GNOME Shell extension has shown BoostBar in the top bar at least once
     'top_bar_seen': False,
 }
