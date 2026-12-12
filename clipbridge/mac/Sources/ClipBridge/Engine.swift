@@ -216,6 +216,7 @@ protocol ClipboardWriter: AnyObject {
     func writeFiles(_ bundle: Data)                 // 0.4.14: a files bundle (see packFiles)
     func writeRich(_ r: RichText)                   // 0.4.15: text with its formatting
     func writeOffer(_ meta: [String: Any], _ manifest: Data)   // 0.4.15: files to fetch when the user pastes
+    func willWrite(_ meta: [String: Any], from: String)       // 0.4.18: whose copy the next write is, for the paste notice
 }
 
 protocol Transport: AnyObject {
@@ -1396,6 +1397,7 @@ final class Engine {
     }
 
     private func write(_ meta: [String: Any], _ data: Data) {
+        clip?.willWrite(meta, from: nameOf(strv(meta["origin"])))
         switch strv(meta["kind"]) {
         case "text": clip?.writeText(String(decoding: data, as: UTF8.self))
         case "files": clip?.writeFiles(data)
@@ -1464,6 +1466,9 @@ final class Engine {
     }
 
     var plainOnly: Bool { store.bool("plain_only") }
+
+    /// 0.4.18: the paste notice: "every" paste (the default), only "slow" ones (a transfer still running after 1 s), or "off".
+    var pasteNotice: String { let v = strv(store.get("paste_notice")); return ["every", "slow", "off"].contains(v) ? v : "every" }
 
     /// 0.4.15: a text copy that also has formatting. Formatting that is too big, or switched off, is left out and
     /// the copy goes as plain text.
@@ -2053,7 +2058,8 @@ final class Engine {
     /// names; anything the disk refuses goes into a .zip in its place. Interruptions are retried, resuming where they
     /// stopped, for up to 15 minutes without progress. Blocks until done. Returns the top-level files and folders,
     /// or nil and why not.
-    func fetchOffer(_ meta: [String: Any], _ manifest: Data, into dest: URL) -> (urls: [URL]?, note: String?) {
+    func fetchOffer(_ meta: [String: Any], _ manifest: Data, into dest: URL,
+                    started: ((Transfer) -> Void)? = nil) -> (urls: [URL]?, note: String?) {
         guard let man = parseManifest(manifest) else { return (nil, "the list of files could not be read") }
         let origin = strv(meta["origin"])
         let total = man.files.reduce(0) { $0 + $1.size }
@@ -2077,6 +2083,7 @@ final class Engine {
         peer.done = job.have.reduce(0, +)
         lock.lock(); jobs[xid] = job; transfers[xid] = tr; lock.unlock()
         ui?.transfer(tr)
+        started?(tr)
         let act = ProcessInfo.processInfo.beginActivity(options: [.idleSystemSleepDisabled, .userInitiated], reason: "ClipBridge is receiving files")
         defer { ProcessInfo.processInfo.endActivity(act) }
         var note: String?, attempts = 0

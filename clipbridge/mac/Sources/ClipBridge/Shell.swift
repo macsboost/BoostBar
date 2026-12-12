@@ -81,6 +81,86 @@ enum Art {
 
 /// The hover panel: a chart and progress during a transfer; otherwise each member's connection in depth and the last
 /// transfer. Shown on hover, and kept open by a left click on the paperclip.
+/// 0.4.18: the paste notice under the paperclip: what was pasted, from where, and for files sent when pasted, a live
+/// progress bar with a × to cancel.
+final class NoticeView: NSView {
+    weak var shell: Shell?
+    var info: PasteInfo?
+    var shownAt = Date(), endedAt: Date?
+    var hovering = false
+    override var isFlipped: Bool { true }
+    var closeRect: NSRect { NSRect(x: bounds.width - 24, y: 6, width: 18, height: 18) }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach { removeTrackingArea($0) }
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
+    }
+    override func mouseEntered(with event: NSEvent) { hovering = true }
+    override func mouseExited(with event: NSEvent) { hovering = false }
+    override func mouseDown(with event: NSEvent) {
+        let p = convert(event.locationInWindow, from: nil)
+        if closeRect.insetBy(dx: -4, dy: -4).contains(p) { shell?.closeNotice(cancel: true) }
+    }
+
+    var wantedSize: NSSize {
+        var h: CGFloat = 60
+        if info?.detail != nil { h += 17 }
+        if info?.transfer != nil { h += 40 }
+        return NSSize(width: 340, height: max(h, info?.thumb != nil ? 76 : 0))
+    }
+
+    override func draw(_ dirty: NSRect) {
+        NSColor.windowBackgroundColor.setFill()
+        NSBezierPath(roundedRect: bounds, xRadius: 8, yRadius: 8).fill()
+        guard let info = info else { return }
+        var x: CGFloat = 12
+        if let t = info.thumb {
+            t.draw(in: NSRect(x: 10, y: 10, width: 56, height: 56), from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+            x = 76
+        }
+        let w = bounds.width - x - 30
+        func text(_ s: String, _ y: CGFloat, _ font: NSFont, _ color: NSColor) {
+            let st = NSMutableParagraphStyle(); st.lineBreakMode = .byTruncatingMiddle
+            (s as NSString).draw(in: NSRect(x: x, y: y, width: w, height: 17), withAttributes: [.font: font, .foregroundColor: color, .paragraphStyle: st])
+        }
+        let tr = info.transfer
+        let state = tr?.state ?? "done"
+        let head = tr == nil ? "Pasted from \(info.from)"
+            : state == "active" ? "Pasting from \(info.from)" : state == "done" ? "Pasted from \(info.from)" : "Paste stopped"
+        text(head, 10, .systemFont(ofSize: 12, weight: .semibold), .labelColor)
+        text(info.title, 28, .systemFont(ofSize: 12), .labelColor)
+        var y: CGFloat = 46
+        if let d = info.detail { text(d, y, .systemFont(ofSize: 11), .secondaryLabelColor); y += 17 }
+        // the close button
+        let c = closeRect
+        NSColor.tertiaryLabelColor.setStroke()
+        let xp = NSBezierPath(); xp.lineWidth = 1.5
+        xp.move(to: NSPoint(x: c.minX + 5, y: c.minY + 5)); xp.line(to: NSPoint(x: c.maxX - 5, y: c.maxY - 5))
+        xp.move(to: NSPoint(x: c.maxX - 5, y: c.minY + 5)); xp.line(to: NSPoint(x: c.minX + 5, y: c.maxY - 5))
+        xp.stroke()
+        // the bar: full for a quick paste, live for files sent when pasted
+        let frac = tr?.fraction ?? 1
+        let bar = NSRect(x: x, y: y + 2, width: bounds.width - x - 12, height: 6)
+        NSColor.black.withAlphaComponent(0.15).setFill()
+        NSBezierPath(roundedRect: bar, xRadius: 3, yRadius: 3).fill()
+        (state == "failed" || state == "cancelled" ? NSColor.systemRed : NSColor.controlAccentColor).setFill()
+        NSBezierPath(roundedRect: NSRect(x: bar.minX, y: bar.minY, width: max(6, bar.width * CGFloat(frac)), height: bar.height), xRadius: 3, yRadius: 3).fill()
+        guard let t = tr else { return }
+        var line: String
+        if state == "active" {
+            line = "\(human(Double(t.doneBytes))) of \(human(Double(t.totalBytes)))  ·  \(human(t.rate()))/s"
+            if let left = t.secondsLeft() { line += "  ·  about \(Int(left.rounded())) s left" }
+        } else if state == "done" {
+            line = String(format: "Done: %@ in %.0f s", human(Double(t.doneBytes)), max(1, (t.finished ?? now()) - t.started))
+        } else {
+            line = state == "cancelled" ? "Cancelled" : "Stopped"
+        }
+        text(line, y + 14, .monospacedDigitSystemFont(ofSize: 11, weight: .regular), .secondaryLabelColor)
+        if let n = t.peers.values.compactMap({ $0.note }).first, state == "active" { text(n, y + 30, .systemFont(ofSize: 11), .systemOrange) }
+    }
+}
+
 final class HoverView: NSView {
     weak var shell: Shell?
     var pinned = false
@@ -256,6 +336,8 @@ final class Shell: NSObject, EngineUI, NSMenuDelegate {
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let panel = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
     private let hover = HoverView()
+    private let notice = NoticeView()
+    private let noticePanel = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
     private let menu = NSMenu()
     private var dirty = true
     private var hovering = false
@@ -288,6 +370,13 @@ final class Shell: NSObject, EngineUI, NSMenuDelegate {
             b.sendAction(on: [.leftMouseDown, .rightMouseDown])
         }
         hover.shell = self
+        notice.shell = self
+        noticePanel.contentView = notice
+        noticePanel.isOpaque = false
+        noticePanel.backgroundColor = .clear
+        noticePanel.hasShadow = true
+        noticePanel.level = .statusBar
+        clip.onPaste = { [weak self] info in self?.showNotice(info) }
         panel.contentView = hover
         panel.isOpaque = false
         panel.backgroundColor = .clear
@@ -333,7 +422,56 @@ final class Shell: NSObject, EngineUI, NSMenuDelegate {
         }.max { ($0.finished ?? 0) < ($1.finished ?? 0) }
     }
 
+    // MARK: 0.4.18: the paste notice
+    func showNotice(_ info: PasteInfo) {
+        let mode = engine.pasteNotice
+        if mode == "off" || (mode == "slow" && info.transfer == nil) { return }
+        notice.info = info
+        notice.shownAt = Date()
+        notice.endedAt = nil
+        noticeTick()
+    }
+
+    func closeNotice(cancel: Bool) {
+        if cancel, let t = notice.info?.transfer, t.state == "active" { engine.cancelTransfer(t.id); return }
+        notice.info = nil
+        noticePanel.orderOut(nil)
+    }
+
+    /// Shows, updates or hides the notice: a quick paste for 1.5 s; a transfer while it runs (with "only transfers over
+    /// 1 second", once it has run that long), then 2 s after it is done, or 5 s after it stopped. Hovering keeps it.
+    private func noticeTick() {
+        guard let info = notice.info else { return }
+        let t = info.transfer
+        if let t = t, t.state != "active" {
+            if notice.endedAt == nil {
+                notice.endedAt = Date()
+                if engine.pasteNotice == "slow" && !noticePanel.isVisible { closeNotice(cancel: false); return }
+            }
+        } else if t == nil && notice.endedAt == nil {
+            notice.endedAt = notice.shownAt
+        }
+        let hold: TimeInterval = t == nil ? 1.5 : (t?.state == "done" ? 2 : 5)
+        if let e = notice.endedAt, Date().timeIntervalSince(e) > hold, !notice.hovering { closeNotice(cancel: false); return }
+        if engine.pasteNotice == "slow" && t?.state == "active" && Date().timeIntervalSince(notice.shownAt) < 1 { return }
+        let size = notice.wantedSize
+        var frame = NSRect(origin: .zero, size: size)
+        if item.isVisible, let b = item.button, let w = b.window {
+            let f = w.convertToScreen(b.convert(b.bounds, to: nil))
+            var x = f.midX - size.width / 2
+            if let s = w.screen { x = max(s.visibleFrame.minX + 4, min(x, s.visibleFrame.maxX - size.width - 4)) }
+            let below = panel.isVisible ? panel.frame.minY : f.minY
+            frame.origin = NSPoint(x: x, y: below - size.height - 6)
+        } else if let s = NSScreen.main {                // the paperclip is hidden: the right end of the menu bar
+            frame.origin = NSPoint(x: s.visibleFrame.maxX - size.width - 8, y: s.visibleFrame.maxY - size.height - 6)
+        }
+        noticePanel.setFrame(frame, display: true)
+        notice.needsDisplay = true
+        if !noticePanel.isVisible { noticePanel.orderFrontRegardless() }
+    }
+
     private func tick() {
+        noticeTick()
         let active = engine.activeTransfer()
         if active == nil && !dirty && !hovering && !hover.pinned { return }
         dirty = false
@@ -463,6 +601,8 @@ final class Shell: NSObject, EngineUI, NSMenuDelegate {
         set.append(.separator())
         set.append(mi("Reachable from Other Networks", #selector(toggleReachable), on: e.reachableEnabled))
         set.append(mi("Send Formatting with Text", #selector(toggleFormatting), on: !e.plainOnly))
+        set.append(sub("Paste Notice", [("every", "Every Paste"), ("slow", "Only Transfers Over 1 Second"), ("off", "Off")].map {
+            mi($0.1, #selector(setPasteNotice(_:)), on: e.pasteNotice == $0.0, rep: $0.0) }))
         set.append(sub("Keep Copies Available For", [(120, "2 Minutes (like Apple's own sync)"), (300, "5 Minutes"), (900, "15 Minutes")].map {
             mi($0.1, #selector(setKeep(_:)), on: Int(e.keepSeconds) == $0.0, tag: $0.0) }))
         set.append(sub("Largest Copy on the Network", Limits.networkChoicesMB.map {
@@ -489,6 +629,7 @@ final class Shell: NSObject, EngineUI, NSMenuDelegate {
         menu.addItem(mi("Quit ClipBridge Beta", #selector(quit)))
     }
 
+    @objc private func setPasteNotice(_ s: NSMenuItem) { engine.store.set("paste_notice", (s.representedObject as? String) ?? "every") }
     @objc private func toggleFormatting() { engine.store.set("plain_only", !engine.plainOnly) }
     @objc private func togglePause() { engine.store.set("paused", !engine.store.bool("paused")); dirty = true }
     @objc private func toggleWatch() { engine.watchOnly.toggle(); dirty = true }

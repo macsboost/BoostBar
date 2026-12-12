@@ -208,18 +208,17 @@ final class ClipboardWatcher: ClipboardWriter {
             if ext == "jpg" || ext == "jpeg" { return (u.files[0].data, ClipboardWatcher.jpeg) }
             return nil
         }()
-        DispatchQueue.main.async {
-            var change = -1
-            if !urls.isEmpty && self.pb.changeCount == self.last {   // else the user copied something we haven't read yet: theirs wins
-                self.pb.clearContents()
-                self.pb.writeObjects(urls.map { $0 as NSURL })
-                if let p = pic, let item = self.pb.pasteboardItems?.first {
-                    item.setData(p.0, forType: p.1)
-                    if let tiff = NSImage(data: p.0)?.tiffRepresentation { item.setData(tiff, forType: .tiff) }
-                }
-                self.last = self.pb.changeCount
-                change = self.last
-            }
+        let size = u.files.reduce(0) { $0 + $1.data.count }
+        let folders = Set(u.dirs.filter { !$0.contains("/") })
+        let info = PasteInfo(from: from, title: ClipboardWatcher.filesTitle(urls.map { $0.lastPathComponent }, files: u.files.count,
+                                                                                size: size, folders: folders), detail: nil,
+                             thumb: pic.flatMap { NSImage(data: $0.0) })
+        var items: [[NSPasteboard.PasteboardType: () -> Data?]] = urls.map { u in [.fileURL: { Data(u.absoluteString.utf8) }] }
+        if let p = pic, !items.isEmpty {
+            items[0][p.1] = { p.0 }
+            items[0][.tiff] = { NSImage(data: p.0)?.tiffRepresentation }
+        }
+        promise(items, info) { change in
             DispatchQueue.global().asyncAfter(deadline: .now() + keep) { self.expire(dir, change: change, keep: keep) }
         }
     }
@@ -255,6 +254,10 @@ final class ClipboardWatcher: ClipboardWriter {
             return
         }
         let p = OfferPromise(meta: meta, manifest: manifest, dir: dir, keep: keep, watcher: self)
+        let size = man.files.reduce(0) { $0 + $1.size }
+        let folders = Set(man.dirs.filter { !$0.contains("/") })
+        p.info = PasteInfo(from: from, title: ClipboardWatcher.filesTitle(topLevel(man.files, man.dirs), files: man.files.count,
+                                                                           size: size, folders: folders), detail: nil)
         DispatchQueue.main.async {
             guard self.pb.changeCount == self.last else { self.expire(dir, change: -1, keep: keep); return }
             var items: [NSPasteboardItem] = []
@@ -410,26 +413,84 @@ final class ClipboardWatcher: ClipboardWriter {
         return (intv(p[kCGImagePropertyPixelWidth]), intv(p[kCGImagePropertyPixelHeight]))
     }
 
-    func writeText(_ s: String) {
+    // MARK: 0.4.18: copies go on the clipboard as promises, so ClipBridge sees the paste (the first app to ask)
+
+    /// What the notice says about the copy now on the clipboard; set by the engine just before it writes.
+    private var writing: (from: String, meta: [String: Any])?
+    private var current: PasteSource?              // the copy now on the clipboard, kept alive while it is
+    var onPaste: ((PasteInfo) -> Void)?             // set by the shell: shows the paste notice
+
+    func willWrite(_ meta: [String: Any], from: String) { writing = (from, meta) }
+
+    private var from: String { writing?.from ?? "another machine" }
+
+    private func textInfo(_ kind: String, _ text: String) -> PasteInfo {
+        let n = text.count
+        var detail: String?
+        if engine?.showContent == true {             // the first line, only when the log may show content too
+            let line = text.split(whereSeparator: \.isNewline).first.map { String($0).trimmingCharacters(in: .whitespaces) } ?? ""
+            if !line.isEmpty { detail = line.count > 80 ? String(line.prefix(79)) + "\u{2026}" : line }
+        }
+        return PasteInfo(from: from, title: "\(kind), \(n.formatted()) \(n == 1 ? "character" : "characters")", detail: detail)
+    }
+
+    /// Puts items on the clipboard whose data is handed over when an app asks for it: the paste.
+    private func promise(_ items: [[NSPasteboard.PasteboardType: () -> Data?]], _ info: PasteInfo, done: ((Int) -> Void)? = nil) {
         DispatchQueue.main.async {
-            if self.pb.changeCount != self.last { return }   // the user copied something we haven't read yet: theirs wins
+            // the user copied something we haven't read yet: theirs wins (done gets -1: nothing of ours to clear later)
+            if self.pb.changeCount != self.last || items.isEmpty { done?(-1); return }
+            let src = PasteSource(info: info, watcher: self)
+            let objs: [NSPasteboardItem] = items.map { types in
+                let it = NSPasteboardItem()
+                it.setDataProvider(src, forTypes: Array(types.keys))
+                src.data[ObjectIdentifier(it)] = types
+                return it
+            }
             self.pb.clearContents()
-            self.pb.setString(s, forType: .string)
-            self.last = self.pb.changeCount          // our own write is not a new copy
+            self.pb.writeObjects(objs)
+            self.last = self.pb.changeCount
+            self.current = src
+            done?(self.last)
         }
     }
 
-    /// Puts the picture on the clipboard as it arrived (PNG or JPEG) and as TIFF, which every Mac app can paste.
+    /// Called by a promise the first time an app asks for its data.
+    fileprivate func pasted(_ info: PasteInfo) { DispatchQueue.main.async { self.onPaste?(info) } }
+
+    func writeText(_ s: String) {
+        promise([[.string: { Data(s.utf8) }]], textInfo("Text", s))
+    }
+
+    /// Puts the picture on the clipboard as it arrived (PNG, JPEG or GIF) and as TIFF, which every Mac app can paste.
     func writeImage(_ data: Data, mime: String) {
-        DispatchQueue.main.async {
-            if self.pb.changeCount != self.last { return }   // the user copied something we haven't read yet: theirs wins
-            let item = NSPasteboardItem()
-            item.setData(data, forType: mime == "image/png" ? ClipboardWatcher.png : mime == "image/gif" ? ClipboardWatcher.gif : ClipboardWatcher.jpeg)
-            if let tiff = NSImage(data: data)?.tiffRepresentation { item.setData(tiff, forType: .tiff) }
-            self.pb.clearContents()
-            self.pb.writeObjects([item])
-            self.last = self.pb.changeCount
+        let t = mime == "image/png" ? ClipboardWatcher.png : mime == "image/gif" ? ClipboardWatcher.gif : ClipboardWatcher.jpeg
+        let (w, h) = ClipboardWatcher.pixelSize(data)
+        let fmt = ["image/png": "PNG", "image/jpeg": "JPEG", "image/gif": "GIF"][mime] ?? "Picture"
+        let info = PasteInfo(from: from, title: "\(fmt), \(w) × \(h), \(human(Double(data.count)))", detail: nil, thumb: NSImage(data: data))
+        promise([[t: { data }, .tiff: { NSImage(data: data)?.tiffRepresentation }]], info)
+    }
+
+    /// 0.4.15: text with its formatting, for apps that paste formatted.
+    func writeRich(_ r: RichText) {
+        var types: [NSPasteboard.PasteboardType: () -> Data?] = [.string: { Data(r.text.utf8) }]
+        if var h = r.html, !h.isEmpty {
+            // HTML from Windows often names no character set; without one, Mac apps guess wrong for accents
+            if String(decoding: h.prefix(2048), as: UTF8.self).range(of: "charset", options: .caseInsensitive) == nil {
+                h = Data("<meta charset=\"utf-8\">".utf8) + h
+            }
+            types[.html] = { h }
         }
+        if let x = r.rtf, !x.isEmpty { types[.rtf] = { x } }
+        promise([types], textInfo("Formatted text", r.text))
+    }
+
+    /// What the notice says about received files: the first name (or folder), how many more, and the size.
+    static func filesTitle(_ tops: [String], files: Int, size: Int, folders: Set<String>) -> String {
+        guard let first = tops.first else { return "\(files) files, \(human(Double(size)))" }
+        var t = first
+        if tops.count > 1 { t += " + \(tops.count - 1) more" }
+        else if folders.contains(first) { t += " (folder, \(files) \(files == 1 ? "file" : "files"))" }
+        return t + ", " + human(Double(size))
     }
 }
 
@@ -441,6 +502,7 @@ final class OfferPromise: NSObject, NSPasteboardItemDataProvider {
     var change = -1
     var state = 0                   // 0 not asked for yet, 1 fetching, 2 fetched, 3 failed or over
     var urls: [URL] = []            // what the fetch put in dir: exact names, or a .zip for a name the disk refused
+    var info = PasteInfo(from: "", title: "", detail: nil)
 
     init(meta: [String: Any], manifest: Data, dir: URL, keep: TimeInterval, watcher: ClipboardWatcher) {
         self.meta = meta; self.manifest = manifest; self.dir = dir; self.keep = keep; self.watcher = watcher
@@ -454,8 +516,13 @@ final class OfferPromise: NSObject, NSPasteboardItemDataProvider {
         if state == 0 {
             state = 1
             let e = watcher?.engine, meta = self.meta, manifest = self.manifest, dir = self.dir
+            let w = watcher, info = self.info
             spawn {
-                let got = e?.fetchOffer(meta, manifest, into: dir).urls
+                let got = e?.fetchOffer(meta, manifest, into: dir, started: { tr in
+                    var i = info
+                    i.transfer = tr
+                    w?.pasted(i)
+                }).urls
                 self.urls = got ?? []
                 self.watcher?.offerFetched(self, ok: got != nil)
                 self.state = got != nil ? 2 : 3     // set by the fetching thread: every waiting request below sees it
@@ -471,5 +538,28 @@ final class OfferPromise: NSObject, NSPasteboardItemDataProvider {
         var isDir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: u.path, isDirectory: &isDir) else { return }
         item.setString(URL(fileURLWithPath: u.path, isDirectory: isDir.boolValue).absoluteString, forType: .fileURL)
+    }
+}
+
+/// What the paste notice says.
+struct PasteInfo {
+    let from: String, title: String, detail: String?
+    var thumb: NSImage? = nil
+    var transfer: Transfer? = nil      // files sent when pasted: their transfer, for the progress bar
+}
+
+/// A copy on the clipboard whose data is handed over when an app asks for it. The first request is the paste.
+final class PasteSource: NSObject, NSPasteboardItemDataProvider {
+    let info: PasteInfo
+    weak var watcher: ClipboardWatcher?
+    var data: [ObjectIdentifier: [NSPasteboard.PasteboardType: () -> Data?]] = [:]
+    private var told = false
+
+    init(info: PasteInfo, watcher: ClipboardWatcher) { self.info = info; self.watcher = watcher }
+
+    func pasteboard(_ pasteboard: NSPasteboard?, item: NSPasteboardItem, provideDataForType type: NSPasteboard.PasteboardType) {
+        guard let d = data[ObjectIdentifier(item)]?[type]?() else { return }
+        if type == .fileURL, let s = String(data: d, encoding: .utf8) { item.setString(s, forType: type) } else { item.setData(d, forType: type) }
+        if !told { told = true; watcher?.pasted(info) }
     }
 }
