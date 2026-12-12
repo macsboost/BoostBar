@@ -246,7 +246,7 @@ final class HoverView: NSView {
 final class Shell: NSObject, EngineUI, NSMenuDelegate {
     static let showNote = Notification.Name("com.macsboost.clipbridge-beta.show")
     let engine: Engine
-    let clip = ClipboardWatcher()
+    let clip: ClipboardWatcher = { ClipboardWatcher.cleanReceived(olderThan: 0); return ClipboardWatcher() }()
     var lan: Lan!
     var ble: Ble!
     var portmap: PortMapper!

@@ -14,7 +14,7 @@ from gi.repository import Gdk, GdkPixbuf, GLib, Gtk  # noqa: E402
 import cairo  # noqa: E402
 
 from . import crypto as C  # noqa: E402
-from .engine import NETWORK_CHOICES_MB, Engine, describe  # noqa: E402
+from .engine import NETWORK_CHOICES_MB, Engine, describe, unpack_files  # noqa: E402
 
 try:
     gi.require_version("AyatanaAppIndicator3", "0.1")
@@ -95,6 +95,39 @@ def icon_file(cache, state, step=None, direction="send"):
 
 
 
+RECEIVE_ROOT = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "clipbridge", "received")
+
+
+def clean_received(older_than):
+    """Removes received files kept longer than `older_than` seconds (0 at start: everything from before)."""
+    import shutil
+    try:
+        for e in os.listdir(RECEIVE_ROOT):
+            p = os.path.join(RECEIVE_ROOT, e)
+            if e.startswith("20") and time.time() - os.path.getmtime(p) >= older_than:
+                shutil.rmtree(p, ignore_errors=True)
+    except OSError:
+        pass
+
+
+def read_files(paths, engine, counter):
+    """Reads copied files for sending, leaving out folders and anything unreadable."""
+    folders = sum(1 for p in paths if os.path.isdir(p))
+    keep = [p for p in paths if os.path.isfile(p)]
+    note = f"{folders} {'folder' if folders == 1 else 'folders'} left out: folders aren't copied yet" if folders else None
+    total = sum(os.path.getsize(p) for p in keep)
+    if total > engine.network_limit():
+        return engine.clipboard_files([], counter=counter,
+                                      note=f"files too big: {total / 1048576:.1f} MB, more than the largest copy on the network")
+    files = []
+    for p in keep:
+        try:
+            with open(p, "rb") as f:
+                files.append((os.path.basename(p), f.read(), int(os.path.getmtime(p) * 1000)))
+        except OSError:
+            pass
+    engine.clipboard_files(files, counter=counter, note=note if files else (note or "copied files could not be read"))
+
 def only_placeholders(t):
     """True for text made only of object placeholders (U+FFFC) and white space."""
     return all(c == "\ufffc" or c.isspace() for c in t)
@@ -109,6 +142,7 @@ class Clipboard:
         self.count = 0
         self.ignore_until = 0.0
         self.cb.connect("owner-change", self._changed)
+        clean_received(0)                   # 0.4.14: received files from before a restart are gone
 
     def _changed(self, *a):
         self.count += 1
@@ -136,8 +170,18 @@ class Clipboard:
             if ok:
                 threading.Thread(target=self.engine.clipboard_image, daemon=True,
                                  args=(bytes(data), "image/png", pixbuf.get_width(), pixbuf.get_height(), "this machine", n)).start()
+        def got_uris(cb, uris):
+            # 0.4.14: files copied in the file manager
+            paths = [GLib.filename_from_uri(u)[0] for u in (uris or []) if u.startswith("file://")]
+            if not paths:
+                return self.cb.request_text(got_text)
+            threading.Thread(target=read_files, args=(paths, self.engine, n), daemon=True).start()
+
         if self.engine:
-            self.cb.request_text(got_text)
+            if not secret and self.cb.wait_is_uris_available():
+                self.cb.request_uris(got_uris)
+            else:
+                self.cb.request_text(got_text)
 
     def write_text(self, text):
         def go():
@@ -146,6 +190,50 @@ class Clipboard:
             self.cb.store()
             return False
         GLib.idle_add(go)
+
+    def write_files(self, bundle):
+        """0.4.14: keeps received files ready and puts them on the clipboard as files (text/uri-list through wl-copy
+        or xclip, which the file manager pastes), or as their paths when neither is installed. They are removed when
+        the keep time runs out, as the copy is."""
+        files = unpack_files(bundle)
+        keep = self.engine.keep_seconds() if self.engine else 120
+        clean_received(keep)
+        if not files:
+            return
+        d = os.path.join(RECEIVE_ROOT, time.strftime("%Y-%m-%d %H.%M.%S"))
+        n = 2
+        while os.path.exists(d):
+            d = os.path.join(RECEIVE_ROOT, time.strftime("%Y-%m-%d %H.%M.%S") + f" {n}"); n += 1
+        os.makedirs(d, exist_ok=True)
+        paths = []
+        for name, data, mtime in files:
+            p, k = os.path.join(d, name), 2
+            while os.path.exists(p):
+                stem, ext = os.path.splitext(name)
+                p = os.path.join(d, f"{stem} {k}{ext}"); k += 1
+            try:
+                with open(p, "wb") as f:
+                    f.write(data)
+                if mtime:
+                    os.utime(p, (mtime / 1000, mtime / 1000))
+                paths.append(p)
+            except OSError:
+                pass
+        threading.Timer(keep, lambda: (__import__("shutil").rmtree(d, ignore_errors=True),
+                                       self.engine and self.engine._log(what="files removed",
+                                                                         note=f"received files no longer kept (after {keep:.0f} s)"))).start()
+        if not paths:
+            return
+        uris = "\r\n".join(GLib.filename_to_uri(p, None) for p in paths) + "\r\n"
+        self.ignore_until = time.time() + 1.0
+        for cmd in (["wl-copy", "--type", "text/uri-list"], ["xclip", "-selection", "clipboard", "-t", "text/uri-list"]):
+            try:
+                subprocess.run(cmd, input=uris.encode(), timeout=3, check=True,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                return
+            except Exception:
+                continue
+        self.write_text("\n".join(paths))
 
     def write_image(self, data, mime):
         def go():

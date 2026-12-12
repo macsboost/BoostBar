@@ -15,6 +15,7 @@ enum Limits {
         "network": (10 * 1024 * 1024, 1024 * 1024, 20, 256 * 1024), "bluetooth": (256 * 1024, 64 * 1024, 60, 4 * 1024)]
     static let speedCheckAfter = 2.0
     static let bluetooth = 4 * 1024 * 1024
+    static let bluetoothFiles = 1024 * 1024         // 0.4.14: files over Bluetooth (about 15 KB/s): 1 MB is about a minute
     static let bluetoothSeconds = 60.0
     static let defaultBleRate = 20_000.0
     static let keepDefault = 120        // how long a copy stays available to a machine that reconnects (0.4.11: 2 min, as Apple)
@@ -29,6 +30,10 @@ let imageMimes: Set<String> = ["image/png", "image/jpeg"]
 
 /// One line for the hover and the log: what a copy was, never what it said.
 func describe(kind: String, size: Int, mime: String, s: [String: Int]) -> String {
+    if kind == "files" {
+        let n = s["lines"] ?? 0                     // a files copy carries its count in "count" and in "lines"
+        return "\(n) \(n == 1 ? "file" : "files"), \(human(Double(size)))"
+    }
     if kind == "image" {
         let fmt = ["image/png": "PNG", "image/jpeg": "JPEG"][mime] ?? "image"
         return "image (\(fmt)), \(human(Double(size))), \(s["width"] ?? 0) × \(s["height"] ?? 0)"
@@ -37,6 +42,46 @@ func describe(kind: String, size: Int, mime: String, s: [String: Int]) -> String
 }
 
 func imageKey(_ w: Int, _ h: Int) -> String { "img:\(w)x\(h)" }
+
+/// 0.4.14: copied files travel as one bundle: "CBF1", a 4-byte big-endian manifest length, the manifest
+/// {"files":[{"name","size","mtime"(ms)}]} as JSON, then each file's bytes in order.
+struct FileEntry { let name: String; let data: Data; let mtime: Int }
+
+func packFiles(_ files: [FileEntry]) -> Data {
+    let man = jsonData(["files": files.map { ["name": $0.name, "size": $0.data.count, "mtime": $0.mtime] as [String: Any] }])
+    var out = Data("CBF1".utf8)
+    var n = UInt32(man.count).bigEndian
+    out.append(Data(bytes: &n, count: 4))
+    out.append(man)
+    for f in files { out.append(f.data) }
+    return out
+}
+
+func unpackFiles(_ d: Data) -> [FileEntry]? {
+    let b = [UInt8](d)
+    guard b.count >= 8, b[0] == 0x43, b[1] == 0x42, b[2] == 0x46, b[3] == 0x31 else { return nil }
+    let n = Int(b[4]) << 24 | Int(b[5]) << 16 | Int(b[6]) << 8 | Int(b[7])
+    guard n > 0, 8 + n <= b.count, let man = try? jsonDict(Data(b[8..<(8 + n)])),
+          let list = man["files"] as? [[String: Any]], !list.isEmpty else { return nil }
+    var at = 8 + n, out: [FileEntry] = []
+    for e in list {
+        let size = intv(e["size"])
+        guard size >= 0, at + size <= b.count else { return nil }
+        out.append(FileEntry(name: safeFileName(strv(e["name"])), data: Data(b[at..<(at + size)]), mtime: intv(e["mtime"])))
+        at += size
+    }
+    return at == b.count ? out : nil
+}
+
+/// A received file name kept to its last part, without characters any of the three systems refuse.
+func safeFileName(_ s: String) -> String {
+    let last = s.replacingOccurrences(of: "\\", with: "/").split(separator: "/").last.map(String.init) ?? ""
+    let bad = CharacterSet(charactersIn: "<>:\"|?*").union(.controlCharacters)
+    var n = String(last.unicodeScalars.map { bad.contains($0) ? "_" : Character($0) }).trimmingCharacters(in: .whitespaces)
+    while n.hasPrefix(".") { n.removeFirst() }
+    if n.isEmpty { n = "file" }
+    return String(n.prefix(200))
+}
 
 func nowMs() -> Int { Int(Date().timeIntervalSince1970 * 1000) }
 func now() -> TimeInterval { Date().timeIntervalSince1970 }
@@ -118,6 +163,7 @@ protocol EngineUI: AnyObject {
 protocol ClipboardWriter: AnyObject {
     func writeText(_ s: String)
     func writeImage(_ data: Data, mime: String)
+    func writeFiles(_ bundle: Data)                 // 0.4.14: a files bundle (see packFiles)
 }
 
 protocol Transport: AnyObject {
@@ -375,12 +421,14 @@ final class Engine {
 
     /// Which member connects over Bluetooth to `mid`: a member id, or "" for automatic; secs 0 = until changed.
     /// Both machines are told, the link in the wrong role is closed, and the side that should connect dials at once.
-    func setBleRole(_ mid: String, central: String, secs: Double = 0) {
+    func setBleRole(_ mid: String, central: String, secs: Double = 0, afterTest: Bool = false) {
         lock.lock()
         let all = sessions[mid] ?? []
         lock.unlock()
         if let s = all.first(where: { $0.kind == "network" }) ?? all.first(where: { $0.kind == "bluetooth" }) {
-            try? s.sendJSON(["t": "ble_role", "central": central, "secs": secs])
+            var msg: [String: Any] = ["t": "ble_role", "central": central, "secs": secs]
+            if afterTest { msg["after_test"] = true }
+            try? s.sendJSON(msg)
         }
         applyRole(mid, central: central, secs: secs, why: "set here")
     }
@@ -442,8 +490,10 @@ final class Engine {
             }
             out.append((who, speedTest(mid, kind: "bluetooth", progress: progress, cancelled: cancelled, checkStable: false)))
         }
-        if out.count > 1 || out.first?.result == nil { setBleRole(mid, central: "") }
-        if bleRoleSetting != "auto" { setBleRoleSetting(bleRoleSetting) }
+        // 0.4.14: a Bluetooth test always ends in automatic roles, here and on the other machine (a testing role
+        // left on had the laptop forcing its own role on every reconnect)
+        if bleRoleSetting != "auto" { store.set("ble_role", "auto") }
+        setBleRole(mid, central: "", afterTest: true)
         let fmt = { (v: Double?) in v.map { String(format: "%.1f KB/s", $0 / 1024) } ?? "failed" }
         log(["what": "speed test", "src": "bluetooth", "peer": mid, "note": "both roles: " + out.map { o in
             o.result.map { "\(o.who): \(strv(me["name"])) sends \(fmt($0.up)), receives \(fmt($0.down))" } ?? "\(o.who): not tested"
@@ -1072,13 +1122,15 @@ final class Engine {
             }
             lock.lock(); let lat = latest; lock.unlock()
             if let lat = lat, now() - lat.at < keepSeconds,
+               s.kind == "network" || lat.data.count <= (strv(lat.meta["kind"]) == "files" ? Limits.bluetoothFiles : Limits.bluetooth),
                (intv(lat.meta["ctr"]), strv(lat.meta["origin"])) > (intv(m["ctr"]), strv(m["origin"])) {
                 spawn { self.sendToSession(s, lat.meta, lat.data, nil) }
             }
         case "start":
             let size = intv(m["size"])
-            let limit = s.kind == "network" ? Limits.networkMax : Limits.bluetooth
-            let okKind = strv(m["kind"]) == "text" || (strv(m["kind"]) == "image" && imageMimes.contains(strv(m["mime"])))
+            let limit = s.kind == "network" ? Limits.networkMax : (strv(m["kind"]) == "files" ? Limits.bluetoothFiles : Limits.bluetooth)
+            let okKind = strv(m["kind"]) == "text" || strv(m["kind"]) == "files"
+                || (strv(m["kind"]) == "image" && imageMimes.contains(strv(m["mime"])))
             if size > limit || !okKind {
                 try? s.sendJSON(["t": "cancel", "id": id])
                 return
@@ -1108,6 +1160,10 @@ final class Engine {
             }
         case "ble_role":
             let c = strv(m["central"])
+            if c.isEmpty && (m["after_test"] as? Bool) == true && bleRoleSetting != "auto" {
+                store.set("ble_role", "auto")      // 0.4.14: the test the other machine ran is over: back to automatic
+                log(["what": "bluetooth", "peer": s.peerId, "note": "Bluetooth role setting back to automatic after a speed test"])
+            }
             if c.isEmpty || c == meId || c == s.peerId {
                 applyRole(s.peerId, central: c, secs: max(0, min((m["secs"] as? NSNumber)?.doubleValue ?? 0, 3600)),
                           why: "asked by \(nameOf(s.peerId))")
@@ -1251,8 +1307,11 @@ final class Engine {
     }
 
     private func write(_ meta: [String: Any], _ data: Data) {
-        if strv(meta["kind"]) == "text" { clip?.writeText(String(decoding: data, as: UTF8.self)) }
-        else { clip?.writeImage(data, mime: strv(meta["mime"])) }
+        switch strv(meta["kind"]) {
+        case "text": clip?.writeText(String(decoding: data, as: UTF8.self))
+        case "files": clip?.writeFiles(data)
+        default: clip?.writeImage(data, mime: strv(meta["mime"]))
+        }
     }
 
     /// The clipboard watcher calls this the moment it sees a change, before reading it. Each call is matched by one
@@ -1305,6 +1364,23 @@ final class Engine {
         }
         offer(kind: "image", data: data, summary: ["mime": mime, "width": width, "height": height], secret: false,
               source: source, extra: extra, content: nil)
+    }
+
+    /// 0.4.14: called by the shell's clipboard watcher for a copy of files (folders are left out by the watcher).
+    func clipboardFiles(_ files: [FileEntry], source: String = "this machine", extra: [String: Any] = [:]) {
+        let total = files.reduce(0) { $0 + $1.data.count }
+        var x = extra
+        x["files"] = files.count
+        if showContent { x["names"] = files.prefix(10).map { $0.name }.joined(separator: ", ") }
+        guard !files.isEmpty, total <= networkLimit else {
+            finishLocal()
+            log(["what": "seen", "src": source, "size": total,
+                 "note": files.isEmpty ? "no files to send" : "files too big: \(human(Double(total))), more than the largest copy on the network"]
+                .merging(x) { a, _ in a })
+            return
+        }
+        offer(kind: "files", data: packFiles(files), summary: ["count": files.count, "lines": files.count], secret: false,
+              source: source, extra: x, content: nil)
     }
 
     private func offer(kind: String, data: Data, summary: [String: Any], secret: Bool, source: String,
@@ -1370,7 +1446,7 @@ final class Engine {
         for m in members() {
             let mid = strv(m["id"])
             guard let path = route(mid) else { continue }
-            if data.count > limitFor(mid, path) {
+            if data.count > (strv(meta["kind"]) == "files" && path == "bluetooth" ? Limits.bluetoothFiles : limitFor(mid, path)) {
                 log(["what": "too big for \(path)", "peer": mid, "src": strv(base["src"]), "size": data.count])
                 continue
             }

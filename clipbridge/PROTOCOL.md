@@ -227,3 +227,26 @@ other networks can connect to it directly. Only one machine of a pair needs this
 - The listening port refuses an address for 10 minutes once 5 connections from it in 10 minutes did not become a
   member session (pairing attempts excepted; they have their own limit of five wrong tries).
 - A setting turns it off ("Reachable from other networks", on by default).
+
+## 9. Copied files (0.4.14)
+
+A copy of files has `kind` `"files"`. Its data is one bundle:
+
+| Bytes | Content |
+|---|---|
+| 4 | `CBF1` |
+| 4 | manifest length, big-endian |
+| n | manifest, JSON: `{"files":[{"name":"report.pdf","size":12345,"mtime":1765560000000}]}` (`mtime` in ms) |
+| … | each file's bytes, in manifest order |
+
+The `start` message carries `count` (number of files) and the same number in `lines`, so older displays show it.
+Folders are not sent. A receiver keeps only the last part of each name, replaces `<>:"|?*` and control characters
+with `_`, drops leading dots, and refuses a bundle whose sizes don't add up. Limits: the network limit as for any
+copy; over Bluetooth 1 MB for files.
+
+Received files are kept in a cache folder (Mac `~/Library/Caches/ClipBridge/Received`, Windows
+`%LOCALAPPDATA%\ClipBridge\Received`, Linux `~/.cache/clipbridge/received`) and put on the clipboard as files, so
+they paste wherever the user pastes. They are deleted when the keep time runs out, and at start.
+
+`ble_role` with `"central": ""` and `"after_test": true` ends a Bluetooth speed test: the receiver also sets its own
+testing role setting back to automatic.

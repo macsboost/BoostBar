@@ -23,6 +23,7 @@ MY_OS = "linux"
 SPEED_MAX = 16 * MB
 SPEED_CHECK_AFTER = 2.0       # seconds into the first size before deciding it would take too long
 LIMIT_BLUETOOTH = 4 * 1024 * 1024
+LIMIT_BLUETOOTH_FILES = 1024 * 1024     # 0.4.14: files over Bluetooth (about 15 KB/s)
 BLUETOOTH_SECONDS = 60
 DEFAULT_BLE_RATE = 20_000.0
 CHUNK = {"network": 32 * 1024, "bluetooth": 2 * 1024}
@@ -44,9 +45,48 @@ def ble_grade(ping_ms):
     about one connection interval, 18 ms at 15 ms and 63-70 ms at 60 ms in tests)."""
     return "fast" if ping_ms < 30 else "ok" if ping_ms <= 50 else "slow"
 
+def pack_files(files):
+    """0.4.14: copied files travel as one bundle: b"CBF1", a 4-byte big-endian manifest length, the manifest
+    {"files":[{"name","size","mtime"(ms)}]} as JSON, then each file's bytes in order. files: [(name, data, mtime_ms)]"""
+    man = json.dumps({"files": [{"name": n, "size": len(d), "mtime": int(t)} for n, d, t in files]},
+                     separators=(",", ":")).encode()
+    return b"CBF1" + len(man).to_bytes(4, "big") + man + b"".join(d for _, d, _ in files)
+
+
+def unpack_files(b):
+    """The files in a bundle as [(safe name, data, mtime_ms)], or None if it isn't a whole, valid bundle."""
+    if len(b) < 8 or b[:4] != b"CBF1":
+        return None
+    n = int.from_bytes(b[4:8], "big")
+    if n <= 0 or 8 + n > len(b):
+        return None
+    try:
+        lst = json.loads(b[8:8 + n].decode())["files"]
+    except Exception:
+        return None
+    at, out = 8 + n, []
+    for e in lst or []:
+        size = int(e.get("size", -1))
+        if size < 0 or at + size > len(b):
+            return None
+        out.append((safe_file_name(str(e.get("name", ""))), b[at:at + size], int(e.get("mtime", 0) or 0)))
+        at += size
+    return out if out and at == len(b) else None
+
+
+def safe_file_name(s):
+    """A received file name kept to its last part, without characters any of the three systems refuse."""
+    last = [p for p in s.replace("\\", "/").split("/") if p]
+    n = "".join("_" if c in '<>:"|?*' or ord(c) < 32 else c for c in (last[-1] if last else "")).strip().lstrip(".")
+    return (n or "file")[:200]
+
+
 def describe(kind, size, s):
     """One line for the hover and the log: what a copy was, never what it said."""
     sz = human(size)
+    if kind == "files":                     # a files copy carries its count in "count" and in "lines"
+        n = s.get("lines", 0)
+        return f"{n} {'file' if n == 1 else 'files'}, {sz}"
     if kind == "image":
         fmt = {"image/png": "PNG", "image/jpeg": "JPEG"}.get(s.get("mime"), "image")
         return f"image ({fmt}), {sz}, {s.get('width', 0)} × {s.get('height', 0)}"
@@ -747,7 +787,7 @@ class Engine:
                   + f" after {lasted:.1f} s, next try in {wait} s")
 
     # ---- Bluetooth roles, for testing (PROTOCOL.md: ble_role) ------------------------------------------------
-    def set_ble_role(self, mid, central, secs=0):
+    def set_ble_role(self, mid, central, secs=0, after_test=False):
         """Which member connects over Bluetooth to `mid`: `central` is a member id, or "" for automatic. `secs` 0
         means until changed. Both machines are told, the link in the wrong role is closed, and the side that should
         now connect dials at once."""
@@ -755,7 +795,10 @@ class Engine:
             ss = [x for x in self.sessions.get(mid, []) if x.kind == "network"] + \
                  [x for x in self.sessions.get(mid, []) if x.kind == "bluetooth"]
         for s in ss[:1]:
-            self._send_quiet(s, {"t": "ble_role", "central": central, "secs": secs})
+            msg = {"t": "ble_role", "central": central, "secs": secs}
+            if after_test:
+                msg["after_test"] = True
+            self._send_quiet(s, msg)
         self._apply_role(mid, central, secs, "set here")
 
     def _apply_role(self, mid, central, secs, why):
@@ -815,10 +858,10 @@ class Engine:
                     break
                 time.sleep(2)
             out.append((who, self.speed_test(mid, "bluetooth", progress, cancelled, check_stable=False)))
-        if len(out) > 1 or (out and out[0][1] is None):
-            self.set_ble_role(mid, "")
+        # 0.4.14: a Bluetooth test always ends in automatic roles, here and on the other machine
         if self.ble_role_setting() != "auto":
-            self.set_ble_role_setting(self.ble_role_setting())
+            self.store.set("ble_role", "auto")
+        self.set_ble_role(mid, "", after_test=True)
         fmt = lambda v: f"{v / 1024:.1f} KB/s" if v else "failed"
         self._log(what="speed test", src="bluetooth", peer=mid, note="both roles: " + " · ".join(
             f"{who}: {self.me['name']} sends {fmt(r.get('up'))}, receives {fmt(r.get('down'))}" if r else f"{who}: not tested"
@@ -899,13 +942,16 @@ class Engine:
                     if f:
                         f(ip, int(m["port"]), s)
             lat = self.latest
-            if lat and time.time() - lat["at"] < self.keep_seconds() and \
+            fits = s.kind == "network" or len(lat["data"] if lat else b"") <= (
+                LIMIT_BLUETOOTH_FILES if lat and lat["meta"].get("kind") == "files" else LIMIT_BLUETOOTH)
+            if lat and fits and time.time() - lat["at"] < self.keep_seconds() and \
                     (lat["meta"]["ctr"], lat["meta"]["origin"]) > (int(m.get("ctr", 0)), str(m.get("origin", ""))):
                 threading.Thread(target=self._send_to_session, args=(s, lat["meta"], lat["data"], None), daemon=True).start()
         elif t == "start":
             size = int(m["size"])
-            limit = LIMIT_NETWORK_MAX if s.kind == "network" else LIMIT_BLUETOOTH
-            ok_kind = m.get("kind") == "text" or (m.get("kind") == "image" and m.get("mime") in IMAGE_MIMES)
+            limit = LIMIT_NETWORK_MAX if s.kind == "network" else (
+                LIMIT_BLUETOOTH_FILES if m.get("kind") == "files" else LIMIT_BLUETOOTH)
+            ok_kind = m.get("kind") in ("text", "files") or (m.get("kind") == "image" and m.get("mime") in IMAGE_MIMES)
             if size > limit or not ok_kind:
                 s.send_json({"t": "cancel", "id": m["id"]})
                 return
@@ -943,6 +989,9 @@ class Engine:
                 threading.Thread(target=self._speed_serve, args=(s, h, size, piece), daemon=True).start()
         elif t == "ble_role":
             c = str(m.get("central", ""))
+            if c == "" and m.get("after_test") is True and self.ble_role_setting() != "auto":
+                self.store.set("ble_role", "auto")    # 0.4.14: the other machine's test is over: back to automatic
+                self._log(what="bluetooth", peer=s.peer_id, note="Bluetooth role setting back to automatic after a speed test")
             if c in ("", self.me["id"], s.peer_id):
                 self._apply_role(s.peer_id, c, max(0.0, min(float(m.get("secs", 0) or 0), 3600)),
                                  f"asked by {self.name_of(s.peer_id)}")
@@ -1083,6 +1132,8 @@ class Engine:
     def _write(self, meta, data):
         if meta.get("kind") == "image":
             self.clip.write_image(data, meta.get("mime", "image/png"))
+        elif meta.get("kind") == "files":
+            self.clip.write_files(data)
         else:
             self.clip.write_text(data.decode("utf-8", "replace"))
 
@@ -1125,6 +1176,17 @@ class Engine:
             self._finish_local()
             return self._log(what="seen", src=source, note=f"picture in a format not sent ({mime})")
         self._offer("image", data, {"mime": mime, "width": int(width), "height": int(height)}, False, source, counter)
+
+    def clipboard_files(self, files, source="this machine", counter=None, note=None):
+        """0.4.14: called by the shell's clipboard watcher for a copy of files: [(name, data, mtime_ms)]."""
+        total = sum(len(d) for _, d, _ in files)
+        if not files or total > self.network_limit():
+            self._finish_local()
+            return self._log(what="seen", src=source, size=total, files=len(files), note=note or (
+                "no files to send" if not files else f"files too big: {human(total)}, more than the largest copy on the network"))
+        if note:
+            self._log(what="note", src=source, note=note)
+        self._offer("files", pack_files(files), {"count": len(files), "lines": len(files)}, False, source, counter)
 
     def _offer(self, kind, data, summary, secret, source, counter, content=None):
         sha = hashlib.sha256(data).hexdigest()
@@ -1177,7 +1239,8 @@ class Engine:
             path = self.route(m["id"])
             if path is None:
                 continue
-            if len(data) > self._limit_for(m["id"], path):
+            if len(data) > (LIMIT_BLUETOOTH_FILES if meta.get("kind") == "files" and path == "bluetooth"
+                            else self._limit_for(m["id"], path)):
                 self._log(what=f"too big for {path}", peer=m["id"], **{k: base[k] for k in ("src", "size", "sha")})
                 continue
             tr.peers[m["id"]] = {"path": path, "done": 0, "state": "active"}

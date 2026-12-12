@@ -73,7 +73,7 @@ namespace ClipBridge
         public Engine Engine;
         uint ignore, seen = GetClipboardSequenceNumber();
 
-        public ClipboardWatcher() { var _ = Handle; AddClipboardFormatListener(Handle); }
+        public ClipboardWatcher() { CleanReceived(0); var _ = Handle; AddClipboardFormatListener(Handle); }
         protected override void SetVisibleCore(bool value) => base.SetVisibleCore(false);
 
         protected override void WndProc(ref Message m)
@@ -88,6 +88,7 @@ namespace ClipBridge
             seen = seq;
             if (seq == ignore) return;             // our own write is not a new copy
             Engine?.LocalChangeStarted();
+            string[] files = null;
             string text = null; bool secret = false; byte[] pic = null; string mime = null; int w = 0, h = 0, fmts = 0;
             var sw = Stopwatch.StartNew();
             for (int i = 0; i < 5; i++)
@@ -99,6 +100,9 @@ namespace ClipBridge
                     fmts = data.GetFormats().Length;
                     secret = data.GetDataPresent("ExcludeClipboardContentFromMonitorProcessing") || IsZero(data, "CanIncludeInClipboardHistory");
                     if (secret) { text = ""; break; }
+                    // 0.4.14: files copied in File Explorer
+                    if (data.GetDataPresent(DataFormats.FileDrop) && data.GetData(DataFormats.FileDrop) is string[] dropped && dropped.Length > 0)
+                    { files = dropped; break; }
                     text = data.GetDataPresent(DataFormats.UnicodeText) ? data.GetData(DataFormats.UnicodeText) as string : null;
                     if (text == null) ReadPicture(data, out pic, out mime, out w, out h);
                     else if (OnlyPlaceholders(text))
@@ -115,6 +119,12 @@ namespace ClipBridge
             }
             var extra = new D { ["clip_counter"] = (long)seq, ["read_ms"] = sw.ElapsedMilliseconds, ["formats"] = fmts };
             var e = Engine; bool sec = secret; string t = text; byte[] p = pic; string mm = mime; int ww = w, hh = h;
+            if (files != null)
+            {
+                var ff = files; long limit = e?.NetworkLimit ?? Limits.Network;
+                T.Spawn(() => ReadFiles(ff, limit, e, extra));
+                return;
+            }
             if (t == null && p != null) T.Spawn(() => e?.ClipboardImage(p, mm, ww, hh, "this machine", extra));
             else T.Spawn(() => e?.ClipboardChanged(t, sec, "this machine", extra));
         }
@@ -133,6 +143,125 @@ namespace ClipBridge
             if (data == null) return;
             try { using (var ms = new MemoryStream(data)) using (var im = Image.FromStream(ms, false, false)) { w = im.Width; h = im.Height; } }
             catch { data = null; }
+        }
+
+        /// Reads copied files for sending, leaving out folders and anything unreadable.
+        static void ReadFiles(string[] paths, long limit, Engine e, D extra)
+        {
+            var x = new D(extra); int folders = 0; long total = 0;
+            var keep = new List<string>();
+            foreach (var f in paths)
+            {
+                if (Directory.Exists(f)) { folders++; continue; }
+                if (!File.Exists(f)) continue;
+                keep.Add(f); total += new FileInfo(f).Length;
+            }
+            if (folders > 0) x["note"] = $"{folders} {(folders == 1 ? "folder" : "folders")} left out: folders aren't copied yet";
+            if (total > limit)
+            {
+                x["note"] = $"files too big: {Art.Human(total)}, more than the largest copy on the network ({Art.Human(limit)})";
+                e?.ClipboardChanged(null, false, "this machine", x); return;
+            }
+            var list = new List<Kinds.FileEntry>();
+            foreach (var f in keep)
+            {
+                try
+                {
+                    list.Add(new Kinds.FileEntry { Name = Path.GetFileName(f), Data = File.ReadAllBytes(f),
+                        Mtime = new DateTimeOffset(File.GetLastWriteTimeUtc(f)).ToUnixTimeMilliseconds() });
+                }
+                catch { }
+            }
+            if (list.Count == 0)
+            {
+                if (!x.ContainsKey("note")) x["note"] = "copied files could not be read";
+                e?.ClipboardChanged(null, false, "this machine", x); return;
+            }
+            e?.ClipboardFiles(list, "this machine", x);
+        }
+
+        static string ReceiveRoot => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ClipBridge", "Received");
+
+        /// Removes received files kept longer than `olderThan` seconds (0 at start: everything from before).
+        public static void CleanReceived(double olderThan)
+        {
+            try
+            {
+                if (!Directory.Exists(ReceiveRoot)) return;
+                foreach (var d in Directory.GetDirectories(ReceiveRoot))
+                    if (Path.GetFileName(d).StartsWith("20") && (DateTime.Now - Directory.GetCreationTime(d)).TotalSeconds >= olderThan)
+                        try { Directory.Delete(d, true); } catch { }
+            }
+            catch { }
+        }
+
+        /// Where received files wait to be pasted: %LOCALAPPDATA%\ClipBridge\Received\<date time>\. Pasting in File
+        /// Explorer copies them to wherever the user pastes. They are removed when the keep time runs out, like the copy.
+        static string ReceiveFolder(double keep)
+        {
+            var root = ReceiveRoot;
+            try
+            {
+                CleanReceived(keep);
+                var stamp = DateTime.Now.ToString("yyyy-MM-dd HH.mm.ss");
+                var dir = Path.Combine(root, stamp);
+                for (int n = 2; Directory.Exists(dir); n++) dir = Path.Combine(root, stamp + " " + n);
+                Directory.CreateDirectory(dir);
+                return dir;
+            }
+            catch { return null; }
+        }
+
+        /// 0.4.14: keeps received files ready and puts them on the clipboard as files, so they paste wherever the user
+        /// pastes in File Explorer. A single picture file goes on as a picture too, so Word and the like can paste it.
+        public void WriteFiles(byte[] bundle)
+        {
+            var files = Kinds.UnpackFiles(bundle);
+            double keep = Engine?.KeepSeconds ?? Limits.KeepDefault;
+            var dir = files == null ? null : ReceiveFolder(keep);
+            if (dir == null) { Engine?.Log(new D { ["what"] = "failed", ["kind"] = "files", ["note"] = "could not save the received files for pasting" }); return; }
+            var paths = new System.Collections.Specialized.StringCollection();
+            foreach (var f in files)
+            {
+                var path = Path.Combine(dir, f.Name);
+                for (int n = 2; File.Exists(path); n++)
+                    path = Path.Combine(dir, Path.GetFileNameWithoutExtension(f.Name) + " " + n + Path.GetExtension(f.Name));
+                try
+                {
+                    File.WriteAllBytes(path, f.Data);
+                    if (f.Mtime > 0) File.SetLastWriteTimeUtc(path, DateTimeOffset.FromUnixTimeMilliseconds(f.Mtime).UtcDateTime);
+                    paths.Add(path);
+                }
+                catch { }
+            }
+            if (paths.Count == 0) return;
+            // 0.4.14: the files go when the keep time runs out, as the copy does
+            T.Spawn(() =>
+            {
+                System.Threading.Thread.Sleep(TimeSpan.FromSeconds(keep));
+                try { Directory.Delete(dir, true); } catch { }
+                Engine?.Log(new D { ["what"] = "files removed", ["note"] = $"received files no longer kept (after {keep:0} s)" });
+            });
+            var ext = files.Count == 1 ? Path.GetExtension(paths[0]).ToLowerInvariant() : "";
+            byte[] picData = ext == ".png" || ext == ".jpg" || ext == ".jpeg" ? files[0].Data : null;
+            BeginInvoke((Action)(() =>
+            {
+                try
+                {
+                    if (GetClipboardSequenceNumber() != seen) return;   // the user copied something we haven't read yet: theirs wins
+                    var obj = new DataObject();
+                    obj.SetFileDropList(paths);
+                    obj.SetData("Preferred DropEffect", new MemoryStream(BitConverter.GetBytes(1)));   // copy, not move
+                    if (picData != null)
+                        try { using (var ms = new MemoryStream(picData)) using (var img = Image.FromStream(ms)) obj.SetData(DataFormats.Bitmap, true, new Bitmap(img)); } catch { }
+                    for (int i = 0; i < 5; i++)
+                    {
+                        try { Clipboard.SetDataObject(obj, true, 3, 50); ignore = seen = GetClipboardSequenceNumber(); return; }
+                        catch { System.Threading.Thread.Sleep(40); }
+                    }
+                }
+                catch (Exception ex) { Engine?.Log(new D { ["what"] = "failed", ["note"] = "could not put the files on the clipboard: " + ex.Message }); }
+            }));
         }
 
         /// True for text made only of object placeholders (U+FFFC) and white space.

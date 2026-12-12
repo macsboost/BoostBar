@@ -13,6 +13,7 @@ namespace ClipBridge
     static class Limits
     {
         public const int Network = 128 * 1024 * 1024, Bluetooth = 4 * 1024 * 1024;
+        public const int BluetoothFiles = 1024 * 1024;     // 0.4.14: files over Bluetooth (about 15 KB/s)
         public const int NetworkMax = 1024 * 1024 * 1024, SpeedTestBytes = 64 * 1024;
         public static readonly int[] NetworkChoicesMB = { 128, 256, 512, 1024 };
         public static readonly string[] RouteModes = { "auto", "network", "bluetooth" };
@@ -36,9 +37,56 @@ namespace ClipBridge
         public static readonly string[] ImageMimes = { "image/png", "image/jpeg" };
         public static string ImageKey(long w, long h) => $"img:{w}x{h}";
 
+        /// 0.4.14: copied files travel as one bundle: "CBF1", a 4-byte big-endian manifest length, the manifest
+        /// {"files":[{"name","size","mtime"(ms)}]} as JSON, then each file's bytes in order.
+        public sealed class FileEntry { public string Name; public byte[] Data; public long Mtime; }
+
+        public static byte[] PackFiles(List<FileEntry> files)
+        {
+            var man = J.Bytes(new D { ["files"] = files.Select(f => (object)new D { ["name"] = f.Name, ["size"] = f.Data.Length, ["mtime"] = f.Mtime }).ToList() });
+            var o = new System.IO.MemoryStream();
+            o.Write(Encoding.ASCII.GetBytes("CBF1"), 0, 4);
+            o.WriteByte((byte)(man.Length >> 24)); o.WriteByte((byte)(man.Length >> 16)); o.WriteByte((byte)(man.Length >> 8)); o.WriteByte((byte)man.Length);
+            o.Write(man, 0, man.Length);
+            foreach (var f in files) o.Write(f.Data, 0, f.Data.Length);
+            return o.ToArray();
+        }
+
+        public static List<FileEntry> UnpackFiles(byte[] b)
+        {
+            if (b == null || b.Length < 8 || b[0] != 0x43 || b[1] != 0x42 || b[2] != 0x46 || b[3] != 0x31) return null;
+            int n = b[4] << 24 | b[5] << 16 | b[6] << 8 | b[7];
+            if (n <= 0 || 8L + n > b.Length) return null;
+            var list = J.Parse(Encoding.UTF8.GetString(b, 8, n)).List("files");
+            if (list == null || list.Count == 0) return null;
+            long at = 8 + n; var o = new List<FileEntry>();
+            foreach (var e in list)
+            {
+                long size = e.Int("size");
+                if (size < 0 || at + size > b.Length) return null;
+                var d = new byte[size]; Array.Copy(b, at, d, 0, size); at += size;
+                o.Add(new FileEntry { Name = SafeName(e.Str("name")), Data = d, Mtime = e.Int("mtime") });
+            }
+            return at == b.Length ? o : null;
+        }
+
+        /// A received file name kept to its last part, without characters any of the three systems refuse.
+        public static string SafeName(string s)
+        {
+            var last = (s ?? "").Replace('\\', '/').Split('/').LastOrDefault(x => x.Length > 0) ?? "";
+            var sb = new StringBuilder();
+            foreach (var c in last) sb.Append("<>:\"|?*".IndexOf(c) >= 0 || char.IsControl(c) ? '_' : c);
+            var n = sb.ToString().Trim().TrimStart('.').TrimEnd('.', ' ');
+            if (n.Length == 0) n = "file";
+            var stem = System.IO.Path.GetFileNameWithoutExtension(n).ToUpperInvariant();
+            if (new[] { "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "LPT1", "LPT2" }.Contains(stem)) n = "_" + n;
+            return n.Length > 200 ? n.Substring(0, 200) : n;
+        }
+
         /// One line for the hover and the log: what a copy was, never what it said.
         public static string Describe(string kind, long size, string mime, long chars, long words, long lines, long width, long height)
         {
+            if (kind == "files") return $"{lines} {(lines == 1 ? "file" : "files")}, {Art.Human(size)}";   // count travels in "lines" too
             if (kind == "image") return $"image ({(mime == "image/png" ? "PNG" : mime == "image/jpeg" ? "JPEG" : "image")}), {Art.Human(size)}, {width} × {height}";
             return $"{kind}, {Art.Human(size)}, {chars} characters, {words} words, {lines} lines";
         }
@@ -101,7 +149,7 @@ namespace ClipBridge
         void RemovedFromGroup();
     }
 
-    interface IClipboardWriter { void WriteText(string s); void WriteImage(byte[] data, string mime); }
+    interface IClipboardWriter { void WriteText(string s); void WriteImage(byte[] data, string mime); void WriteFiles(byte[] bundle); }
 
     interface ITransport
     {
@@ -464,7 +512,7 @@ namespace ClipBridge
 
         /// Which member connects over Bluetooth to `mid`: a member id, or "" for automatic; secs 0 = until changed.
         /// Both machines are told, the link in the wrong role is closed, and the side that should connect dials at once.
-        public void SetBleRole(string mid, string central, double secs = 0)
+        public void SetBleRole(string mid, string central, double secs = 0, bool afterTest = false)
         {
             Session s;
             lock (gate)
@@ -472,7 +520,9 @@ namespace ClipBridge
                 var l = sessions.TryGetValue(mid, out var ll) ? ll : new List<Session>();
                 s = l.FirstOrDefault(x => x.Kind == "network") ?? l.FirstOrDefault(x => x.Kind == "bluetooth");
             }
-            if (s != null) try { s.SendJson(new D { ["t"] = "ble_role", ["central"] = central, ["secs"] = secs }); } catch { }
+            var msg = new D { ["t"] = "ble_role", ["central"] = central, ["secs"] = secs };
+            if (afterTest) msg["after_test"] = true;
+            if (s != null) try { s.SendJson(msg); } catch { }
             ApplyRole(mid, central, secs, "set here");
         }
 
@@ -536,8 +586,9 @@ namespace ClipBridge
                 }
                 outp.Add(Tuple.Create(who, SpeedTest(mid, "bluetooth", progress, cancelled, false)));
             }
-            if (outp.Count > 1 || (outp.Count == 1 && outp[0].Item2 == null)) SetBleRole(mid, "");
-            if (BleRoleSetting != "auto") SetBleRoleSetting(BleRoleSetting);
+            // 0.4.14: a Bluetooth test always ends in automatic roles, here and on the other machine
+            if (BleRoleSetting != "auto") Store.Set("ble_role", "auto");
+            SetBleRole(mid, "", 0, true);
             string F(double? v) => v.HasValue && v.Value > 0 ? $"{v.Value / 1024:0.0} KB/s" : "failed";
             Log(new D { ["what"] = "speed test", ["src"] = "bluetooth", ["peer"] = mid, ["note"] = "both roles: " + string.Join(" · ", outp.Select(o =>
                 o.Item2 == null ? o.Item1 + ": not tested" : $"{o.Item1}: {Me.Str("name")} sends {F(o.Item2.Up)}, receives {F(o.Item2.Down)}")) });
@@ -1005,13 +1056,15 @@ namespace ClipBridge
                         foreach (var tp in Transports.ToList()) (tp as Lan)?.PeerListening(s.Pipe.PeerIp, (int)m.Int("port"), s);
                     D lm; byte[] ld; double la;
                     lock (gate) { lm = latestMeta; ld = latestData; la = latestAt; }
-                    if (lm != null && T.Now() - la < KeepSeconds && Cmp(lm.Int("ctr"), lm.Str("origin"), m.Int("ctr"), m.Str("origin")) > 0)
+                    if (lm != null && T.Now() - la < KeepSeconds
+                        && (s.Kind == "network" || ld.Length <= (lm.Str("kind") == "files" ? Limits.BluetoothFiles : Limits.Bluetooth))
+                        && Cmp(lm.Int("ctr"), lm.Str("origin"), m.Int("ctr"), m.Str("origin")) > 0)
                         T.Spawn(() => SendToSession(s, lm, ld, null));
                     break;
                 case "start":
                     var size = (int)m.Int("size");
-                    bool okKind = m.Str("kind") == "text" || (m.Str("kind") == "image" && Kinds.ImageMimes.Contains(m.Str("mime")));
-                    if (size > (s.Kind == "network" ? Limits.NetworkMax : Limits.Bluetooth) || !okKind)
+                    bool okKind = m.Str("kind") == "text" || m.Str("kind") == "files" || (m.Str("kind") == "image" && Kinds.ImageMimes.Contains(m.Str("mime")));
+                    if (size > (s.Kind == "network" ? Limits.NetworkMax : m.Str("kind") == "files" ? Limits.BluetoothFiles : Limits.Bluetooth) || !okKind)
                     { try { s.SendJson(new D { ["t"] = "cancel", ["id"] = id }); } catch { } return; }
                     var tr = new Transfer(id, "recv", m);
                     tr.Peers[s.PeerId] = new PeerState(s.Kind);
@@ -1038,6 +1091,11 @@ namespace ClipBridge
                 case "ble_role":
                     {
                         var c = m.Str("central") ?? "";
+                        if (c == "" && m.TryGetValue("after_test", out var at) && at is bool atb && atb && BleRoleSetting != "auto")
+                        {
+                            Store.Set("ble_role", "auto");      // 0.4.14: the other machine's test is over: back to automatic
+                            Log(new D { ["what"] = "bluetooth", ["peer"] = s.PeerId, ["note"] = "Bluetooth role setting back to automatic after a speed test" });
+                        }
                         if (c == "" || c == MeId || c == s.PeerId)
                             ApplyRole(s.PeerId, c, Math.Max(0, Math.Min(m.Num("secs"), 3600)), "asked by " + NameOf(s.PeerId));
                     }
@@ -1193,7 +1251,10 @@ namespace ClipBridge
 
         void Write(D meta, byte[] data)
         {
-            if (meta.Str("kind") == "text") Clip?.WriteText(Encoding.UTF8.GetString(data)); else Clip?.WriteImage(data, meta.Str("mime"));
+            var k = meta.Str("kind");
+            if (k == "text") Clip?.WriteText(Encoding.UTF8.GetString(data));
+            else if (k == "files") Clip?.WriteFiles(data);
+            else Clip?.WriteImage(data, meta.Str("mime"));
         }
 
         /// The clipboard watcher calls this the moment it sees a change, before reading it. Each call is matched by one
@@ -1235,6 +1296,23 @@ namespace ClipBridge
             if (!Kinds.ImageMimes.Contains(mime) || data == null || data.Length == 0)
             { FinishLocal(); Log(new D { ["what"] = "seen", ["src"] = source, ["note"] = "picture in a format not sent (" + mime + ")" }); return; }
             Offer("image", data, new D { ["mime"] = mime, ["width"] = width, ["height"] = height }, false, source, extra, null);
+        }
+
+        /// 0.4.14: called by the shell's clipboard watcher for a copy of files (folders are left out by the watcher).
+        public void ClipboardFiles(List<Kinds.FileEntry> files, string source = "this machine", D extra = null)
+        {
+            var x = extra != null ? new D(extra) : new D();
+            long total = files.Sum(f => (long)f.Data.Length);
+            x["files"] = files.Count;
+            if (ShowContent) x["names"] = string.Join(", ", files.Take(10).Select(f => f.Name));
+            if (files.Count == 0 || total > NetworkLimit)
+            {
+                FinishLocal();
+                var l = new D { ["what"] = "seen", ["src"] = source, ["size"] = total, ["note"] = files.Count == 0 ? "no files to send" : $"files too big: {Art.Human(total)}, more than the largest copy on the network" };
+                foreach (var kv in x) if (!l.ContainsKey(kv.Key)) l[kv.Key] = kv.Value;
+                Log(l); return;
+            }
+            Offer("files", Kinds.PackFiles(files), new D { ["count"] = files.Count, ["lines"] = files.Count }, false, source, x, null);
         }
 
         void Offer(string kind, byte[] data, D summary, bool secret, string source, D extra, string content)
@@ -1286,7 +1364,7 @@ namespace ClipBridge
             {
                 var mid = m.Str("id"); var path = Route(mid);
                 if (path == null) continue;
-                if (data.Length > LimitFor(mid, path)) { Log(new D { ["what"] = "too big for " + path, ["peer"] = mid, ["src"] = b0.Str("src"), ["size"] = data.Length }); continue; }
+                if (data.Length > (meta.Str("kind") == "files" && path == "bluetooth" ? Limits.BluetoothFiles : LimitFor(mid, path))) { Log(new D { ["what"] = "too big for " + path, ["peer"] = mid, ["src"] = b0.Str("src"), ["size"] = data.Length }); continue; }
                 tr.Peers[mid] = new PeerState(path);
                 plan.Add(Tuple.Create(m, path));
             }

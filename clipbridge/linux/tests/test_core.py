@@ -26,6 +26,8 @@ class FakeClip:
         self.text = (mime, data); self.writes += 1
         self.engine.local_change_started()
         self.engine.clipboard_image(data, mime, 4032, 3024)
+    def write_files(self, data):
+        self.text = ("files", data); self.writes += 1
     def user_copies(self, t, secret=False):
         self.engine.local_change_started()
         self.text = t
@@ -108,6 +110,7 @@ def test_everything():
     assert (cb.writes, cc.writes, ca.writes) == (1, 1, 0)
     assert whats(b).count("applied") == 1 and whats(c).count("applied") == 1
     assert "dropped as echo" in whats(b), "our own clipboard write is recognised"
+
     assert whats(a).count("sent") == 1
 
     # --- the same text copied again on purpose still goes
@@ -202,6 +205,15 @@ def test_everything():
     assert cb.text == "after removal"
     lb2 = Lan(b, port=PORT, loopback_only=True)
     assert wait(lambda: cb.text == "while bravo was away", 12)
+
+    # --- 0.4.14: copied files arrive as one bundle with names, contents and dates
+    from clipbridge.engine import unpack_files
+    a.local_change_started()
+    a.clipboard_files([("notes.txt", b"hello file", 1700000000000), ("pic.png", b"\x89PNG" + b"x" * 5000, 1700000001000)])
+    assert wait(lambda: isinstance(cb.text, tuple) and cb.text[0] == "files"), "files arrive"
+    got = unpack_files(cb.text[1])
+    assert [(n, len(d), t) for n, d, t in got] == [("notes.txt", 10, 1700000000000), ("pic.png", 5004, 1700000001000)]
+
 
     for l in (la, lb2, lc, lo): l.close()
 
@@ -419,3 +431,14 @@ def test_two_pcs_use_the_network_first():
         e.peer_os[peer] = "mac"                              # a Mac is not a PC pair: we connect to it
         e.ble_dev[dev]["why"] = None
         assert e.ble_may_dial(dev)
+
+
+def test_files_bundle():
+    """0.4.14: the files bundle round-trips, refuses damage, and keeps received names to a safe last part."""
+    from clipbridge.engine import pack_files, unpack_files, safe_file_name, describe
+    b = pack_files([("a.txt", b"one", 5), ("b.bin", b"", 6)])
+    assert b[:4] == b"CBF1" and unpack_files(b) == [("a.txt", b"one", 5), ("b.bin", b"", 6)]
+    assert unpack_files(b[:-1]) is None and unpack_files(b + b"x") is None and unpack_files(b"nope") is None
+    assert safe_file_name("../../etc/passwd") == "passwd" and safe_file_name("C:\\x\\a:b?.txt") == "a_b_.txt"
+    assert safe_file_name("...") == "file" and safe_file_name(".hidden") == "hidden"
+    assert describe("files", 2048, {"lines": 2}) == "2 files, 2.0 KB"
