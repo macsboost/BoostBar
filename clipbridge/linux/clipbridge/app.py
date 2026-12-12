@@ -205,6 +205,8 @@ class Clipboard:
         self.from_name = name or "another machine"
 
     def _tell(self, title, detail=None, transfer=None):
+        # 0.4.18: no notice until a paste, and GTK from Python can't see a paste: the Linux app shows none
+        return
         if self.notice:
             GLib.idle_add(lambda: (self.notice.show(self.from_name, title, detail, transfer), False)[1])
 
@@ -440,13 +442,6 @@ class Shell:
         self.keep.set_active_id(str(self.e.keep_seconds())) or self.keep.set_active(0)
         self.keep.connect("changed", lambda c: c.get_active_id() and self.e.store.set("keep_time", int(c.get_active_id())))
         row.pack_start(self.keep, False, False, 0)
-        self.pnote = Gtk.ComboBoxText()             # 0.4.18
-        for key, label in (("every", "Notice: every copy"), ("slow", "Notice: transfers over 1 s"), ("off", "Notice: off")):
-            self.pnote.append(key, label)
-        self.pnote.set_active_id(self.e.paste_notice())
-        self.pnote.connect("changed", lambda c: c.get_active_id() and self.e.store.set("paste_notice", c.get_active_id()))
-        row.pack_start(self.pnote, False, False, 0)
-
         row = Gtk.Box(spacing=6)
         box.pack_start(row, False, False, 0)
         row.pack_start(Gtk.Label(label="Send by"), False, False, 0)

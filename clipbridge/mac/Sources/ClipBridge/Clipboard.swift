@@ -250,7 +250,9 @@ final class ClipboardWatcher: ClipboardWriter {
             self.pb.clearContents()
             self.pb.writeObjects(items)
             self.last = self.pb.changeCount
+            self.ours = self.last
             p.change = self.last
+            p.writtenAt = Date()
             self.promise = p
             DispatchQueue.main.asyncAfter(deadline: .now() + keep) {
                 if p.state == 0 {                       // nobody pasted in time: the offer is over
@@ -398,6 +400,17 @@ final class ClipboardWatcher: ClipboardWriter {
     /// What the notice says about the copy now on the clipboard; set by the engine just before it writes.
     private var writing: (from: String, meta: [String: Any])?
     private var current: PasteSource?              // the copy now on the clipboard, kept alive while it is
+    private var ours = -1                           // the clipboard's change count when ClipBridge last put a copy there
+
+    /// 0.4.18: whether the clipboard still holds a copy ClipBridge brought from another machine (the paperclip glows).
+    var holdsRemote: Bool { ours >= 0 && pb.changeCount == ours }
+
+    /// The app in front when the clipboard was asked for data, for the log.
+    static func frontApp() -> String { NSWorkspace.shared.frontmostApplication?.localizedName ?? "unknown" }
+
+    /// 0.4.18: a request for a copy's data in the first second after it landed is a program reading every copy as it
+    /// arrives (Spotlight's clipboard history, a clipboard manager, Apple's sync), not a paste: no notice.
+    static let pasteGrace: TimeInterval = 1
     var onPaste: ((PasteInfo) -> Void)?             // set by the shell: shows the paste notice
 
     func willWrite(_ meta: [String: Any], from: String) { writing = (from, meta) }
@@ -429,13 +442,20 @@ final class ClipboardWatcher: ClipboardWriter {
             self.pb.clearContents()
             self.pb.writeObjects(objs)
             self.last = self.pb.changeCount
+            self.ours = self.last
+            src.writtenAt = Date()
             self.current = src
             done?(self.last)
         }
     }
 
-    /// Called by a promise the first time an app asks for its data.
+    /// Called by a promise when an app asks for its data after the first second: a paste.
     fileprivate func pasted(_ info: PasteInfo) { DispatchQueue.main.async { self.onPaste?(info) } }
+
+    fileprivate func logAsk(_ what: String, _ after: TimeInterval, _ type: String) {
+        engine?.log(["what": "clipboard asked", "note": "\(what) asked for \(type) \(Int(after * 1000)) ms after the copy landed, "
+                     + "\(ClipboardWatcher.frontApp()) in front" + (after < ClipboardWatcher.pasteGrace ? ": taken as a program reading every copy, no notice" : ": a paste")])
+    }
 
     func writeText(_ s: String) {
         promise([[.string: { Data(s.utf8) }]], textInfo("Text", s))
@@ -481,6 +501,7 @@ final class OfferPromise: NSObject, NSPasteboardItemDataProvider {
     var names: [ObjectIdentifier: String] = [:]
     var change = -1
     var state = 0                   // 0 not asked for yet, 1 fetching, 2 fetched, 3 failed or over
+    var writtenAt = Date()
     var urls: [URL] = []            // what the fetch put in dir: exact names, or a .zip for a name the disk refused
     var info = PasteInfo(from: "", title: "", detail: nil)
 
@@ -493,6 +514,10 @@ final class OfferPromise: NSObject, NSPasteboardItemDataProvider {
     }
 
     func pasteboard(_ pasteboard: NSPasteboard?, item: NSPasteboardItem, provideDataForType type: NSPasteboard.PasteboardType) {
+        let after = Date().timeIntervalSince(writtenAt)
+        if state == 0 { watcher?.logAsk("Something", after, "the files") }
+        // 0.4.18: a program reading every copy as it lands gets nothing, and no transfer starts: only a paste does that
+        if state == 0 && after < ClipboardWatcher.pasteGrace { return }
         if state == 0 {
             state = 1
             let e = watcher?.engine, meta = self.meta, manifest = self.manifest, dir = self.dir
@@ -537,9 +562,14 @@ final class PasteSource: NSObject, NSPasteboardItemDataProvider {
 
     init(info: PasteInfo, watcher: ClipboardWatcher) { self.info = info; self.watcher = watcher }
 
+    var writtenAt = Date()
+    private var logged = false
+
     func pasteboard(_ pasteboard: NSPasteboard?, item: NSPasteboardItem, provideDataForType type: NSPasteboard.PasteboardType) {
         guard let d = data[ObjectIdentifier(item)]?[type]?() else { return }
         if type == .fileURL, let s = String(data: d, encoding: .utf8) { item.setString(s, forType: type) } else { item.setData(d, forType: type) }
-        if !told { told = true; watcher?.pasted(info) }
+        let after = Date().timeIntervalSince(writtenAt)
+        if !logged { logged = true; watcher?.logAsk("Something", after, type.rawValue) }
+        if !told && after >= ClipboardWatcher.pasteGrace { told = true; watcher?.pasted(info) }
     }
 }

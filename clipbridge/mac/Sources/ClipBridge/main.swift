@@ -35,6 +35,7 @@ if let i = args.firstIndex(of: "--render"), i + 1 < args.count {
         ("sending-40", Art.statusImage(state: "ready", bar: (0.4, "send", "active"), time: nil)),
         ("receiving-70-time", Art.statusImage(state: "ready", bar: (0.7, "recv", "active"), time: "12s")),
         ("failed", Art.statusImage(state: "ready", bar: (0.5, "send", "failed"), time: nil)),
+        ("ready-glow", Art.statusImage(state: "ready", bar: nil, time: nil, glow: true)),
     ]
     for (name, img) in shots {
         let scale: CGFloat = 4

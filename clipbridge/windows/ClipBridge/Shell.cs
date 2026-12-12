@@ -26,12 +26,19 @@ namespace ClipBridge
         }
 
         /// The paperclip in a `size` square. `bar` (0..1) draws the transfer bar along the bottom.
-        public static Bitmap Paperclip(int size, string state, double? bar, string direction, bool failed, Color ink)
+        public static Bitmap Paperclip(int size, string state, double? bar, string direction, bool failed, Color ink, bool glow = false)
         {
             var bmp = new Bitmap(size, size);
             using (var g = Graphics.FromImage(bmp))
             {
                 g.SmoothingMode = SmoothingMode.AntiAlias;
+                if (glow)       // 0.4.18: the clipboard holds a copy from another machine
+                    using (var path = new GraphicsPath())
+                    {
+                        path.AddEllipse(0, 0, size, size);
+                        using (var b = new PathGradientBrush(path) { CenterColor = Color.FromArgb(220, 40, 200, 80), SurroundColors = new[] { Color.FromArgb(0, 40, 200, 80) } })
+                            g.FillEllipse(b, 0, 0, size, size);
+                    }
                 float s = size / 24f;
                 g.ScaleTransform(s, s);
                 var col = Color.FromArgb(state == "ready" ? 255 : 115, ink);
@@ -75,6 +82,7 @@ namespace ClipBridge
         public int State;           // 0 not asked for yet, 1 fetching, 2 fetched, 3 failed or over (under lock on this)
         public List<string> Got;    // what the fetch put in Dir: exact names, or a .zip for a name Windows refused
         internal PasteInfo Info;
+        internal DateTime SetAt = DateTime.UtcNow;
         public uint Seq;
         const string Effect = "Preferred DropEffect";
 
@@ -139,6 +147,10 @@ namespace ClipBridge
         [DllImport("user32.dll")] static extern uint GetClipboardSequenceNumber();
         public Engine Engine;
         uint ignore, seen = GetClipboardSequenceNumber();
+        uint ours;          // 0.4.18: the clipboard's sequence number when ClipBridge last put a copy there
+
+        /// Whether the clipboard still holds a copy ClipBridge brought from another machine (the paperclip glows).
+        public bool HoldsRemote => ours != 0 && GetClipboardSequenceNumber() == ours;
 
         public ClipboardWatcher() { CleanReceived(0); var _ = Handle; AddClipboardFormatListener(Handle); }
         protected override void SetVisibleCore(bool value) => base.SetVisibleCore(false);
@@ -273,7 +285,7 @@ namespace ClipBridge
             {
                 BeginInvoke((Action)(() =>
                 {
-                    try { if (GetClipboardSequenceNumber() == seqAtWrite) { Clipboard.Clear(); ignore = seen = GetClipboardSequenceNumber(); } } catch { }
+                    try { if (GetClipboardSequenceNumber() == seqAtWrite) { Clipboard.Clear(); ignore = seen = GetClipboardSequenceNumber(); ours = 0; } } catch { }
                 }));
             }
             catch { }
@@ -319,9 +331,10 @@ namespace ClipBridge
         bool PutLive(LiveClip c)
         {
             c.OnPaste = Notify;
+            c.Log = n => Engine?.Log(new D { ["what"] = "clipboard asked", ["note"] = n });
             if (LiveClip.OleSetClipboard(c) != 0) return false;
             c.SetAt = DateTime.UtcNow;
-            ignore = seen = GetClipboardSequenceNumber();
+            ignore = seen = ours = GetClipboardSequenceNumber();
             live = c;
             return true;
         }
@@ -369,7 +382,7 @@ namespace ClipBridge
                         try { using (var ms = new MemoryStream(picData)) using (var img = Image.FromStream(ms)) obj.SetData(DataFormats.Bitmap, true, new Bitmap(img)); } catch { }
                     for (int i = 0; i < 5; i++)
                     {
-                        try { Clipboard.SetDataObject(obj, true, 3, 50); ignore = seen = GetClipboardSequenceNumber(); wrote = seen; return; }
+                        try { Clipboard.SetDataObject(obj, true, 3, 50); ignore = seen = ours = GetClipboardSequenceNumber(); wrote = seen; return; }
                         catch { System.Threading.Thread.Sleep(40); }
                     }
                 }
@@ -396,7 +409,7 @@ namespace ClipBridge
                     if (r.Rtf != null && r.Rtf.Length > 0) obj.SetData(DataFormats.Rtf, false, Encoding.Default.GetString(r.Rtf));
                     for (int i = 0; i < 5; i++)
                     {
-                        try { Clipboard.SetDataObject(obj, true, 3, 50); ignore = seen = GetClipboardSequenceNumber(); return; }
+                        try { Clipboard.SetDataObject(obj, true, 3, 50); ignore = seen = ours = GetClipboardSequenceNumber(); return; }
                         catch { System.Threading.Thread.Sleep(40); }
                     }
                 }
@@ -424,9 +437,10 @@ namespace ClipBridge
                     var vf = new VirtualFiles(Engine, meta, manifest, dir);
                     var oinfo = new PasteInfo { From = From, Title = FilesTitle(FileBundle.TopLevel(man), man.Files.Count, man.Files.Sum(f => f.Size), new HashSet<string>(man.Dirs.Where(d => d.IndexOf('/') < 0))) };
                     vf.OnStarted = tr => Notify(new PasteInfo { From = oinfo.From, Title = oinfo.Title, Transfer = tr });
+                    vf.SetAt = DateTime.UtcNow;
                     if (VirtualFiles.OleSetClipboard(vf) == 0)
                     {
-                        ignore = seen = GetClipboardSequenceNumber();
+                        ignore = seen = ours = GetClipboardSequenceNumber();
                         offer = vf;
                         T.Spawn(() => WatchVirtual(vf, dir));
                         return;
@@ -437,7 +451,7 @@ namespace ClipBridge
                     for (int i = 0; i < 5; i++)
                     {
                         // copy: false, so Windows asks this object for the files when they are pasted instead of now
-                        try { Clipboard.SetDataObject(o, false, 3, 50); ignore = seen = GetClipboardSequenceNumber(); o.Seq = seen; offer = o; break; }
+                        try { Clipboard.SetDataObject(o, false, 3, 50); ignore = seen = ours = GetClipboardSequenceNumber(); o.Seq = seen; o.SetAt = DateTime.UtcNow; offer = o; break; }
                         catch { System.Threading.Thread.Sleep(40); }
                     }
                     T.Spawn(() =>
@@ -463,7 +477,7 @@ namespace ClipBridge
                 if (j != null && j.Ended) { System.Threading.Thread.Sleep(TimeSpan.FromSeconds(Limits.OfferWindow)); break; }
             }
             vf.Over = true;
-            try { BeginInvoke((Action)(() => { try { if (VirtualFiles.OleIsCurrentClipboard(vf) == 0) { Clipboard.Clear(); ignore = seen = GetClipboardSequenceNumber(); } } catch { } })); } catch { }
+            try { BeginInvoke((Action)(() => { try { if (VirtualFiles.OleIsCurrentClipboard(vf) == 0) { Clipboard.Clear(); ignore = seen = GetClipboardSequenceNumber(); ours = 0; } } catch { } })); } catch { }
             Expire(dir, 0, Limits.OfferWindow);
         }
 
@@ -471,6 +485,8 @@ namespace ClipBridge
         /// paste): fetches them the first time, and waits here until they are in.
         internal string[] ResolveOffer(OfferData o)
         {
+            // 0.4.18: a program reading every copy as it lands gets nothing, and no transfer starts: only a paste does
+            lock (o) if (o.State == 0 && (DateTime.UtcNow - o.SetAt).TotalSeconds < LiveClip.Grace) return null;
             bool start; lock (o) { start = o.State == 0; if (start) o.State = 1; }
             if (start)
             {
@@ -539,7 +555,7 @@ namespace ClipBridge
                     obj.SetData(mime == "image/png" ? "PNG" : mime == "image/gif" ? "GIF" : "JFIF", false, new MemoryStream(data));
                     for (int i = 0; i < 5; i++)
                     {
-                        try { Clipboard.SetDataObject(obj, true, 3, 50); ignore = seen = GetClipboardSequenceNumber(); return; }
+                        try { Clipboard.SetDataObject(obj, true, 3, 50); ignore = seen = ours = GetClipboardSequenceNumber(); return; }
                         catch { System.Threading.Thread.Sleep(40); }
                     }
                 }
@@ -557,7 +573,7 @@ namespace ClipBridge
                 if (PutLive(live)) return;
                 for (int i = 0; i < 5; i++)
                 {
-                    try { Clipboard.SetDataObject(s, true, 3, 50); ignore = seen = GetClipboardSequenceNumber(); return; }
+                    try { Clipboard.SetDataObject(s, true, 3, 50); ignore = seen = ours = GetClipboardSequenceNumber(); return; }
                     catch { System.Threading.Thread.Sleep(40); }
                 }
             }));
@@ -623,6 +639,7 @@ namespace ClipBridge
         public readonly Engine Engine;
         readonly ClipboardWatcher clip = new ClipboardWatcher();
         NoticeForm notice;
+        bool lastGlow;
         readonly Lan lan; readonly Ble ble; readonly PortMapper portmap;
         readonly NotifyIcon icon = new NotifyIcon();
         readonly HoverForm hover = new HoverForm();
@@ -725,6 +742,7 @@ namespace ClipBridge
         {
             var active = Engine.ActiveTransfer();
             bool hovering = T.Now() - lastHover < 1.5;
+            if (clip.HoldsRemote != lastGlow) { lastGlow = !lastGlow; dirty = true; }
             if (active == null && !dirty && !hovering && !hover.Visible) return;
             dirty = false;
             var st = Engine.Status(); int level = (int)Engine.Store.Int("display_level");
@@ -732,11 +750,12 @@ namespace ClipBridge
             var show = level >= 2 ? Shown() : null;
             var state = st == "off" ? "alone" : st;
             var left = show != null && show.State == "active" ? show.SecondsLeft() : null;
-            string key = state + "|" + (show == null ? "" : $"{(int)(show.Fraction * 22)}{show.Direction}{show.State}");
+            bool glow = clip.HoldsRemote;
+            string key = state + "|" + glow + "|" + (show == null ? "" : $"{(int)(show.Fraction * 22)}{show.Direction}{show.State}");
             if (key != lastIconKey)
             {
                 lastIconKey = key;
-                using (var bmp = Art.Paperclip(32, state, show?.Fraction, show?.Direction ?? "send", show != null && (show.State == "failed" || show.State == "cancelled"), Color.White))
+                using (var bmp = Art.Paperclip(32, state, show?.Fraction, show?.Direction ?? "send", show != null && (show.State == "failed" || show.State == "cancelled"), Color.White, glow))
                 {
                     var h = bmp.GetHicon();
                     icon.Icon = Icon.FromHandle(h);

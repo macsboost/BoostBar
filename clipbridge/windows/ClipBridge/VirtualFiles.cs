@@ -52,6 +52,7 @@ namespace ClipBridge
         bool started;
         public volatile bool Over;
         internal Action<Transfer> OnStarted;    // 0.4.18: for the paste notice
+        internal DateTime SetAt = DateTime.UtcNow;
 
         internal VirtualFiles(Engine e, D meta, byte[] manifest, string dir)
         {
@@ -150,6 +151,8 @@ namespace ClipBridge
             }
             if (Is(format, CfContents, TYMED.TYMED_ISTREAM) && format.lindex >= 0 && format.lindex < Items.Count && !Items[format.lindex].IsDir)
             {
+                // 0.4.18: a program reading every copy as it lands gets nothing, and no transfer starts: only a paste does
+                if (!Started && (DateTime.UtcNow - SetAt).TotalSeconds < LiveClip.Grace) Marshal.ThrowExceptionForHR(DV_E_FORMATETC);
                 var it = Items[format.lindex];
                 var j = Job();
                 if (j == null) throw new COMException("the files could not be fetched", unchecked((int)0x80004005));

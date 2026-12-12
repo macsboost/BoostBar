@@ -22,8 +22,8 @@ namespace ClipBridge
         public Transfer Transfer;          // files sent when pasted: their transfer, for the progress bar
     }
 
-    /// A copy on the clipboard whose data is rendered when an app asks for it. Reads in the first half second are
-    /// taken for clipboard history (Win+V), which reads every copy as it lands, not for a paste.
+    /// A copy on the clipboard whose data is rendered when an app asks for it. Reads in the first second are taken for
+    /// a program reading every copy as it lands (clipboard history, Win+V), not for a paste: no notice.
     [ComVisible(true)]
     public sealed class LiveClip : System.Runtime.InteropServices.ComTypes.IDataObject
     {
@@ -47,6 +47,9 @@ namespace ClipBridge
         internal Action<PasteInfo> OnPaste;
         internal DateTime SetAt = DateTime.UtcNow;
         internal volatile bool Flushing;
+        internal Action<string> Log;                // the first request, for the log
+        bool logged;
+        public const double Grace = 1.0;
         DateTime lastNotice = DateTime.MinValue;
         static readonly short CfEffect = Cf("Preferred DropEffect");
 
@@ -64,7 +67,14 @@ namespace ClipBridge
             var p = GlobalLock(h); Marshal.Copy(b, 0, p, b.Length); GlobalUnlock(h);
             medium.tymed = TYMED.TYMED_HGLOBAL; medium.unionmember = h;
             var now = DateTime.UtcNow;
-            if (!Flushing && cf != CfEffect && (now - SetAt).TotalSeconds >= 0.5 && (now - lastNotice).TotalSeconds > 2 && Info != null)
+            double after = (now - SetAt).TotalSeconds;
+            if (!logged && !Flushing && cf != CfEffect)
+            {
+                logged = true;
+                Log?.Invoke($"something asked for format {cf} {after * 1000:0} ms after the copy landed"
+                            + (after < Grace ? ": taken as a program reading every copy, no notice" : ": a paste"));
+            }
+            if (!Flushing && cf != CfEffect && after >= Grace && (now - lastNotice).TotalSeconds > 2 && Info != null)
             {
                 lastNotice = now;
                 OnPaste?.Invoke(Info);

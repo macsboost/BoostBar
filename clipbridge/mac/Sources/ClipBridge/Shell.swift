@@ -52,13 +52,17 @@ enum Art {
     }
 
     /// Status item image: paperclip, then (during a transfer) the bar and optional time left.
-    static func statusImage(state: String, bar: (fraction: Double, direction: String, state: String)?, time: String?) -> NSImage {
+    static func statusImage(state: String, bar: (fraction: Double, direction: String, state: String)?, time: String?, glow: Bool = false) -> NSImage {
         let barW: CGFloat = bar == nil ? 0 : 30
         let font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular)
         let timeW: CGFloat = time.map { ($0 as NSString).size(withAttributes: [.font: font]).width + 4 } ?? 0
         let size = NSSize(width: 20 + barW + timeW, height: 18)
         return NSImage(size: size, flipped: false) { _ in
             let base = NSColor.labelColor
+            if glow {           // 0.4.18: the clipboard holds a copy from another machine
+                NSGradient(colors: [NSColor.systemGreen.withAlphaComponent(0.8), NSColor.systemGreen.withAlphaComponent(0)])?
+                    .draw(in: NSRect(x: 0, y: 0, width: 20, height: 18), relativeCenterPosition: .zero)
+            }
             paperclip(at: NSPoint(x: 1, y: 0), color: state == "ready" ? base : base.withAlphaComponent(0.45), slashed: state == "paused")
             if let b = bar {
                 let r = NSRect(x: 21, y: 5, width: 26, height: 8)
@@ -470,8 +474,12 @@ final class Shell: NSObject, EngineUI, NSMenuDelegate {
         if !noticePanel.isVisible { noticePanel.orderFrontRegardless() }
     }
 
+    private var glowing = false
+
     private func tick() {
         noticeTick()
+        let g = clip.holdsRemote
+        if g != glowing { glowing = g; dirty = true }
         let active = engine.activeTransfer()
         if active == nil && !dirty && !hovering && !hover.pinned { return }
         dirty = false
@@ -484,7 +492,7 @@ final class Shell: NSObject, EngineUI, NSMenuDelegate {
         var time: String?
         if level >= 3, let t = show, t.state == "active", let left = t.secondsLeft() { time = "\(Int(left))s" }
         let state = st == "off" ? "alone" : st
-        item.button?.image = Art.statusImage(state: state, bar: show.map { ($0.fraction, $0.direction, $0.state) }, time: time)
+        item.button?.image = Art.statusImage(state: state, bar: show.map { ($0.fraction, $0.direction, $0.state) }, time: time, glow: glowing)
         item.button?.setAccessibilityLabel(accessibility(show))
         // hover panel
         let wantPanel = hovering || hover.pinned || (level >= 4 && active != nil && now() - (active?.started ?? 0) > 0.3)
