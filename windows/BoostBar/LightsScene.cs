@@ -46,6 +46,10 @@ namespace BoostBar
             public byte[] WireCache;
             /// Part of the string round the screen's edge (not one on a window or one hung by hand).
             public bool Edge;
+            /// A string hung by hand: it goes on the same layer as the screen's own string.
+            public bool Mine;
+            /// On the back layer when the lights hang behind the windows: the screen's string and the ones hung by hand.
+            public bool Back => Edge || Mine;
             public Strip(double x, double y, double w, double h, double scale)
             {
                 X = x; Y = y; W = w; H = h;
@@ -345,6 +349,9 @@ namespace BoostBar
             var gap = sh.Gap * look.Spacing * Math.Max(0.6, look.Size);
             if (look.Retro) gap = Math.Max(gap, (look.Type == BulbType.Strip ? 4 : (look.Type == BulbType.Mini || look.Type == BulbType.Icicle || look.Type == BulbType.Led ? 6 : 10)) * RetroPx);
             var drop = look.Retro ? 0 : sh.Sh * look.Size;
+            // the strings hung by hand first, so they count with the screen's own string (they share its layer)
+            if (spans != null) spans = spans.Where(s => s.Tag == 0).Concat(spans.Where(s => s.Tag != 0)).ToArray();
+            int backBulbs = all.Count, backWires = Wires.Count;
             for (var si = 0; spans != null && si < spans.Length; si++)
             {
                 var sp = spans[si];
@@ -372,10 +379,12 @@ namespace BoostBar
                 double sy0 = free ? Math.Min(sp.Y0, sp.Y1) - 4 : Math.Max(0, Math.Min(sp.Y0, sp.Y1) - 4);
                 var sy1 = (free ? Math.Max(sp.Y0, sp.Y1) : Math.Min(height, Math.Max(sp.Y0, sp.Y1))) + (look.Flush ? 0 : sp.Sag) + reach + 6;
                 var stripAt = -1;
-                if (sx1 - sx0 > 2 && sy1 - sy0 > 2) { Strips.Add(new Strip(sx0, sy0, sx1 - sx0, sy1 - sy0, Scale) { Holes = sp.Holes }); stripAt = Strips.Count - 1; }
+                if (sx1 - sx0 > 2 && sy1 - sy0 > 2) { Strips.Add(new Strip(sx0, sy0, sx1 - sx0, sy1 - sy0, Scale) { Holes = sp.Holes, Mine = sp.Tag == 0 }); stripAt = Strips.Count - 1; }
+                if (sp.Tag == 0) { backBulbs = all.Count; backWires = Wires.Count; }
                 parts.Add(new Part { Tag = sp.Tag, Start = start, Count = n + 1, Wire = Wires.Count - 1, Strip = stripAt });
             }
             Bulbs = all.ToArray(); runStart = starts.ToArray(); runLen = lens.ToArray();
+            edgeBulbs = backBulbs; edgeWires = backWires;
             if (look.Perimeter)
             {
                 double side = 6 + reach + 6, midY = top + topH, midH = Math.Max(1, bottom - top - topH - side);
@@ -719,7 +728,7 @@ namespace BoostBar
                         var c = new byte[st.Buf.Length];
                         // (an icicle's drops are left out: their cords bend, so they are drawn each frame)
                         var skip = Look.Type == BulbType.Icicle ? Math.Max(0, liftWires - 1) : 0;
-                        fixed (byte* p = c) for (var wi = skip; wi < Wires.Count; wi++) if ((wi < edgeWires) == st.Edge) DrawWire(st, p, Wires[wi]);
+                        fixed (byte* p = c) for (var wi = skip; wi < Wires.Count; wi++) if ((wi < edgeWires) == st.Back) DrawWire(st, p, Wires[wi]);
                         st.WireCache = c;
                     }
                     Buffer.BlockCopy(st.WireCache, 0, st.Buf, 0, st.Buf.Length);
@@ -731,9 +740,9 @@ namespace BoostBar
                         var c = new byte[st.Buf.Length];
                         fixed (byte* p = c)
                         {
-                            for (var wi = 0; wi < Wires.Count; wi++) if ((wi < edgeWires) == st.Edge) DrawWire(st, p, Wires[wi]);
+                            for (var wi = 0; wi < Wires.Count; wi++) if ((wi < edgeWires) == st.Back) DrawWire(st, p, Wires[wi]);
                             for (var i = 0; i < n; i++)
-                            if ((i < edgeBulbs) == st.Edge)
+                            if ((i < edgeBulbs) == st.Back)
                             {
                                 if (Look.Retro) DrawRetro(st, p, Bulbs[i].X, Bulbs[i].Y, Bulbs[i].Angle, col[i], 0, inten, true, false);
                                 else DrawSocket(st, p, i, Bulbs[i].X, Bulbs[i].Y);
@@ -748,11 +757,11 @@ namespace BoostBar
                 {
                     if (moving)
                     {
-                        for (var wi = 0; wi < liftWires; wi++) if ((wi < edgeWires) == st.Edge) DrawWire(st, p, drops != null && wi < drops.Length ? drops[wi] : Wires[wi], -gone * lift);
+                        for (var wi = 0; wi < liftWires; wi++) if ((wi < edgeWires) == st.Back) DrawWire(st, p, drops != null && wi < drops.Length ? drops[wi] : Wires[wi], -gone * lift);
                         for (var i = liftCount; i < n;)
                         {
                             var end = runStart[i] + runLen[i];
-                            var own = (i < edgeBulbs) == st.Edge;
+                            var own = (i < edgeBulbs) == st.Back;
                             var line = new List<double>();
                             for (; i < end; i++) if (show[i]) { line.Add(px[i]); line.Add(py[i]); }
                             if (own) DrawWire(st, p, line.ToArray());
@@ -761,12 +770,12 @@ namespace BoostBar
                     if (!Look.Retro && swung && !moving)
                     {
                         if (Look.Type == BulbType.Icicle && st.Edge) for (var wi = 0; wi < Math.Max(0, liftWires - 1); wi++) DrawWire(st, p, drops != null && wi < drops.Length ? drops[wi] : Wires[wi]);
-                        for (var i = 0; i < n; i++) if ((i < edgeBulbs) == st.Edge) DrawSocket(st, p, i, px[i], py[i]);
+                        for (var i = 0; i < n; i++) if ((i < edgeBulbs) == st.Back) DrawSocket(st, p, i, px[i], py[i]);
                     }
-                    if (!Look.Retro) for (var i = 0; i < n; i++) if (show[i] && (i < edgeBulbs) == st.Edge) DrawGlass(st, p, i, px[i], py[i], col[i], br[i], inten, true);
+                    if (!Look.Retro) for (var i = 0; i < n; i++) if (show[i] && (i < edgeBulbs) == st.Back) DrawGlass(st, p, i, px[i], py[i], col[i], br[i], inten, true);
                     for (var i = 0; i < n; i++)
                     {
-                        if (!show[i] || (i < edgeBulbs) != st.Edge) continue;
+                        if (!show[i] || (i < edgeBulbs) != st.Back) continue;
                         if (Look.Retro) DrawRetro(st, p, px[i], py[i], Bulbs[i].Angle, col[i], br[i], inten, false, !moving);
                         else
                         {

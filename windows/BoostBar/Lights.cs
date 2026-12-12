@@ -97,7 +97,7 @@ namespace BoostBar
         public static bool SnowOn { get => Prefs.GetBool("lights.snowOn", true); set => Prefs.SetBool("lights.snowOn", value); }
         /// Whether snow may fall: with its own switch, that switch alone (lights or not); otherwise the lights have to
         /// be up and switched on, so the light switch turns the snow off too.
-        public static bool SnowActive => SnowOwnSwitch ? SnowOn : (Enabled && On);
+        public static bool SnowActive => SnowOn && (SnowOwnSwitch || (Enabled && On));
         /// Once per install: strings along the top of each app window became the default in 1.3.163, so they come on
         /// once for everyone (even where they had been turned off). After that the user's choice stands.
         /// Also once per install, the first time BoostBar runs in a December: light snow, switched on. After that the
@@ -114,6 +114,12 @@ namespace BoostBar
             {
                 Prefs.SetBool("lights.snowPiles", true);
                 Prefs.SetBool("lights.snowPilesDefaulted", true);
+            }
+            // 1.3.165: the Snow tick is snow's off, so the amount list has no Off; an amount of Off becomes Snow unticked
+            if (!Prefs.GetBool("lights.snowOffMoved", false))
+            {
+                if (Prefs.Has("lights.snow") && Prefs.GetInt("lights.snow", 1) == 0) { Prefs.SetBool("lights.snowOn", false); Prefs.SetInt("lights.snow", 1); }
+                Prefs.SetBool("lights.snowOffMoved", true);
             }
             if (!Prefs.GetBool("lights.decemberSnowSet", false) && DateTime.Now.Month == 12)
             {

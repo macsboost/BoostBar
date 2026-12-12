@@ -1963,17 +1963,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             var lines = [LightPrefs.snowOn ? "Click to stop the snow." : "Click to let it snow.",
                          "Snow has its own switch, so it falls whether the lights are on, off or put away."]
             if LightPrefs.snowOn {
-                if LightPrefs.snow == 0 { lines.append("The amount is set to Off, so none falls.") }
-                else if LightPrefs.snow >= 4 { lines.append(level > 0 ? "Following the weather: it is snowing." : "Following the weather: it snows when the weather gauge reports snow.") }
+                if LightPrefs.snow >= 4 { lines.append(level > 0 ? "Following the weather: it is snowing." : "Following the weather: it snows when the weather gauge reports snow.") }
             }
-            let state = !LightPrefs.snowOn ? "off" : level > 0 ? "on, falling" : "on, waiting for snow"
+            let amount = ["Light", "Medium", "Heavy", "Use the weather"][max(1, min(4, LightPrefs.snow)) - 1]
+            let state = !LightPrefs.snowOn ? "off (\(amount) when on)" : level > 0 ? "on, falling (\(amount))" : "on, waiting for snow (\(amount))"
             return ("Snow: \(state)", lines + [settings])
         }
         let takes = LightPrefs.switchMode == 1
         var lines = [LightPrefs.on ? (takes ? "Click to switch the lights off and take them down." : "Click to switch the lights off.")
                                    : (takes ? "Click to hang the lights and switch them on." : "Click to switch the lights on.")]
-        if !LightPrefs.snowOwnSwitch && LightPrefs.snow != 0 {
-            lines.append(LightPrefs.on ? "The snow goes off with them." : "The snow comes back with them.")
+        if !LightPrefs.snowOwnSwitch {
+            if LightPrefs.snowOn { lines.append(LightPrefs.on ? "The snow goes off with them." : "The snow comes back with them.") }
+            else { lines.append("Snow is off in Settings.") }
         }
         return ("Holiday lights: \(LightPrefs.on ? "on" : "off")", lines + [settings])
     }
