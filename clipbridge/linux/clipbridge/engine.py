@@ -1287,6 +1287,8 @@ class Engine:
         return what
 
     def _write(self, meta, data):
+        if hasattr(self.clip, "will_write"):
+            self.clip.will_write(meta, self.name_of(meta.get("origin")))
         if meta.get("kind") == "image":
             self.clip.write_image(data, meta.get("mime", "image/png"))
         elif meta.get("kind") == "files":
@@ -1344,6 +1346,11 @@ class Engine:
 
     def plain_only(self):
         return bool(self.store.get("plain_only"))
+
+    def paste_notice(self):
+        """0.4.18: "every" (the default), "slow" (only a transfer still running after 1 s) or "off"."""
+        v = self.store.get("paste_notice")
+        return v if v in ("every", "slow", "off") else "every"
 
     def clipboard_rich(self, text, html=None, rtf=None, secret=False, source="this machine", counter=None):
         """0.4.15: a text copy that also has formatting (HTML and/or RTF, as bytes). Formatting that is too big,
@@ -1962,7 +1969,7 @@ class Engine:
             self._recent.append({"rel": rel, "size": size, "mtime": mtime, "path": path, "at": time.time()})
             self._recent = self._recent[-5000:]
 
-    def fetch_offer(self, meta, manifest, dest):
+    def fetch_offer(self, meta, manifest, dest, started=None):
         """Fetches offered files from the machine that copied them into the folder `dest` (empty), under their exact
         names; anything the disk refuses goes into a .zip in its place. Interruptions are retried, resuming where
         they stopped, for up to 15 minutes without progress. Blocks until done.
@@ -2004,6 +2011,8 @@ class Engine:
             self._jobs[xid] = job
             self.transfers[xid] = tr
         self.ui.transfer(tr)
+        if started:
+            started(tr)
         note, attempts = None, 0
         while "todo" in job["state"]:
             now = time.time()

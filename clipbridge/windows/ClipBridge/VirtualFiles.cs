@@ -51,7 +51,7 @@ namespace ClipBridge
         Engine.FetchJob job;
         bool started;
         public volatile bool Over;
-        internal Action<Transfer> Started;      // 0.4.18: for the paste notice
+        internal Action<Transfer> OnStarted;    // 0.4.18: for the paste notice
 
         internal VirtualFiles(Engine e, D meta, byte[] manifest, string dir)
         {
@@ -122,7 +122,7 @@ namespace ClipBridge
             if (start)
                 T.Spawn(() =>
                 {
-                    try { engine.FetchOffer(Meta, Manifest, Dir, out _, false, j => { lock (gate) job = j; ready.Set(); Started?.Invoke(j.Tr); }); }
+                    try { engine.FetchOffer(Meta, Manifest, Dir, out _, false, j => { lock (gate) job = j; ready.Set(); OnStarted?.Invoke(j.Tr); }); }
                     finally { ready.Set(); }
                 });
             ready.Wait(30000);

@@ -423,7 +423,7 @@ namespace ClipBridge
                     if (GetClipboardSequenceNumber() != seen) { T.Spawn(() => Expire(dir, 0, keep)); return; }
                     var vf = new VirtualFiles(Engine, meta, manifest, dir);
                     var oinfo = new PasteInfo { From = From, Title = FilesTitle(FileBundle.TopLevel(man), man.Files.Count, man.Files.Sum(f => f.Size), new HashSet<string>(man.Dirs.Where(d => d.IndexOf('/') < 0))) };
-                    vf.Started = tr => Notify(new PasteInfo { From = oinfo.From, Title = oinfo.Title, Transfer = tr });
+                    vf.OnStarted = tr => Notify(new PasteInfo { From = oinfo.From, Title = oinfo.Title, Transfer = tr });
                     if (VirtualFiles.OleSetClipboard(vf) == 0)
                     {
                         ignore = seen = GetClipboardSequenceNumber();

@@ -14,7 +14,8 @@ from gi.repository import Gdk, GdkPixbuf, GLib, Gtk  # noqa: E402
 import cairo  # noqa: E402
 
 from . import crypto as C  # noqa: E402
-from .engine import NETWORK_CHOICES_MB, OFFER_WINDOW, Engine, describe, unpack_bundle  # noqa: E402
+from .engine import (NETWORK_CHOICES_MB, OFFER_WINDOW, Engine, describe, human, parse_manifest,  # noqa: E402
+                     top_level, unpack_bundle)
 from .transfer import place_bundle  # noqa: E402
 
 try:
@@ -115,6 +116,76 @@ def only_placeholders(t):
     """True for text made only of object placeholders (U+FFFC) and white space."""
     return all(c == "\ufffc" or c.isspace() for c in t)
 
+
+def files_title(tops, files, size):
+    if not tops:
+        return f"{files} files, {human(size)}"
+    return tops[0] + (f" + {len(tops) - 1} more" if len(tops) > 1 else "") + ", " + human(size)
+
+
+class Notice:
+    """0.4.18: the notice in the top right corner: what arrived, from where, and a live bar for files being fetched."""
+
+    def __init__(self, engine):
+        self.e = engine
+        self.w = Gtk.Window(type=Gtk.WindowType.POPUP)
+        self.w.set_default_size(340, 60)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+        box.set_border_width(10)
+        self.head, self.title, self.detail, self.line = (Gtk.Label(xalign=0) for _ in range(4))
+        for l in (self.head, self.title, self.detail, self.line):
+            l.set_ellipsize(3)                  # Pango.EllipsizeMode.END
+            box.pack_start(l, False, False, 0)
+        self.bar = Gtk.ProgressBar()
+        box.pack_start(self.bar, False, False, 2)
+        self.w.add(box)
+        self.tr, self.shown, self.ended = None, 0.0, None
+
+    def show(self, frm, title, detail=None, transfer=None):
+        mode = self.e.paste_notice()
+        if mode == "off" or (mode == "slow" and transfer is None):
+            return
+        self.frm, self.tr, self.shown, self.ended = frm, transfer, time.time(), None
+        self.head.set_markup(f"<b>{GLib.markup_escape_text(('Getting files from ' if transfer else 'Ready to paste from ') + frm)}</b>")
+        self.title.set_text(title)
+        self.detail.set_text(detail or "")
+        self.detail.set_visible(bool(detail))
+        GLib.timeout_add(100, self._step)
+        self._step()
+
+    def _step(self):
+        t = self.tr
+        if t is not None and t.state != "active" and self.ended is None:
+            self.ended = time.time()
+            if self.e.paste_notice() == "slow" and not self.w.get_visible():
+                return False
+        elif t is None and self.ended is None:
+            self.ended = self.shown
+        hold = 1.5 if t is None else (2 if t.state == "done" else 5)
+        if self.ended and time.time() - self.ended > hold:
+            self.w.hide()
+            return False
+        if self.e.paste_notice() == "slow" and t is not None and t.state == "active" and time.time() - self.shown < 1:
+            return True
+        self.bar.set_fraction(t.fraction if t else 1.0)
+        if t is None:
+            self.line.set_visible(False)
+        else:
+            self.line.set_visible(True)
+            if t.state == "active":
+                left = t.seconds_left()
+                note = next((p.get("note") for p in t.peers.values() if p.get("note")), None)
+                self.line.set_text(f"{human(t.done_bytes)} of {human(t.total_bytes)} · {human(t.rate())}/s"
+                                   + (f" · about {left:.0f} s left" if left else "") + (f" · {note}" if note else ""))
+            else:
+                self.line.set_text(f"Done: {human(t.done_bytes)}" if t.state == "done" else "Stopped")
+        scr = self.w.get_screen()
+        self.w.move(scr.get_width() - 360, 36)
+        self.w.show_all()
+        self.detail.set_visible(bool(self.detail.get_text()))
+        self.line.set_visible(t is not None)
+        return True
+
 class Clipboard:
     """GTK clipboard watcher. A password manager's hint marks a copy as secret. Text wins over a picture when
     both are offered."""
@@ -126,6 +197,23 @@ class Clipboard:
         self.ignore_until = 0.0
         self.cb.connect("owner-change", self._changed)
         clean_received(0)                   # 0.4.14: received files from before a restart are gone
+        self.from_name = "another machine"
+        self.notice = None                  # 0.4.18: set by the shell; GTK from Python can't see a paste, so the notice
+                                            # says when a copy is ready to paste, and shows fetches as they run
+
+    def will_write(self, meta, name):
+        self.from_name = name or "another machine"
+
+    def _tell(self, title, detail=None, transfer=None):
+        if self.notice:
+            GLib.idle_add(lambda: (self.notice.show(self.from_name, title, detail, transfer), False)[1])
+
+    def _text_title(self, kind, text):
+        detail = None
+        if self.engine and self.engine.show_content:
+            line = next((l.strip() for l in text.splitlines() if l.strip()), "")
+            detail = (line[:79] + "\u2026") if len(line) > 80 else (line or None)
+        return f"{kind}, {len(text):,} {'character' if len(text) == 1 else 'characters'}", detail
 
     def _changed(self, *a):
         self.count += 1
@@ -185,7 +273,9 @@ class Clipboard:
             else:
                 self.cb.request_text(got_text)
 
-    def write_text(self, text):
+    def write_text(self, text, kind="Text"):
+        self._tell(*self._text_title(kind, text))
+
         def go():
             self.ignore_until = time.time() + 0.5
             self.cb.set_text(text, -1)
@@ -195,7 +285,7 @@ class Clipboard:
 
     def write_rich(self, text, html, rtf):
         """0.4.15: formatted text. This Linux app pastes it as plain text (it still sends formatting it copies)."""
-        self.write_text(text)
+        self.write_text(text, "Formatted text")
 
     def _receive_dir(self):
         keep = self.engine.keep_seconds() if self.engine else 120
@@ -234,6 +324,7 @@ class Clipboard:
             return
         d, keep = self._receive_dir()
         tops, zipped = place_bundle(d, *u)
+        self._tell(files_title([os.path.basename(t) for t in tops], len(u[0]), sum(len(x) for _, x, _ in u[0])))
         if zipped and self.engine:
             self.engine._log(what="note", note="kept in a .zip (the disk refused the name): " +
                              "; ".join(f"{o} -> {os.path.basename(z)}" for o, z in zipped))
@@ -244,12 +335,17 @@ class Clipboard:
         them at once and then puts them on the clipboard."""
         def go():
             d, _ = self._receive_dir()
-            paths, why = self.engine.fetch_offer(meta, manifest, d)
+            man = parse_manifest(manifest)
+            title = files_title(top_level(*man), len(man[0]), sum(z for _, z, _ in man[0])) if man else "files"
+            paths, why = self.engine.fetch_offer(meta, manifest, d, started=lambda tr: self._tell(title, None, tr))
             # kept 15 minutes either way: a part that arrived is used again if the same files are copied again
             self._put_files(paths or [], d, OFFER_WINDOW)
         threading.Thread(target=go, daemon=True).start()
 
     def write_image(self, data, mime):
+        fmt = {"image/png": "PNG", "image/jpeg": "JPEG", "image/gif": "GIF"}.get(mime, "Picture")
+        self._tell(f"{fmt}, {human(len(data))}")
+
         def go():
             try:
                 loader = GdkPixbuf.PixbufLoader()
@@ -271,6 +367,7 @@ class Shell:
         self.clip = Clipboard()
         self.e = Engine(store, self.clip, self, log_path=os.path.join(config_dir, "log.jsonl"))
         self.clip.engine = self.e
+        self.clip.notice = Notice(self.e)
         self.lan, self.ble = transports(self.e)
         self._dirty = True
         self._last_icon = None
@@ -343,6 +440,12 @@ class Shell:
         self.keep.set_active_id(str(self.e.keep_seconds())) or self.keep.set_active(0)
         self.keep.connect("changed", lambda c: c.get_active_id() and self.e.store.set("keep_time", int(c.get_active_id())))
         row.pack_start(self.keep, False, False, 0)
+        self.pnote = Gtk.ComboBoxText()             # 0.4.18
+        for key, label in (("every", "Notice: every copy"), ("slow", "Notice: transfers over 1 s"), ("off", "Notice: off")):
+            self.pnote.append(key, label)
+        self.pnote.set_active_id(self.e.paste_notice())
+        self.pnote.connect("changed", lambda c: c.get_active_id() and self.e.store.set("paste_notice", c.get_active_id()))
+        row.pack_start(self.pnote, False, False, 0)
 
         row = Gtk.Box(spacing=6)
         box.pack_start(row, False, False, 0)
