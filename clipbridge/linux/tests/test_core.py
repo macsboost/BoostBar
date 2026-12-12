@@ -96,7 +96,7 @@ def test_everything():
     assert c.join(code, lambda *x: None) == "ok"
     assert wait(lambda: all(len(x.members()) == 2 for x in (a, b, c)))
     assert wait(lambda: all(len(x.sessions) == 2 for x in (a, b, c))), "full mesh"
-    assert all(len(ss) == 1 for x in (a, b, c) for ss in x.sessions.values()), "one connection per pair"
+    assert wait(lambda: all(len(ss) == 1 for x in (a, b, c) for ss in x.sessions.values())), "one connection per pair"
     time.sleep(3)           # let a duplicate connection still in its handshake finish and be resolved
     n_conn = sum(whats(x).count("connected") for x in (a, b, c))
     time.sleep(12)          # longer than the redial wait: no member should dial a member it is already connected to
@@ -604,8 +604,9 @@ def test_apple_linked_macs_share_one_copy():
     assert wait(lambda: all(len(x.members()) == 2 for x in (pc, m1, m2)))
     assert wait(lambda: all(len(x.sessions) == 2 for x in (pc, m1, m2)))
     ids = {x: x.me["id"] for x in (pc, m1, m2)}
-    for e in (pc, m1, m2):                              # pretend the two are Macs
-        e.peer_os[ids[m1]] = e.peer_os[ids[m2]] = "mac"
+    macs = {ids[m1], ids[m2]}
+    for e in (pc, m1, m2):                              # pretend the two are Macs (a late hello can't undo it)
+        e._os_of = lambda mid, macs=macs: "mac" if mid in macs else "linux"
 
     # learning: mac1 gets a copy from ClipBridge, then Apple's clipboard brings the same copy to mac2
     cp.user_copies("first copy")
