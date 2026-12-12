@@ -139,7 +139,7 @@ enum OSMMap {
         for n in names where shown < 9 {
             let sz = (n.name as NSString).size(withAttributes: attrs)
             let r = CGRect(x: n.at.x + 3, y: n.at.y - sz.height / 2, width: sz.width, height: sz.height)
-            guard r.minX > 2, r.maxX < size.width - 2, r.minY > 2, r.maxY < size.height - 18,
+            guard r.minX > 2, r.maxX < size.width - 2, r.minY > 14, r.maxY < size.height - 18,     // clear of the credit and captions
                   !taken.contains(where: { $0.insetBy(dx: -4, dy: -2).intersects(r) }) else { continue }
             taken.append(r); shown += 1
             NSColor.white.withAlphaComponent(0.55).setFill()

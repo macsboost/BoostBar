@@ -120,7 +120,7 @@ namespace BoostBar
                         if (shown >= 9) break;
                         var sz = g.MeasureString(nm.Name, font);
                         var r = new RectangleF(nm.At.X + 3, nm.At.Y - sz.Height / 2, sz.Width, sz.Height);
-                        if (r.Left < 2 || r.Right > w - 2 || r.Top < 2 || r.Bottom > h - 18) continue;
+                        if (r.Left < 2 || r.Right > w - 2 || r.Top < 14 || r.Bottom > h - 18) continue;     // clear of the credit and captions
                         if (taken.Any(t => RectangleF.Inflate(t, 4, 2).IntersectsWith(r))) continue;
                         taken.Add(r); shown++;
                         g.FillEllipse(dot, nm.At.X - 1.3f, nm.At.Y - 1.3f, 2.6f, 2.6f);
