@@ -866,8 +866,10 @@ namespace ClipBridge
             switch (m.Str("t"))
             {
                 case "members": MergeMembers(m, s.PeerId); break;
+                case "ack": lock (gate) BumpCtr(m.Int("ctr")); break;    // 0.4.9: the receiver's counter, so a copy dropped as old isn't repeated
                 case "hello":
                     { var os = m.Str("os"); if (os == "mac" || os == "windows" || os == "linux") lock (gate) PeerOs[s.PeerId] = os; }
+                    lock (gate) BumpCtr(m.Int("ctr"));      // learn the group's copy counter (a new member starts at 0)
                     if (s.Kind == "network" && s.Pipe.PeerIp != null && m.Int("port") > 0)
                         foreach (var tp in Transports.ToList()) (tp as Lan)?.PeerListening(s.Pipe.PeerIp, (int)m.Int("port"), s);
                     D lm; byte[] ld; double la;
@@ -1004,7 +1006,8 @@ namespace ClipBridge
             tr.State = "done";
             lock (tr.Peers) if (tr.Peers.TryGetValue(s.PeerId, out var ps)) ps.State = "done";
             UI?.TransferChanged(tr);
-            try { s.SendJson(new D { ["t"] = "ack", ["id"] = tid, ["what"] = what }); } catch { }
+            long ac; lock (gate) ac = appliedCtr;
+            try { s.SendJson(new D { ["t"] = "ack", ["id"] = tid, ["what"] = what, ["ctr"] = ac }); } catch { }
         }
 
         /// Applies a complete, verified copy from another member. Returns what was done.

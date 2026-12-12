@@ -122,11 +122,11 @@ same way the older one stays.
 | `t` | Fields | Meaning |
 |---|---|---|
 | `members` | `group_id`, `members` (entries), `removed` (id to ms) | Sent first on every session and on every change. Merge: add unknown entries whose id matches their keys; add unknown removals. A member that finds itself removed leaves the group. |
-| `hello` | `ctr`, `origin`, `port`, `os` | `os` is `mac`, `windows` or `linux` (0.4.3 and later). The newest copy this side has applied. If the receiver holds a newer copy younger than its keep time it sends it. `port` is the sender's TCP listening port: a member that accepted the connection records that address so it does not dial the same member again while this connection lives. |
+| `hello` | `ctr`, `origin`, `port`, `os` | `os` is `mac`, `windows` or `linux` (0.4.3 and later). The newest copy this side has applied. The receiver raises its own copy counter to at least `ctr` (0.4.9: a member that just joined starts at 0, and before this its copies were dropped as old everywhere until it saw a newer copy). If the receiver holds a newer copy younger than its keep time it sends it. `port` is the sender's TCP listening port: a member that accepted the connection records that address so it does not dial the same member again while this connection lives. |
 | `start` | `id` (16 hex), `ctr`, `origin`, `kind`, `size`, `sha256`, `ts` (ms), and for text `chars`, `words`, `lines`, or for a picture `mime`, `width`, `height` | A copy begins. |
 | `end` | `id` | All pieces sent. |
 | `cancel` | `id` | Either side stops a transfer. |
-| `ack` | `id`, `what` | The receiver finished (`applied`, `dropped as echo`, `dropped as old`, `dropped as repeat`). |
+| `ack` | `id`, `what`, `ctr` | The receiver finished (`applied`, `dropped as echo`, `dropped as old`, `dropped as repeat`). `ctr` (0.4.9) is the newest copy counter the receiver has applied; the sender raises its own counter to at least that, so its next copy is never dropped as old. |
 | `probe` / `probe_ack` | `n`, `pad`, `want` | Round trip (ping), and the Bluetooth speed estimate at connect. The receiver answers `probe_ack` with the same `n` and a `pad` of `want` bytes (at most 64 KB). Timing a large `pad` measures sending; timing a large `want` measures receiving. |
 | `speed` | `id` (16 hex), `dir` ("up" or "down"), `size` (at most 16 MB), `piece` | Speed test. "up": the tester then sends `size` bytes as pieces (`C` payloads with this `id` as the transfer id), and the receiver answers each piece with `speed_got`. "down": the receiver sends `size` bytes as pieces of `piece` bytes and the tester counts them. Speed-test pieces are never treated as copies. |
 | `speed_got` | `id`, `bytes` | Bytes of an "up" test received so far. |
@@ -137,7 +137,7 @@ same way the older one stays.
 ### Copy rules
 - Only the member where the copy happened sends it, to every member it can reach. Receivers never forward (the
   `hello` catch-up above is the one exception, and the ordering rule makes it loop-free).
-- Order is `(ctr, origin)`. A new local copy takes `ctr = max(seen) + 1`. A receiver applies a copy only if it is
+- Order is `(ctr, origin)`. A new local copy takes `ctr = max(seen) + 1`, where seen includes the counters in `hello` and `ack`. A receiver applies a copy only if it is
   greater than the newest it has applied and `ts` is within the keep time; it writes the clipboard only after the
   whole copy arrived and the SHA-256 matches.
 - Keep time: each member keeps the newest copy in memory for 15 minutes by default (settable to 5 or 2 minutes; 2

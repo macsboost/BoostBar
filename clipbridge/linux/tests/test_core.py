@@ -294,6 +294,25 @@ def test_repeat_copy_not_written_again():
         assert e._apply(meta(8, "q" * 32), data, "network", "q" * 32) == "applied"
 
 
+def test_new_member_learns_the_counter():
+    """A member that just joined starts its copy counter at 0: it learns the group's counter from `hello` (and from
+    an `ack`), so its first copy is newer than everything the others have applied, not dropped as old."""
+    with tempfile.TemporaryDirectory() as tmp:
+        e = Engine(Store(os.path.join(tmp, "a.json"), "a", "windows"), FakeClip(), UI())
+        e.store.set("group", {"id": "g" * 32, "secret": "", "members": {}, "removed": {}, "ctr": 0})
+
+        class S:
+            peer_id, kind = "p" * 32, "network"
+
+            class pipe:
+                peer_ip = None
+            def send_json(self, m): pass
+        e._on_json(S(), {"t": "hello", "ctr": 32, "origin": "o" * 32, "os": "mac"})
+        assert e.group["ctr"] == 32
+        e._on_json(S(), {"t": "ack", "id": "x", "what": "dropped as old", "ctr": 40})
+        assert e.group["ctr"] == 40
+
+
 def test_bluetooth_role_override():
     """A testing role set by either member decides who connects, and clearing it goes back to automatic."""
     with tempfile.TemporaryDirectory() as tmp:

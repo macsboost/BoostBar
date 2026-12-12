@@ -781,6 +781,8 @@ class Engine:
         elif t == "hello":
             if m.get("os") in ("mac", "windows", "linux"):
                 self.peer_os[s.peer_id] = m["os"]
+            with self.lock:                         # learn the group's copy counter (a new member starts at 0)
+                self._bump_ctr(int(m.get("ctr", 0) or 0))
             ip = getattr(s.pipe, "peer_ip", None)
             if s.kind == "network" and ip and m.get("port"):
                 for tr_ in self.transports:
@@ -814,6 +816,8 @@ class Engine:
             if tr and tr.direction == "send" and s.peer_id in tr.peers:
                 tr.peers[s.peer_id]["state"] = "cancelled"
         elif t == "ack":
+            with self.lock:                         # 0.4.9: the receiver's counter, so a copy dropped as old isn't repeated
+                self._bump_ctr(int(m.get("ctr", 0) or 0))
             tr = self.transfers.get(m["id"])
             if tr and s.peer_id in tr.peers:
                 tr.peers[s.peer_id]["acked"] = True
@@ -916,7 +920,7 @@ class Engine:
         tr.peers[s.peer_id]["state"] = "done"
         self.ui.transfer(tr)
         try:
-            s.send_json({"t": "ack", "id": tid, "what": what})
+            s.send_json({"t": "ack", "id": tid, "what": what, "ctr": self.applied[0]})
         except Exception:
             pass
 

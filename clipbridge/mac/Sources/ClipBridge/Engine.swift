@@ -930,8 +930,11 @@ final class Engine {
         switch strv(m["t"]) {
         case "members":
             mergeMembers(m, from: s.peerId)
+        case "ack":                                 // 0.4.9: the receiver's counter, so a copy dropped as old isn't repeated
+            lock.lock(); bumpCtr(intv(m["ctr"])); lock.unlock()
         case "hello":
             if ["mac", "windows", "linux"].contains(strv(m["os"])) { lock.lock(); peerOS[s.peerId] = strv(m["os"]); lock.unlock() }
+            lock.lock(); bumpCtr(intv(m["ctr"])); lock.unlock()      // learn the group's copy counter (a new member starts at 0)
             if s.kind == "network", let ip = s.pipe.peerIP, intv(m["port"]) > 0 {
                 for t in transports { (t as? Lan)?.peerListening(ip, UInt16(intv(m["port"])), s) }
             }
@@ -1057,7 +1060,8 @@ final class Engine {
         tr.state = "done"
         tr.peers[s.peerId]?.state = "done"
         ui?.transfer(tr)
-        try? s.sendJSON(["t": "ack", "id": tid, "what": what])
+        lock.lock(); let ac = applied.0; lock.unlock()
+        try? s.sendJSON(["t": "ack", "id": tid, "what": what, "ctr": ac])
     }
 
     /// Applies a complete, verified copy from another member. Returns what was done.
