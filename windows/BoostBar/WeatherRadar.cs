@@ -116,6 +116,8 @@ namespace BoostBar
 
         /// NEXRAD covers the contiguous United States (this mosaic doesn't reach Alaska, Hawaii or anywhere abroad).
         public static bool Covers(double lat, double lon) => lat > 23 && lat < 51 && lon > -127 && lon < -65;
+        /// Whether a radar source reaches the place: RainViewer's mosaic is worldwide, NEXRAD's stops at the US border.
+        public static bool Covers(RadarStyle s, double lat, double lon) => s == RadarStyle.RainViewer || Covers(lat, lon);
 
         /// One tile and where it lands on the picture, as a share of the picture's width and height (origin top-left).
         public struct Placed { public int X, Y; public RectangleF Rect; }
@@ -163,7 +165,7 @@ namespace BoostBar
 
         public async Task RefreshIfNeeded(double lat, double lon, double width, RadarStyle wanted = RadarStyle.RainViewer)
         {
-            if (!Covers(lat, lon) || loading) return;
+            if (!Covers(wanted, lat, lon) || loading) return;
             var restyled = wanted != style;
             style = wanted;
             var moved = !center.HasValue || Math.Abs(center.Value.Lat - lat) > 0.05 || Math.Abs(center.Value.Lon - lon) > 0.05 || Math.Abs(width - widthMeters) > 1 || restyled;
@@ -184,7 +186,8 @@ namespace BoostBar
                     return tiles.Any(t => t.Bytes != null) ? Compose(tiles.Where(t => t.Bytes != null).Select(t => (t.t.Rect, t.Bytes))) : null;
                 }
                 // the borders rarely change (the service caches them for two weeks); the radar is fetched fresh
-                var borders = basemap != null ? Task.FromResult<Bitmap>(null) : Borders(Layer, zoom);
+                // state and county lines exist only in the US; elsewhere the rain sits on plain ground
+                var borders = basemap != null || !Covers(lat, lon) ? Task.FromResult<Bitmap>(null) : Borders(Layer, zoom);
                 Task<Bitmap[]> radar;
                 var newAges = Lags;
                 if (style == RadarStyle.RainViewer)
