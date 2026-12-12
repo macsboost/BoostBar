@@ -37,6 +37,16 @@ def zoom_for(width, lat, size=SIZE):
     z = max(3, min(7, z))
     return z, max(16, int(round(width / (around / (256.0 * 2 ** z)))))
 FRAMES = 6
+STYLES = [('rainviewer', 'RainViewer (worldwide)'), ('nexrad', 'NEXRAD, enhanced (contiguous US, the Iowa Mesonet)')]
+NEXRAD = 'https://mesonet.agron.iastate.edu/cache/tile.py/1.0.0/%s/%d/%d/%d.png'
+LAGS = [50, 40, 30, 20, 10, 0]          # NEXRAD frames: minutes back, oldest first
+
+
+def covers_nexrad(lat, lon):
+    """NEXRAD's mosaic covers the contiguous United States."""
+    return 23 < lat < 51 and -127 < lon < -65
+BASE_PT = 246            # the OpenStreetMap map's size: the hover's radar picture, drawn at twice that in pixels
+BASE_PX = BASE_PT * 2
 UA = 'BoostBar-Linux (github.com/macsboost/BoostBar)'
 BORDERS = 'https://mesonet.agron.iastate.edu/c/tile.py/1.0.0/usstates/%d/%d/%d.png'
 
@@ -77,21 +87,25 @@ class Radar:
         self.on_change = on_change
         self.frames = []          # [(cairo surface, minutes old)]
         self.borders = None
+        self.base = None          # the OpenStreetMap map under the rain (osm_map); the state lines are the fallback
         self.where = None
         self.zoom, self.px, self.width = ZOOM, SIZE, 0
+        self.credit = 'Radar: RainViewer'
         self.fetched = 0.0
         self.busy = False
         self.problem = ''
 
-    def want(self, lat, lon, width=METERS['regional']):
+    def want(self, lat, lon, width=METERS['regional'], style='rainviewer'):
         """Called when the hover shows: fetch if there's nothing yet, the place or the view moved, or it's ten minutes
         old. `width`: metres across."""
-        where = (round(lat, 2), round(lon, 2), int(width))
+        if style == 'nexrad' and not covers_nexrad(lat, lon):
+            style = 'rainviewer'                    # outside the US, RainViewer stands in
+        where = (round(lat, 2), round(lon, 2), int(width), style)
         if self.busy or (where == self.where and time.time() - self.fetched < 600):
             return
         self.busy = True
         if where != self.where:
-            self.frames, self.borders = [], None
+            self.frames, self.borders, self.base = [], None, None
         threading.Thread(target=self._work, args=(lat, lon, where), daemon=True).start()
 
     def _compose(self, lat, lon, url_of):
@@ -113,14 +127,30 @@ class Radar:
         self.zoom, self.px = zoom_for(where[2], lat)
         self.width = where[2]
         try:
-            maps = json.loads(_get('https://api.rainviewer.com/public/weather-maps.json').decode('utf-8'))
             frames = []
-            for base, age in frame_list(maps):
-                s = self._compose(lat, lon, lambda x, y, b=base: '%s/256/%d/%d/%d/2/1_1.png' % (b, self.zoom, x, y))
-                if s is not None:
-                    frames.append((s, age))
-            borders = self.borders or self._compose(lat, lon, lambda x, y: BORDERS % (self.zoom, x, y))
-            self.frames, self.borders, self.where = frames, borders, where
+            if len(where) > 3 and where[3] == 'nexrad':
+                for lag in LAGS:
+                    layer = 'nexrad-n0q-900913' + ('' if lag == 0 else '-m%02dm' % lag)
+                    s = self._compose(lat, lon, lambda x, y, l=layer: NEXRAD % (l, self.zoom, x, y))
+                    if s is not None:
+                        frames.append((s, lag))
+                self.credit = 'Radar: NEXRAD, Iowa Mesonet'
+            else:
+                maps = json.loads(_get('https://api.rainviewer.com/public/weather-maps.json').decode('utf-8'))
+                for base, age in frame_list(maps):
+                    s = self._compose(lat, lon, lambda x, y, b=base: '%s/256/%d/%d/%d/2/1_1.png' % (b, self.zoom, x, y))
+                    if s is not None:
+                        frames.append((s, age))
+                self.credit = 'Radar: RainViewer'
+            base = self.base
+            if base is None:
+                try:
+                    from . import osm_map
+                    base = osm_map.render(lat, lon, where[2], BASE_PT, 2)   # drawn sharp, whatever the radar's zoom
+                except Exception:
+                    base = None
+            borders = None if base is not None else (self.borders or self._compose(lat, lon, lambda x, y: BORDERS % (self.zoom, x, y)))
+            self.frames, self.borders, self.base, self.where = frames, borders, base, where
             self.problem = '' if frames else 'No radar for this place right now.'
         except Exception as e:
             self.problem = "The radar couldn't be reached (%s)." % e.__class__.__name__
@@ -140,6 +170,12 @@ class Radar:
         k = size / float(self.px)
         cr.translate(x, y)
         cr.scale(k, k)
+        if self.base is not None:               # the OpenStreetMap map goes under the rain
+            cr.save()
+            cr.scale(self.px / float(BASE_PX), self.px / float(BASE_PX))
+            cr.set_source_surface(self.base, 0, 0)
+            cr.paint()
+            cr.restore()
         age = None
         if self.frames:
             surf, age = self.frames[index % len(self.frames)]
@@ -158,7 +194,10 @@ class Radar:
         msg = 'Loading the radar…' if self.busy and not self.frames else (self.problem if not self.frames else
               ('Now' if not age else '%d min ago' % age))
         text(cr, msg, x + 6, y + 13, 9, color=(1, 1, 1, 0.9), bold=True)
-        text(cr, 'Radar: RainViewer', x, y + size - 5, 7.5, color=(1, 1, 1, 0.6), w=size - 6, align='right')
+        text(cr, self.credit, x, y + size - 5, 7.5, color=(1, 1, 1, 0.6), w=size - 6, align='right')
+        if self.base is not None:
+            from .osm_map import CREDIT
+            text(cr, CREDIT, x, y + 11, 6.5, color=(1, 1, 1, 0.5), w=size - 6, align='right')
         if self.width and self.frames:
             across = ('%d mi' % (round(self.width / 1609.344 / 10) * 10)) if miles else ('%d km' % (round(self.width / 1000.0 / 10) * 10))
             text(cr, across + ' across', x + 6, y + size - 5, 7.5, color=(1, 1, 1, 0.6))
