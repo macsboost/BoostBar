@@ -407,7 +407,8 @@ namespace ClipBridge
             {
                 if (!bleDev.TryGetValue(dev, out var d)) bleDev[dev] = d = new BleDial();
                 if (mid != null) d.Mid = mid;
-                if (mid != null && lasted >= 10) { d.Fails = 0; wait = 1; }      // a slow failure counts as a failure else { d.Fails++; wait = Math.Min(30, 1 << Math.Min(d.Fails, 5)); }
+                // a link that got going and lasted resets the wait; a slow failure counts as a failure
+                if (mid != null && lasted >= 10) { d.Fails = 0; wait = 1; } else { d.Fails++; wait = Math.Min(30, 1 << Math.Min(d.Fails, 5)); }
                 d.Next = now.AddSeconds(wait); d.Seen = now; d.Why = null;
             }
             Log(new D { ["what"] = "bluetooth", ["peer"] = mid, ["note"] = $"device {Tail(dev)}: {(mid == null ? "no link made" : "link ended")} after {lasted:0.0} s, next try in {wait} s" });

@@ -91,6 +91,7 @@ def test_everything():
     assert wait(lambda: all(len(x.members()) == 2 for x in (a, b, c)))
     assert wait(lambda: all(len(x.sessions) == 2 for x in (a, b, c))), "full mesh"
     assert all(len(ss) == 1 for x in (a, b, c) for ss in x.sessions.values()), "one connection per pair"
+    time.sleep(3)           # let a duplicate connection still in its handshake finish and be resolved
     n_conn = sum(whats(x).count("connected") for x in (a, b, c))
     time.sleep(12)          # longer than the redial wait: no member should dial a member it is already connected to
     assert sum(whats(x).count("connected") for x in (a, b, c)) == n_conn, "no reconnecting once connected"

@@ -309,7 +309,8 @@ final class Engine {
         var d = bleDev[dev] ?? BleDial()
         if let m = mid { d.mid = m }
         let wait: Int
-        if mid != nil && lasted >= 10 { d.fails = 0; wait = 1 } else       // a slow failure counts as a failure { d.fails += 1; wait = min(30, 1 << min(d.fails, 5)) }
+        // a link that got going and lasted resets the wait; a slow failure counts as a failure
+        if mid != nil && lasted >= 10 { d.fails = 0; wait = 1 } else { d.fails += 1; wait = min(30, 1 << min(d.fails, 5)) }
         d.next = now.addingTimeInterval(TimeInterval(wait)); d.seen = now; d.why = nil
         bleDev[dev] = d
         lock.unlock()
