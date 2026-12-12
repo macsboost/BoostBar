@@ -1467,6 +1467,18 @@ namespace BoostBar
                     };
                     Check("a window's strip carries only the window's string, never the screen's bulbs that hang across it", windowStrip(false).SequenceEqual(windowStrip(true)));
                 }
+                {
+                    // hidden wires: straight in and rigid, unless they are set to sway; then they slant and swing like wired ones
+                    var fk = LightLook.Default; fk.Type = BulbType.C9; fk.Flush = true;
+                    var fstill = new LightScene(800, 500, 0, 500, 1, fk);
+                    fk.FlushSways = true;
+                    var fsway = new LightScene(800, 500, 0, 500, 1, fk);
+                    var fshake = new LightScene.Push { Shake = 0.5 };
+                    var fmoved = false;
+                    for (var q = 0; q < 10; q++) if (fsway.SwingStep(1.0 / 60, fshake)) fmoved = true;
+                    Check("hidden-wire bulbs slant and swing only when set to, and never turn far enough to leave their holes",
+                          fstill.Bulbs.All(b => b.Angle == 0) && !fstill.SwingStep(1.0 / 60, fshake) && fsway.Bulbs.Any(b => b.Angle != 0) && fmoved && fsway.Swing.All(sv => Math.Abs(sv) <= 0.45));
+                }
                 var orgb = OpenRGBProto.Packet(2, OpenRGBProto.UpdateLEDs, OpenRGBProto.LedData(new byte[] { 255, 128, 0, 1, 2, 3 }));
                 Check("OpenRGB: a packet is ORGB, device, ID and size, low byte first", orgb.Take(16).SequenceEqual(new byte[] { 79, 82, 71, 66, 2, 0, 0, 0, 0x1A, 0x04, 0, 0, 14, 0, 0, 0 }));
                 Check("OpenRGB: LED data is its size, a count, then four bytes a colour", orgb.Skip(16).SequenceEqual(new byte[] { 14, 0, 0, 0, 2, 0, 255, 128, 0, 0, 1, 2, 3, 0 }));

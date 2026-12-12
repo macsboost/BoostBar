@@ -259,6 +259,20 @@ enum LightsSelfTest {
             check("a window's strip carries only the window's string, never the screen's bulbs that hang across it",
                   !alone.isEmpty && alone == under)
         }
+        do {
+            // hidden wires: straight in and rigid, unless they are set to sway; then they slant and swing like wired ones
+            var fk = LightLook.current; fk.type = .c9; fk.retro = false; fk.flush = true; fk.placement = 0
+            fk.flushSways = false
+            let still = LightScene(width: 800, height: 500, top: 0, bottom: 500, pixelScale: 1, look: fk)
+            fk.flushSways = true
+            let sways = LightScene(width: 800, height: 500, top: 0, bottom: 500, pixelScale: 1, look: fk)
+            var shake = LightScene.Push(); shake.shake = 0.5
+            var moved = false
+            for _ in 0..<10 { if sways.swingStep(1.0 / 60, shake) { moved = true } }
+            check("hidden-wire bulbs slant and swing only when set to, and never turn far enough to leave their holes",
+                  still.bulbs.allSatisfy { $0.angle == 0 } && !still.swingStep(1.0 / 60, shake)
+                  && sways.bulbs.contains { $0.angle != 0 } && moved && sways.swing.allSatisfy { abs($0) <= 0.45 })
+        }
         print(fails == 0 ? "lights self-test: all passed" : "lights self-test: \(fails) FAILED")
         exit(fails == 0 ? 0 : 1)
     }

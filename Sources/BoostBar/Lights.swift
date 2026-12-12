@@ -247,6 +247,17 @@ enum LightPrefs {
     static var physics: Bool { get { b("lights.physics", true) } set { d.set(newValue, forKey: "lights.physics") } }
     /// The MacBook's motion sensor leans and sways the bulbs (where it has one).
     static var tilt: Bool { get { b("lights.tilt", true) } set { d.set(newValue, forKey: "lights.tilt") } }
+    /// Whether this Mac has the motion sensor (looked up once).
+    static let hasTiltSensor: Bool = {
+        #if APPSTORE
+        return false
+        #else
+        return ShakeDetector.hasSensor
+        #endif
+    }()
+    /// Hidden-wire bulbs hang at a slant and swing like the wired ones: with the tilt on, where the Mac has the
+    /// sensor, or else with the swinging on. Otherwise they stick straight in.
+    static var flushSways: Bool { physics && (hasTiltSensor ? tilt : true) }
     /// Icicle lights drip: every moving pattern runs down all the drops, instead of along the string drop by drop.
     static var drip: Bool { get { b("lights.drip", true) } set { d.set(newValue, forKey: "lights.drip") } }
     static var snowWisps: Bool { get { b("lights.snowWisps", true) } set { d.set(newValue, forKey: "lights.snowWisps") } }

@@ -12,14 +12,17 @@ namespace BoostBar
         public int Placement;
         /// No wire or sockets: just the bulbs, poking in flush from the edge.
         public bool Flush;
+        /// Hidden-wire bulbs that still hang at a slant and swing, each turning about its socket just past the edge.
+        public bool FlushSways;
         public bool Perimeter { get => Placement == 1; set => Placement = value ? 1 : 0; }
         public static LightLook Default => new LightLook { Type = BulbType.C9, Glass = 0.85, Glow = 0.7, Size = 1, Spacing = 1, Swag = 14 };
         public static LightLook Current => new LightLook
         {
             Type = LightPrefs.Type, Retro = LightPrefs.Retro, Glass = LightPrefs.Glass / 100, Glow = LightPrefs.Glow / 100, Rgbw = LightPrefs.Rgbw,
             Size = LightPrefs.Size / 100, Spacing = LightPrefs.Spacing / 100, Swag = LightPrefs.Swag, Placement = LightPrefs.Placement, Flush = LightPrefs.Flush,
+            FlushSways = LightPrefs.Flush && LightPrefs.Physics,
         };
-        public string Key => $"{Type}|{Retro}|{Glass}|{Glow}|{Rgbw}|{Size}|{Spacing}|{Swag}|{Placement}|{Flush}";
+        public string Key => $"{Type}|{Retro}|{Glass}|{Glow}|{Rgbw}|{Size}|{Spacing}|{Swag}|{Placement}|{Flush}|{FlushSways}";
     }
 
     /// One display's string of lights, drawn in software into thin strips along the screen's edges: a port of the Mac's
@@ -121,7 +124,8 @@ namespace BoostBar
         Dictionary<int, int> known = new Dictionary<int, int>();
         int[] cur = new int[0];
         /// Rigid looks don't swing: the 8-bit style, the LED tape and bulbs set flush in the screen's edge.
-        public bool CanSwing => !Look.Retro && Look.Type != BulbType.Strip && !Look.Flush;
+        /// (Hidden-wire bulbs swing only when they are set to: see LightLook.FlushSways.)
+        public bool CanSwing => !Look.Retro && Look.Type != BulbType.Strip && (!Look.Flush || Look.FlushSways);
 
         /// What pushes the bulbs this step: the pointer (this screen's points from its top-left corner, and its speed
         /// in points a second), and a window being dragged, whose strings are carried along (points/s²). Lean and
@@ -165,6 +169,8 @@ namespace BoostBar
                     if (k + 1 < part.Count) swingLink[i] = 1;
                 }
             }
+            // hidden wires: no wire to see carry a swing along, so neighbours give each other only a weak tug
+            if (Look.Flush) for (var q = 0; q < swingLink.Length; q++) swingLink[q] *= 0.3;
         }
 
         /// Moves the bulbs on by `dt` seconds. Returns false once every bulb hangs still.
@@ -204,7 +210,9 @@ namespace BoostBar
                 for (var i = 0; i < n; i++)
                 {
                     SwingAdvance(ref Swing[i], ref swingV[i], swingPace[i], 0.085, e.Lean * Math.Cos(swingBase[i]), drive[i], h);
-                    if (Swing[i] > 1) { Swing[i] = 1; swingV[i] *= -0.3; } else if (Swing[i] < -1) { Swing[i] = -1; swingV[i] *= -0.3; }
+                    // a hidden-wire bulb turns only so far, so the base of its glass never pulls out of its hole
+                    var most = Look.Flush ? 0.45 : 1;
+                    if (Swing[i] > most) { Swing[i] = most; swingV[i] *= -0.3; } else if (Swing[i] < -most) { Swing[i] = -most; swingV[i] *= -0.3; }
                 }
             }
             var active = false;
@@ -269,7 +277,7 @@ namespace BoostBar
             var bulbs = new List<Bulb>();
             double Tilt(int k)
             {
-                if (look.Retro || look.Type == BulbType.Strip || look.Flush) return 0;
+                if (look.Retro || look.Type == BulbType.Strip || (look.Flush && !look.FlushSways)) return 0;
                 var h = Math.Sin(k * 12.9898) * 43758.5453;
                 return Math.Round((h - Math.Floor(h) - 0.5) * 4, MidpointRounding.AwayFromZero) * 0.11;
             }
@@ -356,7 +364,7 @@ namespace BoostBar
                 {
                     var t = (double)k / n;
                     double x = sp.X0 + (sp.X1 - sp.X0) * t, y = sp.Y0 + (sp.Y1 - sp.Y0) * t + (look.Flush || look.Type == BulbType.Strip ? 0 : sp.Sag * 4 * t * (1 - t)), tilt = 0;
-                    if (!look.Retro && look.Type != BulbType.Strip && !look.Flush)
+                    if (!look.Retro && look.Type != BulbType.Strip && (!look.Flush || look.FlushSways))
                     {
                         var h = Math.Sin((k + si * 37) * 12.9898) * 43758.5453;
                         tilt = Math.Round((h - Math.Floor(h) - 0.5) * 4, MidpointRounding.AwayFromZero) * 0.11;

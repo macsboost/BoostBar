@@ -17,12 +17,14 @@ struct LightLook: Equatable {
     var placement = 0
     /// No wire or sockets: just the bulbs, poking in flush from the edge.
     var flush = false
+    /// Hidden-wire bulbs that still hang at a slant and swing, each turning about its socket just past the edge.
+    var flushSways = false
     var perimeter: Bool { get { placement == 1 } set { placement = newValue ? 1 : 0 } }
 
     static var current: LightLook {
         LightLook(type: LightPrefs.type, retro: LightPrefs.retro, glass: LightPrefs.glass / 100, glow: LightPrefs.glow / 100,
                   rgbw: LightPrefs.rgbw, size: LightPrefs.size / 100, spacing: LightPrefs.spacing / 100, swag: LightPrefs.swag,
-                  placement: LightPrefs.placement, flush: LightPrefs.flush)
+                  placement: LightPrefs.placement, flush: LightPrefs.flush, flushSways: LightPrefs.flush && LightPrefs.flushSways)
     }
 }
 
@@ -133,7 +135,8 @@ final class LightScene {
     /// The sprite each bulb is drawn with this frame (its resting one unless it has swung).
     private var cur: [Int] = []
     /// Rigid looks don't swing: the 8-bit style, the LED tape and bulbs set flush in the screen's edge.
-    var canSwing: Bool { !look.retro && look.type != .strip && !look.flush }
+    /// (Hidden-wire bulbs swing only when they are set to: see `LightLook.flushSways`.)
+    var canSwing: Bool { !look.retro && look.type != .strip && (!look.flush || look.flushSways) }
 
     /// What pushes the bulbs this step.
     struct Push {
@@ -166,6 +169,8 @@ final class LightScene {
         case .icicle: pace = 8.5      // a whole drop swings, not one small bulb
         default: pace = 12
         }
+        // hidden wires: no wire to see carry a swing along, so neighbours give each other only a weak tug
+        defer { if look.flush { for i in swingLink.indices { swingLink[i] *= 0.3 } } }
         swingBase = bulbs.map(\.angle)
         if look.type == .icicle { for i in 0..<min(edge, n) { swingBase[i] = 0 } }
         swingPace = (0..<n).map { i in let h = sin(Double(i) * 78.233) * 43758.5453; return pace * (0.88 + 0.24 * (h - floor(h))) }
@@ -216,7 +221,9 @@ final class LightScene {
             }
             for i in 0..<n {
                 Self.swingAdvance(theta: &swing[i], omega: &swingV[i], pace: swingPace[i], damping: 0.085, rest: e.lean * cos(swingBase[i]), drive: drive[i], dt: h)
-                if swing[i] > 1 { swing[i] = 1; swingV[i] *= -0.3 } else if swing[i] < -1 { swing[i] = -1; swingV[i] *= -0.3 }
+                // a hidden-wire bulb turns only so far, so the base of its glass never pulls out of its hole
+                let most = look.flush ? 0.45 : 1
+                if swing[i] > most { swing[i] = most; swingV[i] *= -0.3 } else if swing[i] < -most { swing[i] = -most; swingV[i] *= -0.3 }
             }
         }
         var active = false
@@ -285,7 +292,7 @@ final class LightScene {
         let topN = max(4, Int((w - 2 * m) / gap)), per = 7
         var bulbs: [Bulb] = [], wires: [[(x: Double, y: Double)]] = []
         func tilt(_ k: Int) -> Double {
-            guard !look.retro, look.type != .strip, !look.flush else { return 0 }
+            guard !look.retro, look.type != .strip, !look.flush || look.flushSways else { return 0 }
             let h = sin(Double(k) * 12.9898) * 43758.5453
             return ((h - floor(h) - 0.5) * 4).rounded() * 0.11
         }
@@ -361,7 +368,7 @@ final class LightScene {
                 let t = Double(k) / Double(n)
                 let x = sp.x0 + (sp.x1 - sp.x0) * t, y = sp.y0 + (sp.y1 - sp.y0) * t + (look.flush || look.type == .strip ? 0 : sp.sag * 4 * t * (1 - t))
                 var tilt = 0.0
-                if !look.retro, look.type != .strip, !look.flush {
+                if !look.retro, look.type != .strip, !look.flush || look.flushSways {
                     let h = sin(Double(k + si * 37) * 12.9898) * 43758.5453
                     tilt = ((h - floor(h) - 0.5) * 4).rounded() * 0.11
                 }
