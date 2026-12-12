@@ -1,0 +1,20 @@
+Package: boostbar
+Version: @VERSION@
+Architecture: @ARCH@
+Maintainer: Mac McAlpine <macsboost@users.noreply.github.com>
+Installed-Size: @SIZE@
+Depends: python3 (>= 3.9), python3-gi, python3-gi-cairo, python3-cairo, gir1.2-gtk-3.0
+Recommends: gir1.2-ayatanaappindicator3-0.1 | gir1.2-appindicator3-0.1
+Suggests: gnome-shell (>= 46), gnome-shell-extension-appindicator, x11-xserver-utils
+Section: utils
+Priority: optional
+Homepage: https://github.com/macsboost/BoostBar
+Description: system monitor bar with googly eyes (beta)
+ BoostBar puts a small bar on the desktop showing network traffic, disk
+ activity, battery, CPU, GPU, memory, CPU temperature and the weather, with
+ googly eyes that watch the pointer. Point at a piece for its chart; click
+ the bar or the tray icon for the menu. It also has alerts, keep awake, hot
+ corners, screen saver controls and holiday lights. On GNOME 46 a Shell
+ extension (off until turned on) shows it in the top bar.
+ .
+ This is the beta of the Linux edition of the macOS and Windows app.
