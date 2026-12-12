@@ -124,12 +124,18 @@ namespace ClipBridge
             }
         }
 
+        static readonly byte[] Knock = { 0, 0, 0, 1, 0 };
+
         void OnWrite(string uuid, string device, GattLocalCharacteristic tx, byte[] data)
         {
             var key = device + "|" + uuid;
             Incoming inc; bool created = false;
+            // The knock opens a new pipe: whatever was left from an earlier connection by the same machine is dropped,
+            // so its leftovers can't swallow the new connection's first frames.
+            bool knock = C.Eq(data, Knock);
             lock (inPipes)
             {
+                if (knock && inPipes.TryGetValue(key, out var old)) { old.Pipe.Close(); inPipes.Remove(key); }
                 if (!inPipes.TryGetValue(key, out inc) || inc.Pipe.Closed)
                 {
                     var pipe = new QueuePipe("bluetooth", frame =>
@@ -137,15 +143,18 @@ namespace ClipBridge
                         var client = tx.SubscribedClients.FirstOrDefault(c => c.Session.DeviceId.Id == device);
                         if (client == null) throw new PipeClosed("not subscribed");
                         var all = Pipe.Frame(frame);
-                        int step = Math.Max(20, Math.Min(500, client.Session.MaxPduSize - 3));
-                        for (int i = 0; i < all.Length; i += step)
+                        for (int i = 0; i < all.Length;)
                         {
+                            int step = Math.Max(20, Math.Min(500, client.Session.MaxPduSize - 3));
                             var r = Wait(tx.NotifyValueAsync(C.Sub(all, i, Math.Min(step, all.Length - i)).AsBuffer(), client));
                             if (r.Status != GattCommunicationStatus.Success) throw new PipeClosed("bluetooth send failed: " + r.Status);
+                            i += step;
                         }
                     });
-                    inPipes[key] = inc = new Incoming { Pipe = pipe };
+                    inPipes[key] = inc = new Incoming { Pipe = pipe, Knocked = knock };
                     created = true;
+                    var cl = tx.SubscribedClients.FirstOrDefault(c => c.Session.DeviceId.Id == device);
+                    Log($"connected as peripheral, piece size {(cl == null ? 0 : cl.Session.MaxPduSize - 3)} bytes");
                 }
             }
             if (created)
@@ -154,6 +163,7 @@ namespace ClipBridge
                 if (w != null && w.Item1 == uuid) { if (w.Item3(p)) w.Item2.Set(); }      // we are the joiner and the inviter connected to us
                 else T.Spawn(() => e.HandlePipe(p, false));
             }
+            if (knock) return;
             try
             {
                 foreach (var f in inc.De.Push(data))
@@ -197,14 +207,21 @@ namespace ClipBridge
                 var rx = Wait(svc.GetCharacteristicsForUuidAsync(Rx, BluetoothCacheMode.Uncached)).Characteristics.FirstOrDefault();
                 var tx = Wait(svc.GetCharacteristicsForUuidAsync(Tx, BluetoothCacheMode.Uncached)).Characteristics.FirstOrDefault();
                 if (rx == null || tx == null) throw new Exception("ClipBridge characteristics not found");
-                int step = Math.Max(20, Math.Min(500, svc.Session.MaxPduSize - 3));
+                // Windows agrees the piece size (MTU) with the other machine just after connecting, so it is read for
+                // every frame, not once: at connect time it is still the 20-byte minimum.
+                var session = svc.Session;
+                try { session.MaintainConnection = true; } catch { }
+                session.MaxPduSizeChanged += (gs, a) => Log($"piece size now {gs.MaxPduSize - 3} bytes (as central)");
+                Log($"connected as central, piece size {session.MaxPduSize - 3} bytes");
                 QueuePipe pipe = null;
                 pipe = new QueuePipe("bluetooth", frame =>
                 {
                     var all = Pipe.Frame(frame);
-                    for (int i = 0; i < all.Length; i += step)
+                    for (int i = 0; i < all.Length;)
                     {
+                        int step = Math.Max(20, Math.Min(500, session.MaxPduSize - 3));
                         var r = Wait(rx.WriteValueWithResultAsync(C.Sub(all, i, Math.Min(step, all.Length - i)).AsBuffer(), GattWriteOption.WriteWithResponse));
+                        i += step;
                         if (r.Status != GattCommunicationStatus.Success) throw new PipeClosed("bluetooth write failed: " + r.Status);
                     }
                 });

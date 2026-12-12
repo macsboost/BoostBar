@@ -14,7 +14,7 @@ LIMIT_NETWORK = 128 * 1024 * 1024          # default largest copy sent on the ne
 NETWORK_CHOICES_MB = (128, 256, 512, 1024)
 LIMIT_NETWORK_MAX = 1024 * 1024 * 1024     # largest copy a member accepts on the network, whatever the sender chose
 ROUTE_MODES = ("auto", "network", "bluetooth", "relay")
-SPEED_TEST_BYTES = 256 * 1024
+SPEED_TEST_BYTES = 64 * 1024
 LIMIT_BLUETOOTH = 4 * 1024 * 1024
 LIMIT_RELAY = 256 * 1024
 BLUETOOTH_SECONDS = 60
@@ -835,7 +835,7 @@ class Engine:
                     pass
                 self._fail_recv(tid, "cancelled here", state="cancelled")
 
-    def speed_test(self, mid, kind="bluetooth", size=SPEED_TEST_BYTES, timeout=90):
+    def speed_test(self, mid, kind="bluetooth", size=SPEED_TEST_BYTES, timeout=120):
         """Times `size` bytes each way over this member's connection of the given kind. Blocks. Returns
         {"up": bytes/s or None, "down": ...}, or None if there is no such connection."""
         s = self.session_for(mid, kind)

@@ -187,19 +187,26 @@ class Ble:
         if method == "WriteValue":
             data, opts = bytes(params.unpack()[0]), params.unpack()[1]
             dev = opts.get("device", "?")
+            # The knock opens a new pipe: leftovers from an earlier connection can't swallow the new one's frames.
+            knock = data == b"\0\0\0\x01\0"
+            if knock and s["pipe"] is not None:
+                s["pipe"].close()
+                s["pipe"] = None
             if s["pipe"] is None or s["device"] != dev or s["pipe"].closed:
                 if s["pipe"]:
                     s["pipe"].close()
                 mtu = int(opts.get("mtu", 23))
                 s["device"], s["deframer"] = dev, P.Deframer()
                 s["pipe"] = P.QueuePipe(lambda frame, s=s, mtu=mtu: self._indicate(s, frame, mtu), "bluetooth")
-                s["knocked"] = False
+                s["knocked"] = knock
                 w = self.invite_waiter
                 if w and w[0] == uuid:              # we are the joiner and the inviter connected to us
                     w[2].setdefault("pipe", s["pipe"])
                     w[1].set()
                 else:
                     threading.Thread(target=self.e.handle_pipe, args=(s["pipe"], False), daemon=True).start()
+            if knock:
+                return inv.return_value(None)
             try:
                 for f in s["deframer"].push(data):
                     if not s["knocked"]:
@@ -305,18 +312,26 @@ class Ble:
                 time.sleep(0.2)
             if not (rx and tx):
                 raise RuntimeError("ClipBridge service not found on the device")
-            mtu_v = rx.get_interface("org.bluez.GattCharacteristic1").get_cached_property("MTU")
-            step = max(20, min((mtu_v.unpack() if mtu_v else 23) - 3, 500))
             rxp, txp = rx.get_object_path(), tx.get_object_path()
+            rxi = rx.get_interface("org.bluez.GattCharacteristic1")
+
+            def piece():
+                # The MTU is agreed just after connecting, so it is read for every frame, not once.
+                m = rxi.get_cached_property("MTU")
+                return max(20, min((m.unpack() if m else 23) - 3, 500))
+            self._log(f"connected as central, piece size {piece()} bytes")
 
             def out(frame):
                 data = P.frame(frame)
-                for i in range(0, len(data), step):
+                i = 0
+                while i < len(data):
+                    step = piece()
                     try:
                         self._call(rxp, "org.bluez.GattCharacteristic1", "WriteValue", GLib.Variant(
                             "(aya{sv})", (data[i:i + step], {"type": GLib.Variant("s", "request")})))
                     except Exception as ex:
                         raise P.PipeClosed(str(ex))
+                    i += step
             pipe = P.QueuePipe(out, "bluetooth")
             de = P.Deframer()
 

@@ -13,7 +13,7 @@ namespace ClipBridge
     static class Limits
     {
         public const int Network = 128 * 1024 * 1024, Bluetooth = 4 * 1024 * 1024, Relay = 256 * 1024;
-        public const int NetworkMax = 1024 * 1024 * 1024, SpeedTestBytes = 256 * 1024;
+        public const int NetworkMax = 1024 * 1024 * 1024, SpeedTestBytes = 64 * 1024;
         public static readonly int[] NetworkChoicesMB = { 128, 256, 512, 1024 };
         public static readonly string[] RouteModes = { "auto", "network", "bluetooth", "relay" };
         public const double BluetoothSeconds = 60, DefaultBleRate = 20000, Invite = 120;
@@ -449,7 +449,7 @@ namespace ClipBridge
 
         /// Times `size` bytes each way over this member's connection of the given kind. Blocks.
         /// Returns {up, down} in bytes per second (null where it timed out), or null if there is no such connection.
-        public double?[] SpeedTest(string mid, string kind = "bluetooth", int size = Limits.SpeedTestBytes, double timeout = 90)
+        public double?[] SpeedTest(string mid, string kind = "bluetooth", int size = Limits.SpeedTestBytes, double timeout = 120)
         {
             var s = SessionFor(mid, kind);
             if (s == null) return null;

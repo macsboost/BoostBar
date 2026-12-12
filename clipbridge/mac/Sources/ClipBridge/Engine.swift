@@ -7,7 +7,7 @@ enum Limits {
     static let networkChoicesMB = [128, 256, 512, 1024]
     static let networkMax = 1024 * 1024 * 1024      // largest copy a member accepts on the network, whatever the sender chose
     static let routeModes = ["auto", "network", "bluetooth", "relay"]
-    static let speedTestBytes = 256 * 1024
+    static let speedTestBytes = 64 * 1024
     static let bluetooth = 4 * 1024 * 1024
     static let relay = 256 * 1024
     static let bluetoothSeconds = 60.0
@@ -504,7 +504,7 @@ final class Engine {
     /// Times `size` bytes each way over this member's connection of the given kind. Blocks.
     /// Returns (up, down) in bytes per second (nil where it timed out), or nil if there is no such connection.
     func speedTest(_ mid: String, kind: String = "bluetooth", size: Int = Limits.speedTestBytes,
-                   timeout: TimeInterval = 90) -> (up: Double?, down: Double?)? {
+                   timeout: TimeInterval = 120) -> (up: Double?, down: Double?)? {
         guard let s = sessionFor(mid, kind) else { return nil }
         var out: [Double?] = []
         for (pad, want) in [(size, 0), (0, size)] {

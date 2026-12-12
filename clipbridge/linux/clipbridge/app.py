@@ -509,7 +509,7 @@ class Shell:
         if not ble:
             return self._info("No machine is connected by Bluetooth right now. Choose \"Bluetooth only\" or "
                               "turn Wi-Fi off on one machine, wait for it to connect, then test again.")
-        self.status.set_text("Testing Bluetooth speed (256 KB each way per machine)...")
+        self.status.set_text("Testing Bluetooth speed (64 KB each way, up to 4 minutes per machine)...")
 
         def run():
             lines = []

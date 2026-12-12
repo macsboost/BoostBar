@@ -109,6 +109,10 @@ final class Ble: NSObject, Transport, CBCentralManagerDelegate, CBPeripheralDele
         for r in requests {
             guard let svc = r.characteristic.service?.uuid.uuidString.lowercased(), let data = r.value else { continue }
             let key = r.central.identifier.uuidString + "|" + svc
+            // The knock opens a new pipe: whatever was left from an earlier connection by the same machine is
+            // dropped, so its leftovers can't swallow the new connection's first frames.
+            let knock = data == Data([0, 0, 0, 1, 0])
+            if knock, let old = inPipes.removeValue(forKey: key) { old.pipe.close() }
             if inPipes[key] == nil || inPipes[key]!.pipe.closed {
                 guard let tx = services[svc]?.characteristics?.first(where: { $0.uuid == Ble.txUUID }) as? CBMutableCharacteristic else { continue }
                 let cen = r.central
@@ -131,13 +135,15 @@ final class Ble: NSObject, Transport, CBCentralManagerDelegate, CBPeripheralDele
                         i += step
                     }
                 }
-                inPipes[key] = (pipe, Deframer(), false)
+                inPipes[key] = (pipe, Deframer(), knock)
+                log("connected as peripheral, piece size \(r.central.maximumUpdateValueLength) bytes")
                 if let w = waiter, w.uuid == svc {
                     if w.set(pipe) { w.sem.signal() }
                 } else {
                     spawn { self.engine.handlePipe(pipe, initiator: false) }
                 }
             }
+            if knock { continue }
             if var e = inPipes[key] {
                 if let frames = try? e.de.push(data) {
                     for f in frames {
@@ -243,6 +249,7 @@ final class Ble: NSObject, Transport, CBCentralManagerDelegate, CBPeripheralDele
             }
         }
         l.pipe = pipe
+        log("connected as central, piece size \(p.maximumWriteValueLength(for: .withResponse)) bytes")
         let uuid = l.uuid
         let mine = myInviteUUID()
         let w = waiter

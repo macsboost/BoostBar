@@ -437,7 +437,7 @@ namespace ClipBridge
         {
             var ble = Engine.Members().Where(x => Engine.HasSession(x.Str("id"), "bluetooth")).ToList();
             if (ble.Count == 0) { Info("No machine is connected by Bluetooth right now. Choose Send by > Bluetooth only, or turn Wi-Fi off on one machine, wait for it to connect, then test again."); return; }
-            Note("Testing Bluetooth speed\n\n256 KB each way per machine...", "speed");
+            Note("Testing Bluetooth speed\n\n64 KB each way, up to 4 minutes per machine...", "speed");
             T.Spawn(() =>
             {
                 var lines = new List<string>();

@@ -432,7 +432,7 @@ final class Shell: NSObject, EngineUI, NSMenuDelegate {
             info("No machine is connected by Bluetooth right now. Choose Send By ▸ Bluetooth Only, or turn Wi-Fi off on one machine, wait for it to connect, then test again.")
             return
         }
-        note("Testing Bluetooth speed\n256 KB each way per machine…", key: "speed")
+        note("Testing Bluetooth speed\n64 KB each way, up to 4 minutes per machine…", key: "speed")
         spawn {
             var lines: [String] = []
             let fmt = { (v: Double?) in v.map { String(format: "%.1f KB/s", $0 / 1024) } ?? "timed out" }

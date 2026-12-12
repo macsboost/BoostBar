@@ -51,7 +51,9 @@ while an invitation is open) and advertises those ids. Each service has two char
 
 Both directions are acknowledged by the radio, so nothing is dropped. Each direction is a byte stream of frames
 (section 4), cut into pieces of at most MTU - 3 bytes. The central first sends the one-byte frame `00` (a knock,
-discarded by the peripheral) to open the pipe. For a group id the central is the initiator. For an invite id the
+discarded by the peripheral) to open the pipe. The knock is written on its own, as the 5 bytes
+`00 00 00 01 00`; a peripheral that receives exactly those bytes closes any pipe it still holds for that central and
+service and starts a fresh one, so leftovers from an earlier connection can never swallow the new one's frames. For a group id the central is the initiator. For an invite id the
 joiner always speaks first, whichever end is the central: a joiner both scans for the invite id and advertises
 it, so an inviter that cannot advertise can connect to the joiner instead. A new subscription to the
 indicate characteristic starts a new pipe; unsubscribing or disconnecting ends it. No system pairing or bonding.
@@ -92,7 +94,7 @@ member with the smaller id and close the other.
 | `end` | `id` | All pieces sent. |
 | `cancel` | `id` | Either side stops a transfer. |
 | `ack` | `id`, `what` | The receiver finished (`applied`, `dropped as echo`, `dropped as old`). |
-| `probe` / `probe_ack` | `n`, `pad`, `want` | Speed test. The receiver answers `probe_ack` with the same `n` and a `pad` of `want` bytes (at most 256 KB). Timing a large `pad` measures sending; timing a large `want` measures receiving. |
+| `probe` / `probe_ack` | `n`, `pad`, `want` | Speed test. The receiver answers `probe_ack` with the same `n` and a `pad` of `want` bytes (at most 64 KB). Timing a large `pad` measures sending; timing a large `want` measures receiving. |
 
 ### Copy rules
 - Only the member where the copy happened sends it, to every member it can reach. Receivers never forward (the
