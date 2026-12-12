@@ -297,6 +297,9 @@ namespace BoostBar
         bool StationIsLive => station?.LastHeard != null && (DateTime.UtcNow - station.LastHeard.Value).TotalSeconds < StationSilence;
 
         /// Current conditions: the provider's, with a station's readings laid over them while the station is talking.
+        /// The weather station, while it is talking, for the radar window.
+        public (string Name, WeatherNow Reading, List<LightningStrike> Strikes, DateTime? LastHeard)? StationSnapshot =>
+            StationIsLive ? (station.Name, station.Reading, station.Strikes, station.LastHeard) : ((string, WeatherNow, List<LightningStrike>, DateTime?)?)null;
         public WeatherNow Current => StationIsLive ? (report?.Now ?? new WeatherNow()).Overlaid(station.Reading) : report?.Now;
 
         DateTime? UpdatedAt
