@@ -100,6 +100,7 @@ final class HoverView: NSView {
                         + "   \(human(tr.rate()))/s now, \(human(tr.avgRate()))/s average", .line))
             out.append((String(format: "%.0f s elapsed", now() - tr.started) + (tr.secondsLeft().map { String(format: ", %.0f s left", $0) } ?? ""), .line))
             out.append((describe(kind: tr.kind, size: tr.size, mime: tr.mime, s: tr.summary), .dim))
+            if let n = tr.peers.values.compactMap({ $0.note }).first { out.append((n, .line)) }
             return out
         }
         let info = e.linkInfo()
@@ -153,6 +154,8 @@ final class HoverView: NSView {
                     + ", copies kept \(Int(e.keepSeconds / 60)) min", .line))
         out.append(("Reachable from other networks: \(e.reachText)", .line))
         out.append(("Bluetooth: \(sh.ble.note)", .line))
+        let linked = e.appleLinked().map { e.nameOf($0) }
+        if !linked.isEmpty { out.append(("Apple sync with: " + linked.joined(separator: ", "), .line)) }
         if e.watchOnly { out.append(("Watch only: logging, sending nothing", .line)) }
         return out
     }

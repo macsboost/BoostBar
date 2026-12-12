@@ -7,17 +7,11 @@ struct FileEntry { let name: String; let data: Data; let mtime: Int }          /
 struct ManifestFile { let name: String; let size: Int; let mtime: Int }        // a file named in a manifest
 struct DiskFile { let name: String; let url: URL; let size: Int; let mtime: Int }   // a copied file on this disk
 
-/// One part of a received path, without characters any of the three systems refuse.
+/// One part of a received path. 0.4.16: kept exactly as sent; only what could step outside the folder ("", ".",
+/// "..") and the NUL character are replaced. A name the disk refuses goes into a .zip (see Placer).
 func safeComponent(_ c: String) -> String {
-    let bad = CharacterSet(charactersIn: "<>:\"|?*").union(.controlCharacters)
-    var out = String.UnicodeScalarView()
-    for u in c.unicodeScalars { out.append(bad.contains(u) ? Unicode.Scalar(UInt8(ascii: "_")) : u) }
-    var n = String(out).trimmingCharacters(in: .whitespaces)
-    while n.hasSuffix(".") || n.hasSuffix(" ") { n.removeLast() }
-    if n.isEmpty || n == "." || n == ".." { return "_" }
-    let stem = (n.split(separator: ".", omittingEmptySubsequences: false).first.map(String.init) ?? "").uppercased()
-    if ["CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "LPT1", "LPT2"].contains(stem) { n = "_" + n }
-    return String(n.prefix(200))
+    let n = c.replacingOccurrences(of: "\u{0}", with: "_")
+    return n.isEmpty || n == "." || n == ".." ? "_" : n
 }
 
 /// A received relative path ("folder/sub/a.txt") with every part made safe; nil if nothing is left.
@@ -37,28 +31,29 @@ func makeManifest(_ files: [ManifestFile], dirs: [String]) -> Data {
     return jsonData(["files": list, "dirs": dirs] as [String: Any])
 }
 
-/// The files and folders a manifest names, made safe; nil for a manifest that names the same place twice, puts a
-/// file inside a file, or can't be read.
+/// The files and folders a manifest names, made safe; nil for a manifest that names exactly the same place twice,
+/// puts a file inside a file, or can't be read. Names that differ only in case are allowed: the disk decides, and a
+/// clash goes into a .zip.
 func parseManifest(_ d: Data) -> (files: [ManifestFile], dirs: [String])? {
     guard let m = try? jsonDict(d), let list = m["files"] as? [[String: Any]] else { return nil }
     var files: [ManifestFile] = [], dirs: [String] = []
     var seen = Set<String>()
     for x in (m["dirs"] as? [Any]) ?? [] {
-        guard let s = x as? String, let p = safeRelPath(s), !seen.contains(p.lowercased()) else { continue }
-        seen.insert(p.lowercased())
+        guard let s = x as? String, let p = safeRelPath(s), !seen.contains(p) else { continue }
+        seen.insert(p)
         dirs.append(p)
     }
     let dset = seen
     for e in list {
         guard let p = safeRelPath(strv(e["name"])), e["size"] != nil else { return nil }
         let size = intv(e["size"])
-        if size < 0 || seen.contains(p.lowercased()) { return nil }
-        seen.insert(p.lowercased())
+        if size < 0 || seen.contains(p) { return nil }
+        seen.insert(p)
         files.append(ManifestFile(name: p, size: size, mtime: intv(e["mtime"])))
     }
     let fileSet = seen.subtracting(dset)
     for f in files {
-        let parts = f.name.lowercased().split(separator: "/")
+        let parts = f.name.split(separator: "/")
         if parts.count < 2 { continue }
         for k in 1..<parts.count where fileSet.contains(parts[0..<k].joined(separator: "/")) { return nil }
     }
@@ -144,72 +139,270 @@ func unpackRich(_ dIn: Data) -> RichText? {
     return RichText(text: String(decoding: plain, as: UTF8.self), html: got["text/html"], rtf: got["text/rtf"])
 }
 
-/// Writes a fetched stream (every file's bytes, in manifest order) into a folder as it arrives.
-final class FileSink {
-    let dest: URL, files: [ManifestFile], total: Int
-    private var i = 0, left = 0
-    private var fh: FileHandle?
-    private var hasher = SHA256()
-    private var written = 0
-    private var failed = false
-    private let lock = NSLock()
+// MARK: 0.4.16: exact names, with a .zip for anything the disk refuses (PROTOCOL.md section 12)
 
-    init(dest: URL, files: [ManifestFile], dirs: [String]) throws {
-        self.dest = dest; self.files = files
-        total = files.reduce(0) { $0 + $1.size }
-        for d in dirs { try FileManager.default.createDirectory(at: url(d), withIntermediateDirectories: true) }
-        try openNext()
+let stagingName = ".cb-staging"
+
+/// A name for the .zip that stands in for `name`: valid on all three systems, the original otherwise kept,
+/// shortened only when it is very long.
+func zipName(_ name: String) -> String {
+    let bad = CharacterSet(charactersIn: "<>:\"/\\|?*").union(.controlCharacters)
+    var n = String(String.UnicodeScalarView(name.unicodeScalars.map { bad.contains($0) ? "_" : $0 }))
+    while n.hasSuffix(".") || n.hasSuffix(" ") { n.removeLast() }
+    if n.isEmpty { n = "_" }
+    let reserved: Set<String> = ["CON", "PRN", "AUX", "NUL"].union((1...9).flatMap { ["COM\($0)", "LPT\($0)"] })
+    if reserved.contains((n.split(separator: ".", omittingEmptySubsequences: false).first.map(String.init) ?? "").uppercased()) { n = "_" + n }
+    if n.utf8.count > 240 {
+        var out = "", size = 0
+        for ch in n {                            // whole characters only, then a sign that it was shortened
+            let b = String(ch).utf8.count
+            if size + b > 237 { break }
+            out.append(ch); size += b
+        }
+        n = out + "\u{2026}"
+    }
+    return n + ".zip"
+}
+
+/// A .zip with no compression (any size, fast), UTF-8 names, and ZIP64 when it needs it.
+final class ZipWriter {
+    private let fh: FileHandle
+    private var entries: [(name: Data, crc: UInt32, size: UInt64, tm: UInt16, dt: UInt16, off: UInt64, dir: Bool)] = []
+    private var at: UInt64 = 0
+
+    init(_ url: URL) throws {
+        guard !FileManager.default.fileExists(atPath: url.path),
+              FileManager.default.createFile(atPath: url.path, contents: nil) else { throw ProtoError("cannot create \(url.lastPathComponent)") }
+        fh = try FileHandle(forWritingTo: url)
     }
 
-    private func url(_ rel: String) -> URL { rel.split(separator: "/").reduce(dest) { $0.appendingPathComponent(String($1)) } }
+    private func put(_ d: Data) throws { try fh.write(contentsOf: d); at += UInt64(d.count) }
+    private func le16(_ v: Int) -> Data { Data([UInt8(v & 0xff), UInt8((v >> 8) & 0xff)]) }
+    private func le32(_ v: UInt64) -> Data { Data((0..<4).map { UInt8((v >> (8 * UInt64($0))) & 0xff) }) }
+    private func le64(_ v: UInt64) -> Data { Data((0..<8).map { UInt8((v >> (8 * UInt64($0))) & 0xff) }) }
 
-    /// Opens files until one still needs bytes (empty files are made at once).
-    private func openNext() throws {
-        while fh == nil && i < files.count {
-            let u = url(files[i].name)
-            try FileManager.default.createDirectory(at: u.deletingLastPathComponent(), withIntermediateDirectories: true)
-            guard FileManager.default.createFile(atPath: u.path, contents: nil) else { throw ProtoError("cannot create \(files[i].name)") }
-            fh = try FileHandle(forWritingTo: u)
-            left = files[i].size
-            if left == 0 { closeCurrent() }
+    private static func dos(_ mtimeMs: Int) -> (UInt16, UInt16) {
+        let secs = mtimeMs > 0 ? max(315532800, Double(mtimeMs) / 1000) : Date().timeIntervalSince1970
+        let c = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute, .second], from: Date(timeIntervalSince1970: secs))
+        let y = min(max(c.year ?? 1980, 1980), 2107)
+        return (UInt16(((c.hour ?? 0) << 11) | ((c.minute ?? 0) << 5) | ((c.second ?? 0) / 2)),
+                UInt16(((y - 1980) << 9) | ((c.month ?? 1) << 5) | (c.day ?? 1)))
+    }
+
+    private func entry(_ name: String, crc: UInt32, size: UInt64, mtime: Int, dir: Bool) throws {
+        let n = Data(name.utf8)
+        let (tm, dt) = ZipWriter.dos(mtime)
+        let off = at, big = size >= 0xFFFFFFFF
+        let extra = big ? le16(1) + le16(16) + le64(size) + le64(size) : Data()
+        let sz: UInt64 = big ? 0xFFFFFFFF : size
+        try put(le32(0x04034B50) + le16(big ? 45 : 20) + le16(0x0800) + le16(0) + le16(Int(tm)) + le16(Int(dt))
+                + le32(UInt64(crc)) + le32(sz) + le32(sz) + le16(n.count) + le16(extra.count) + n + extra)
+        entries.append((n, crc, size, tm, dt, off, dir))
+    }
+
+    func addDir(_ name: String, mtime: Int = 0) throws {
+        try entry(name.hasSuffix("/") ? name : name + "/", crc: 0, size: 0, mtime: mtime, dir: true)
+    }
+
+    func addFile(_ name: String, from src: URL, mtime: Int = 0) throws {
+        var crc: UInt32 = 0, size: UInt64 = 0
+        let r = try FileHandle(forReadingFrom: src)
+        defer { try? r.close() }
+        while let d = try r.read(upToCount: 1 << 20), !d.isEmpty { crc = crc32(crc, d); size += UInt64(d.count) }
+        try entry(name, crc: crc, size: size, mtime: mtime, dir: false)
+        try r.seek(toOffset: 0)
+        while let d = try r.read(upToCount: 1 << 20), !d.isEmpty { try put(d) }
+    }
+
+    func close() throws {
+        let cdStart = at
+        for e in entries {
+            let bigSize = e.size >= 0xFFFFFFFF, bigOff = e.off >= 0xFFFFFFFF
+            var vals: [UInt64] = []
+            if bigSize { vals += [e.size, e.size] }
+            if bigOff { vals.append(e.off) }
+            let extra = vals.isEmpty ? Data() : le16(1) + le16(8 * vals.count) + vals.reduce(Data()) { $0 + le64($1) }
+            let sz: UInt64 = bigSize ? 0xFFFFFFFF : e.size
+            try put(le32(0x02014B50) + le16(45) + le16(extra.isEmpty ? 20 : 45) + le16(0x0800) + le16(0) + le16(Int(e.tm))
+                    + le16(Int(e.dt)) + le32(UInt64(e.crc)) + le32(sz) + le32(sz) + le16(e.name.count) + le16(extra.count)
+                    + le16(0) + le16(0) + le16(0) + le32(e.dir ? 0x10 : 0) + le32(bigOff ? 0xFFFFFFFF : e.off) + e.name + extra)
+        }
+        let cdEnd = at, count = UInt64(entries.count), cdSize = cdEnd - cdStart
+        if count >= 0xFFFF || cdStart >= 0xFFFFFFFF || cdSize >= 0xFFFFFFFF {
+            try put(le32(0x06064B50) + le64(44) + le16(45) + le16(45) + le32(0) + le32(0) + le64(count) + le64(count) + le64(cdSize) + le64(cdStart))
+            try put(le32(0x07064B50) + le32(0) + le64(cdEnd) + le32(1))
+            try put(le32(0x06054B50) + le16(0) + le16(0) + le16(0xFFFF) + le16(0xFFFF) + le32(0xFFFFFFFF) + le32(0xFFFFFFFF) + le16(0))
+        } else {
+            try put(le32(0x06054B50) + le16(0) + le16(0) + le16(Int(count)) + le16(Int(count)) + le32(cdSize) + le32(cdStart) + le16(0))
+        }
+        try fh.close()
+    }
+}
+
+private let crcTable: [UInt32] = (0..<256).map { i -> UInt32 in
+    var c = UInt32(i)
+    for _ in 0..<8 { c = (c & 1) != 0 ? 0xEDB88320 ^ (c >> 1) : c >> 1 }
+    return c
+}
+
+func crc32(_ start: UInt32, _ d: Data) -> UInt32 {
+    var c = ~start
+    d.withUnsafeBytes { (b: UnsafeRawBufferPointer) in
+        for x in b { c = crcTable[Int((c ^ UInt32(x)) & 0xff)] ^ (c >> 8) }
+    }
+    return ~c
+}
+
+/// Puts received folders and files into `dest` under their exact names. Anything the disk refuses (a name it can't
+/// hold, one too long, or two names it treats as the same) goes into a .zip in the same place instead, with the
+/// exact name inside. Files arrive as finished temporary files and are moved into place.
+final class Placer {
+    let dest: URL
+    private(set) var created = Set<String>()
+    private var roots: [String: (ZipWriter, URL)] = [:]
+    private(set) var zipped: [(String, URL)] = []
+    private(set) var tops: [URL] = []
+    private let fm = FileManager.default
+
+    init(_ dest: URL) throws {
+        self.dest = dest
+        try fm.createDirectory(at: dest.appendingPathComponent(stagingName), withIntermediateDirectories: true)
+    }
+
+    func staging(_ i: Int) -> URL { dest.appendingPathComponent(stagingName).appendingPathComponent("\(i).part") }
+    private func abs(_ rel: String) -> URL { rel.split(separator: "/").reduce(dest) { $0.appendingPathComponent(String($1)) } }
+    private func exists(_ u: URL) -> Bool { (try? u.checkResourceIsReachable()) == true || (try? fm.destinationOfSymbolicLink(atPath: u.path)) != nil }
+    private func top(_ u: URL) { if !tops.contains(u) { tops.append(u) } }
+    private func parentOf(_ rel: String) -> String { rel.split(separator: "/").dropLast().joined(separator: "/") }
+    private func nameOf(_ rel: String) -> String { String(rel.split(separator: "/").last ?? "") }
+
+    private func rootOf(_ rel: String) -> String? {
+        let parts = rel.split(separator: "/").map(String.init)
+        var k = parts.count - 1
+        while k >= 1 {
+            let r = parts[0..<k].joined(separator: "/")
+            if roots[r] != nil { return r }
+            k -= 1
+        }
+        return nil
+    }
+
+    private func arc(_ root: String, _ rel: String) -> String {
+        let base = parentOf(root)
+        return base.isEmpty ? rel : String(rel.dropFirst(base.count + 1))
+    }
+
+    private func freeZip(_ parent: String, _ name: String) -> URL {
+        let folder = parent.isEmpty ? dest : abs(parent)
+        let z = zipName(name), stem = String(z.dropLast(4))
+        var u = folder.appendingPathComponent(z), n = 2
+        while exists(u) { u = folder.appendingPathComponent("\(stem) (\(n)).zip"); n += 1 }
+        return u
+    }
+
+    private func makeRoot(_ rel: String) {
+        let parent = parentOf(rel), name = nameOf(rel)
+        var zp = freeZip(parent, name)
+        var zw = try? ZipWriter(zp)
+        if zw == nil {                            // even the zip's name won't do: a plain one
+            zp = (parent.isEmpty ? dest : abs(parent)).appendingPathComponent("clipbridge-\(zipped.count + 1).zip")
+            zw = try? ZipWriter(zp)
+        }
+        guard let w = zw else { return }
+        try? w.addDir(name)
+        roots[rel] = (w, zp)
+        zipped.append((rel, zp))
+        if parent.isEmpty { top(zp) }
+    }
+
+    /// Makes a folder under its exact name (and its parents); false if the disk refused it.
+    @discardableResult
+    private func ensureDir(_ rel: String) -> Bool {
+        if rel.isEmpty || created.contains(rel) { return true }
+        if !ensureDir(parentOf(rel)) { return false }
+        let p = abs(rel)
+        do {
+            if exists(p) { throw ProtoError("exists") }      // made here under another case or form of the name
+            try fm.createDirectory(at: p, withIntermediateDirectories: false)
+            created.insert(rel)
+            if !rel.contains("/") { top(p) }
+            return true
+        } catch {
+            makeRoot(rel)
+            return false
         }
     }
 
-    private func closeCurrent() {
-        try? fh?.close()
-        fh = nil
-        let f = files[i]
-        if f.mtime > 0 {
-            try? FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: Double(f.mtime) / 1000)],
-                                                   ofItemAtPath: url(f.name).path)
-        }
-        i += 1
+    func addDir(_ rel: String, mtime: Int = 0) {
+        if rootOf(rel + "/x") == nil { ensureDir(rel) }
+        if let root = rootOf(rel + "/x"), root != rel { try? roots[root]?.0.addDir(arc(root, rel), mtime: mtime) }
     }
 
-    /// False if more arrived than the manifest promised, or the disk refused it.
-    func write(_ data: Data) -> Bool {
-        lock.lock(); defer { lock.unlock() }
-        if failed { return false }
-        hasher.update(data: data)
-        written += data.count
-        var at = data.startIndex
-        while at < data.endIndex {
-            guard let h = fh else { failed = true; return false }
-            let n = min(left, data.endIndex - at)
-            do {
-                try h.write(contentsOf: data.subdata(in: at..<(at + n)))
-                at += n
-                left -= n
-                if left == 0 { closeCurrent(); try openNext() }
-            } catch { failed = true; return false }
+    /// Moves a finished temporary file into place. Returns the zip it went into, or nil.
+    @discardableResult
+    func addFile(_ rel: String, temp: URL, mtime: Int) throws -> URL? {
+        let parent = parentOf(rel), name = nameOf(rel)
+        if !parent.isEmpty && rootOf(rel) == nil { ensureDir(parent) }
+        if let root = rootOf(rel), let z = roots[root] {
+            try z.0.addFile(arc(root, rel), from: temp, mtime: mtime)
+            try? fm.removeItem(at: temp)
+            return z.1
         }
-        return true
+        let p = abs(rel)
+        do {
+            if exists(p) { throw ProtoError("exists") }
+            if mtime > 0 { try? fm.setAttributes([.modificationDate: Date(timeIntervalSince1970: Double(mtime) / 1000)], ofItemAtPath: temp.path) }
+            try fm.moveItem(at: temp, to: p)
+            created.insert(rel)
+            if parent.isEmpty { top(p) }
+            return nil
+        } catch {
+            let zp = freeZip(parent, name)
+            let zw = try ZipWriter(zp)
+            try zw.addFile(name, from: temp, mtime: mtime)
+            try zw.close()
+            try? fm.removeItem(at: temp)
+            zipped.append((rel, zp))
+            if parent.isEmpty { top(zp) }
+            return zp
+        }
     }
 
-    var done: Int { lock.lock(); defer { lock.unlock() }; return written }
-    var complete: Bool { lock.lock(); defer { lock.unlock() }; return !failed && fh == nil && i == files.count && written == total }
-    func shaHex() -> String { lock.lock(); defer { lock.unlock() }; return C.hex(Data(hasher.finalize())) }
-    func abort() { lock.lock(); try? fh?.close(); fh = nil; failed = true; lock.unlock() }
+    @discardableResult
+    func close() -> [URL] {
+        for (zw, _) in roots.values { try? zw.close() }
+        roots = [:]
+        let st = dest.appendingPathComponent(stagingName)          // removed only when empty: parts left are kept for reuse
+        if (try? fm.contentsOfDirectory(atPath: st.path))?.isEmpty == true { try? fm.removeItem(at: st) }
+        return tops
+    }
+}
+
+/// Writes a received files bundle into `dest`: (top-level paths, [(original, zip)]).
+func placeBundle(_ dest: URL, _ files: [FileEntry], _ dirs: [String]) -> (tops: [URL], zipped: [(String, URL)]) {
+    guard let pl = try? Placer(dest) else { return ([], []) }
+    for d in dirs { pl.addDir(d) }
+    for (i, f) in files.enumerated() {
+        let t = pl.staging(i)
+        guard (try? f.data.write(to: t)) != nil else { continue }
+        _ = try? pl.addFile(f.name, temp: t, mtime: f.mtime)
+    }
+    return (pl.close(), pl.zipped)
+}
+
+/// SHA-256 of the first n bytes of a file, as a running hash to continue; nil if the file is shorter.
+func fileHash(_ u: URL, _ n: Int) -> StreamHash? {
+    var h = StreamHash()
+    if n == 0 { return h }
+    guard let r = try? FileHandle(forReadingFrom: u) else { return nil }
+    defer { try? r.close() }
+    var left = n
+    while left > 0 {
+        guard let d = try? r.read(upToCount: min(1 << 20, left)), !d.isEmpty else { return nil }
+        h.update(d)
+        left -= d.count
+    }
+    return h
 }
 
 /// Copied files and folders as a flat list with relative names. Links, .DS_Store and anything unreadable are left out.

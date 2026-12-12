@@ -4,6 +4,7 @@ import Security
 
 final class Store {
     private let path: URL
+    var dir: URL { path.deletingLastPathComponent() }
     private let lock = NSRecursiveLock()
     private var d: [String: Any] = [:]
     let sign: C.Key

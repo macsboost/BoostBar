@@ -25,7 +25,10 @@ enum Limits {
     static let manifestMax = 16 * 1024 * 1024
     static let richMax = 2 * 1024 * 1024            // formatting (HTML and RTF together) beyond this is left out
     static let richBluetooth = 32 * 1024            // formatted text bigger than this goes as plain text over Bluetooth
-    static let fetchStall: TimeInterval = 30        // a fetch with nothing arriving for this long has failed
+    static let fetchStall: TimeInterval = 30        // a fetch attempt with nothing arriving for this long is tried again
+    static let offerWindow: TimeInterval = 900      // 0.4.16: an offer can be started, and a fetch can resume, for 15 min
+    static let appleFresh: TimeInterval = 3600      // 0.4.16: Macs seen sharing Apple's clipboard this lately count as linked
+    static let appleKinds: Set<String> = ["text", "rich", "image", "files"]
     static let fetchChunk = 256 * 1024
     static let bluetoothSeconds = 60.0
     static let defaultBleRate = 20_000.0
@@ -81,19 +84,53 @@ func echoKeys(_ meta: [String: Any], _ data: Data) -> [String] {
     return keys
 }
 
-/// Files this machine offered: sent when another machine pastes them.
+/// Files this machine offered: sent when another machine pastes them. Kept on disk, so a restart can still serve.
 final class Offer {
-    let files: [DiskFile], total: Int, at = Date()
-    init(files: [DiskFile]) { self.files = files; total = files.reduce(0) { $0 + $1.size } }
+    let files: [DiskFile], total: Int, at: Date
+    var last: Date?
+    init(files: [DiskFile], at: Date = Date(), last: Date? = nil) {
+        self.files = files; total = files.reduce(0) { $0 + $1.size }; self.at = at; self.last = last
+    }
+    var alive: Bool { Date().timeIntervalSince(max(at, last ?? at)) <= Limits.offerWindow }
+    var json: [String: Any] {
+        ["files": files.map { [$0.name, $0.url.path, $0.size, $0.mtime] as [Any] }, "at": at.timeIntervalSince1970,
+         "last": (last ?? at).timeIntervalSince1970]
+    }
+    static func from(_ d: [String: Any]) -> Offer? {
+        guard let list = d["files"] as? [[Any]] else { return nil }
+        let files = list.compactMap { e -> DiskFile? in
+            guard e.count == 4, let n = e[0] as? String, let p = e[1] as? String else { return nil }
+            return DiskFile(name: n, url: URL(fileURLWithPath: p), size: intv(e[2]), mtime: intv(e[3]))
+        }
+        return Offer(files: files, at: Date(timeIntervalSince1970: (d["at"] as? Double) ?? 0),
+                     last: Date(timeIntervalSince1970: (d["last"] as? Double) ?? 0))
+    }
 }
 
-/// A fetch of offered files running here.
-final class Fetch {
-    let session: Session, tr: Transfer, sink: FileSink
-    let ev = DispatchSemaphore(value: 0)
-    var ok: Bool?, note: String?, last = Date()
-    init(session: Session, tr: Transfer, sink: FileSink) { self.session = session; self.tr = tr; self.sink = sink }
+/// A fetch of offered files running here, over all its attempts.
+final class FetchJob {
+    let files: [ManifestFile], pl: Placer, tr: Transfer, origin: String
+    var have: [Int], state: [String], notes: [String?], tries: [Int]
+    var last = Date()
+    let lock = NSLock()
+    init(files: [ManifestFile], pl: Placer, tr: Transfer, origin: String) {
+        self.files = files; self.pl = pl; self.tr = tr; self.origin = origin
+        have = Array(repeating: 0, count: files.count); state = Array(repeating: "todo", count: files.count)
+        notes = Array(repeating: nil, count: files.count); tries = Array(repeating: 0, count: files.count)
+    }
+    var todo: Bool { state.contains("todo") }
 }
+
+/// One attempt of a fetch: a request on one connection, and what comes back.
+final class Attempt {
+    let session: Session, job: FetchJob
+    let ev = DispatchSemaphore(value: 0)
+    var end: String?, cur: (Int, FileHandle)?, last = Date()
+    init(session: Session, job: FetchJob) { self.session = session; self.job = job }
+}
+
+/// Two Macs Apple's clipboard links: when last seen, how long it takes, misses since.
+struct ApplePair { var seen: Double, delay: Double, misses: Int, at: Double }
 
 func nowMs() -> Int { Int(Date().timeIntervalSince1970 * 1000) }
 func now() -> TimeInterval { Date().timeIntervalSince1970 }
@@ -211,7 +248,13 @@ final class Engine {
     private(set) var transfers: [String: Transfer] = [:]
     private var recvs: [String: Recv] = [:]
     private var offers: [String: Offer] = [:]       // 0.4.15: copy id -> files offered here
-    private var fetches: [String: Fetch] = [:]      // fetch id -> a fetch running here
+    private var fetches: [String: Attempt] = [:]    // fetch attempt id -> an attempt running here
+    private var jobs: [String: FetchJob] = [:]      // 0.4.16: transfer id -> a fetch running here
+    private var recent: [[String: Any]] = []        // 0.4.16: files received lately, for reuse when the same files come again
+    private(set) var applePairs: [String: ApplePair] = [:]   // 0.4.16: "id|id" (sorted) -> Macs Apple's clipboard links
+    private var expects: [String: (keys: [String], from: String, via: String, at: Date, ctr: Int, origin: String)] = [:]
+    private var appleOK: [String: Set<String>] = [:]          // copy id -> Macs that said Apple's clipboard brought it
+    private var appliedFrom: [String: (String, Date)] = [:]   // echo key -> origin and time of copies applied here
     private var serving: [String: Transfer] = [:]   // fetch id -> the transfer of a fetch we are answering
     private var outCurrent: Transfer?
     private var latest: (meta: [String: Any], data: Data, at: TimeInterval)?
@@ -916,6 +959,8 @@ final class Engine {
             if let p = listenPort { hello["port"] = p }
             try s.sendJSON(hello)
             try s.sendJSON(myWhere())
+            lock.lock(); let pairs = pairsJSON(); lock.unlock()
+            if !pairs.isEmpty { try s.sendJSON(["t": "apple_pairs", "pairs": pairs]) }
             if s.kind == "bluetooth" {
                 if tracing { s.tracer = { [weak self] w, d in self?.trace(w, d) } }
                 if s.initiator { probe(s) }
@@ -1144,24 +1189,20 @@ final class Engine {
                (intv(lat.meta["ctr"]), strv(lat.meta["origin"])) > (intv(m["ctr"]), strv(m["origin"])) {
                 spawn { self.sendToSession(s, fp.0, fp.1, nil) }
             }
-        case "fetch":                               // 0.4.15: a member pasted files we offered
-            let oid = strv(m["id"]), fid = strv(m["fid"])
-            spawn { self.serveFetch(s, oid, fid) }
-        case "fstart":
-            break
-        case "fend":
-            lock.lock(); let f = fetches[strv(m["fid"])]; lock.unlock()
-            if let f = f, f.session === s {
-                let ok = f.sink.complete && f.sink.shaHex() == strv(m["sha256"])
-                endFetch(f, ok: ok, note: ok ? nil : "the files did not arrive whole")
-            }
+        case "fetch":                               // a member pasted files we offered (0.4.16: resumable)
+            spawn { self.serveFetch(s, m) }
+        case "fstart", "ffile", "fdone", "fsame", "fskip", "fend":
+            fetchMsg(s, strv(m["t"]), m)
         case "fcancel":
-            let fid = strv(m["fid"])
-            lock.lock(); let f = fetches[fid]; let tr = serving[fid]; lock.unlock()
-            if let f = f, f.session === s {
-                endFetch(f, ok: false, note: strv(m["note"]).isEmpty ? "cancelled on the other machine" : strv(m["note"]))
-            }
+            fetchMsg(s, "fcancel", m)
+            lock.lock(); let tr = serving[strv(m["fid"])]; lock.unlock()
             tr?.cancelled = true
+        case "apple_pairs":                         // 0.4.16
+            mergePairs((m["pairs"] as? [String: Any]) ?? [:])
+        case "expect":
+            gotExpect(s, m)
+        case "expect_ok":
+            lock.lock(); appleOK[strv(m["id"]), default: []].insert(s.peerId); lock.unlock()
         case "start":
             let size = intv(m["size"])
             var limit = s.kind == "network" ? Limits.networkMax : (strv(m["kind"]) == "files" ? Limits.bluetoothFiles : Limits.bluetooth)
@@ -1254,15 +1295,9 @@ final class Engine {
             lock.unlock()
             return
         }
-        if let f = fetches[tid] {                         // 0.4.15: files being fetched for a paste, written as they arrive
-            let live = f.session === s && f.ok == nil
-            if live { f.last = Date() }
+        if let a = fetches[tid] {                         // files being fetched for a paste, written as they arrive
             lock.unlock()
-            guard live else { return }
-            if !f.sink.write(data) { endFetch(f, ok: false, note: "the files could not be written, or more arrived than was offered"); return }
-            f.tr.peers[s.peerId]?.done = f.sink.done
-            f.tr.sample()
-            ui?.transfer(f.tr)
+            if a.session === s && a.end == nil { fetchChunk(a, data) }
             return
         }
         guard let r = recvs[tid], r.session === s else { lock.unlock(); return }
@@ -1308,6 +1343,7 @@ final class Engine {
         let key = (intv(meta["ctr"]), strv(meta["origin"]))
         let sha = strv(meta["sha256"])
         var what = "applied"
+        var learn: (String, Double)?
         lock.lock()
         if key <= applied {
             what = (latest.map { strv($0.meta["sha256"]) == sha } ?? false) ? "dropped as echo" : "dropped as old"
@@ -1319,6 +1355,7 @@ final class Engine {
             // The same content from a different machine within moments: Universal Clipboard put it on another Mac,
             // whose ClipBridge sent it on as a new copy. It's already on the clipboard here, so it isn't written again.
             what = "dropped as repeat"
+            if latestSource == "apple remote" && osOf(key.1) == "mac" { learn = (key.1, now() - l.at) }
             applied = key
             bumpCtr(key.0)
         } else {
@@ -1326,9 +1363,12 @@ final class Engine {
             bumpCtr(key.0)
             latest = (meta, data, now())
             wrote[sha] = now()
-            for k in echoKeys(meta, data) { wrote[k] = now() }
+            latestSource = path
+            for k in echoKeys(meta, data) + [sha] { wrote[k] = now(); appliedFrom[k] = (key.1, Date()) }
+            expects.removeValue(forKey: strv(meta["id"]))
         }
         lock.unlock()
+        if let l = learn { pairSeen(l.0, meId, l.1) }       // Apple's clipboard brought it here before ClipBridge did
         let isText = strv(meta["kind"]) == "text"
         let text = isText ? String(decoding: data, as: UTF8.self) : ""
         if what == "applied" && !watchOnly {
@@ -1472,9 +1512,9 @@ final class Engine {
         let off = Offer(files: w.files)
         offer(kind: "offer", data: man, summary: ["count": w.files.count, "lines": w.files.count, "total": total], secret: false,
               source: source, extra: x, content: nil) { meta in       // called with the lock held
+            self.loadSide()
             self.offers[strv(meta["id"])] = off
-            let keep = self.keepSeconds + 15
-            self.offers = self.offers.filter { Date().timeIntervalSince($0.value.at) <= keep }
+            self.pruneOffers()
         }
     }
 
@@ -1518,6 +1558,7 @@ final class Engine {
         lock.unlock()
         if let w = w, t - w < 1.5 || source != "this machine" {
             finishLocal()
+            if source == "apple remote" { appleBrought([sha] + echoKeys(keyMeta, data)) }
             log(base.merging(["what": "dropped as echo"]) { _, b in b })
             return
         }
@@ -1546,6 +1587,7 @@ final class Engine {
         meta.merge(summary) { a, _ in a }
         applied = (ctr, meId)
         latest = (meta, data, t)
+        latestSource = source
         for k in echoKeys(meta, data) { wrote[k] = t }
         after?(meta)
         if let prev = outCurrent, prev.state == "active" { prev.cancelled = true }
@@ -1580,9 +1622,11 @@ final class Engine {
     private func sendCopy(_ meta: [String: Any], _ data: Data, _ base: [String: Any]) {
         let tr = Transfer(id: strv(meta["id"]), direction: "send", meta: meta)
         var plan: [([String: Any], String, [String: Any], Data)] = []
+        let expected = applePlan(meta)       // Macs that Apple's clipboard should reach: mid -> the Mac it comes from
+        for (mid, via) in expected { sendExpect(mid, via, meta, data) }
         for m in members() {
             let mid = strv(m["id"])
-            guard let path = route(mid) else { continue }
+            guard let path = route(mid), expected[mid] == nil else { continue }
             guard let fp = forPath(meta, data, path), !(path == "network" && data.count > limitFor(mid, path)) else {
                 log(["what": "too big for \(path)", "peer": mid, "src": strv(base["src"]), "size": data.count])
                 continue
@@ -1590,9 +1634,12 @@ final class Engine {
             tr.peers[mid] = PeerState(path: path, size: fp.1.count)
             plan.append((m, path, fp.0, fp.1))
         }
+        if !expected.isEmpty { spawn { self.awaitApple(meta, data, base, expected, tr) } }
         if plan.isEmpty {
-            log(base.merging(["what": "no one reachable"]) { _, b in b })
-            setLastCopy(meta, "not sent", [], [], tr)
+            if expected.isEmpty {
+                log(base.merging(["what": "no one reachable"]) { _, b in b })
+                setLastCopy(meta, "not sent", [], [], tr)
+            }
             return
         }
         lock.lock()
@@ -1673,60 +1720,302 @@ final class Engine {
         }
     }
 
-    // MARK: 0.4.15: files sent when pasted
-    private func endFetch(_ f: Fetch, ok: Bool, note: String?) {
-        lock.lock()
-        let first = f.ok == nil
-        if first { f.ok = ok; f.note = note }
-        lock.unlock()
-        if first { f.ev.signal() }
+    // MARK: 0.4.16: Macs that share Apple's clipboard get one copy between them
+    private var latestSource = ""
+
+    private func pairKey(_ a: String, _ b: String) -> String { [a, b].sorted().joined(separator: "|") }
+
+    /// Call with the lock held.
+    private func pairsJSON() -> [String: Any] {
+        applePairs.mapValues { ["seen": $0.seen, "delay": $0.delay, "misses": $0.misses, "at": $0.at] as [String: Any] }
     }
 
-    /// A member pasted files this machine offered: read them from disk and send them, in manifest order.
-    private func serveFetch(_ s: Session, _ oid: String, _ fid: String) {
+    private func mergePairs(_ pairs: [String: Any]) {
+        lock.lock(); defer { lock.unlock() }
+        for (k, v) in pairs {
+            guard let d = v as? [String: Any], k.split(separator: "|").count == 2 else { continue }
+            let at = (d["at"] as? NSNumber)?.doubleValue ?? 0
+            let cur = applePairs[k]
+            if cur == nil || at > cur!.at {
+                var p = ApplePair(seen: (d["seen"] as? NSNumber)?.doubleValue ?? 0, delay: (d["delay"] as? NSNumber)?.doubleValue ?? 2,
+                                  misses: intv(d["misses"]), at: at)
+                if let c = cur { p.seen = max(p.seen, c.seen) }
+                applePairs[k] = p
+            }
+        }
+    }
+
+    /// Records that Apple's clipboard linked two Macs (or missed one), and tells every member.
+    private func pairEvent(_ a: String, _ b: String, delay: Double? = nil, miss: Bool = false) {
+        let k = pairKey(a, b), t = now()
+        lock.lock()
+        var p = applePairs[k] ?? ApplePair(seen: 0, delay: 2, misses: 0, at: 0)
+        if miss { p.misses += 1 } else {
+            p.seen = t; p.misses = 0
+            if let d = delay { p.delay = 0.5 * p.delay + 0.5 * max(0, min(d, 30)) }
+        }
+        p.at = t
+        applePairs[k] = p
+        let ss = sessions.values.compactMap { $0.first }
+        lock.unlock()
+        let msg: [String: Any] = ["t": "apple_pairs", "pairs": [k: ["seen": p.seen, "delay": p.delay, "misses": p.misses, "at": p.at]]]
+        for x in ss { try? x.sendJSON(msg) }
+    }
+
+    private func pairSeen(_ a: String, _ b: String, _ delay: Double) {
+        guard a != b else { return }
+        lock.lock(); let new = applePairs[pairKey(a, b)] == nil; lock.unlock()
+        pairEvent(a, b, delay: delay)
+        if new { log(["what": "apple sync", "peer": a, "note": "\(nameOf(a)) and \(nameOf(b)) share Apple's clipboard"]) }
+    }
+
+    /// Call with the lock held.
+    private func pairActive(_ k: String) -> Bool {
+        guard let p = applePairs[k] else { return false }
+        return now() - p.seen <= Limits.appleFresh && p.misses < 2
+    }
+
+    /// Members Apple's clipboard links with this machine now, for the hover panel.
+    func appleLinked() -> [String] {
+        lock.lock(); defer { lock.unlock() }
+        return applePairs.keys.filter { pairActive($0) }.compactMap { k -> String? in
+            let p = k.split(separator: "|").map(String.init)
+            return p.contains(meId) ? (p[0] == meId ? p[1] : p[0]) : nil
+        }
+    }
+
+    /// Which Macs get this copy from Apple's clipboard instead: [mid: the Mac it comes from]. Macs Apple has been seen
+    /// linking lately form a set; one Mac in each set gets the copy (this one when it is in the set, else the one with
+    /// the best connection) and the rest get a short note to expect it.
+    private func applePlan(_ meta: [String: Any]) -> [String: String] {
+        guard Limits.appleKinds.contains(strv(meta["kind"])) else { return [:] }
+        lock.lock()
+        var macs = members().map { strv($0["id"]) }.filter { osOf($0) == "mac" }
+        lock.unlock()
+        macs = macs.filter { route($0) != nil }
+        if Engine.myOS == "mac" { macs.append(meId) }
+        var parent: [String: String] = [:]
+        for x in macs { parent[x] = x }
+        func find(_ x: String) -> String { var y = x; while parent[y] != y { y = parent[y]! }; return y }
+        lock.lock()
+        for k in applePairs.keys where pairActive(k) {
+            let p = k.split(separator: "|").map(String.init)
+            if parent[p[0]] != nil && parent[p[1]] != nil { parent[find(p[0])] = find(p[1]) }
+        }
+        lock.unlock()
+        var sets: [String: [String]] = [:]
+        for x in macs { sets[find(x), default: []].append(x) }
+        var out: [String: String] = [:]
+        for group in sets.values where group.count >= 2 {
+            let relay: String
+            if group.contains(meId) { relay = meId } else {
+                func rank(_ x: String) -> (Int, Double) {
+                    let path = route(x) ?? ""
+                    return (Limits.order(path), sessionFor(x, path)?.rttMs ?? 999)
+                }
+                relay = group.min { rank($0) < rank($1) }!
+            }
+            for x in group where x != relay && x != meId { out[x] = relay }
+        }
+        return out
+    }
+
+    private func sendExpect(_ mid: String, _ via: String, _ meta: [String: Any], _ data: Data) {
+        guard let path = route(mid), let s = sessionFor(mid, path) else { return }
+        let keys = Array(Set([strv(meta["sha256"])] + echoKeys(meta, data))).sorted()
+        try? s.sendJSON(["t": "expect", "id": strv(meta["id"]), "ctr": intv(meta["ctr"]), "origin": strv(meta["origin"]),
+                         "kind": strv(meta["kind"]), "keys": keys, "via": via])
+    }
+
+    /// A member says Apple's clipboard should bring this copy here: its marks are kept, so when it arrives it is
+    /// recognised (not sent on as a new copy) and reported.
+    private func gotExpect(_ s: Session, _ m: [String: Any]) {
+        let keys = ((m["keys"] as? [Any]) ?? []).prefix(16).map { strv($0) }
+        let t = Date()
+        lock.lock()
+        expects = expects.filter { t.timeIntervalSince($0.value.at) < 60 }
+        expects[strv(m["id"])] = (keys, s.peerId, strv(m["via"]), t, intv(m["ctr"]), strv(m["origin"]))
+        for k in keys { wrote[k] = now() }
+        lock.unlock()
+    }
+
+    /// Apple's clipboard brought a copy here that ClipBridge knows: report it, and learn which Macs Apple links.
+    private func appleBrought(_ keys: [String]) {
+        let ks = Set(keys)
+        lock.lock()
+        let hit = expects.first { !ks.isDisjoint(with: $0.value.keys) }
+        if let h = hit {
+            expects.removeValue(forKey: h.key)
+            let key = (h.value.ctr, h.value.origin)
+            if key > applied { applied = key; bumpCtr(key.0) }
+        }
+        let src = keys.compactMap { appliedFrom[$0] }.first
+        let otherMacs = members().map { strv($0["id"]) }.filter { osOf($0) == "mac" }
+        let srcMac = src.map { osOf($0.0) == "mac" } ?? false
+        let from = hit.flatMap { sessions[$0.value.from]?.first }
+        lock.unlock()
+        if let h = hit {
+            try? from?.sendJSON(["t": "expect_ok", "id": h.key])
+            pairSeen(h.value.via, meId, Date().timeIntervalSince(h.value.at))
+            log(["what": "delivered by Apple", "peer": h.value.via, "note": "from \(nameOf(h.value.via))"])
+        } else if let src = src, Date().timeIntervalSince(src.1) < 30 {
+            // Which Mac did Apple bring it from? The one it was copied on, if that is a Mac; else, when this group has
+            // only one other Mac, that one. (With more, copies made on a Mac teach it.)
+            let via = srcMac ? src.0 : (otherMacs.count == 1 ? otherMacs[0] : nil)
+            if let v = via, v != meId { pairSeen(v, meId, Date().timeIntervalSince(src.1)) }
+        }
+    }
+
+    /// Waits for each Mac to say Apple's clipboard brought the copy; any that hasn't gets it directly.
+    private func awaitApple(_ meta: [String: Any], _ data: Data, _ base: [String: Any], _ expected: [String: String], _ tr: Transfer) {
+        let cid = strv(meta["id"]), t0 = Date()
+        let relays = Set(expected.values)
+        while relays.contains(where: { $0 != meId && tr.peers[$0]?.state == "active" }) && Date().timeIntervalSince(t0) < 60 {
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+        let start = Date()
+        var waits: [String: Double] = [:]
+        lock.lock()
+        for (mid, via) in expected {
+            let d = applePairs[pairKey(mid, via)]?.delay ?? 2
+            let relayOK = via == meId || tr.peers[via]?.state == "done"
+            waits[mid] = relayOK ? min(8, max(2, 2 * d + 0.5)) : 0
+        }
+        lock.unlock()
+        var pending = expected
+        while !pending.isEmpty {
+            lock.lock(); let got = appleOK[cid] ?? []; lock.unlock()
+            for mid in pending.keys where got.contains(mid) {
+                pending.removeValue(forKey: mid)
+                log(base.merging(["what": "sent", "peer": mid, "note": "delivered by Apple from \(nameOf(expected[mid] ?? ""))"]) { _, b in b })
+            }
+            for (mid, via) in pending where Date().timeIntervalSince(start) >= (waits[mid] ?? 0) {
+                pending.removeValue(forKey: mid)
+                let why: String
+                if via != meId && tr.peers[via]?.state != "done" { why = "\(nameOf(via)) didn't get it" } else {
+                    why = "Apple's clipboard missed it"
+                    pairEvent(mid, via, miss: true)
+                }
+                var ok = false
+                if let path = route(mid), let s = sessionFor(mid, path), let fp = forPath(meta, data, path) {
+                    tr.peers[mid] = PeerState(path: path, size: fp.1.count)
+                    sendToSession(s, fp.0, fp.1, tr)
+                    ok = tr.peers[mid]?.state == "done"
+                }
+                log(base.merging(["what": ok ? "sent" : "failed", "peer": mid, "note": "\(why): sent directly"]) { _, b in b })
+            }
+            if !pending.isEmpty { Thread.sleep(forTimeInterval: 0.1) }
+        }
+        lock.lock(); appleOK.removeValue(forKey: cid); lock.unlock()
+    }
+
+    // MARK: 0.4.15/0.4.16: files sent when pasted, resumable
+    private var sideLoaded = false
+
+    private func sideURL(_ name: String) -> URL { store.dir.appendingPathComponent(name) }
+
+    /// Offers made here, and files received lately, survive a restart for their 15 minutes. Call with the lock held.
+    private func loadSide() {
+        if sideLoaded { return }
+        sideLoaded = true
+        if let d = try? Data(contentsOf: sideURL("offers.json")), let o = try? jsonDict(d) {
+            for (k, v) in o { if let x = v as? [String: Any], let off = Offer.from(x) { offers[k] = off } }
+        }
+        if let d = try? Data(contentsOf: sideURL("recent.json")), let a = try? JSONSerialization.jsonObject(with: d) as? [[String: Any]] {
+            recent = a
+        }
+        pruneOffers()
+    }
+
+    /// Call with the lock held.
+    private func pruneOffers() {
+        offers = offers.filter { $0.value.alive }
+        recent = recent.filter { now() - (($0["at"] as? Double) ?? 0) <= Limits.offerWindow && FileManager.default.fileExists(atPath: strv($0["path"])) }
+        saveSide()
+    }
+
+    /// Call with the lock held.
+    private func saveSide() {
+        try? jsonData(offers.mapValues { $0.json }).write(to: sideURL("offers.json"), options: .atomic)
+        try? jsonData(recent).write(to: sideURL("recent.json"), options: .atomic)
+    }
+
+    /// A member pasted files this machine offered: send what it still needs, from where it stopped. Each file is
+    /// checked against what was copied; a changed one is skipped, the rest still go.
+    private func serveFetch(_ s: Session, _ m: [String: Any]) {
+        let oid = strv(m["id"]), fid = strv(m["fid"])
         guard fid.count == 16 else { return }
         func refuse(_ note: String) {
             try? s.sendJSON(["t": "fcancel", "fid": fid, "note": note])
             log(["what": "fetch refused", "src": s.kind, "peer": s.peerId, "note": note])
         }
-        lock.lock(); let off = offers[oid]; lock.unlock()
+        lock.lock(); loadSide(); let off = offers[oid]; lock.unlock()
         if s.kind != "network" { refuse("files are only sent over the network"); return }
-        guard let o = off, Date().timeIntervalSince(o.at) <= keepSeconds + 15 else { refuse("that copy is no longer available"); return }
-        let tr = Transfer(id: fid, direction: "send", meta: ["kind": "files", "size": o.total, "lines": o.files.count, "count": o.files.count])
+        guard let o = off, o.alive else { refuse("that copy is no longer available"); return }
+        var need: [(Int, Int, String?)] = []
+        if let list = m["need"] as? [[Any]] {
+            for n in list where n.count >= 2 { need.append((intv(n[0]), intv(n[1]), n.count > 2 ? n[2] as? String : nil)) }
+        } else {
+            need = o.files.indices.map { ($0, 0, nil) }
+        }
+        need = need.filter { $0.0 >= 0 && $0.0 < o.files.count }
+        lock.lock(); o.last = Date(); saveSide(); lock.unlock()
+        let left = need.reduce(0) { $0 + max(0, o.files[$1.0].size - $1.1) }
+        let tr = Transfer(id: fid, direction: "send", meta: ["kind": "files", "size": left, "lines": need.count, "count": need.count])
         let peer = PeerState(path: s.kind)
         tr.peers[s.peerId] = peer
         lock.lock(); transfers[fid] = tr; serving[fid] = tr; lock.unlock()
         ui?.transfer(tr)
-        var hasher = StreamHash()
-        var note: String?
+        let act = ProcessInfo.processInfo.beginActivity(options: [.idleSystemSleepDisabled, .userInitiated], reason: "ClipBridge is sending files")
+        defer { ProcessInfo.processInfo.endActivity(act) }
+        var note: String?, skipped = 0, lastSave = Date()
+        let tid = C.unhex(fid)
         do {
-            try s.sendJSON(["t": "fstart", "fid": fid, "size": o.total])
-            let tid = C.unhex(fid)
-            outer: for f in o.files {
-                let size = (try? f.url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? -1
-                if size != f.size { note = "\(f.name) changed after it was copied"; break }
-                let h = try FileHandle(forReadingFrom: f.url)
-                defer { try? h.close() }
-                var left = f.size
-                while left > 0 {
-                    if tr.cancelled { note = "cancelled"; break outer }
-                    guard let d = try h.read(upToCount: min(Limits.fetchChunk, left)), !d.isEmpty else {
-                        note = "\(f.name) changed after it was copied"; break outer
-                    }
+            try s.sendJSON(["t": "fstart", "fid": fid])
+            for (i, off, want) in need {
+                if tr.cancelled { note = "cancelled"; break }
+                let f = o.files[i]
+                let v = try? f.url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+                let mt = v?.contentModificationDate.map { Int($0.timeIntervalSince1970 * 1000) } ?? -1
+                var h: StreamHash? = off > 0 ? fileHash(f.url, off) : StreamHash()
+                if v?.fileSize != f.size || mt != f.mtime || off < 0 || off > f.size || h == nil || (off > 0 && h?.hex() != want) {
+                    skipped += 1
+                    try s.sendJSON(["t": "fskip", "fid": fid, "i": i, "note": "\(f.name) changed after it was copied"])
+                    continue
+                }
+                if off == f.size && f.size > 0 { try s.sendJSON(["t": "fsame", "fid": fid, "i": i]); continue }
+                guard let r = try? FileHandle(forReadingFrom: f.url) else {
+                    skipped += 1
+                    try s.sendJSON(["t": "fskip", "fid": fid, "i": i, "note": "\(f.name) could not be read"])
+                    continue
+                }
+                defer { try? r.close() }
+                try s.sendJSON(["t": "ffile", "fid": fid, "i": i, "off": off])
+                try r.seek(toOffset: UInt64(off))
+                var at = off, short = false
+                while at < f.size && !tr.cancelled {
+                    guard let d = try r.read(upToCount: min(Limits.fetchChunk, f.size - at)), !d.isEmpty else { short = true; break }
                     try s.sendChunk(tid, d)
-                    hasher.update(d)
-                    left -= d.count
+                    h?.update(d)
+                    at += d.count
                     peer.done += d.count
                     tr.sample()
                     ui?.transfer(tr)
+                    if Date().timeIntervalSince(lastSave) > 60 { lastSave = Date(); lock.lock(); o.last = lastSave; saveSide(); lock.unlock() }
                 }
+                if tr.cancelled { note = "cancelled"; break }
+                if short {
+                    skipped += 1
+                    try s.sendJSON(["t": "fskip", "fid": fid, "i": i, "note": "\(f.name) changed after it was copied"])
+                    continue
+                }
+                try s.sendJSON(["t": "fdone", "fid": fid, "i": i, "sha256": h?.hex() ?? ""])
             }
-            if let n = note { try s.sendJSON(["t": "fcancel", "fid": fid, "note": n]) }
-            else { try s.sendJSON(["t": "fend", "fid": fid, "sha256": hasher.hex()]) }
+            if let n = note { try s.sendJSON(["t": "fcancel", "fid": fid, "note": n]) } else { try s.sendJSON(["t": "fend", "fid": fid]) }
         } catch {
             if note == nil { note = "could not send: \(error)" }
         }
-        lock.lock(); serving.removeValue(forKey: fid); lock.unlock()
+        lock.lock(); o.last = Date(); saveSide(); serving.removeValue(forKey: fid); lock.unlock()
         tr.finished = now()
         tr.state = tr.cancelled ? "cancelled" : (note != nil ? "failed" : "done")
         peer.state = tr.state
@@ -1734,68 +2023,225 @@ final class Engine {
         ui?.transfer(tr)
         let dur = (tr.finished ?? now()) - tr.started
         var line: [String: Any] = ["what": note == nil ? "files sent" : "files not sent", "src": s.kind, "peer": s.peerId,
-                                   "size": peer.done, "files": o.files.count, "secs": (dur * 1000).rounded() / 1000,
+                                   "size": peer.done, "files": need.count, "secs": (dur * 1000).rounded() / 1000,
                                    "rate": dur > 0 ? Int(Double(peer.done) / dur) : 0]
+        if skipped > 0 { line["skipped"] = skipped }
         if let n = note { line["note"] = n }
         log(line)
-        if note == nil { setLastCopy(["kind": "files", "size": o.total, "lines": o.files.count], "sent", [s.peerId], [s.kind], tr) }
+        if note == nil { setLastCopy(["kind": "files", "size": peer.done, "lines": need.count], "sent", [s.peerId], [s.kind], tr) }
     }
 
-    /// Fetches offered files from the machine that copied them into the folder `dest`. Blocks until done.
-    /// Returns the top-level files and folders, or nil and why not.
+    /// A file received lately with the same name, size and date: its path and the bytes we have.
+    private func reuse(_ f: ManifestFile) -> (URL, Int)? {
+        lock.lock(); defer { lock.unlock() }
+        loadSide()
+        for e in recent.reversed() where strv(e["rel"]) == f.name && intv(e["size"]) == f.size && intv(e["mtime"]) == f.mtime {
+            let p = strv(e["path"])
+            if let sz = (try? FileManager.default.attributesOfItem(atPath: p))?[.size] as? Int { return (URL(fileURLWithPath: p), min(sz, f.size)) }
+        }
+        return nil
+    }
+
+    private func remember(_ f: ManifestFile, _ u: URL) {
+        lock.lock(); defer { lock.unlock() }
+        recent.removeAll { strv($0["path"]) == u.path }
+        recent.append(["rel": f.name, "size": f.size, "mtime": f.mtime, "path": u.path, "at": now()])
+        if recent.count > 5000 { recent.removeFirst(recent.count - 5000) }
+    }
+
+    /// Fetches offered files from the machine that copied them into the folder `dest` (empty), under their exact
+    /// names; anything the disk refuses goes into a .zip in its place. Interruptions are retried, resuming where they
+    /// stopped, for up to 15 minutes without progress. Blocks until done. Returns the top-level files and folders,
+    /// or nil and why not.
     func fetchOffer(_ meta: [String: Any], _ manifest: Data, into dest: URL) -> (urls: [URL]?, note: String?) {
         guard let man = parseManifest(manifest) else { return (nil, "the list of files could not be read") }
         let origin = strv(meta["origin"])
         let total = man.files.reduce(0) { $0 + $1.size }
-        guard let s = sessionFor(origin, "network") else { return (nil, "no network link to \(nameOf(origin))") }
-        if let free = (try? dest.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?.volumeAvailableCapacityForImportantUsage,
-           free < Int64(total) + 64 * 1024 * 1024 {
-            return (nil, "not enough room on this disk for \(human(Double(total)))")
+        let xid = C.hex(C.random(8))
+        let tr = Transfer(id: xid, direction: "recv", meta: ["kind": "files", "size": total, "lines": man.files.count, "count": man.files.count])
+        let peer = PeerState(path: "network")
+        tr.peers[origin] = peer
+        let pl: Placer
+        do { pl = try Placer(dest) } catch { return (nil, "could not write the files: \(error)") }
+        for d in man.dirs { pl.addDir(d) }
+        let job = FetchJob(files: man.files, pl: pl, tr: tr, origin: origin)
+        var reused = 0
+        for (i, f) in man.files.enumerated() {
+            guard let got = reuse(f) else { continue }
+            do {
+                do { try FileManager.default.linkItem(at: got.0, to: pl.staging(i)) } catch { try FileManager.default.copyItem(at: got.0, to: pl.staging(i)) }
+                job.have[i] = got.1
+                reused += got.1
+            } catch {}
         }
-        let fid = C.hex(C.random(8))
-        let tr = Transfer(id: fid, direction: "recv", meta: ["kind": "files", "size": total, "lines": man.files.count, "count": man.files.count])
-        tr.peers[origin] = PeerState(path: s.kind)
-        let sink: FileSink
-        do { sink = try FileSink(dest: dest, files: man.files, dirs: man.dirs) } catch { return (nil, "could not write the files: \(error)") }
-        let f = Fetch(session: s, tr: tr, sink: sink)
-        lock.lock(); fetches[fid] = f; transfers[fid] = tr; lock.unlock()
+        peer.done = job.have.reduce(0, +)
+        lock.lock(); jobs[xid] = job; transfers[xid] = tr; lock.unlock()
         ui?.transfer(tr)
-        do {
-            try s.sendJSON(["t": "fetch", "id": strv(meta["id"]), "fid": fid])
-            while f.ev.wait(timeout: .now() + 0.5) == .timedOut {
-                lock.lock()
-                let alive = (sessions[origin] ?? []).contains { $0 === s }
-                let quiet = Date().timeIntervalSince(f.last)
-                lock.unlock()
-                if tr.cancelled {
-                    try? s.sendJSON(["t": "fcancel", "fid": fid])
-                    endFetch(f, ok: false, note: "cancelled here")
-                } else if !alive {
-                    endFetch(f, ok: false, note: "connection lost")
-                } else if quiet > Limits.fetchStall {
-                    try? s.sendJSON(["t": "fcancel", "fid": fid])
-                    endFetch(f, ok: false, note: "nothing arrived for \(Int(Limits.fetchStall)) s")
-                }
+        let act = ProcessInfo.processInfo.beginActivity(options: [.idleSystemSleepDisabled, .userInitiated], reason: "ClipBridge is receiving files")
+        defer { ProcessInfo.processInfo.endActivity(act) }
+        var note: String?, attempts = 0
+        while job.todo {
+            if tr.cancelled { note = "cancelled here"; break }
+            if Date().timeIntervalSince(job.last) > Limits.offerWindow { note = "nothing arrived for \(Int(Limits.offerWindow / 60)) minutes"; break }
+            guard let s = sessionFor(origin, "network") else {
+                peer.note = "waiting for a network link to \(nameOf(origin))"
+                ui?.transfer(tr)
+                Thread.sleep(forTimeInterval: 1)
+                continue
             }
-        } catch {
-            endFetch(f, ok: false, note: "\(error)")
+            let needed = job.files.indices.filter { job.state[$0] == "todo" }.reduce(0) { $0 + job.files[$1].size - job.have[$1] }
+            if let free = (try? dest.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?.volumeAvailableCapacityForImportantUsage,
+               free < Int64(needed) + 64 * 1024 * 1024 {
+                peer.note = "paused: not enough room on this disk for \(human(Double(needed)))"
+                ui?.transfer(tr)
+                Thread.sleep(forTimeInterval: 5)
+                continue
+            }
+            attempts += 1
+            peer.note = attempts > 1 ? "reconnected, resuming" : nil
+            let fid = C.hex(C.random(8))
+            var need: [[Any]] = []
+            for i in job.files.indices where job.state[i] == "todo" {
+                var h: StreamHash?
+                if job.have[i] > 0 { h = fileHash(pl.staging(i), job.have[i]); if h == nil { job.have[i] = 0 } }
+                need.append([i, job.have[i], h.map { $0.hex() as Any } ?? NSNull()])
+            }
+            let a = Attempt(session: s, job: job)
+            lock.lock(); fetches[fid] = a; lock.unlock()
+            do {
+                try s.sendJSON(["t": "fetch", "id": strv(meta["id"]), "fid": fid, "need": need])
+                while a.ev.wait(timeout: .now() + 0.5) == .timedOut {
+                    lock.lock()
+                    let alive = (sessions[origin] ?? []).contains { $0 === s }
+                    let quiet = Date().timeIntervalSince(a.last)
+                    lock.unlock()
+                    if tr.cancelled { try? s.sendJSON(["t": "fcancel", "fid": fid]); break }
+                    if !alive { a.end = "connection lost"; break }
+                    if quiet > Limits.fetchStall {
+                        try? s.sendJSON(["t": "fcancel", "fid": fid])
+                        a.end = "nothing arrived for \(Int(Limits.fetchStall)) s"
+                        break
+                    }
+                }
+            } catch {
+                a.end = "\(error)"
+            }
+            lock.lock(); fetches.removeValue(forKey: fid); lock.unlock()
+            job.lock.lock(); if let c = a.cur { try? c.1.close(); a.cur = nil }; job.lock.unlock()
+            if let end = a.end, end != "ok", job.todo {
+                if end.contains("no longer available") || end.contains("only sent over the network") { note = end; break }
+                peer.note = "interrupted (\(end)), reconnecting"
+                ui?.transfer(tr)
+                log(["what": "fetch interrupted", "peer": origin, "note": end, "done": job.have.reduce(0, +), "size": total])
+                Thread.sleep(forTimeInterval: 1)
+            }
         }
-        lock.lock(); fetches.removeValue(forKey: fid); let ok = f.ok == true; let note = f.note; lock.unlock()
-        sink.abort()
+        lock.lock(); jobs.removeValue(forKey: xid); lock.unlock()
+        let tops = pl.close()
+        let done = job.files.indices.filter { job.state[$0] == "done" }
+        let skipped = job.files.indices.filter { job.state[$0] == "skip" }.map { "\(job.files[$0].name): \(job.notes[$0] ?? "skipped")" }
+        for i in job.files.indices {             // what is here now can be used again if the same files come again
+            let f = job.files[i]
+            let u: URL? = job.state[i] == "todo" ? pl.staging(i)
+                : (pl.created.contains(f.name) ? f.name.split(separator: "/").reduce(dest) { $0.appendingPathComponent(String($1)) } : nil)
+            if let u = u, FileManager.default.fileExists(atPath: u.path), job.state[i] == "done" || job.have[i] > 0 { remember(f, u) }
+        }
+        lock.lock(); pruneOffers(); lock.unlock()
+        let ok = note == nil && (!done.isEmpty || man.files.isEmpty)
         tr.finished = now()
         tr.state = ok ? "done" : (tr.cancelled ? "cancelled" : "failed")
-        tr.peers[origin]?.state = tr.state
+        peer.state = tr.state
+        peer.note = nil
         tr.sample()
         ui?.transfer(tr)
+        let got = done.reduce(0) { $0 + job.files[$1].size }
         let dur = (tr.finished ?? now()) - tr.started
-        var line: [String: Any] = ["what": ok ? "files fetched" : "fetch failed", "src": s.kind, "peer": origin, "size": sink.done,
-                                   "files": man.files.count, "secs": (dur * 1000).rounded() / 1000,
-                                   "rate": dur > 0 ? Int(Double(sink.done) / dur) : 0]
+        var line: [String: Any] = ["what": ok ? "files fetched" : "fetch failed", "src": "network", "peer": origin, "size": got,
+                                   "files": done.count, "secs": (dur * 1000).rounded() / 1000, "rate": dur > 0 ? Int(Double(got) / dur) : 0]
         if let n = note { line["note"] = n }
+        if reused > 0 { line["reused"] = reused }
+        if attempts > 1 { line["attempts"] = attempts }
+        if !skipped.isEmpty { line["skipped"] = skipped.joined(separator: "; ") }
+        if !pl.zipped.isEmpty { line["zipped"] = pl.zipped.map { "\($0.0) -> \($0.1.lastPathComponent)" }.joined(separator: "; ") }
         log(line)
-        guard ok else { return (nil, note ?? "failed") }
-        setLastCopy(["kind": "files", "size": total, "lines": man.files.count], "received", [origin], [s.kind], tr)
-        return (topLevel(man.files, man.dirs).map { dest.appendingPathComponent($0) }, nil)
+        guard ok else { return (nil, note ?? "nothing arrived") }
+        setLastCopy(["kind": "files", "size": got, "lines": done.count], "received", [origin], ["network"], tr)
+        return (tops, nil)
+    }
+
+    /// Messages of a fetch attempt running here.
+    private func fetchMsg(_ s: Session, _ t: String, _ m: [String: Any]) {
+        lock.lock(); let a = fetches[strv(m["fid"])]; lock.unlock()
+        guard let a = a, a.session === s else { return }
+        let job = a.job, pl = job.pl
+        a.last = Date()
+        if t == "fend" { a.end = "ok"; a.ev.signal(); return }
+        if t == "fcancel" { a.end = strv(m["note"]).isEmpty ? "cancelled on the other machine" : strv(m["note"]); a.ev.signal(); return }
+        if t == "fstart" { return }
+        let i = intv(m["i"])
+        job.lock.lock()
+        guard i >= 0 && i < job.files.count && job.state[i] == "todo" else { job.lock.unlock(); return }
+        let f = job.files[i]
+        if let c = a.cur { try? c.1.close(); a.cur = nil }
+        var endNow = false
+        switch t {
+        case "ffile":
+            let off = intv(m["off"])
+            if off != job.have[i] { if off != 0 { endNow = true; break }; job.have[i] = 0 }
+            let u = pl.staging(i)
+            if off == 0 { FileManager.default.createFile(atPath: u.path, contents: nil) }
+            if let fh = try? FileHandle(forWritingTo: u) {
+                try? fh.truncate(atOffset: UInt64(off))
+                try? fh.seek(toOffset: UInt64(off))
+                a.cur = (i, fh)
+            } else { endNow = true }
+        case "fdone", "fsame":
+            var ok = job.have[i] == f.size
+            if ok && f.size == 0 { FileManager.default.createFile(atPath: pl.staging(i).path, contents: nil) }
+            if ok && t == "fdone" { ok = fileHash(pl.staging(i), f.size)?.hex() == strv(m["sha256"]) }
+            if ok {
+                job.state[i] = "done"
+                do { try pl.addFile(f.name, temp: pl.staging(i), mtime: f.mtime) } catch { job.state[i] = "skip"; job.notes[i] = "could not be written: \(error)" }
+            } else {
+                job.tries[i] += 1
+                job.have[i] = 0
+                if job.tries[i] >= 2 { job.state[i] = "skip"; job.notes[i] = "did not arrive whole" }
+            }
+        case "fskip":
+            job.state[i] = "skip"
+            job.notes[i] = strv(m["note"]).isEmpty ? "skipped" : strv(m["note"])
+            job.have[i] = 0
+            try? FileManager.default.removeItem(at: pl.staging(i))
+        default: break
+        }
+        job.last = Date()
+        let sum = job.have.reduce(0, +)
+        job.lock.unlock()
+        if endNow { a.end = "out of step"; a.ev.signal(); return }
+        job.tr.peers[job.origin]?.done = sum
+        ui?.transfer(job.tr)
+    }
+
+    private func fetchChunk(_ a: Attempt, _ data: Data) {
+        let job = a.job
+        job.lock.lock()
+        guard let c = a.cur else { job.lock.unlock(); return }
+        let i = c.0
+        if job.have[i] + data.count > job.files[i].size {
+            job.lock.unlock()
+            a.end = "more arrived than was offered"; a.ev.signal(); return
+        }
+        do { try c.1.write(contentsOf: data) } catch {
+            job.lock.unlock()
+            a.end = "could not write: \(error)"; a.ev.signal(); return
+        }
+        job.have[i] += data.count
+        a.last = Date(); job.last = a.last
+        let sum = job.have.reduce(0, +)
+        job.lock.unlock()
+        job.tr.peers[job.origin]?.done = sum
+        job.tr.sample()
+        ui?.transfer(job.tr)
     }
 
     /// Whether a file or folder of this name was part of a copy sent or received here within the keep time.
@@ -1805,7 +2251,7 @@ final class Engine {
     }
 
     func cancelTransfer(_ tid: String) {
-        lock.lock(); let tr = transfers[tid]; let r = recvs[tid]; let streaming = fetches[tid] != nil || serving[tid] != nil; lock.unlock()
+        lock.lock(); let tr = transfers[tid]; let r = recvs[tid]; let streaming = jobs[tid] != nil || serving[tid] != nil; lock.unlock()
         guard let t = tr, t.state == "active" else { return }
         if streaming { t.cancelled = true; return }
         if t.direction == "send" {

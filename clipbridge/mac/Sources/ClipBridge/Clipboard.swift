@@ -186,27 +186,23 @@ final class ClipboardWatcher: ClipboardWriter {
         }
     }
 
-    /// Keeps received files and folders ready and puts them on the clipboard as files, so they paste wherever the
-    /// user pastes in Finder. A single picture file goes on as a picture too, so apps that take pictures can paste it.
+    /// Keeps received files and folders ready under their exact names (a .zip for any the disk refuses) and puts them
+    /// on the clipboard as files, so they paste wherever the user pastes in Finder. A single picture file goes on as a
+    /// picture too, so apps that take pictures can paste it.
     func writeFiles(_ bundle: Data) {
         let keep = engine?.keepSeconds ?? TimeInterval(Limits.keepDefault)
         guard let u = unpackBundle(bundle), let dir = ClipboardWatcher.receiveFolder(keep: keep) else {
             engine?.log(["what": "failed", "kind": "files", "note": "could not save the received files for pasting"])
             return
         }
-        let fm = FileManager.default
-        func place(_ rel: String) -> URL { rel.split(separator: "/").reduce(dir) { $0.appendingPathComponent(String($1)) } }
-        for d in u.dirs { try? fm.createDirectory(at: place(d), withIntermediateDirectories: true) }
-        for f in u.files {
-            let at = place(f.name)
-            try? fm.createDirectory(at: at.deletingLastPathComponent(), withIntermediateDirectories: true)
-            guard (try? f.data.write(to: at)) != nil else { continue }
-            if f.mtime > 0 { try? fm.setAttributes([.modificationDate: Date(timeIntervalSince1970: Double(f.mtime) / 1000)], ofItemAtPath: at.path) }
+        let placed = placeBundle(dir, u.files, u.dirs)
+        if !placed.zipped.isEmpty {
+            engine?.log(["what": "note", "note": "kept in a .zip (the disk refused the name): "
+                         + placed.zipped.map { "\($0.0) -> \($0.1.lastPathComponent)" }.joined(separator: "; ")])
         }
-        let tops = topLevel(u.files.map { ManifestFile(name: $0.name, size: $0.data.count, mtime: $0.mtime) }, u.dirs)
-        let urls = tops.map { dir.appendingPathComponent($0) }.filter { fm.fileExists(atPath: $0.path) }
+        let urls = placed.tops
         let pic: (Data, NSPasteboard.PasteboardType)? = {
-            guard u.files.count == 1, u.dirs.isEmpty else { return nil }
+            guard u.files.count == 1, u.dirs.isEmpty, placed.zipped.isEmpty else { return nil }
             let ext = (u.files[0].name as NSString).pathExtension.lowercased()
             if ext == "png" { return (u.files[0].data, ClipboardWatcher.png) }
             if ext == "jpg" || ext == "jpeg" { return (u.files[0].data, ClipboardWatcher.jpeg) }
@@ -253,7 +249,7 @@ final class ClipboardWatcher: ClipboardWriter {
     /// 0.4.15: files another machine sends when pasted. They go on the clipboard as a promise: nothing is fetched
     /// until something asks for them (a paste in Finder), and then they are fetched and handed over.
     func writeOffer(_ meta: [String: Any], _ manifest: Data) {
-        let keep = engine?.keepSeconds ?? TimeInterval(Limits.keepDefault)
+        let keep = Limits.offerWindow                  // 0.4.16: big copies can be pasted for 15 minutes
         guard let man = parseManifest(manifest), let dir = ClipboardWatcher.receiveFolder(keep: keep) else {
             engine?.log(["what": "failed", "kind": "offer", "note": "could not get ready for the offered files"])
             return
@@ -282,13 +278,10 @@ final class ClipboardWatcher: ClipboardWriter {
         }
     }
 
-    /// Called when a promise's fetch has ended.
+    /// Called when a promise's fetch has ended. The files (or, after a failure, the part that arrived, which is used
+    /// again if the same files are copied again) are kept for 15 minutes.
     fileprivate func offerFetched(_ p: OfferPromise, ok: Bool) {
-        if ok {
-            DispatchQueue.global().asyncAfter(deadline: .now() + p.keep) { self.expire(p.dir, change: p.change, keep: p.keep) }
-        } else {
-            DispatchQueue.global().async { self.expire(p.dir, change: p.change, keep: p.keep) }
-        }
+        DispatchQueue.global().asyncAfter(deadline: .now() + Limits.offerWindow) { self.expire(p.dir, change: p.change, keep: Limits.offerWindow) }
     }
 
     fileprivate struct Picture { let data: Data; let mime: String; let w: Int; let h: Int; let note: String? }
@@ -447,6 +440,7 @@ final class OfferPromise: NSObject, NSPasteboardItemDataProvider {
     var names: [ObjectIdentifier: String] = [:]
     var change = -1
     var state = 0                   // 0 not asked for yet, 1 fetching, 2 fetched, 3 failed or over
+    var urls: [URL] = []            // what the fetch put in dir: exact names, or a .zip for a name the disk refused
 
     init(meta: [String: Any], manifest: Data, dir: URL, keep: TimeInterval, watcher: ClipboardWatcher) {
         self.meta = meta; self.manifest = manifest; self.dir = dir; self.keep = keep; self.watcher = watcher
@@ -461,18 +455,21 @@ final class OfferPromise: NSObject, NSPasteboardItemDataProvider {
             state = 1
             let e = watcher?.engine, meta = self.meta, manifest = self.manifest, dir = self.dir
             spawn {
-                let ok = e?.fetchOffer(meta, manifest, into: dir).urls != nil
-                self.watcher?.offerFetched(self, ok: ok)
-                self.state = ok ? 2 : 3         // set by the fetching thread: every waiting request below sees it
+                let got = e?.fetchOffer(meta, manifest, into: dir).urls
+                self.urls = got ?? []
+                self.watcher?.offerFetched(self, ok: got != nil)
+                self.state = got != nil ? 2 : 3     // set by the fetching thread: every waiting request below sees it
             }
         }
         // The paste waits here. The run loop keeps turning so the menu bar shows the transfer; a second request that
         // arrives meanwhile waits in the same way, above this one, and both go on when the fetch ends.
         while state == 1 { pump() }
         guard state == 2, let name = names[ObjectIdentifier(item)] else { return }
+        let zipStem = String(zipName(name).dropLast(4))
+        guard let u = urls.first(where: { $0.lastPathComponent == name })
+                ?? urls.first(where: { $0.pathExtension == "zip" && $0.lastPathComponent.hasPrefix(zipStem) }) else { return }
         var isDir: ObjCBool = false
-        let path = dir.appendingPathComponent(name).path
-        guard FileManager.default.fileExists(atPath: path, isDirectory: &isDir) else { return }
-        item.setString(URL(fileURLWithPath: path, isDirectory: isDir.boolValue).absoluteString, forType: .fileURL)
+        guard FileManager.default.fileExists(atPath: u.path, isDirectory: &isDir) else { return }
+        item.setString(URL(fileURLWithPath: u.path, isDirectory: isDir.boolValue).absoluteString, forType: .fileURL)
     }
 }
