@@ -139,10 +139,34 @@ final class Lan: Transport {
 
     private func acceptLoop() {
         while true {
-            let fd = accept(tcp, nil, nil)
-            if fd < 0 { Thread.sleep(forTimeInterval: 1); continue }
-            spawn { self.engine.handlePipe(TcpPipe(fd: fd), initiator: false) }
+            var a = sockaddr_in()
+            var len = socklen_t(MemoryLayout<sockaddr_in>.size)
+            let fd = withUnsafeMutablePointer(to: &a) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { accept(tcp, $0, &len) } }
+            if fd < 0 { Thread.sleep(forTimeInterval: 0.5); continue }
+            var buf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+            inet_ntop(AF_INET, &a.sin_addr, &buf, socklen_t(buf.count))
+            let ip = String(cString: buf)
+            if blocked(ip) { Darwin.close(fd); continue }
+            spawn {
+                if !self.engine.handlePipe(TcpPipe(fd: fd), initiator: false) { self.failed(ip) }
+            }
         }
+    }
+
+    // The port may be forwarded from the internet (PortMap.swift): a connection that does not become a member session
+    // counts as a failure, and an address with 5 failures in 10 minutes is refused for that long.
+    private var fails: [String: [Date]] = [:]
+
+    private func blocked(_ ip: String) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        let f = (fails[ip] ?? []).filter { Date().timeIntervalSince($0) < 600 }
+        fails[ip] = f
+        return f.count >= 5
+    }
+
+    private func failed(_ ip: String) {
+        lock.lock(); fails[ip, default: []].append(Date()); lock.unlock()
+        if blocked(ip) { engine.log(["what": "refused", "src": "network", "note": "\(ip): 5 failed connections, refusing it for 10 minutes"]) }
     }
 
     func findInvite(_ ikey: Data, timeout: TimeInterval) -> Pipe? { findInvite(ikey, timeout: timeout, address: nil) }

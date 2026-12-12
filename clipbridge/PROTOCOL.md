@@ -1,6 +1,8 @@
 # ClipBridge protocol, version 1
 
-The same protocol runs on the local network, over Bluetooth and through the biz-cord relay. Three cores implement
+The same protocol runs over TCP (the local network, or another network through a forwarded port) and over
+Bluetooth. Since 0.4.11 there is no relay: no server carries clipboard data or helps machines find each other.
+Three cores implement
 it: Python (`linux/clipbridge`, the reference), Swift (`mac`) and C# (`windows`). All three must reproduce
 `vectors/v1.json`; each app has a `--selftest` that checks it.
 
@@ -94,7 +96,7 @@ acknowledged writes time out: one more reason Windows connects.
 ## 4. Pipes and frames
 
 A pipe is an ordered, reliable message channel. On TCP and Bluetooth a frame is `u32be length ‖ body`, at most
-1 MiB. Through the relay each frame is one control message (section 8). The first byte of the body is the type.
+1 MiB. The first byte of the body is the type.
 
 ## 5. Member session (types 0x01 to 0x03, then 0x10)
 
@@ -122,6 +124,7 @@ same way the older one stays.
 | `t` | Fields | Meaning |
 |---|---|---|
 | `members` | `group_id`, `members` (entries), `removed` (id to ms) | Sent first on every session and on every change. Merge: add unknown entries whose id matches their keys; add unknown removals. A member that finds itself removed leaves the group. |
+| `where` | `lan`, `pub` | 0.4.11, sent after `hello` on every link (network and Bluetooth) and again when this machine's addresses change: where members can reach it over TCP. `lan`: up to 8 `"ip:port"` on its local networks; `pub`: `"ip:port"` forwarded on its router to its listening port, or null (section 8). A member with no network connection to the sender dials those addresses, the local ones first, and again every 30 s; it keeps the last note it got, so it can dial them after the two have parted. |
 | `hello` | `ctr`, `origin`, `port`, `os` | `os` is `mac`, `windows` or `linux` (0.4.3 and later). The newest copy this side has applied. The receiver raises its own copy counter to at least `ctr` (0.4.9: a member that just joined starts at 0, and before this its copies were dropped as old everywhere until it saw a newer copy). If the receiver holds a newer copy younger than its keep time it sends it. `port` is the sender's TCP listening port: a member that accepted the connection records that address so it does not dial the same member again while this connection lives. |
 | `start` | `id` (16 hex), `ctr`, `origin`, `kind`, `size`, `sha256`, `ts` (ms), and for text `chars`, `words`, `lines`, or for a picture `mime`, `width`, `height` | A copy begins. |
 | `end` | `id` | All pieces sent. |
@@ -140,8 +143,8 @@ same way the older one stays.
 - Order is `(ctr, origin)`. A new local copy takes `ctr = max(seen) + 1`, where seen includes the counters in `hello` and `ack`. A receiver applies a copy only if it is
   greater than the newest it has applied and `ts` is within the keep time; it writes the clipboard only after the
   whole copy arrived and the SHA-256 matches.
-- Keep time: each member keeps the newest copy in memory for 15 minutes by default (settable to 5 or 2 minutes; 2
-  matches Apple's own clipboard sync) so that a member that wakes, unlocks or reconnects inside that time still
+- Keep time: each member keeps the newest copy in memory for 2 minutes by default, as Apple's own clipboard sync
+  does (0.4.11; settable to 5 or 15 minutes, stored as `keep_time` so every machine started again at 2) so that a member that wakes, unlocks or reconnects inside that time still
   gets it. Once written to a machine's clipboard a copy can be pasted any number of times; ClipBridge never
   clears the clipboard.
 - After writing text with hash H to the clipboard, a member ignores a clipboard change with hash H for 1.5 s (its
@@ -166,14 +169,13 @@ same way the older one stays.
   in `hello`), so a pair of members keeps one connection per path instead of replacing it every few seconds.
 - Kinds: `text` (UTF-8) and `image` with `mime` `image/png` or `image/jpeg`, the bytes as copied. A receiver
   refuses any other kind or format with `cancel`. A machine that copies a picture in another format (TIFF, HEIC,
-  a Windows bitmap) converts it to PNG, or to JPEG if the PNG would pass the 128 MB network limit. Pictures never go
-  through the relay. When a copy holds both text and a picture, the text is sent.
+  a Windows bitmap) converts it to PNG, or to JPEG if the PNG would pass the 128 MB network limit. When a copy holds
+  both text and a picture, the text is sent.
 - A picture can come back re-encoded through Apple's or Windows' own clipboard sync, so a member also ignores,
   for the keep time, a picture from another device with the same width and height as one it just wrote.
 - Limits, the same for text and pictures: network 128 MB by default, and each user may raise what their machine
-  sends to 256 MB, 512 MB or 1 GB (every member accepts up to 1 GB on the network); Bluetooth 4 MB; relay 256 KB
-  (text only), inside the account's monthly allowance.
-- Path: by default the fastest connected path (network, then Bluetooth, then the relay). A user may fix their
+  sends to 256 MB, 512 MB or 1 GB (every member accepts up to 1 GB on the network); Bluetooth 4 MB.
+- Path: by default the fastest connected path (network, then Bluetooth). A user may fix their
   machine to one path; members not reachable on it are then skipped.
 - Speed test (a tester's choice, not part of syncing): a ping, then sending, then receiving. Network: 10 MB each
   way in 256 KB pieces; if after 2 s the 10 MB would take longer than 20 s, it stops and tests 1 MB instead.
@@ -203,25 +205,25 @@ J -> V   27                                                               receiv
 An invitation lasts 120 s and admits one machine. The commitment stops a machine in the middle from choosing its
 key to make the numbers match.
 
-## 7. Sealed messages for the relay (type 0x31)
+## 7. Sealed messages (type 0x31): no longer used
 
-`31 ‖ eph_pub (65) ‖ seal(key, 0, plain, aad = ids)` where `ids = sender_id ‖ recipient_id` (16 raw bytes each) and
-`key = hkdf(dh(eph, recipient_agree) ‖ dh(sender_agree, recipient_agree), salt = "CB1 seal", info = ids, 32)`.
+Up to 0.4.10 copies and member lists could go through the biz-cord relay as sealed messages. 0.4.11 removed the
+relay; `crypto.seal` stays only for the test vectors.
 
-The plain text is JSON: `{"t":"copy", ...the start fields..., "data": base64}` or a `members` message. The
-receiver must know the sender as a current member. The copy rules of section 5 apply.
+## 8. Reachable from other networks
 
-## 8. Relay
+A machine asks its router to forward its TCP listening port (47866, or the one it got) to itself, so members on
+other networks can connect to it directly. Only one machine of a pair needs this: the other dials out.
 
-HTTP interface: `docs/RELAY-API.md`. Message kinds:
-
-- `copy`: one sealed message (section 7). Counted against the monthly allowance.
-- `control`, first byte:
-  - `43 ‖ sealed members message`
-  - `41 ‖ pipe id (8) ‖ invite tag (8)`: sent by a joiner to the account's other machines.
-  - `42 ‖ pipe id (8)`: the machine with that invitation open answers.
-  - `40 ‖ pipe id (8) ‖ seq (u32 BE) ‖ frame`: a pipe frame. Pairing (section 6) then runs over this pipe, so a
-    remote join uses the same code and the same matching number as a local one.
-
-A machine polls its inbox only while it is linked and something needs the relay: a member that is on the account
-but has no direct connection, an open invitation, or a join in progress.
+- UPnP IGD first: SSDP `M-SEARCH` to 239.255.255.250:1900 for the WANIPConnection or WANPPPConnection service,
+  `GetExternalIPAddress`, then `AddPortMapping` for TCP, description `ClipBridge`, lease 3600 s (0 if the router
+  only takes permanent leases), trying external ports 47866 to 47875 while the router answers 718 (taken).
+  Then NAT-PMP (RFC 6886) on the default gateway, UDP 5351, with the same lease.
+- Renewed every 30 minutes, looked at again when the setting changes, and removed when the app quits.
+- If the router's public address is private (10/8, 172.16/12, 192.168/16) or in the provider's shared range
+  (100.64/10), the forward cannot be reached from outside (a second router, or carrier-grade NAT): the menu says
+  so and `pub` stays null.
+- Member addresses travel only in the `where` note, sealed inside member sessions.
+- The listening port refuses an address for 10 minutes once 5 connections from it in 10 minutes did not become a
+  member session (pairing attempts excepted; they have their own limit of five wrong tries).
+- A setting turns it off ("Reachable from other networks", on by default).

@@ -313,6 +313,63 @@ def test_new_member_learns_the_counter():
         assert e.group["ctr"] == 40
 
 
+def test_keep_default_and_no_relay():
+    """0.4.11: copies are kept 2 minutes by default (as Apple's Universal Clipboard), and there is no relay path."""
+    import clipbridge.engine as E
+    with tempfile.TemporaryDirectory() as tmp:
+        e = Engine(Store(os.path.join(tmp, "a.json"), "a", "linux"), FakeClip(), UI())
+        assert e.keep_seconds() == 120
+        e.store.set("keep_time", 900)                    # a choice made after 0.4.11 is kept
+        assert e.keep_seconds() == 900
+        assert "relay" not in E.ROUTE_MODES and not hasattr(e, "relay")
+
+
+def test_where_note():
+    """Members tell each other where they can be reached; a member without a network link is dialed there."""
+    with tempfile.TemporaryDirectory() as tmp:
+        e = Engine(Store(os.path.join(tmp, "a.json"), "a", "linux"), FakeClip(), UI())
+        dialed = []
+
+        class Lan:
+            kind = "network"
+            def connect(self, ip, port): dialed.append((ip, port))
+        e.transports.append(Lan())
+        e.listen_port = 47866
+        w = e.my_where()
+        assert w["t"] == "where" and all(a.endswith(":47866") for a in w["lan"]) and w["pub"] is None
+        mid = "m" * 32
+        e._got_where(mid, {"t": "where", "lan": ["192.168.1.20:47866", "bad", "x:y"], "pub": "73.1.2.3:47867"})
+        assert e.store.get("addrs")[mid]["lan"] == ["192.168.1.20:47866"]
+        assert dialed == [("192.168.1.20", 47866), ("73.1.2.3", 47867)]
+
+
+def test_portmap_messages():
+    """The router requests and answers used to forward the port (NAT-PMP, UPnP) and the shared-address check."""
+    from clipbridge import portmap as M
+    assert M.natpmp_map_request(47866, 47866, 3600) == bytes.fromhex("000200 00bafa bafa 00000e10".replace(" ", ""))
+    assert M.natpmp_parse_external(bytes.fromhex("0080 0000 00000001 49010203".replace(" ", ""))) == "73.1.2.3"
+    assert M.natpmp_parse_map(bytes.fromhex("0082 0000 00000001 bafa bafb 00000e10".replace(" ", ""))) == (47867, 3600)
+    assert M.natpmp_parse_map(bytes.fromhex("0082 0003 00000001 bafa 0000 00000000".replace(" ", ""))) is None
+    desc = ("<root><URLBase>http://192.168.1.1:5000/</URLBase><device><serviceList>"
+            "<service><serviceType>urn:schemas-upnp-org:service:Layer3Forwarding:1</serviceType>"
+            "<controlURL>/l3f</controlURL></service>"
+            "<service><serviceType>urn:schemas-upnp-org:service:WANIPConnection:1</serviceType>"
+            "<controlURL>/ctl/IPConn</controlURL></service></serviceList></device></root>")
+    assert M.upnp_control(desc, "http://192.168.1.1:5000/rootDesc.xml") == (
+        "urn:schemas-upnp-org:service:WANIPConnection:1", "http://192.168.1.1:5000/ctl/IPConn")
+    assert "<NewExternalPort>47866</NewExternalPort>" in M.soap_body("urn:x", "AddPortMapping", [("NewExternalPort", 47866)])
+    assert M.soap_error("<UPnPError><errorCode>718</errorCode></UPnPError>") == 718
+    assert M.shared_address("100.72.1.1") and M.shared_address("192.168.0.2") and not M.shared_address("73.1.2.3")
+
+
+def test_failed_connections_are_limited():
+    """An address whose connections keep failing (not a member) is refused for a while."""
+    from clipbridge.lan import Lan
+    l = Lan.__new__(Lan)
+    l.fails = {"203.0.113.9": [time.time()] * 5}
+    assert l._blocked("203.0.113.9") and not l._blocked("203.0.113.10")
+
+
 def test_bluetooth_role_override():
     """A testing role set by either member decides who connects, and clearing it goes back to automatic."""
     with tempfile.TemporaryDirectory() as tmp:

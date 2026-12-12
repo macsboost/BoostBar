@@ -6,6 +6,7 @@ using System.Linq;
 using System.Net;
 using System.Net.Sockets;
 using System.Threading;
+using D = System.Collections.Generic.Dictionary<string, object>;
 
 namespace ClipBridge
 {
@@ -116,8 +117,30 @@ namespace ClipBridge
             {
                 Socket s;
                 try { s = tcp.Accept(); } catch { Thread.Sleep(1000); continue; }
-                T.Spawn(() => e.HandlePipe(new TcpPipe(s), false));
+                var ip = (s.RemoteEndPoint as IPEndPoint)?.Address.ToString() ?? "";
+                if (Blocked(ip)) { try { s.Close(); } catch { } continue; }
+                T.Spawn(() => { if (!e.HandlePipe(new TcpPipe(s), false)) Failed(ip); });
             }
+        }
+
+        // The port may be forwarded from the internet (PortMap.cs): a connection that does not become a member session
+        // counts as a failure, and an address with 5 failures in 10 minutes is refused for that long.
+        readonly Dictionary<string, List<DateTime>> fails = new Dictionary<string, List<DateTime>>();
+
+        bool Blocked(string ip)
+        {
+            lock (fails)
+            {
+                var f = fails.TryGetValue(ip, out var l) ? l.Where(t => (DateTime.UtcNow - t).TotalMinutes < 10).ToList() : new List<DateTime>();
+                fails[ip] = f;
+                return f.Count >= 5;
+            }
+        }
+
+        void Failed(string ip)
+        {
+            lock (fails) { if (!fails.ContainsKey(ip)) fails[ip] = new List<DateTime>(); fails[ip].Add(DateTime.UtcNow); }
+            if (Blocked(ip)) e.Log(new D { ["what"] = "refused", ["src"] = "network", ["note"] = $"{ip}: 5 failed connections, refusing it for 10 minutes" });
         }
 
         public Pipe FindInvite(byte[] ikey, double timeout) => FindInvite(ikey, timeout, null);

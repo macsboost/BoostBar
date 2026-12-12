@@ -27,8 +27,8 @@ final class Store {
             d["added"] = Int(Date().timeIntervalSince1970 * 1000)
         }
         let defaults: [String: Any] = ["name": name, "platform": platform, "enabled": true, "paused": false,
-                                       "display_level": 2, "keep_seconds": 900, "route_mode": "auto", "network_limit_mb": 128, "relay_url": "https://biz-cord.com/api/clipbridge/v1",
-                                       "linked": false, "added": Int(Date().timeIntervalSince1970 * 1000)]
+                                       "display_level": 2, "route_mode": "auto", "network_limit_mb": 128,
+                                       "added": Int(Date().timeIntervalSince1970 * 1000)]
         for (k, v) in defaults where d[k] == nil { d[k] = v }
         save()
     }

@@ -1,5 +1,5 @@
 """Handshakes and the encrypted session, written as blocking calls over a Pipe (an ordered message pipe).
-TCP, Bluetooth and the relay each provide a Pipe; everything above is the same for all three."""
+TCP and Bluetooth each provide a Pipe; everything above is the same for both."""
 import json
 import os
 import queue
@@ -78,7 +78,7 @@ class TcpPipe(Pipe):
 
 
 class QueuePipe(Pipe):
-    """A Pipe fed by callbacks (Bluetooth fragments, relay messages). `out` is called with each frame to send."""
+    """A Pipe fed by callbacks (Bluetooth fragments). `out` is called with each frame to send."""
 
     def __init__(self, out, kind):
         self.kind = kind

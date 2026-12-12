@@ -159,7 +159,7 @@ class Shell:
         self.clip = Clipboard()
         self.e = Engine(store, self.clip, self, log_path=os.path.join(config_dir, "log.jsonl"))
         self.clip.engine = self.e
-        self.lan, self.ble, self.relay = transports(self.e)
+        self.lan, self.ble = transports(self.e)
         self._dirty = True
         self._last_icon = None
         self._build_window()
@@ -212,9 +212,12 @@ class Shell:
 
         row = Gtk.Box(spacing=6)
         box.pack_start(row, False, False, 0)
-        self.link_btn = Gtk.Button(label="Link to biz-cord")
-        self.link_btn.connect("clicked", self._link)
-        row.pack_start(self.link_btn, False, False, 0)
+        self.reach = Gtk.CheckButton(label="Reachable from other networks")
+        self.reach.set_active(self.e.reachable_enabled())
+        self.reach.set_tooltip_text("Asks your router to forward a port to this machine, so members on other networks "
+                                    "can connect straight to it. Only group members can use the connection.")
+        self.reach.connect("toggled", lambda b: (self.e.set_reachable(b.get_active()), self.state_changed()))
+        row.pack_start(self.reach, False, False, 0)
         self.level = Gtk.ComboBoxText()
         for s in LEVELS:
             self.level.append_text(s)
@@ -225,16 +228,15 @@ class Shell:
         self.keep = Gtk.ComboBoxText()
         for secs, label in ((120, "Keep copies 2 min"), (300, "Keep copies 5 min"), (900, "Keep copies 15 min")):
             self.keep.append(str(secs), label)
-        self.keep.set_active_id(str(self.e.keep_seconds())) or self.keep.set_active(2)
-        self.keep.connect("changed", lambda c: c.get_active_id() and self.e.store.set("keep_seconds", int(c.get_active_id())))
+        self.keep.set_active_id(str(self.e.keep_seconds())) or self.keep.set_active(0)
+        self.keep.connect("changed", lambda c: c.get_active_id() and self.e.store.set("keep_time", int(c.get_active_id())))
         row.pack_start(self.keep, False, False, 0)
 
         row = Gtk.Box(spacing=6)
         box.pack_start(row, False, False, 0)
         row.pack_start(Gtk.Label(label="Send by"), False, False, 0)
         self.route = Gtk.ComboBoxText()
-        for key, label in (("auto", "Automatic"), ("network", "Network only"), ("bluetooth", "Bluetooth only"),
-                           ("relay", "biz-cord relay only")):
+        for key, label in (("auto", "Automatic"), ("network", "Network only"), ("bluetooth", "Bluetooth only")):
             self.route.append(key, label)
         self.route.set_active_id(self.e.route_mode())
         self.route.connect("changed", lambda c: (self.e.store.set("route_mode", c.get_active_id()), self.state_changed()))
@@ -250,13 +252,6 @@ class Shell:
         speed.connect("clicked", self._speed_test)
         row.pack_start(speed, False, False, 0)
 
-        self.relay_row = Gtk.Box(spacing=6)
-        box.pack_start(self.relay_row, False, False, 0)
-        self.relay_label = Gtk.Label(xalign=0)
-        self.relay_meter = Gtk.LevelBar()
-        self.relay_meter.set_size_request(200, 10)
-        self.relay_row.pack_start(self.relay_label, False, False, 0)
-        self.relay_row.pack_start(self.relay_meter, False, False, 0)
 
         row = Gtk.Box(spacing=6)
         box.pack_start(row, False, False, 0)
@@ -363,22 +358,8 @@ class Shell:
         inv = e.invite_open()
         if inv:
             head += f"\nInvite code: {inv['code'][:4]} {inv['code'][4:]}   ({int(inv['until'] - time.time())} s left)"
-        if self.relay:
-            if self.relay.link_state:
-                head += f"\nWaiting for approval in the browser. Code {self.relay.link_state['code']}."
-            elif self.relay.linked:
-                head += "\nLinked to biz-cord."
-                if self.relay.error:
-                    head += f" ({self.relay.error})"
-            u = self.relay.usage if self.relay.linked else None
-            if u and u.get("limit"):
-                left = max(0, u["limit"] - u["used"])
-                self.relay_label.set_text(f"biz-cord relay: {left / 1048576:.1f} MB left of {u['limit'] / 1048576:.0f} MB this month")
-                self.relay_meter.set_value(left / u["limit"])
-                self.relay_row.show_all()
-            else:
-                self.relay_row.hide()
-            self.link_btn.set_label("Unlink biz-cord" if self.relay.linked else "Link to biz-cord")
+        if e.reachable_enabled():
+            head += f"\nReachable from other networks: {e.reach_status()[1]}"
         if self.ble is not None and not getattr(self.ble, "ok", False):
             head += f"\n{self.ble.note}"
         self.status.set_text(head)
@@ -493,18 +474,6 @@ class Shell:
                                 "this network may block machines from talking to each other."}[res]
             GLib.idle_add(self._info, msg)
             self.state_changed()
-        threading.Thread(target=run, daemon=True).start()
-
-    def _link(self, *a):
-        if self.relay.linked:
-            threading.Thread(target=self.relay.unlink, daemon=True).start()
-            return
-
-        def run():
-            try:
-                self.relay.link(lambda url: subprocess.Popen(["xdg-open", url]))
-            except Exception as ex:
-                GLib.idle_add(self._info, f"Could not reach biz-cord: {ex}")
         threading.Thread(target=run, daemon=True).start()
 
     def _speed_test(self, *a):

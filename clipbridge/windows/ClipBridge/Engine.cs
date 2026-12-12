@@ -12,10 +12,10 @@ namespace ClipBridge
 {
     static class Limits
     {
-        public const int Network = 128 * 1024 * 1024, Bluetooth = 4 * 1024 * 1024, Relay = 256 * 1024;
+        public const int Network = 128 * 1024 * 1024, Bluetooth = 4 * 1024 * 1024;
         public const int NetworkMax = 1024 * 1024 * 1024, SpeedTestBytes = 64 * 1024;
         public static readonly int[] NetworkChoicesMB = { 128, 256, 512, 1024 };
-        public static readonly string[] RouteModes = { "auto", "network", "bluetooth", "relay" };
+        public static readonly string[] RouteModes = { "auto", "network", "bluetooth" };
         public const int SpeedMax = 16 * 1024 * 1024;
         public static double SpeedCheckAfter = 2.0;
         /// Speed test per path: first size, the smaller size used when the first would take too long, that limit in
@@ -26,9 +26,9 @@ namespace ClipBridge
             ["bluetooth"] = Tuple.Create(256 * 1024, 64 * 1024, 60.0, 4 * 1024),
         };
         public const double BluetoothSeconds = 60, DefaultBleRate = 20000, Invite = 120;
-        public const int InviteTries = 5, KeepDefault = 900;
+        public const int InviteTries = 5, KeepDefault = 120, KeepMax = 900;     // 0.4.11: 2 min, as Apple
         public static int Chunk(string kind) => kind == "bluetooth" ? 2 * 1024 : 32 * 1024;
-        public static int Order(string kind) => kind == "network" ? 0 : kind == "bluetooth" ? 1 : kind == "relay" ? 2 : 9;
+        public static int Order(string kind) => kind == "network" ? 0 : kind == "bluetooth" ? 1 : 9;
     }
 
     static class Kinds
@@ -108,13 +108,6 @@ namespace ClipBridge
         void GroupChanged();
         void InviteChanged();
         Pipe FindInvite(byte[] ikey, double timeout);
-    }
-
-    interface IRelay
-    {
-        bool CanReach(string mid);
-        void SendCopy(D member, D obj);
-        void SendMembers(D msg);
     }
 
     sealed class Invite { public string Code; public byte[] Key; public double Until; public int Tries; }
@@ -285,7 +278,8 @@ namespace ClipBridge
             lock (speedStop) speedStop.Remove(h);
         }
         public Invite Invite { get; private set; }
-        public IRelay Relay;
+        public PortMapper PortMap;             // the router forward (PortMap.cs), set by the shell
+        string whereSent;
         public readonly List<ITransport> Transports = new List<ITransport>();
         readonly List<D> logLines = new List<D>();
         public string LogPath;
@@ -300,6 +294,7 @@ namespace ClipBridge
         {
             Store = store; Clip = clip; UI = ui; Me = store.Me;
             T.Spawn(() => { while (true) { Thread.Sleep(2500); Keepalive(); } });
+            T.Spawn(() => { while (true) { Thread.Sleep(30000); try { WhereTick(); } catch { } } });
         }
 
         // ---- Bluetooth trace (runs on both machines during a Bluetooth speed test) ----------------------------
@@ -537,7 +532,115 @@ namespace ClipBridge
             if (Tracing) SetTrace(0, "stopped from the menu"); else SetTrace(300, "started from the menu for 5 minutes");
         }
 
-        public double KeepSeconds { get { var v = Store.Int("keep_seconds"); return Math.Max(30, Math.Min(Limits.KeepDefault, v == 0 ? Limits.KeepDefault : v)); } }
+        // ---- reachable from other networks (0.4.11) ----
+        public bool ReachableEnabled => !(Store.Get("reachable") is bool b) || b;
+
+        public void SetReachable(bool on) { Store.Set("reachable", on); PortMap?.Poke(); }
+
+        public void ReachChanged(PortMapper pm)
+        {
+            string note;
+            switch (pm.State)
+            {
+                case "ok": note = $"reachable from other networks at {pm.Address} ({pm.How})"; break;
+                case "manual": note = $"the router did not forward a port: forward TCP {ListenPort} to this machine by hand"; break;
+                case "shared": note = $"not reachable from other networks: the router's address {pm.PublicIp} is shared by the internet provider or by another router"; break;
+                case "trying": note = "asking the router to forward a port"; break;
+                default: note = "reachable from other networks: off"; break;
+            }
+            Log(new D { ["what"] = "reachable", ["note"] = note });
+            SendWhere();
+            UI?.StateChanged();
+        }
+
+        /// For the menu.
+        public string ReachText
+        {
+            get
+            {
+                var pm = PortMap;
+                if (!ReachableEnabled || pm == null) return "Off";
+                switch (pm.State)
+                {
+                    case "ok": return "Yes, at " + pm.Address;
+                    case "trying": return "Asking the router...";
+                    case "manual": return $"Router won't forward: forward TCP {ListenPort} to this PC";
+                    case "shared": return "No: the internet address is shared (provider or second router)";
+                    default: return "Off";
+                }
+            }
+        }
+
+        /// The `where` note: where members can reach this machine directly (PROTOCOL.md section 8).
+        public D MyWhere()
+        {
+            var lan = ListenPort > 0 ? ClipBridge.PortMap.LocalAddresses().Take(8).Select(a => (object)$"{a}:{ListenPort}").ToList() : new List<object>();
+            var pub = ReachableEnabled ? PortMap?.Address : null;
+            return new D { ["t"] = "where", ["lan"] = lan, ["pub"] = pub };
+        }
+
+        static string WhereKey(D w) => string.Join(",", (w["lan"] as List<object> ?? new List<object>()).Select(x => x.ToString())) + "|" + (w["pub"] as string ?? "");
+
+        void SendWhere()
+        {
+            var w = MyWhere();
+            whereSent = WhereKey(w);
+            List<Session> targets;
+            lock (gate) targets = sessions.Values.Where(l => l.Count > 0).Select(l => l[0]).ToList();
+            foreach (var s in targets) try { s.SendJson(w); } catch { }
+        }
+
+        static bool AddrOk(string a)
+        {
+            if (a == null || a.Length >= 64) return false;
+            var p = a.Split(':');
+            return p.Length == 2 && p[0].Length > 0 && ushort.TryParse(p[1], out _);
+        }
+
+        void GotWhere(string mid, D m)
+        {
+            var lan = ((m.TryGetValue("lan", out var lo) ? lo : null) as System.Collections.IEnumerable)?.Cast<object>().Select(x => x as string).Where(AddrOk).Take(8).ToList() ?? new List<string>();
+            var pub = m.Str("pub"); if (!AddrOk(pub)) pub = null;
+            var addrs = Store.Get("addrs") as D ?? new D();
+            var old = addrs.TryGetValue(mid, out var ov) ? ov as D : null;
+            var oldLan = ((old != null && old.TryGetValue("lan", out var ol) ? ol : null) as System.Collections.IEnumerable)?.Cast<object>().Select(x => x as string).ToList() ?? new List<string>();
+            if (!oldLan.SequenceEqual(lan) || (old?.Str("pub") ?? "") != (pub ?? ""))
+            {
+                var all = lan.Concat(pub != null ? new[] { pub } : new string[0]).ToList();
+                Log(new D { ["what"] = "where", ["peer"] = mid, ["note"] = "reachable at " + (all.Count == 0 ? "no address" : string.Join(", ", all)) });
+            }
+            var e = new D { ["lan"] = lan.Cast<object>().ToList(), ["at"] = DateTimeOffset.UtcNow.ToUnixTimeSeconds() };
+            if (pub != null) e["pub"] = pub;
+            addrs[mid] = e;
+            Store.Set("addrs", addrs);
+            if (!HasSession(mid, "network")) DialWhere(mid);
+        }
+
+        /// Tries a member's addresses from its last `where` note: the local ones first, then the public one.
+        void DialWhere(string mid)
+        {
+            var lanT = Transports.OfType<Lan>().FirstOrDefault();
+            var a = (Store.Get("addrs") as D)?.TryGetValue(mid, out var v) == true ? v as D : null;
+            if (lanT == null || a == null) return;
+            var list = ((a.TryGetValue("lan", out var l) ? l : null) as System.Collections.IEnumerable)?.Cast<object>().Select(x => x as string).ToList() ?? new List<string>();
+            if (AddrOk(a.Str("pub"))) list.Add(a.Str("pub"));
+            foreach (var addr in list.Where(AddrOk))
+            {
+                var p = addr.Split(':');
+                lanT.Connect(p[0], int.Parse(p[1]));
+            }
+        }
+
+        /// Every 30 s: send the `where` note again if this machine's addresses changed, and dial members that have no
+        /// network connection at the addresses they last gave.
+        void WhereTick()
+        {
+            if (Group == null) return;
+            if (WhereKey(MyWhere()) != whereSent) SendWhere();
+            foreach (var m in Members()) if (!HasSession(m.Str("id"), "network")) DialWhere(m.Str("id"));
+        }
+
+        public double KeepSeconds { get { var v = Store.Int("keep_time"); return Math.Max(30, Math.Min(Limits.KeepMax, v == 0 ? Limits.KeepDefault : v)); } }
 
         static int Cmp(long c1, string o1, long c2, string o2) => c1 != c2 ? c1.CompareTo(c2) : string.CompareOrdinal(o1, o2);
 
@@ -639,7 +742,6 @@ namespace ClipBridge
             List<Session> targets;
             lock (gate) targets = (also ?? new List<Session>()).Concat(sessions.Where(kv => kv.Key != skip && kv.Value.Count > 0).Select(kv => kv.Value[0])).ToList();
             foreach (var s in targets) try { s.SendJson(msg); } catch { }
-            Relay?.SendMembers(msg);
         }
 
         void GroupDidChange() { foreach (var t in Transports.ToList()) try { t.GroupChanged(); } catch { } UI?.StateChanged(); }
@@ -748,24 +850,27 @@ namespace ClipBridge
 
         // ---- sessions ------------------------------------------------------------------------------------
         /// Run by a transport for every new connection. Blocks for the life of the connection.
-        public void HandlePipe(Pipe pipe, bool initiator)
+        /// Returns whether the connection became a member session or a pairing attempt (the network transport counts the
+        /// others against the address, since the port may be forwarded from the internet).
+        public bool HandlePipe(Pipe pipe, bool initiator)
         {
             var orig = pipe;
             if (!initiator)
             {
                 byte[] first;
-                try { first = pipe.Recv(Pipe.HsTimeout); } catch { pipe.Close(); return; }
+                try { first = pipe.Recv(Pipe.HsTimeout); } catch { pipe.Close(); return false; }
                 var replay = new ReplayPipe(pipe, first);
-                if (first.Length > 0 && first[0] == 0x21) { HandlePairingPipe(replay); return; }
+                if (first.Length > 0 && first[0] == 0x21) { HandlePairingPipe(replay); return true; }
                 pipe = replay;
             }
             var secret = GroupSecret();
-            if (secret == null) { pipe.Close(); return; }
+            if (secret == null) { pipe.Close(); return false; }
             Session s;
             try { s = Handshake.Member(pipe, initiator, MeId, Store.Sign, secret, LookupSignPub); }
-            catch (Exception e) { Log(new D { ["what"] = "refused", ["src"] = pipe.Kind, ["note"] = e.Message }); pipe.Close(); return; }
+            catch (Exception e) { Log(new D { ["what"] = "refused", ["src"] = pipe.Kind, ["note"] = e.Message }); pipe.Close(); return false; }
             orig.PeerId = s.PeerId;       // tells the transport which member was at the other end
             RunSession(s);
+            return true;
         }
 
         string InitiatorId(Session s) => s.Initiator ? MeId : s.PeerId;
@@ -813,6 +918,7 @@ namespace ClipBridge
                 s.SendJson(Bundle());
                 long c; string o; lock (gate) { c = appliedCtr; o = appliedOrigin; }
                 s.SendJson(new D { ["t"] = "hello", ["ctr"] = c, ["origin"] = o, ["port"] = ListenPort, ["os"] = MyOs });
+                s.SendJson(MyWhere());
                 if (s.Kind == "bluetooth") { if (Tracing) s.Tracer = Trace; if (s.Initiator) Probe(s); }
                 while (true)
                 {
@@ -854,7 +960,7 @@ namespace ClipBridge
             var mode = RouteMode;
             if (mode == "network" || mode == "bluetooth") return SessionFor(mid, mode) != null ? mode : null;
             if (mode == "auto") { var s = First(mid); if (s != null) return s.Kind; }
-            return Relay != null && Relay.CanReach(mid) ? "relay" : null;
+            return null;
         }
 
         public Session SessionFor(string mid, string kind) { lock (gate) return sessions.TryGetValue(mid, out var l) ? l.FirstOrDefault(x => x.Kind == kind) : null; }
@@ -866,6 +972,7 @@ namespace ClipBridge
             switch (m.Str("t"))
             {
                 case "members": MergeMembers(m, s.PeerId); break;
+                case "where": GotWhere(s.PeerId, m); break;
                 case "ack": lock (gate) BumpCtr(m.Int("ctr")); break;    // 0.4.9: the receiver's counter, so a copy dropped as old isn't repeated
                 case "hello":
                     { var os = m.Str("os"); if (os == "mac" || os == "windows" || os == "linux") lock (gate) PeerOs[s.PeerId] = os; }
@@ -1084,21 +1191,6 @@ namespace ClipBridge
 
         void BumpCtr(long seen) { var g = Group; if (g != null && seen > g.Int("ctr")) { g["ctr"] = seen; Store.Set("group", g); } }
 
-        /// A sealed copy that arrived through the relay, already opened and attributed to `from`.
-        public void OnRelayCopy(string from, D m)
-        {
-            var data = C.Unb64(m.Str("data"));
-            if (data == null || m.Str("kind") != "text" || data.Length != m.Int("size") || C.Hex(C.Sha256(data)) != m.Str("sha256"))
-            { Log(new D { ["what"] = "failed", ["src"] = "relay", ["peer"] = from, ["note"] = "bad copy" }); return; }
-            var meta = new D(m); meta.Remove("data");
-            var tr = new Transfer(m.Str("id"), "recv", meta);
-            tr.Peers[from] = new PeerState("relay") { Done = data.Length, State = "done" };
-            tr.State = "done"; tr.Finished = T.Now();
-            Apply(meta, data, "relay", from, tr);
-            lock (gate) transfers[tr.Id] = tr;
-            UI?.TransferChanged(tr);
-        }
-
         // ---- sending -------------------------------------------------------------------------------------
         /// Called by the shell's clipboard watcher for every text change it sees.
         public void ClipboardChanged(string text, bool secret = false, string source = "this machine", D extra = null)
@@ -1159,8 +1251,7 @@ namespace ClipBridge
         int LimitFor(string mid, string path)
         {
             if (path == "network") return NetworkLimit;
-            if (path == "bluetooth") return Limits.Bluetooth;
-            return Limits.Relay;
+            return Limits.Bluetooth;
         }
 
         void SendCopy(D meta, byte[] data, D b0)
@@ -1171,7 +1262,6 @@ namespace ClipBridge
             {
                 var mid = m.Str("id"); var path = Route(mid);
                 if (path == null) continue;
-                if (path == "relay" && meta.Str("kind") != "text") { Log(new D { ["what"] = "pictures do not go through the relay", ["peer"] = mid, ["src"] = b0.Str("src"), ["size"] = data.Length }); continue; }
                 if (data.Length > LimitFor(mid, path)) { Log(new D { ["what"] = "too big for " + path, ["peer"] = mid, ["src"] = b0.Str("src"), ["size"] = data.Length }); continue; }
                 tr.Peers[mid] = new PeerState(path);
                 plan.Add(Tuple.Create(m, path));
@@ -1192,8 +1282,7 @@ namespace ClipBridge
                 {
                     try
                     {
-                        if (path == "relay") SendViaRelay(m, meta, data, tr);
-                        else { var s = SessionFor(mid, path); if (s != null) SendToSession(s, meta, data, tr); else tr.Peers[mid].State = "failed"; }
+                        var s = SessionFor(mid, path); if (s != null) SendToSession(s, meta, data, tr); else tr.Peers[mid].State = "failed";
                     }
                     finally { left.Signal(); }
                 });
@@ -1243,20 +1332,6 @@ namespace ClipBridge
                     lock (BleRate) { var r = data.Length / dt; BleRate[s.PeerId] = BleRate.TryGetValue(s.PeerId, out var old) ? 0.5 * old + 0.5 * r : r; }
             }
             catch { if (peer != null) peer.State = "failed"; }
-        }
-
-        void SendViaRelay(D member, D meta, byte[] data, Transfer tr)
-        {
-            PeerState peer; lock (tr.Peers) tr.Peers.TryGetValue(member.Str("id"), out peer);
-            try
-            {
-                if (Relay == null) throw new ProtoError("no relay");
-                Relay.SendCopy(member, new D(meta) { ["t"] = "copy", ["data"] = C.B64(data) });
-                if (peer != null) { peer.Done = data.Length; peer.State = "done"; }
-            }
-            catch (Exception e) { if (peer != null) { peer.State = "failed"; peer.Note = e.Message; } }
-            tr.Sample();
-            UI?.TransferChanged(tr);
         }
 
         public void CancelTransfer(string tid)

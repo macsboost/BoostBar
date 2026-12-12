@@ -98,7 +98,6 @@ final class HoverView: NSView {
             out.append(l)
             out.append(String(format: "%.0f s elapsed", now() - tr.started) + (tr.secondsLeft().map { String(format: ", %.0f s left", $0) } ?? ""))
             out.append(describe(kind: tr.kind, size: tr.size, mime: tr.mime, s: tr.summary))
-            if tr.peers.values.contains(where: { $0.path == "relay" }), let l = relayLine() { out.append(l) }
             return out
         }
         switch e.status() {
@@ -123,29 +122,17 @@ final class HoverView: NSView {
             out.append("\(strv(m["name"])): \((e.route(strv(m["id"])) ?? "not reachable").capitalized)")
         }
         if e.routeMode != "auto" {
-            out.append("Sending by \(["network": "network", "bluetooth": "Bluetooth", "relay": "biz-cord relay"][e.routeMode] ?? e.routeMode) only")
+            out.append("Sending by \(["network": "network", "bluetooth": "Bluetooth"][e.routeMode] ?? e.routeMode) only")
         }
-        if let l = relayLine() { out.append(l) }
+        if e.reachableEnabled { out.append("Reachable from other networks: \(e.reachText)") }
         if sh.ble.note != "on" { out.append(sh.ble.note) }
         if e.watchOnly { out.append("Watch only: logging, sending nothing") }
         return out
     }
 
-    /// Fraction of this month's biz-cord relay allowance still left, when linked.
-    func relayLeft() -> (left: Double, limit: Double)? {
-        guard let sh = shell, sh.relay.linked, let u = sh.relay.usage else { return nil }
-        let limit = Double(intv(u["limit"])), used = Double(intv(u["used"]))
-        return limit > 0 ? (max(0, limit - used), limit) : nil
-    }
-
-    func relayLine() -> String? {
-        relayLeft().map { String(format: "biz-cord relay: %.1f MB left of %.0f MB this month", $0.left / 1_048_576, $0.limit / 1_048_576) }
-    }
-
     var wantedSize: NSSize {
         let chart: CGFloat = shell?.engine.activeTransfer() == nil ? 0 : 84
-        let meter: CGFloat = relayLeft() == nil ? 0 : 12
-        return NSSize(width: 380, height: CGFloat(lines().count) * 17 + 20 + chart + meter)
+        return NSSize(width: 380, height: CGFloat(lines().count) * 17 + 20 + chart)
     }
 
     override func draw(_ dirty: NSRect) {
@@ -185,20 +172,10 @@ final class HoverView: NSView {
             NSBezierPath(roundedRect: NSRect(x: bar.minX, y: bar.minY, width: bar.width * CGFloat(tr.fraction), height: 8), xRadius: 3, yRadius: 3).fill()
             y += 18
         }
-        let rl = relayLine()
         for (i, l) in lines().enumerated() {
             (l as NSString).draw(at: NSPoint(x: 12, y: y), withAttributes: [
                 .font: NSFont.systemFont(ofSize: 12, weight: i == 0 ? .semibold : .regular), .foregroundColor: NSColor.labelColor])
             y += 17
-            if l == rl, let r = relayLeft() {          // the relay meter sits under its line
-                let bar = NSRect(x: 12, y: y, width: bounds.width - 24, height: 6)
-                NSColor.labelColor.withAlphaComponent(0.15).setFill()
-                NSBezierPath(roundedRect: bar, xRadius: 3, yRadius: 3).fill()
-                let f = r.left / r.limit
-                (f < 0.2 ? NSColor.systemRed : NSColor.systemGreen).setFill()
-                NSBezierPath(roundedRect: NSRect(x: bar.minX, y: bar.minY, width: bar.width * CGFloat(f), height: 6), xRadius: 3, yRadius: 3).fill()
-                y += 12
-            }
         }
     }
 }
@@ -209,7 +186,7 @@ final class Shell: NSObject, EngineUI, NSMenuDelegate {
     let clip = ClipboardWatcher()
     var lan: Lan!
     var ble: Ble!
-    var relay: RelayClient!
+    var portmap: PortMapper!
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let panel = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
     private let hover = HoverView()
@@ -229,7 +206,11 @@ final class Shell: NSObject, EngineUI, NSMenuDelegate {
         clip.engine = engine
         lan = Lan(engine: engine)
         ble = Ble(engine: engine)
-        relay = RelayClient(engine: engine)
+        portmap = PortMapper(engine: engine, port: lan.tcpPort)
+        engine.portmap = portmap
+        NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: nil) { [weak self] _ in
+            self?.portmap.remove()                      // take the router forward away on quit
+        }
         clip.start()
 
         let menu = NSMenu()
@@ -364,7 +345,7 @@ final class Shell: NSObject, EngineUI, NSMenuDelegate {
         add("Pause", #selector(togglePause), on: engine.store.bool("paused"))
         if let t = engine.activeTransfer() { add("Cancel Transfer", #selector(cancelTransfer), rep: t.id) }
         menu.addItem(.separator())
-        add(relay.linked ? "Unlink from biz-cord" : "Link to biz-cord…", #selector(toggleLink))
+        add("Reachable from Other Networks", #selector(toggleReachable), on: engine.reachableEnabled)
         let disp = NSMenu()
         for (i, name) in ["Nothing in the bar", "Paperclip and bar", "Paperclip, bar and time left", "Also open the chart by itself"].enumerated() {
             let it = NSMenuItem(title: name, action: #selector(setLevel(_:)), keyEquivalent: "")
@@ -388,8 +369,7 @@ final class Shell: NSObject, EngineUI, NSMenuDelegate {
         ki.submenu = keep
         menu.addItem(ki)
         let route = NSMenu()
-        for (key, name) in [("auto", "Automatic (fastest connected)"), ("network", "Network Only"), ("bluetooth", "Bluetooth Only"),
-                            ("relay", "biz-cord Relay Only")] {
+        for (key, name) in [("auto", "Automatic (fastest connected)"), ("network", "Network Only"), ("bluetooth", "Bluetooth Only")] {
             let it = NSMenuItem(title: name, action: #selector(setRoute(_:)), keyEquivalent: "")
             it.target = self
             it.representedObject = key
@@ -435,7 +415,7 @@ final class Shell: NSObject, EngineUI, NSMenuDelegate {
         speedWindow?.show()
     }
 
-    @objc private func setKeep(_ s: NSMenuItem) { engine.store.set("keep_seconds", s.tag) }
+    @objc private func setKeep(_ s: NSMenuItem) { engine.store.set("keep_time", s.tag) }
     @objc private func setLevel(_ s: NSMenuItem) { engine.store.set("display_level", s.tag); dirty = true }
     @objc private func quit() { NSApp.terminate(nil) }
     @objc private func cancelTransfer(_ s: NSMenuItem) { if let id = s.representedObject as? String { engine.cancelTransfer(id) } }
@@ -502,21 +482,12 @@ final class Shell: NSObject, EngineUI, NSMenuDelegate {
                 self.closeNote()
                 self.info(["ok": "Joined.",
                            "failed": "Joining did not complete: it was declined, timed out, or the numbers did not match.",
-                           "not found": "No machine with that code was found. If both machines are on the same network, this network may block machines from talking to each other. Try Bluetooth range, a phone hotspot, or linking both to biz-cord."][res] ?? res)
+                           "not found": "No machine with that code was found. If both machines are on the same network, this network may block machines from talking to each other. Try Bluetooth range or a phone hotspot."][res] ?? res)
             }
         }
     }
 
-    @objc private func toggleLink() {
-        if relay.linked { spawn { self.relay.unlink() }; return }
-        spawn {
-            do {
-                _ = try self.relay.link { url in DispatchQueue.main.async { NSWorkspace.shared.open(url) } }
-            } catch {
-                DispatchQueue.main.async { self.info("Could not reach biz-cord: \(error)") }
-            }
-        }
-    }
+    @objc private func toggleReachable() { engine.setReachable(!engine.reachableEnabled); dirty = true }
 
     // MARK: small windows
     private var noteKey = ""

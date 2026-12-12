@@ -1,5 +1,9 @@
 # Prompt for Lovable: ClipBridge backend on biz-cord
 
+> **No longer used (ClipBridge 0.4.11 and later).** ClipBridge removed the biz-cord relay: no clipboard data, member
+> lists or address notes go through biz-cord. This prompt is kept for reference only; nothing needs to change on
+> biz-cord.
+
 Paste everything below the line into the biz-cord Lovable project. It is self-contained. A working reference of
 the same interface is `clipbridge/tools/mock_relay.py` on the `clipbridge` branch of macsboost/BoostBar.
 

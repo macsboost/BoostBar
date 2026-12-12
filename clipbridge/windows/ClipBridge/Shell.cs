@@ -182,8 +182,8 @@ namespace ClipBridge
 
         public Size Wanted()
         {
-            int chart = Shell.Engine.ActiveTransfer() == null ? 0 : 92, meter = Shell.RelayLeft() == null ? 0 : 12;
-            return new Size(LogicalToDeviceUnits(420), LogicalToDeviceUnits(Shell.Lines().Count * 18 + 18 + chart + meter));
+            int chart = Shell.Engine.ActiveTransfer() == null ? 0 : 92;
+            return new Size(LogicalToDeviceUnits(420), LogicalToDeviceUnits(Shell.Lines().Count * 18 + 18 + chart));
         }
 
         protected override void OnPaint(PaintEventArgs pe)
@@ -214,18 +214,11 @@ namespace ClipBridge
                 using (var b = new SolidBrush(Color.FromArgb(64, 190, 255))) g.FillRectangle(b, 10, y, (W - 20) * (float)tr.Fraction, 8);
                 y += 16;
             }
-            int i = 0; var rl = Shell.RelayLine(); var rel = Shell.RelayLeft();
+            int i = 0;
             foreach (var line in Shell.Lines())
             {
                 using (var f = new Font("Segoe UI", 9f, i == 0 ? FontStyle.Bold : FontStyle.Regular)) g.DrawString(line, f, Brushes.White, 10, y);
                 y += 18; i++;
-                if (rel != null && line == rl)          // the relay meter sits under its line
-                {
-                    using (var b = new SolidBrush(Color.FromArgb(70, 70, 76))) g.FillRectangle(b, 10, y, W - 20, 6);
-                    var frac = rel.Item1 / rel.Item2;
-                    using (var b = new SolidBrush(frac < 0.2 ? Color.FromArgb(240, 80, 80) : Color.FromArgb(80, 200, 120))) g.FillRectangle(b, 10, y, (W - 20) * (float)frac, 6);
-                    y += 12;
-                }
             }
         }
     }
@@ -234,7 +227,7 @@ namespace ClipBridge
     {
         public readonly Engine Engine;
         readonly ClipboardWatcher clip = new ClipboardWatcher();
-        readonly Lan lan; readonly Ble ble; readonly RelayClient relay;
+        readonly Lan lan; readonly Ble ble; readonly PortMapper portmap;
         readonly NotifyIcon icon = new NotifyIcon();
         readonly HoverForm hover = new HoverForm();
         readonly Timer timer = new Timer { Interval = 100 };
@@ -252,7 +245,9 @@ namespace ClipBridge
             clip.Engine = Engine;
             lan = new Lan(Engine);
             ble = new Ble(Engine);
-            relay = new RelayClient(Engine);
+            portmap = new PortMapper(Engine, Engine.ListenPort);
+            Engine.PortMap = portmap;
+            Application.ApplicationExit += (s2, a2) => portmap.Remove();      // take the router forward away on quit
             hover.Shell = this;
             icon.Visible = true;
             icon.ContextMenuStrip = new ContextMenuStrip();
@@ -311,26 +306,11 @@ namespace ClipBridge
             }
             else o.Add("No copies yet");
             foreach (var m in e.Members()) { var r = e.Route(m.Str("id")); o.Add($"{m.Str("name")}: {(r == null ? "Not reachable" : char.ToUpper(r[0]) + r.Substring(1))}"); }
-            if (e.RouteMode != "auto") o.Add("Sending by " + (e.RouteMode == "relay" ? "biz-cord relay" : e.RouteMode == "bluetooth" ? "Bluetooth" : "network") + " only");
-            var rl = RelayLine();
-            if (rl != null) o.Add(rl);
+            if (e.RouteMode != "auto") o.Add("Sending by " + (e.RouteMode == "bluetooth" ? "Bluetooth" : "network") + " only");
+            if (e.ReachableEnabled) o.Add("Reachable from other networks: " + e.ReachText);
             if (ble.Note != "on") o.Add("Bluetooth: " + ble.Note);
             if (e.WatchOnly) o.Add("Watch only: logging, sending nothing");
             return o;
-        }
-
-        /// This month's biz-cord relay allowance still left, when linked: (left, limit) in bytes.
-        public Tuple<double, double> RelayLeft()
-        {
-            if (!relay.Linked || relay.Usage == null) return null;
-            double limit = relay.Usage.Num("limit"), used = relay.Usage.Num("used");
-            return limit > 0 ? Tuple.Create(Math.Max(0, limit - used), limit) : null;
-        }
-
-        public string RelayLine()
-        {
-            var r = RelayLeft();
-            return r == null ? null : $"biz-cord relay: {r.Item1 / 1048576:0.0} MB left of {r.Item2 / 1048576:0} MB this month";
         }
 
         // ---- tray icon and hover panel -------------------------------------------------------------------
@@ -411,11 +391,11 @@ namespace ClipBridge
             var tr = Engine.ActiveTransfer();
             if (tr != null) Add(m.Items, "Cancel transfer", () => Engine.CancelTransfer(tr.Id));
             m.Items.Add(new ToolStripSeparator());
-            Add(m.Items, relay.Linked ? "Unlink from biz-cord" : "Link to biz-cord...", ToggleLink);
+            Add(m.Items, "Reachable from other networks", () => { Engine.SetReachable(!Engine.ReachableEnabled); dirty = true; }, Engine.ReachableEnabled);
             var d = Add(m.Items, "Show in tray", () => { });
             for (int i = 0; i < Levels.Length; i++) { int lv = i + 1; Add(d.DropDownItems, Levels[i], () => { Engine.Store.Set("display_level", lv); dirty = true; }, Engine.Store.Int("display_level") == lv); }
             var rt = Add(m.Items, "Send by", () => { });
-            foreach (var kv in new[] { Tuple.Create("auto", "Automatic (fastest connected)"), Tuple.Create("network", "Network only"), Tuple.Create("bluetooth", "Bluetooth only"), Tuple.Create("relay", "biz-cord relay only") })
+            foreach (var kv in new[] { Tuple.Create("auto", "Automatic (fastest connected)"), Tuple.Create("network", "Network only"), Tuple.Create("bluetooth", "Bluetooth only") })
             { var key = kv.Item1; Add(rt.DropDownItems, kv.Item2, () => { Engine.Store.Set("route_mode", key); dirty = true; }, Engine.RouteMode == key); }
             var nl = Add(m.Items, "Largest copy on the network", () => { });
             foreach (var mb in Limits.NetworkChoicesMB)
@@ -423,7 +403,7 @@ namespace ClipBridge
             Add(m.Items, "Speed test...", SpeedTest);
             var k = Add(m.Items, "Keep copies available for", () => { });
             foreach (var kv in new[] { Tuple.Create(120, "2 minutes"), Tuple.Create(300, "5 minutes"), Tuple.Create(900, "15 minutes") })
-            { int secs = kv.Item1; Add(k.DropDownItems, kv.Item2, () => Engine.Store.Set("keep_seconds", secs), (int)Engine.KeepSeconds == secs); }
+            { int secs = kv.Item1; Add(k.DropDownItems, kv.Item2, () => Engine.Store.Set("keep_time", secs), (int)Engine.KeepSeconds == secs); }
             m.Items.Add(new ToolStripSeparator());
             Add(m.Items, "Watch only (log, send nothing)", () => { Engine.WatchOnly = !Engine.WatchOnly; dirty = true; }, Engine.WatchOnly);
             Add(m.Items, "Show content in log", () => Engine.ShowContent = !Engine.ShowContent, Engine.ShowContent);
@@ -471,7 +451,7 @@ namespace ClipBridge
                     {
                         CloseNote();
                         Info(res == "ok" ? "Joined." : res == "failed" ? "Joining did not complete: it was declined, timed out, or the numbers did not match."
-                            : "No machine with that code was found. If both machines are on the same network, this network may block machines from talking to each other. Try Bluetooth range, a phone hotspot, or linking both to biz-cord.");
+                            : "No machine with that code was found. If both machines are on the same network, this network may block machines from talking to each other. Try Bluetooth range or a phone hotspot.");
                     });
                 });
             }
@@ -479,16 +459,6 @@ namespace ClipBridge
 
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessage(IntPtr h, int msg, IntPtr w, string l);
         static void SetCue(TextBox t, string cue) => SendMessage(t.Handle, 0x1501, (IntPtr)1, cue);
-
-        void ToggleLink()
-        {
-            if (relay.Linked) { T.Spawn(relay.Unlink); return; }
-            T.Spawn(() =>
-            {
-                try { relay.Link(url => { try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); } catch { } }); }
-                catch (Exception ex) { Post(() => Info("Could not reach biz-cord: " + ex.Message)); }
-            });
-        }
 
         // ---- small windows -------------------------------------------------------------------------------
         void Note(string text, string key)

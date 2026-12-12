@@ -13,7 +13,7 @@ from . import proto as P
 LIMIT_NETWORK = 128 * 1024 * 1024          # default largest copy sent on the network; the user may choose more
 NETWORK_CHOICES_MB = (128, 256, 512, 1024)
 LIMIT_NETWORK_MAX = 1024 * 1024 * 1024     # largest copy a member accepts on the network, whatever the sender chose
-ROUTE_MODES = ("auto", "network", "bluetooth", "relay")
+ROUTE_MODES = ("auto", "network", "bluetooth")
 SPEED_TEST_BYTES = 64 * 1024
 MB = 1024 * 1024
 # Speed test per path: first size, the smaller size used when the first would take too long, that limit in
@@ -23,15 +23,14 @@ MY_OS = "linux"
 SPEED_MAX = 16 * MB
 SPEED_CHECK_AFTER = 2.0       # seconds into the first size before deciding it would take too long
 LIMIT_BLUETOOTH = 4 * 1024 * 1024
-LIMIT_RELAY = 256 * 1024
 BLUETOOTH_SECONDS = 60
 DEFAULT_BLE_RATE = 20_000.0
-CHUNK = {"network": 32 * 1024, "bluetooth": 2 * 1024, "relay": 32 * 1024}
-KEEP_DEFAULT = 900        # how long a copy stays available to hand to a machine that reconnects; settable lower
+CHUNK = {"network": 32 * 1024, "bluetooth": 2 * 1024}
+KEEP_DEFAULT = 120        # how long a copy stays available to hand to a machine that reconnects (0.4.11: 2 min, as Apple)
 KEEP_CHOICES = (120, 300, 900)
 INVITE_SECONDS = 120
 INVITE_TRIES = 5
-ROUTE_ORDER = {"network": 0, "bluetooth": 1, "relay": 2}
+ROUTE_ORDER = {"network": 0, "bluetooth": 1}
 IMAGE_MIMES = ("image/png", "image/jpeg")
 SUMMARY_KEYS = ("chars", "words", "lines", "mime", "width", "height")
 
@@ -147,7 +146,8 @@ class Engine:
         self._speed_in = {}           # speed tests another machine sends us: id -> bytes so far
         self._speed_stop = set()      # speed tests another machine asked us to stop sending
         self.invite = None            # {"code", "key", "until", "tries"}
-        self.relay = None             # set by relay.RelayClient
+        self.portmap = None           # set by the network transport: portmap.PortMapper, the router forward
+        self._where_sent = None       # the last `where` note sent, to send again only when it changes
         self.transports = []          # objects with invite_changed(), group_changed(), find_invite(...)
         self.log_lines = []
         self.log_path = log_path
@@ -162,10 +162,94 @@ class Engine:
         self.last_speed_note = None   # why the last speed test did not run, for the window
         self.role_override = {}       # peer_id -> (id of the member that connects over Bluetooth, until or 0 = until changed)
         threading.Thread(target=self._keepalive, daemon=True).start()
+        threading.Thread(target=self._where_loop, daemon=True).start()
+
+    # ---- reachable from other networks (0.4.11) ------------------------------------------------------------
+    def reachable_enabled(self):
+        return self.store.get("reachable", True) is not False
+
+    def set_reachable(self, on):
+        self.store.set("reachable", bool(on))
+        if self.portmap:
+            self.portmap.poke()
+
+    def reach_changed(self, pm):
+        """The router forward changed (portmap.PortMapper): log it, tell members, refresh the menu."""
+        note = {"ok": f"reachable from other networks at {pm.public}:{pm.external} ({pm.how})",
+                "manual": f"the router did not forward a port: forward TCP {self.listen_port} to this machine by hand",
+                "shared": f"not reachable from other networks: the router's address {pm.public} is shared by the "
+                          "internet provider or by another router",
+                "trying": "asking the router to forward a port", "off": "reachable from other networks: off"}[pm.state]
+        self._log(what="reachable", note=note)
+        self._send_where()
+        self.ui.state_changed()
+
+    def reach_status(self):
+        """(state, text) for the menu."""
+        pm = self.portmap
+        if not self.reachable_enabled() or pm is None:
+            return "off", "Off"
+        return pm.state, {"ok": f"Yes, at {pm.public}:{pm.external}", "trying": "Asking the router...",
+                          "manual": f"Router won't forward: forward TCP {self.listen_port} to this machine",
+                          "shared": "No: the internet address is shared (provider or second router)",
+                          "off": "Off"}[pm.state]
+
+    def my_where(self):
+        """The `where` note: where members can reach this machine directly (PROTOCOL.md section 8)."""
+        from . import portmap
+        port = self.listen_port
+        lan = [f"{ip}:{port}" for ip in portmap.local_addresses()] if port else []
+        pub = self.portmap.address() if self.portmap and self.reachable_enabled() else None
+        return {"t": "where", "lan": lan[:8], "pub": pub}
+
+    def _send_where(self):
+        msg = self.my_where()
+        self._where_sent = msg
+        for ss in list(self.sessions.values()):
+            if ss:
+                self._send_quiet(ss[0], msg)
+
+    def _got_where(self, mid, m):
+        def ok(a):
+            return isinstance(a, str) and len(a) < 64 and a.count(":") == 1 and a.split(":")[1].isdigit()
+        lan = [a for a in (m.get("lan") or []) if ok(a)][:8]
+        pub = m.get("pub") if ok(m.get("pub")) else None
+        addrs = self.store.get("addrs", {}) or {}
+        if addrs.get(mid, {}).get("lan") != lan or addrs.get(mid, {}).get("pub") != pub:
+            self._log(what="where", peer=mid, note=f"reachable at {', '.join(lan + ([pub] if pub else [])) or 'no address'}")
+        addrs[mid] = {"lan": lan, "pub": pub, "at": int(time.time())}
+        self.store.set("addrs", addrs)
+        if not self.has_session(mid, "network"):
+            self._dial_where(mid)
+
+    def _dial_where(self, mid):
+        """Tries a member's addresses from its last `where` note: the local ones first, then the public one."""
+        lan = next((t for t in self.transports if getattr(t, "kind", "") == "network" and hasattr(t, "connect")), None)
+        a = (self.store.get("addrs", {}) or {}).get(mid)
+        if not lan or not a:
+            return
+        for addr in a.get("lan", []) + ([a["pub"]] if a.get("pub") else []):
+            ip, port = addr.split(":")
+            lan.connect(ip, int(port))
+
+    def _where_loop(self):
+        """Every 30 s: send the `where` note again if this machine's addresses changed, and dial members that have no
+        network connection at the addresses they last gave."""
+        while True:
+            time.sleep(30)
+            try:
+                if self.group and self.my_where() != self._where_sent:
+                    self._send_where()
+                for m in self.members():
+                    if not self.has_session(m["id"], "network"):
+                        self._dial_where(m["id"])
+            except Exception:
+                pass
 
     def keep_seconds(self):
         try:
-            return max(30, min(KEEP_DEFAULT, int(self.store.get("keep_seconds", KEEP_DEFAULT))))
+            # 0.4.11 keeps it under a new name, so every machine starts again at the new 2-minute default
+            return max(30, min(max(KEEP_CHOICES), int(self.store.get("keep_time", KEEP_DEFAULT))))
         except Exception:
             return KEEP_DEFAULT
 
@@ -267,8 +351,6 @@ class Engine:
                 s.send_json(msg)
             except Exception:
                 pass
-        if self.relay:
-            self.relay.send_members(msg)
 
     def _group_changed(self):
         for t in self.transports:
@@ -415,6 +497,7 @@ class Engine:
                 return
             replay = _Replay(pipe, first)
             if first[:1] == b"\x21":
+                orig.pairing = True              # pairing has its own limit (five wrong tries close the invitation)
                 return self.handle_pairing_pipe(replay)
             pipe = replay
         secret = self.group_secret()
@@ -472,6 +555,7 @@ class Engine:
             s.send_json(self._bundle())
             s.send_json({"t": "hello", "ctr": self.applied[0], "origin": self.applied[1], "port": self.listen_port,
                          "os": MY_OS})
+            s.send_json(self.my_where())
             if s.kind == "bluetooth":
                 if self.tracing():
                     s.tracer = self.trace
@@ -766,8 +850,6 @@ class Engine:
             return mode if any(x.kind == mode for x in ss) else None
         if mode == "auto" and ss:
             return ss[0].kind
-        if self.relay and self.relay.can_reach(mid):
-            return "relay"
         return None
 
     def session_for(self, mid, kind):
@@ -815,6 +897,8 @@ class Engine:
             tr = self.transfers.get(m["id"])
             if tr and tr.direction == "send" and s.peer_id in tr.peers:
                 tr.peers[s.peer_id]["state"] = "cancelled"
+        elif t == "where":
+            self._got_where(s.peer_id, m)
         elif t == "ack":
             with self.lock:                         # 0.4.9: the receiver's counter, so a copy dropped as old isn't repeated
                 self._bump_ctr(int(m.get("ctr", 0) or 0))
@@ -1001,26 +1085,6 @@ class Engine:
             g["ctr"] = seen
             self.store.set("group", g)
 
-    def on_relay_copy(self, from_id, m):
-        """A sealed copy that arrived through the relay, already opened and attributed to `from_id`."""
-        try:
-            data = C.unb64(m["data"])
-            meta = {k: m[k] for k in ("id", "ctr", "origin", "kind", "size", "sha256", "ts")}
-            for k in ("chars", "words", "lines"):
-                meta[k] = m.get(k, 0)
-            if meta["kind"] != "text" or len(data) != int(meta["size"]) or hashlib.sha256(data).hexdigest() != meta["sha256"]:
-                raise ValueError("bad copy")
-        except Exception as e:
-            self._log(what="failed", src="relay", peer=from_id, note=str(e))
-            return
-        tr = Transfer(meta["id"], "recv", meta)
-        tr.peers[from_id] = {"path": "relay", "done": len(data), "state": "done"}
-        tr.state, tr.finished = "done", time.time()
-        self._apply(meta, data, "relay", from_id, tr)
-        self.transfers[tr.id] = tr
-        self.ui.transfer(tr)
-
-    # ---- sending -----------------------------------------------------------------------------------------
     def clipboard_changed(self, text, secret=False, source="this machine", counter=None):
         """Called by the shell's clipboard watcher for every text change it sees."""
         if text is None:
@@ -1077,9 +1141,7 @@ class Engine:
     def _limit_for(self, mid, path):
         if path == "network":
             return self.network_limit()
-        if path == "bluetooth":
-            return LIMIT_BLUETOOTH
-        return LIMIT_RELAY
+        return LIMIT_BLUETOOTH
 
     def _send_copy(self, meta, data, base):
         tr = Transfer(meta["id"], "send", meta)
@@ -1087,9 +1149,6 @@ class Engine:
         for m in self.members():
             path = self.route(m["id"])
             if path is None:
-                continue
-            if path == "relay" and meta["kind"] != "text":
-                self._log(what="pictures do not go through the relay", peer=m["id"], **{k: base[k] for k in ("src", "size", "sha")})
                 continue
             if len(data) > self._limit_for(m["id"], path):
                 self._log(what=f"too big for {path}", peer=m["id"], **{k: base[k] for k in ("src", "size", "sha")})
@@ -1109,11 +1168,8 @@ class Engine:
         self.ui.transfer(tr)
         threads = []
         for m, path in plan:
-            if path == "relay":
-                th = threading.Thread(target=self._send_via_relay, args=(m, meta, data, tr), daemon=True)
-            else:
-                s = self.session_for(m["id"], path)
-                th = threading.Thread(target=self._send_to_session, args=(s, meta, data, tr), daemon=True)
+            s = self.session_for(m["id"], path)
+            th = threading.Thread(target=self._send_to_session, args=(s, meta, data, tr), daemon=True)
             th.start()
             threads.append(th)
 
@@ -1160,17 +1216,6 @@ class Engine:
         except Exception:
             if peer:
                 peer["state"] = "failed"
-
-    def _send_via_relay(self, member, meta, data, tr):
-        peer = tr.peers[member["id"]]
-        try:
-            self.relay.send_copy(member, dict(meta, t="copy", data=C.b64(data)))
-            peer["done"], peer["state"] = len(data), "done"
-        except Exception as e:
-            peer["state"] = "failed"
-            peer["note"] = str(e)
-        tr.sample()
-        self.ui.transfer(tr)
 
     def cancel_transfer(self, tid):
         tr = self.transfers.get(tid)

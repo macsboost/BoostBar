@@ -46,7 +46,7 @@ def main():
     from gi.repository import Gtk
     from .app import Shell
     from .lan import Lan
-    from .relay import RelayClient
+    from .portmap import PortMapper
     from .store import Store
 
     cfg = config_dir()
@@ -65,7 +65,8 @@ def main():
             ble = Ble(engine)
         except Exception as ex:
             ble = type("NoBle", (), {"ok": False, "note": f"Bluetooth not available: {ex}"})()
-        return lan, ble, RelayClient(engine)
+        engine.portmap = PortMapper(engine, lan.tcp_port)
+        return lan, ble
 
     shell = Shell(store, cfg, transports)
     if "--show" in sys.argv:

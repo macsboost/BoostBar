@@ -6,7 +6,7 @@ enum Limits {
     static let network = 128 * 1024 * 1024          // default largest copy sent on the network; the user may choose more
     static let networkChoicesMB = [128, 256, 512, 1024]
     static let networkMax = 1024 * 1024 * 1024      // largest copy a member accepts on the network, whatever the sender chose
-    static let routeModes = ["auto", "network", "bluetooth", "relay"]
+    static let routeModes = ["auto", "network", "bluetooth"]
     static let speedTestBytes = 64 * 1024
     static let speedMax = 16 * 1024 * 1024
     /// Speed test per path: first size, the smaller size used when the first would take too long, that limit in
@@ -15,14 +15,14 @@ enum Limits {
         "network": (10 * 1024 * 1024, 1024 * 1024, 20, 256 * 1024), "bluetooth": (256 * 1024, 64 * 1024, 60, 4 * 1024)]
     static let speedCheckAfter = 2.0
     static let bluetooth = 4 * 1024 * 1024
-    static let relay = 256 * 1024
     static let bluetoothSeconds = 60.0
     static let defaultBleRate = 20_000.0
-    static let keepDefault = 900        // how long a copy stays available to a machine that reconnects; settable lower
+    static let keepDefault = 120        // how long a copy stays available to a machine that reconnects (0.4.11: 2 min, as Apple)
+    static let keepMax = 900
     static let invite: TimeInterval = 120
     static let inviteTries = 5
     static func chunk(_ kind: String) -> Int { kind == "bluetooth" ? 2 * 1024 : 32 * 1024 }
-    static func order(_ kind: String) -> Int { ["network": 0, "bluetooth": 1, "relay": 2][kind] ?? 9 }
+    static func order(_ kind: String) -> Int { ["network": 0, "bluetooth": 1][kind] ?? 9 }
 }
 
 let imageMimes: Set<String> = ["image/png", "image/jpeg"]
@@ -126,12 +126,6 @@ protocol Transport: AnyObject {
     func findInvite(_ ikey: Data, timeout: TimeInterval) -> Pipe?
 }
 
-protocol RelayLike: AnyObject {
-    func canReach(_ mid: String) -> Bool
-    func sendCopy(member: [String: Any], obj: [String: Any]) throws
-    func sendMembers(_ msg: [String: Any])
-}
-
 struct Invite { let code: String; let key: Data; let until: TimeInterval; var tries = 0 }
 
 struct LastCopy {
@@ -192,7 +186,8 @@ final class Engine {
         var fallback = false
     }
     private(set) var invite: Invite?
-    weak var relay: RelayLike?
+    var portmap: PortMapper?        // the router forward (PortMap.swift), set by the shell
+    private var whereSent: [String: AnyHashable]?
     var transports: [Transport] = []
     private(set) var logLines: [[String: Any]] = []
     var logURL: URL?
@@ -204,6 +199,7 @@ final class Engine {
         self.store = store; self.clip = clip; self.ui = ui
         me = store.me
         spawn { [weak self] in while let s = self { s.keepalive(); Thread.sleep(forTimeInterval: 2.5) } }
+        spawn { [weak self] in while self != nil { Thread.sleep(forTimeInterval: 30); self?.whereTick() } }
     }
 
     // MARK: Bluetooth trace (runs on both machines during a Bluetooth speed test)
@@ -437,9 +433,98 @@ final class Engine {
         if tracing { setTrace(0, "stopped from the menu") } else { setTrace(300, "started from the menu for 5 minutes") }
     }
 
+    // MARK: reachable from other networks (0.4.11)
+    var reachableEnabled: Bool { (store.get("reachable") as? Bool) ?? true }
+
+    func setReachable(_ on: Bool) { store.set("reachable", on); portmap?.poke() }
+
+    func reachChanged(_ pm: PortMapper) {
+        let lp = listenPort.map(String.init) ?? "47866"
+        let note: String
+        switch pm.state {
+        case "ok": note = "reachable from other networks at \(pm.address ?? "") (\(pm.how ?? ""))"
+        case "manual": note = "the router did not forward a port: forward TCP \(lp) to this machine by hand"
+        case "shared": note = "not reachable from other networks: the router's address \(pm.publicIP ?? "") is shared by the internet provider or by another router"
+        case "trying": note = "asking the router to forward a port"
+        default: note = "reachable from other networks: off"
+        }
+        log(["what": "reachable", "note": note])
+        sendWhere()
+        ui?.stateChanged()
+    }
+
+    /// For the menu.
+    var reachText: String {
+        guard reachableEnabled, let pm = portmap else { return "Off" }
+        switch pm.state {
+        case "ok": return "Yes, at \(pm.address ?? "")"
+        case "trying": return "Asking the router…"
+        case "manual": return "Router won't forward: forward TCP \(listenPort.map(String.init) ?? "47866") to this Mac"
+        case "shared": return "No: the internet address is shared (provider or second router)"
+        default: return "Off"
+        }
+    }
+
+    /// The `where` note: where members can reach this machine directly (PROTOCOL.md section 8).
+    func myWhere() -> [String: Any] {
+        let lan = listenPort.map { p in PortMap.localAddresses().prefix(8).map { "\($0):\(p)" } } ?? []
+        var w: [String: Any] = ["t": "where", "lan": lan, "pub": NSNull()]
+        if reachableEnabled, let a = portmap?.address { w["pub"] = a }
+        return w
+    }
+
+    private func whereKey(_ w: [String: Any]) -> [String: AnyHashable] {
+        ["lan": (w["lan"] as? [String]) ?? [], "pub": (w["pub"] as? String) ?? ""]
+    }
+
+    private func sendWhere() {
+        let w = myWhere()
+        whereSent = whereKey(w)
+        lock.lock(); let targets = sessions.values.compactMap { $0.first }; lock.unlock()
+        for s in targets { try? s.sendJSON(w) }
+    }
+
+    private func gotWhere(_ mid: String, _ m: [String: Any]) {
+        func ok(_ a: String) -> Bool {
+            let p = a.split(separator: ":")
+            return a.count < 64 && p.count == 2 && UInt16(p[1]) != nil && !p[0].isEmpty
+        }
+        let lan = Array(((m["lan"] as? [String]) ?? []).filter(ok).prefix(8))
+        let pub = (m["pub"] as? String).flatMap { ok($0) ? $0 : nil }
+        var addrs = (store.get("addrs") as? [String: Any]) ?? [:]
+        let old = addrs[mid] as? [String: Any]
+        if (old?["lan"] as? [String]) != lan || (old?["pub"] as? String) != pub {
+            let all = lan + (pub.map { [$0] } ?? [])
+            log(["what": "where", "peer": mid, "note": "reachable at " + (all.isEmpty ? "no address" : all.joined(separator: ", "))])
+        }
+        var e: [String: Any] = ["lan": lan, "at": Int(Date().timeIntervalSince1970)]
+        if let p = pub { e["pub"] = p }
+        addrs[mid] = e
+        store.set("addrs", addrs)
+        if !hasSession(mid, kind: "network") { dialWhere(mid) }
+    }
+
+    /// Tries a member's addresses from its last `where` note: the local ones first, then the public one.
+    private func dialWhere(_ mid: String) {
+        guard let lan = transports.compactMap({ $0 as? Lan }).first,
+              let a = ((store.get("addrs") as? [String: Any]) ?? [:])[mid] as? [String: Any] else { return }
+        for addr in ((a["lan"] as? [String]) ?? []) + ((a["pub"] as? String).map { [$0] } ?? []) {
+            let p = addr.split(separator: ":")
+            if p.count == 2, let port = UInt16(p[1]) { lan.connect(ip: String(p[0]), port: port) }
+        }
+    }
+
+    /// Every 30 s: send the `where` note again if this machine's addresses changed, and dial members that have no
+    /// network connection at the addresses they last gave.
+    private func whereTick() {
+        guard group != nil else { return }
+        if whereKey(myWhere()) != whereSent ?? [:] { sendWhere() }
+        for m in members() where !hasSession(strv(m["id"]), kind: "network") { dialWhere(strv(m["id"])) }
+    }
+
     var keepSeconds: TimeInterval {
-        let v = intv(store.get("keep_seconds"))
-        return TimeInterval(max(30, min(Limits.keepDefault, v == 0 ? Limits.keepDefault : v)))
+        let v = intv(store.get("keep_time"))      // 0.4.11: a new name, so every machine starts again at 2 minutes
+        return TimeInterval(max(30, min(Limits.keepMax, v == 0 ? Limits.keepDefault : v)))
     }
 
     // MARK: group
@@ -541,7 +626,6 @@ final class Engine {
         let targets = also + sessions.filter { $0.key != skip }.compactMap { $0.value.first }
         lock.unlock()
         for s in targets { try? s.sendJSON(msg) }
-        relay?.sendMembers(msg)
     }
 
     private func groupDidChange() {
@@ -667,23 +751,28 @@ final class Engine {
 
     // MARK: sessions
     /// Run by a transport for every new connection. Blocks for the life of the connection.
-    func handlePipe(_ pipeIn: Pipe, initiator: Bool) {
+    /// Returns whether the connection became a member session or a pairing attempt (the network transport counts
+    /// the others against the address, since the port may be forwarded from the internet).
+    @discardableResult
+    func handlePipe(_ pipeIn: Pipe, initiator: Bool) -> Bool {
         var pipe = pipeIn
         if !initiator {
-            guard let first = try? pipe.recv(hsTimeout) else { pipe.close(); return }
+            guard let first = try? pipe.recv(hsTimeout) else { pipe.close(); return false }
             let replay = ReplayPipe(pipe, first: first)
-            if first.first == 0x21 { handlePairingPipe(replay); return }
+            if first.first == 0x21 { handlePairingPipe(replay); return true }
             pipe = replay
         }
-        guard let secret = groupSecret() else { pipe.close(); return }
+        guard let secret = groupSecret() else { pipe.close(); return false }
         do {
             let s = try sessionHandshake(pipe, initiator: initiator, meId: meId, sign: store.sign, groupSecret: secret,
                                          lookup: lookupSignPub)
             (pipeIn as? QueuePipe)?.peerId = s.peerId      // tells the transport which member was at the other end
             runSession(s)
+            return true
         } catch {
             log(["what": "refused", "src": pipe.kind, "note": "\(error)"])
             pipe.close()
+            return false
         }
     }
 
@@ -729,6 +818,7 @@ final class Engine {
             var hello: [String: Any] = ["t": "hello", "ctr": applied.0, "origin": applied.1, "os": Engine.myOS]
             if let p = listenPort { hello["port"] = p }
             try s.sendJSON(hello)
+            try s.sendJSON(myWhere())
             if s.kind == "bluetooth" {
                 if tracing { s.tracer = { [weak self] w, d in self?.trace(w, d) } }
                 if s.initiator { probe(s) }
@@ -787,7 +877,6 @@ final class Engine {
         let mode = routeMode
         if mode == "network" || mode == "bluetooth" { return ss.contains { $0.kind == mode } ? mode : nil }
         if mode == "auto", let s = ss.first { return s.kind }
-        if let r = relay, r.canReach(mid) { return "relay" }
         return nil
     }
 
@@ -936,6 +1025,8 @@ final class Engine {
         switch strv(m["t"]) {
         case "members":
             mergeMembers(m, from: s.peerId)
+        case "where":
+            gotWhere(s.peerId, m)
         case "ack":                                 // 0.4.9: the receiver's counter, so a copy dropped as old isn't repeated
             lock.lock(); bumpCtr(intv(m["ctr"])); lock.unlock()
         case "hello":
@@ -1151,25 +1242,6 @@ final class Engine {
         }
     }
 
-    /// A sealed copy that arrived through the relay, already opened and attributed to `from`.
-    func onRelayCopy(from: String, _ m: [String: Any]) {
-        guard let data = C.unb64(strv(m["data"])), strv(m["kind"]) == "text", data.count == intv(m["size"]),
-              C.hex(C.sha256(data)) == strv(m["sha256"]) else {
-            log(["what": "failed", "src": "relay", "peer": from, "note": "bad copy"])
-            return
-        }
-        var meta = m
-        meta.removeValue(forKey: "data")
-        let tr = Transfer(id: strv(m["id"]), direction: "recv", meta: meta)
-        let ps = PeerState(path: "relay")
-        ps.done = data.count; ps.state = "done"
-        tr.peers[from] = ps
-        tr.state = "done"; tr.finished = now()
-        _ = apply(meta, data, path: "relay", peer: from, tr: tr)
-        lock.lock(); transfers[tr.id] = tr; lock.unlock()
-        ui?.transfer(tr)
-    }
-
     // MARK: sending
     /// Called by the shell's clipboard watcher for every text change it sees.
     func clipboardChanged(_ text: String?, secret: Bool = false, source: String = "this machine",
@@ -1250,8 +1322,7 @@ final class Engine {
     private func limitFor(_ mid: String, _ path: String) -> Int {
         switch path {
         case "network": return networkLimit
-        case "bluetooth": return Limits.bluetooth
-        default: return Limits.relay
+        default: return Limits.bluetooth
         }
     }
 
@@ -1261,10 +1332,6 @@ final class Engine {
         for m in members() {
             let mid = strv(m["id"])
             guard let path = route(mid) else { continue }
-            if path == "relay" && strv(meta["kind"]) != "text" {
-                log(["what": "pictures do not go through the relay", "peer": mid, "src": strv(base["src"]), "size": data.count])
-                continue
-            }
             if data.count > limitFor(mid, path) {
                 log(["what": "too big for \(path)", "peer": mid, "src": strv(base["src"]), "size": data.count])
                 continue
@@ -1293,12 +1360,8 @@ final class Engine {
             let mid = strv(m["id"])
             group.enter()
             spawn {
-                if path == "relay" {
-                    self.sendViaRelay(m, meta, data, tr)
-                } else {
-                    let s = self.sessionFor(mid, path)
-                    if let s = s { self.sendToSession(s, meta, data, tr) } else { tr.peers[mid]?.state = "failed" }
-                }
+                let s = self.sessionFor(mid, path)
+                if let s = s { self.sendToSession(s, meta, data, tr) } else { tr.peers[mid]?.state = "failed" }
                 group.leave()
             }
         }
@@ -1357,24 +1420,6 @@ final class Engine {
         } catch {
             peer?.state = "failed"
         }
-    }
-
-    private func sendViaRelay(_ member: [String: Any], _ meta: [String: Any], _ data: Data, _ tr: Transfer) {
-        let peer = tr.peers[strv(member["id"])]
-        var obj = meta
-        obj["t"] = "copy"
-        obj["data"] = C.b64(data)
-        do {
-            guard let r = relay else { throw ProtoError("no relay") }
-            try r.sendCopy(member: member, obj: obj)
-            peer?.done = data.count
-            peer?.state = "done"
-        } catch {
-            peer?.state = "failed"
-            peer?.note = "\(error)"
-        }
-        tr.sample()
-        ui?.transfer(tr)
     }
 
     func cancelTransfer(_ tid: String) {

@@ -23,6 +23,7 @@ class Lan:
         self.instance = os.urandom(4)
         self.active = {}        # (ip, tcp port) -> time connected or last failed
         self.waiters = []       # (tag, callback(ip, port))
+        self.fails = {}         # ip -> times of incoming connections that did not become a member session
         self.stop = False
         self.tcp = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self.tcp.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -147,10 +148,34 @@ class Lan:
     def _accept(self):
         while not self.stop:
             try:
-                s, _ = self.tcp.accept()
+                s, (ip, _) = self.tcp.accept()
             except OSError:
                 return
-            threading.Thread(target=self.e.handle_pipe, args=(P.TcpPipe(s), False), daemon=True).start()
+            if self._blocked(ip):
+                s.close()
+                continue
+            threading.Thread(target=self._serve, args=(s, ip), daemon=True).start()
+
+    # The port may be forwarded from the internet (portmap.py): a connection that does not become a member session
+    # counts as a failure, and an address with FAIL_LIMIT failures in FAIL_WINDOW seconds is refused for that long.
+    FAIL_LIMIT, FAIL_WINDOW = 5, 600
+
+    def _blocked(self, ip):
+        now = time.time()
+        f = [t for t in self.fails.get(ip, []) if now - t < self.FAIL_WINDOW]
+        self.fails[ip] = f
+        return len(f) >= self.FAIL_LIMIT
+
+    def _serve(self, s, ip):
+        pipe = P.TcpPipe(s)
+        try:
+            self.e.handle_pipe(pipe, False)
+        finally:
+            if getattr(pipe, "peer_id", None) is None and not getattr(pipe, "pairing", False):
+                self.fails.setdefault(ip, []).append(time.time())
+                if self._blocked(ip):
+                    self.e._log(what="refused", src="network", note=f"{ip}: {self.FAIL_LIMIT} failed connections, "
+                                f"refusing it for {self.FAIL_WINDOW // 60} minutes")
 
     def find_invite(self, ikey, timeout, address=None):
         """Looks for the one machine advertising this invite. Returns a connected Pipe or None."""

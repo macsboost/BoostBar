@@ -80,7 +80,7 @@ namespace ClipBridge
         public override void Close() { try { s.Shutdown(SocketShutdown.Both); } catch { } try { s.Close(); } catch { } }
     }
 
-    /// A pipe fed by callbacks (Bluetooth pieces, relay messages). `output` is called with each frame to send.
+    /// A pipe fed by callbacks (Bluetooth pieces). `output` is called with each frame to send.
     class QueuePipe : Pipe
     {
         readonly string kind;

@@ -118,7 +118,7 @@ final class TcpPipe: Pipe {
     }
 }
 
-/// A pipe fed by callbacks (Bluetooth pieces, relay messages). `out` is called with each frame to send.
+/// A pipe fed by callbacks (Bluetooth pieces). `out` is called with each frame to send.
 class QueuePipe: Pipe {
     let kind: String
     var peerId: String?                // set once the handshake says which member is at the other end
