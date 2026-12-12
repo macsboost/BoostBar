@@ -218,6 +218,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let statusMenu = NSMenu()
     private var mouseMonitor: Any?
     private var globalMouseMonitor: Any?
+    private var globalMoveMonitor: Any?
     private var menuClosedAt = Date.distantPast
 
     static let awakeDurations: [(label: String, minutes: Int?)] = [
@@ -370,6 +371,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // macOS 27 can keep the mouse-down to itself; a press anywhere is checked against the bar's position instead.
         globalMouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseDown) { [weak self] _ in
             self?.graphView.pointerPressed()
+        }
+        // After a long rest the bar can stop getting its own hover events until a click; a move over it is noticed here.
+        globalMoveMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged]) { [weak self] _ in
+            self?.graphView.pointerMovedAnywhere()
         }
         // The click that closes the open menu must not count as a new press (it would open the menu again).
         graphView.canBeginPress = { [weak self] in
