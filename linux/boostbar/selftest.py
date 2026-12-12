@@ -107,6 +107,10 @@ def selftest():
     expect(6 < zf < 7 and abs(across - 82300) < 2000, 'map scale (%.0f m)' % across)
     expect('bbUpdate' in radar_window._page() and '</' not in radar_window.boot_script({'place': '</script>'}).split('=', 1)[1],
            'radar window page')
+    class _W:                                   # the radar's Automatic zoom reads the weather like this
+        kind, alerts, days, now, minutes_to_rain, next_hour_pop = 'rain', [], [], {}, None, None
+    from .app import radar_width
+    expect(radar_width('auto', _W()) == radar.METERS['close'], 'radar zoom follows the weather')
     expect(radar.width_for('auto', 'clear') == 420000 and radar.width_for('auto', 'raining') == 80500
            and radar.width_for('wide', 'raining') == 805000, 'radar zoom setting')
     z1, n1 = radar.zoom_for(420000, 33.7)
@@ -120,6 +124,42 @@ def selftest():
                                             {'properties': {'event': 'Tornado Warning', 'severity': 'Extreme'}},
                                             {'properties': {'event': 'Flood Watch', 'severity': 'Moderate'}}]})
     expect(al == ['Tornado Warning', 'Flood Watch'] and weather.parse_alerts(None) == [], 'severe weather alerts')
+    # weather stations, the forecast sources' helpers and the tile ladder (ports of the Mac's)
+    from . import stations, wxmodel
+    ts = stations.TempestState()
+    obs = {'type': 'obs_st', 'serial_number': 'ST-1', 'obs': [[1765550000, 1.0, 3.2, 9.0, 220, 3, 1015.2, 21.5, 64, 0, 0, 0, 0.5, 1, 0, 0, 2.6, 1]]}
+    ok = ts.apply(json.dumps(obs), now=1765550000)
+    ts.apply(json.dumps({'type': 'evt_strike', 'evt': [1765550030, 12, 3000]}), now=1765550040)
+    expect(ok and ts.reading['tempC'] == 21.5 and ts.reading['gustMS'] == 9.0 and abs(ts.reading['rainRateMMH'] - 30) < 1e-9
+           and ts.strikes == [(1765550030, 12.0)] and not stations.TempestState(only={'ST-9'}).apply(json.dumps(obs)), 'tempest packets')
+    ec = stations.EcowittState()
+    eco = {'common_list': [{'id': '0x02', 'val': '68.0', 'unit': 'F'}, {'id': '0x07', 'val': '50%'}, {'id': '0x0B', 'val': '22.37 mph'}],
+           'rain': [{'id': '0x0E', 'val': '0.10 in/Hr'}], 'wh25': [{'rel': '29.92 inHg'}]}
+    expect(ec.apply(eco) and abs(ec.reading['tempC'] - 20) < 0.01 and abs(ec.reading['windMS'] - 10) < 0.01
+           and abs(ec.reading['rainRateMMH'] - 2.54) < 0.01 and abs(ec.reading['pressureHPa'] - 1013.2) < 0.2, 'ecowitt readings')
+    dv = stations.davis_parse({'data': {'conditions': [{'data_structure_type': 1, 'temp': 50, 'hum': 70, 'wind_speed_last': 10,
+                                                        'rain_size': 1, 'rain_rate_last': 10}, {'data_structure_type': 3, 'bar_sea_level': 30.0}]}})
+    expect(dv and abs(dv['tempC'] - 10) < 0.01 and abs(dv['rainRateMMH'] - 2.54) < 0.01 and abs(dv['pressureHPa'] - 1015.9) < 0.2, 'davis readings')
+    got = stations.tempest_observation({'station_name': 'Home', 'obs': [{'air_temperature': 5.0, 'wind_avg': 2.0, 'precip': 0.02}]})
+    expect(got and got[0]['tempC'] == 5.0 and abs(got[0]['rainRateMMH'] - 1.2) < 1e-9 and got[2] == 'Home', 'tempest online')
+    expect(weather.kind_from_text('Chance Showers And Thunderstorms') == 'storm' and weather.kind_from_text('Mostly Sunny') == 'partly'
+           and weather.kind_from_text('Patchy Fog') == 'fog' and weather.in_us(33.7, -78.9) and not weather.in_us(51.5, -0.1), 'weather service words')
+    expect(weather.minutes_to_rain({'time': [1000, 1900, 2800], 'precipitation': [0, 0, 0.4]}, now=1000) == 30
+           and weather.minutes_to_rain({'time': [1000], 'precipitation': [0]}, now=1000) is None, 'minutes to rain')
+    lad = wxmodel.Ladder()
+    calm = {'tempC': 20, 'windMS': 3, 'gustMS': 5, 'kind': 'clear', 'isDay': True}
+    t0 = lad.evaluate(calm, 1000, now=1000)
+    gusty = dict(calm, gustMS=20)                                  # 45 mph
+    t1 = lad.evaluate(gusty, 1100, now=1100)
+    t2 = lad.evaluate(calm, 1200, now=1200)                        # calm again, but the hold keeps it up
+    t3 = lad.evaluate(calm, 2000, now=2000)                        # and lets go after ten minutes
+    tw = wxmodel.Ladder().evaluate(calm, 1000, alerts=[{'event': 'Tornado Warning', 'expires': None}, {'event': 'Flood Watch', 'expires': None}], now=1000)
+    tl = wxmodel.Ladder().evaluate(calm, 1000, strikes=[(990, 8.0)], has_lightning=True, now=1000)
+    tp = wxmodel.Ladder().evaluate(calm, 1000, temperature_only=True, alerts=[{'event': 'Tornado Warning', 'expires': None}], now=1000)
+    expect(t0.rung == 'baseline' and t0.text == '68°' and t1.rung == 'wind' and t1.text == '45' and t2.rung == 'wind'
+           and t3.rung == 'baseline' and tw.rung == 'warning' and tw.text == 'TOR' and tw.dot and tl.rung == 'lightning'
+           and tl.text == '5mi' and tp.rung == 'baseline' and tp.dot
+           and wxmodel.Ladder().evaluate(calm, 0, now=7200).dim, 'weather tile ladder')
     # the bar: order, styles and the gauge
     from . import render
     st = _Fake()

@@ -5,6 +5,7 @@ from gi.repository import GLib, Gtk
 
 from . import alerts as alerts_mod, corners as corners_mod, lights as lights_mod, power, prefs as prefs_mod
 from . import radar as radar_mod
+from . import stations as stations_mod, weather as weather_mod, wxmodel
 from .weather import geocode
 
 
@@ -189,15 +190,139 @@ class SettingsWindow(Gtk.Window):
         here.connect('clicked', lambda *_: self.use_location())
         b.pack_start(here, False, False, 0)
         self.place_note = self.note(b, 'BoostBar uses the place you type. It only asks the desktop where this computer '
-                                       'is when you click Use My Location, once, to the nearest city. Weather comes '
-                                       'from Open-Meteo; severe weather alerts (US only) from the National Weather Service.')
+                                       'is when you click Use My Location, once, to the nearest city.')
+
+        self.header(b, 'Forecast')
+        self.combo(b, 'Source', weather_mod.SOURCES, 'weather_source')
+        self.note(b, 'The Weather Service is public-domain data for the United States and needs no key. Open-Meteo covers '
+                     'the whole world and adds a minutes-until-rain countdown; its free service is for non-commercial use '
+                     '(open-meteo.com/en/terms). Severe weather alerts come from the Weather Service (US only) either way.')
+
+        self.header(b, 'Weather station')
+        station_combo = self.combo(b, 'Station', stations_mod.KINDS, 'weather_station')
+        host = self.entry(b, 'Address', 'weather_station_host', 'the station\'s address on your network, e.g. 192.168.1.50')
+        tid = self.entry(b, 'Station ID', 'weather_tempest_id', 'the number in your station\'s tempestwx.com address')
+        tok_row = Gtk.Box(spacing=8)
+        tl = Gtk.Label(label='Access token', xalign=0)
+        tl.set_size_request(150, -1)
+        tok = Gtk.Entry()
+        tok.set_visibility(False)
+        tok.set_hexpand(True)
+        keyring = stations_mod.keyring_available()
+        tok.set_placeholder_text('kept in your desktop\'s keyring' if keyring else 'needs gir1.2-secret-1 (a keyring) to save it')
+        tok.set_sensitive(keyring)
+        if keyring and stations_mod.get_token():
+            tok.set_text('••••••••')
+
+        def save_token(*_):
+            v = tok.get_text()
+            if v == '••••••••':
+                return
+            if stations_mod.set_token(v):
+                self.p['weather_station_rev'] = int(self.p.get('weather_station_rev', 0)) + 1
+                tok.set_text('••••••••' if v.strip() else '')
+        tok.connect('activate', save_token)
+        tok.connect('focus-out-event', lambda *a: save_token() or False)
+        tok_row.pack_start(tl, False, False, 0)
+        tok_row.pack_start(tok, True, True, 0)
+        b.pack_start(tok_row, False, False, 0)
+        self.station_status = self.note(b, '')
+
+        def show_station_fields(*_):
+            k = self.p.get('weather_station', 'none')
+            host.get_parent().set_visible(k in stations_mod.NEEDS_HOST)
+            tid.get_parent().set_visible(k == 'tempest_online')
+            tok_row.set_visible(k == 'tempest_online')
+            self.app.state.weather.sync_station()
+            self.refresh_station_status()
+        station_combo.connect('changed', show_station_fields)
+
+        def tick():
+            if not self.get_visible():
+                return False
+            self.refresh_station_status()
+            return True
+        GLib.timeout_add_seconds(3, tick)
+        self.note(b, 'A station on your own network supplies what is happening right now: temperature, wind, rain and '
+                     'lightning (Tempest, or Ecowitt with its lightning sensor). The forecast, alerts and radar still come '
+                     'from the source above. Tempest online is for a station that is not on this network: it needs the '
+                     'owner\'s access token from tempestwx.com ▸ Settings ▸ Data Authorizations.')
+
+        self.header(b, 'What takes over the tile')
+        self.check(b, 'Always show the temperature', 'weather_temp_only')
+        self.note(b, 'Otherwise the most urgent of these that is happening takes the tile, top first. Anything outranked '
+                     'shows as a dot on the glyph, and the hover lists it all.')
+        for rung, title in wxmodel.RUNGS:
+            c = Gtk.CheckButton(label=title)
+            c.set_margin_start(20)
+            c.set_active(rung not in (self.p.get('weather_rungs_off') or []))
+
+            def flip(btn, r=rung):
+                off = [x for x in (self.p.get('weather_rungs_off') or []) if x != r]
+                if not btn.get_active():
+                    off.append(r)
+                self.p['weather_rungs_off'] = off
+            c.connect('toggled', flip)
+            b.pack_start(c, False, False, 0)
+        self.slider(b, 'Gusts from (mph)', 'weather_gust_mph', 15, 80)
+        self.slider(b, 'Lightning within (miles)', 'weather_lightning_mi', 3, 25)
+        self.slider(b, 'Rain chance from (%, coming hour)', 'weather_pop', 30, 95)
+        self.check(b, 'Alternate an urgent reading with the temperature every few seconds', 'weather_cycle')
+        self.note(b, 'A reading takes the tile the moment it trips and lets go only after things have stayed calm for a '
+                     'while (30 minutes after the last lightning strike, 10 for wind and temperature, 5 for rain), so the '
+                     'tile never flickers at a threshold.')
         self.header(b, 'In the hover')
         self.check(b, 'Show the radar loop (rain in the last hour, from RainViewer)', 'weather_radar')
+        self.combo(b, 'Radar', radar_mod.STYLES, 'weather_radar_style')
         self.combo(b, 'Radar zoom', radar_mod.SPANS, 'weather_radar_span')
-        self.note(b, 'The radar is fetched only when you point at the weather. RainViewer covers the whole world; state lines show in the US only.')
+        self.note(b, 'The radar is fetched only when you point at the weather, over an OpenStreetMap map. RainViewer covers the whole world; NEXRAD covers the contiguous US (RainViewer stands in elsewhere).')
+        self.note(b, 'Click the weather piece for the radar window: a bigger map with a time slider, warnings, rain '
+                     'timing and your station\'s readings.')
         self.header(b, 'Units')
         self.check(b, 'Fahrenheit and mph (off: Celsius and km/h)', 'fahrenheit')
-        return b
+        GLib.idle_add(lambda: show_station_fields() and False)
+        sc = Gtk.ScrolledWindow()
+        sc.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        sc.add(b)
+        return sc
+
+    def entry(self, box, text, key, placeholder=''):
+        row = Gtk.Box(spacing=8)
+        l = Gtk.Label(label=text, xalign=0)
+        l.set_size_request(150, -1)
+        e = Gtk.Entry()
+        e.set_text(str(self.p.get(key) or ''))
+        e.set_placeholder_text(placeholder)
+        e.set_hexpand(True)
+
+        def save(*_):
+            v = e.get_text().strip()
+            if v != (self.p.get(key) or ''):
+                self.p[key] = v
+                self.app.state.weather.sync_station()
+                self.refresh_station_status()
+        e.connect('activate', save)
+        e.connect('focus-out-event', lambda *a: save() or False)
+        row.pack_start(l, False, False, 0)
+        row.pack_start(e, True, True, 0)
+        box.pack_start(row, False, False, 0)
+        return e
+
+    def refresh_station_status(self):
+        w = self.app.state.weather
+        st = w.station
+        if not hasattr(self, 'station_status'):
+            return
+        if self.p.get('weather_station', 'none') == 'none':
+            self.station_status.set_text('')
+        elif st is None:
+            self.station_status.set_text('Add the station\'s address above.' if self.p.get('weather_station') in stations_mod.NEEDS_HOST
+                                         else 'Not started.')
+        else:
+            lines = [st.status()]
+            if st.live:
+                lines += w.readings()[:3]
+            self.station_status.set_text('\n'.join(lines))
 
     def find_place(self):
         text = self.place.get_text().strip()
