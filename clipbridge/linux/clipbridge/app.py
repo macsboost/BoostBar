@@ -205,8 +205,7 @@ class Clipboard:
         self.from_name = name or "another machine"
 
     def _tell(self, title, detail=None, transfer=None):
-        # 0.4.18: no notice until a paste, and GTK from Python can't see a paste: the Linux app shows none
-        return
+        # 0.4.20: the notice says what arrived as it lands, and shows a fetch while it runs
         if self.notice:
             GLib.idle_add(lambda: (self.notice.show(self.from_name, title, detail, transfer), False)[1])
 
@@ -339,6 +338,7 @@ class Clipboard:
             d, _ = self._receive_dir()
             man = parse_manifest(manifest)
             title = files_title(top_level(*man), len(man[0]), sum(z for _, z, _ in man[0])) if man else "files"
+            self._tell(title)
             paths, why = self.engine.fetch_offer(meta, manifest, d, started=lambda tr: self._tell(title, None, tr))
             # kept 15 minutes either way: a part that arrived is used again if the same files are copied again
             self._put_files(paths or [], d, OFFER_WINDOW)
@@ -442,6 +442,12 @@ class Shell:
         self.keep.set_active_id(str(self.e.keep_seconds())) or self.keep.set_active(0)
         self.keep.connect("changed", lambda c: c.get_active_id() and self.e.store.set("keep_time", int(c.get_active_id())))
         row.pack_start(self.keep, False, False, 0)
+        self.pnote = Gtk.ComboBoxText()
+        for key, label in (("every", "Notice: every copy"), ("slow", "Notice: transfers over 1 s"), ("off", "Notice: off")):
+            self.pnote.append(key, label)
+        self.pnote.set_active_id(self.e.paste_notice())
+        self.pnote.connect("changed", lambda c: c.get_active_id() and self.e.store.set("paste_notice", c.get_active_id()))
+        row.pack_start(self.pnote, False, False, 0)
         row = Gtk.Box(spacing=6)
         box.pack_start(row, False, False, 0)
         row.pack_start(Gtk.Label(label="Send by"), False, False, 0)

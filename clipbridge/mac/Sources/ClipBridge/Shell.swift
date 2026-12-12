@@ -130,7 +130,7 @@ final class NoticeView: NSView {
         }
         let tr = info.transfer
         let state = tr?.state ?? "done"
-        let head = tr == nil ? "Pasted from \(info.from)"
+        let head = tr == nil ? "Ready to paste from \(info.from)"
             : state == "active" ? "Pasting from \(info.from)" : state == "done" ? "Pasted from \(info.from)" : "Paste stopped"
         text(head, 10, .systemFont(ofSize: 12, weight: .semibold), .labelColor)
         text(info.title, 28, .systemFont(ofSize: 12), .labelColor)
@@ -609,7 +609,7 @@ final class Shell: NSObject, EngineUI, NSMenuDelegate {
         set.append(.separator())
         set.append(mi("Reachable from Other Networks", #selector(toggleReachable), on: e.reachableEnabled))
         set.append(mi("Send Formatting with Text", #selector(toggleFormatting), on: !e.plainOnly))
-        set.append(sub("Paste Notice", [("every", "Every Paste"), ("slow", "Only Transfers Over 1 Second"), ("off", "Off")].map {
+        set.append(sub("Notice", [("every", "Every Copy and Paste"), ("slow", "Only Transfers Over 1 Second"), ("off", "Off")].map {
             mi($0.1, #selector(setPasteNotice(_:)), on: e.pasteNotice == $0.0, rep: $0.0) }))
         set.append(sub("Keep Copies Available For", [(120, "2 Minutes (like Apple's own sync)"), (300, "5 Minutes"), (900, "15 Minutes")].map {
             mi($0.1, #selector(setKeep(_:)), on: Int(e.keepSeconds) == $0.0, tag: $0.0) }))

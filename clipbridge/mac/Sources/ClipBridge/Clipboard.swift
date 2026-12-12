@@ -254,6 +254,7 @@ final class ClipboardWatcher: ClipboardWriter {
             p.change = self.last
             p.writtenAt = Date()
             self.promise = p
+            self.onPaste?(p.info)                   // 0.4.20: what arrived; nothing moves until something asks
             DispatchQueue.main.asyncAfter(deadline: .now() + keep) {
                 if p.state == 0 {                       // nobody pasted in time: the offer is over
                     p.state = 3
@@ -266,6 +267,7 @@ final class ClipboardWatcher: ClipboardWriter {
     /// Called when a promise's fetch has ended. The files (or, after a failure, the part that arrived, which is used
     /// again if the same files are copied again) are kept for 15 minutes.
     fileprivate func offerFetched(_ p: OfferPromise, ok: Bool) {
+        if ok { settleOffer(p) }
         DispatchQueue.global().asyncAfter(deadline: .now() + Limits.offerWindow) { self.expire(p.dir, change: p.change, keep: Limits.offerWindow) }
     }
 
@@ -408,9 +410,7 @@ final class ClipboardWatcher: ClipboardWriter {
     /// The app in front when the clipboard was asked for data, for the log.
     static func frontApp() -> String { NSWorkspace.shared.frontmostApplication?.localizedName ?? "unknown" }
 
-    /// 0.4.18: a request for a copy's data in the first second after it landed is a program reading every copy as it
-    /// arrives (Spotlight's clipboard history, a clipboard manager, Apple's sync), not a paste: no notice.
-    static let pasteGrace: TimeInterval = 1
+    /// 0.4.20: the notice shows when a copy arrives (and when a big transfer starts), set by the shell.
     var onPaste: ((PasteInfo) -> Void)?             // set by the shell: shows the paste notice
 
     func willWrite(_ meta: [String: Any], from: String) { writing = (from, meta) }
@@ -446,15 +446,35 @@ final class ClipboardWatcher: ClipboardWriter {
             src.writtenAt = Date()
             self.current = src
             done?(self.last)
+            self.onPaste?(info)                     // 0.4.20: the notice says what arrived, as it lands
         }
     }
 
-    /// Called by a promise when an app asks for its data after the first second: a paste.
+    /// Shows the notice (from any thread): a big transfer starting, with its progress.
     fileprivate func pasted(_ info: PasteInfo) { DispatchQueue.main.async { self.onPaste?(info) } }
 
     fileprivate func logAsk(_ what: String, _ after: TimeInterval, _ type: String) {
         engine?.log(["what": "clipboard asked", "note": "\(what) asked for \(type) \(Int(after * 1000)) ms after the copy landed, "
-                     + "\(ClipboardWatcher.frontApp()) in front" + (after < ClipboardWatcher.pasteGrace ? ": taken as a program reading every copy, no notice" : ": a paste")])
+                     + "\(ClipboardWatcher.frontApp()) in front"])
+    }
+
+    /// 0.4.20: offered files have been fetched. If the clipboard still holds the offer, it is put back with the
+    /// files themselves, so every later paste (and any app that asked too early and gave up) gets them at once.
+    fileprivate func settleOffer(_ p: OfferPromise) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+            if p.waiting > 0 { self.settleOffer(p); return }     // a paste is still being handed the files: after it
+            guard self.pb.changeCount == p.change, !p.urls.isEmpty else { return }
+            let urls = p.urls.map { u -> NSURL in
+                var isDir: ObjCBool = false
+                FileManager.default.fileExists(atPath: u.path, isDirectory: &isDir)
+                return NSURL(fileURLWithPath: u.path, isDirectory: isDir.boolValue)
+            }
+            self.pb.clearContents()
+            self.pb.writeObjects(urls)
+            self.last = self.pb.changeCount
+            self.ours = self.last
+            p.change = self.last
+        }
     }
 
     func writeText(_ s: String) {
@@ -501,6 +521,7 @@ final class OfferPromise: NSObject, NSPasteboardItemDataProvider {
     var names: [ObjectIdentifier: String] = [:]
     var change = -1
     var state = 0                   // 0 not asked for yet, 1 fetching, 2 fetched, 3 failed or over
+    var waiting = 0                 // requests being answered now (main thread)
     var writtenAt = Date()
     var urls: [URL] = []            // what the fetch put in dir: exact names, or a .zip for a name the disk refused
     var info = PasteInfo(from: "", title: "", detail: nil)
@@ -515,9 +536,11 @@ final class OfferPromise: NSObject, NSPasteboardItemDataProvider {
 
     func pasteboard(_ pasteboard: NSPasteboard?, item: NSPasteboardItem, provideDataForType type: NSPasteboard.PasteboardType) {
         let after = Date().timeIntervalSince(writtenAt)
+        waiting += 1
+        defer { waiting -= 1 }
         if state == 0 { watcher?.logAsk("Something", after, "the files") }
-        // 0.4.18: a program reading every copy as it lands gets nothing, and no transfer starts: only a paste does that
-        if state == 0 && after < ClipboardWatcher.pasteGrace { return }
+        // 0.4.20: every request gets the files: the clipboard never refuses. (A program that reads every copy as it
+        // lands, such as Spotlight's clipboard history, starts the transfer early; the files wait here for the paste.)
         if state == 0 {
             state = 1
             let e = watcher?.engine, meta = self.meta, manifest = self.manifest, dir = self.dir
@@ -529,8 +552,8 @@ final class OfferPromise: NSObject, NSPasteboardItemDataProvider {
                     w?.pasted(i)
                 }).urls
                 self.urls = got ?? []
-                self.watcher?.offerFetched(self, ok: got != nil)
                 self.state = got != nil ? 2 : 3     // set by the fetching thread: every waiting request below sees it
+                self.watcher?.offerFetched(self, ok: got != nil)
             }
         }
         // The paste waits here. The run loop keeps turning so the menu bar shows the transfer; a second request that
@@ -553,12 +576,11 @@ struct PasteInfo {
     var transfer: Transfer? = nil      // files sent when pasted: their transfer, for the progress bar
 }
 
-/// A copy on the clipboard whose data is handed over when an app asks for it. The first request is the paste.
+/// A copy on the clipboard whose data is handed over when an app asks for it (logged, for the test log).
 final class PasteSource: NSObject, NSPasteboardItemDataProvider {
     let info: PasteInfo
     weak var watcher: ClipboardWatcher?
     var data: [ObjectIdentifier: [NSPasteboard.PasteboardType: () -> Data?]] = [:]
-    private var told = false
 
     init(info: PasteInfo, watcher: ClipboardWatcher) { self.info = info; self.watcher = watcher }
 
@@ -570,6 +592,5 @@ final class PasteSource: NSObject, NSPasteboardItemDataProvider {
         if type == .fileURL, let s = String(data: d, encoding: .utf8) { item.setString(s, forType: type) } else { item.setData(d, forType: type) }
         let after = Date().timeIntervalSince(writtenAt)
         if !logged { logged = true; watcher?.logAsk("Something", after, type.rawValue) }
-        if !told && after >= ClipboardWatcher.pasteGrace { told = true; watcher?.pasted(info) }
     }
 }

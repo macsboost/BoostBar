@@ -44,13 +44,10 @@ namespace ClipBridge
         readonly List<KeyValuePair<short, Func<byte[]>>> formats = new List<KeyValuePair<short, Func<byte[]>>>();
         readonly Dictionary<short, byte[]> made = new Dictionary<short, byte[]>();
         internal PasteInfo Info;
-        internal Action<PasteInfo> OnPaste;
         internal DateTime SetAt = DateTime.UtcNow;
         internal volatile bool Flushing;
         internal Action<string> Log;                // the first request, for the log
         bool logged;
-        public const double Grace = 1.0;
-        DateTime lastNotice = DateTime.MinValue;
         static readonly short CfEffect = Cf("Preferred DropEffect");
 
         internal LiveClip Add(short cf, Func<byte[]> render) { formats.Add(new KeyValuePair<short, Func<byte[]>>(cf, render)); return this; }
@@ -71,13 +68,7 @@ namespace ClipBridge
             if (!logged && !Flushing && cf != CfEffect)
             {
                 logged = true;
-                Log?.Invoke($"something asked for format {cf} {after * 1000:0} ms after the copy landed"
-                            + (after < Grace ? ": taken as a program reading every copy, no notice" : ": a paste"));
-            }
-            if (!Flushing && cf != CfEffect && after >= Grace && (now - lastNotice).TotalSeconds > 2 && Info != null)
-            {
-                lastNotice = now;
-                OnPaste?.Invoke(Info);
+                Log?.Invoke($"something asked for format {cf} {after * 1000:0} ms after the copy landed");
             }
         }
 
@@ -202,7 +193,7 @@ namespace ClipBridge
             int x = 12;
             if (info.Thumb != null) { g.DrawImage(info.Thumb, new Rectangle(10, 10, 56, 56)); x = 76; }
             var t = info.Transfer; var state = t?.State ?? "done";
-            var head = t == null ? "Pasted from " + info.From : state == "active" ? "Pasting from " + info.From : state == "done" ? "Pasted from " + info.From : "Paste stopped";
+            var head = t == null ? "Ready to paste from " + info.From : state == "active" ? "Pasting from " + info.From : state == "done" ? "Pasted from " + info.From : "Paste stopped";
             var w = Width - x - 34;
             var fmt = new StringFormat { Trimming = StringTrimming.EllipsisPath, FormatFlags = StringFormatFlags.NoWrap };
             using (var bold = new Font("Segoe UI", 9.5f, FontStyle.Bold))

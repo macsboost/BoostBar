@@ -151,8 +151,7 @@ namespace ClipBridge
             }
             if (Is(format, CfContents, TYMED.TYMED_ISTREAM) && format.lindex >= 0 && format.lindex < Items.Count && !Items[format.lindex].IsDir)
             {
-                // 0.4.18: a program reading every copy as it lands gets nothing, and no transfer starts: only a paste does
-                if (!Started && (DateTime.UtcNow - SetAt).TotalSeconds < LiveClip.Grace) Marshal.ThrowExceptionForHR(DV_E_FORMATETC);
+                // 0.4.20: every request gets the files: the clipboard never refuses
                 var it = Items[format.lindex];
                 var j = Job();
                 if (j == null) throw new COMException("the files could not be fetched", unchecked((int)0x80004005));

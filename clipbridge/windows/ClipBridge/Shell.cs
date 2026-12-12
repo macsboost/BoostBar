@@ -330,12 +330,12 @@ namespace ClipBridge
         /// Puts a live copy on the clipboard: Windows asks it for the data on each paste. False if Windows won't take it.
         bool PutLive(LiveClip c)
         {
-            c.OnPaste = Notify;
             c.Log = n => Engine?.Log(new D { ["what"] = "clipboard asked", ["note"] = n });
             if (LiveClip.OleSetClipboard(c) != 0) return false;
             c.SetAt = DateTime.UtcNow;
             ignore = seen = ours = GetClipboardSequenceNumber();
             live = c;
+            if (c.Info != null) Notify(c.Info);            // 0.4.20: the notice says what arrived, as it lands
             return true;
         }
 
@@ -382,7 +382,7 @@ namespace ClipBridge
                         try { using (var ms = new MemoryStream(picData)) using (var img = Image.FromStream(ms)) obj.SetData(DataFormats.Bitmap, true, new Bitmap(img)); } catch { }
                     for (int i = 0; i < 5; i++)
                     {
-                        try { Clipboard.SetDataObject(obj, true, 3, 50); ignore = seen = ours = GetClipboardSequenceNumber(); wrote = seen; return; }
+                        try { Clipboard.SetDataObject(obj, true, 3, 50); ignore = seen = ours = GetClipboardSequenceNumber(); wrote = seen; Notify(live.Info); return; }
                         catch { System.Threading.Thread.Sleep(40); }
                     }
                 }
@@ -409,7 +409,7 @@ namespace ClipBridge
                     if (r.Rtf != null && r.Rtf.Length > 0) obj.SetData(DataFormats.Rtf, false, Encoding.Default.GetString(r.Rtf));
                     for (int i = 0; i < 5; i++)
                     {
-                        try { Clipboard.SetDataObject(obj, true, 3, 50); ignore = seen = ours = GetClipboardSequenceNumber(); return; }
+                        try { Clipboard.SetDataObject(obj, true, 3, 50); ignore = seen = ours = GetClipboardSequenceNumber(); Notify(live.Info); return; }
                         catch { System.Threading.Thread.Sleep(40); }
                     }
                 }
@@ -442,6 +442,7 @@ namespace ClipBridge
                     {
                         ignore = seen = ours = GetClipboardSequenceNumber();
                         offer = vf;
+                        Notify(oinfo);                          // 0.4.20: what arrived; nothing moves until a paste
                         T.Spawn(() => WatchVirtual(vf, dir));
                         return;
                     }
@@ -451,7 +452,7 @@ namespace ClipBridge
                     for (int i = 0; i < 5; i++)
                     {
                         // copy: false, so Windows asks this object for the files when they are pasted instead of now
-                        try { Clipboard.SetDataObject(o, false, 3, 50); ignore = seen = ours = GetClipboardSequenceNumber(); o.Seq = seen; o.SetAt = DateTime.UtcNow; offer = o; break; }
+                        try { Clipboard.SetDataObject(o, false, 3, 50); ignore = seen = ours = GetClipboardSequenceNumber(); o.Seq = seen; o.SetAt = DateTime.UtcNow; offer = o; Notify(oinfo); break; }
                         catch { System.Threading.Thread.Sleep(40); }
                     }
                     T.Spawn(() =>
@@ -485,8 +486,7 @@ namespace ClipBridge
         /// paste): fetches them the first time, and waits here until they are in.
         internal string[] ResolveOffer(OfferData o)
         {
-            // 0.4.18: a program reading every copy as it lands gets nothing, and no transfer starts: only a paste does
-            lock (o) if (o.State == 0 && (DateTime.UtcNow - o.SetAt).TotalSeconds < LiveClip.Grace) return null;
+            // 0.4.20: every request gets the files: the clipboard never refuses
             bool start; lock (o) { start = o.State == 0; if (start) o.State = 1; }
             if (start)
             {
@@ -555,7 +555,7 @@ namespace ClipBridge
                     obj.SetData(mime == "image/png" ? "PNG" : mime == "image/gif" ? "GIF" : "JFIF", false, new MemoryStream(data));
                     for (int i = 0; i < 5; i++)
                     {
-                        try { Clipboard.SetDataObject(obj, true, 3, 50); ignore = seen = ours = GetClipboardSequenceNumber(); return; }
+                        try { Clipboard.SetDataObject(obj, true, 3, 50); ignore = seen = ours = GetClipboardSequenceNumber(); Notify(live.Info); return; }
                         catch { System.Threading.Thread.Sleep(40); }
                     }
                 }
@@ -573,7 +573,7 @@ namespace ClipBridge
                 if (PutLive(live)) return;
                 for (int i = 0; i < 5; i++)
                 {
-                    try { Clipboard.SetDataObject(s, true, 3, 50); ignore = seen = ours = GetClipboardSequenceNumber(); return; }
+                    try { Clipboard.SetDataObject(s, true, 3, 50); ignore = seen = ours = GetClipboardSequenceNumber(); Notify(live.Info); return; }
                     catch { System.Threading.Thread.Sleep(40); }
                 }
             }));
@@ -811,8 +811,8 @@ namespace ClipBridge
             m.Items.Add(new ToolStripSeparator());
             Add(m.Items, "Reachable from other networks", () => { Engine.SetReachable(!Engine.ReachableEnabled); dirty = true; }, Engine.ReachableEnabled);
             Add(m.Items, "Send formatting with text", () => Engine.Store.Set("plain_only", !Engine.PlainOnly), !Engine.PlainOnly);
-            var pn = Add(m.Items, "Paste notice", () => { });
-            foreach (var kv in new[] { Tuple.Create("every", "Every paste"), Tuple.Create("slow", "Only transfers over 1 second"), Tuple.Create("off", "Off") })
+            var pn = Add(m.Items, "Notice", () => { });
+            foreach (var kv in new[] { Tuple.Create("every", "Every copy and paste"), Tuple.Create("slow", "Only transfers over 1 second"), Tuple.Create("off", "Off") })
             { var key = kv.Item1; Add(pn.DropDownItems, kv.Item2, () => Engine.Store.Set("paste_notice", key), Engine.PasteNotice == key); }
             var d = Add(m.Items, "Show in tray", () => { });
             for (int i = 0; i < Levels.Length; i++) { int lv = i + 1; Add(d.DropDownItems, Levels[i], () => { Engine.Store.Set("display_level", lv); dirty = true; }, Engine.Store.Int("display_level") == lv); }
