@@ -1,5 +1,7 @@
 // Bluetooth Low Energy transport (Windows 10 APIs), central and peripheral. See PROTOCOL.md section 3.
-// NOT YET RUN ON REAL HARDWARE: the test log's "bluetooth" lines say what happens.
+// Data goes without per-piece replies (notifications one way, writes without response the other), so several
+// pieces travel in each radio slot; the radio still resends anything lost, and the secure channel rejects any gap.
+// As the connecting side on Windows 11 it also asks for Windows' throughput-optimized connection settings.
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -98,24 +100,34 @@ namespace ClipBridge
                 if (res.Error != BluetoothError.Success) { Log("cannot create service: " + res.Error); continue; }
                 var sp = res.ServiceProvider;
                 var rx = Wait(sp.Service.CreateCharacteristicAsync(Rx, new GattLocalCharacteristicParameters
-                { CharacteristicProperties = GattCharacteristicProperties.Write, WriteProtectionLevel = GattProtectionLevel.Plain })).Characteristic;
-                var tx = Wait(sp.Service.CreateCharacteristicAsync(Tx, new GattLocalCharacteristicParameters
-                { CharacteristicProperties = GattCharacteristicProperties.Indicate, ReadProtectionLevel = GattProtectionLevel.Plain })).Characteristic;
-                var uuid = u;
-                rx.WriteRequested += async (s, a) =>
                 {
+                    CharacteristicProperties = GattCharacteristicProperties.Write | GattCharacteristicProperties.WriteWithoutResponse,
+                    WriteProtectionLevel = GattProtectionLevel.Plain
+                })).Characteristic;
+                var tx = Wait(sp.Service.CreateCharacteristicAsync(Tx, new GattLocalCharacteristicParameters
+                { CharacteristicProperties = GattCharacteristicProperties.Notify, ReadProtectionLevel = GattProtectionLevel.Plain })).Characteristic;
+                var uuid = u;
+                var order = new object();
+                rx.WriteRequested += (s, a) =>
+                {
+                    // Handled in full, in order, before the next write: writes without response come quickly, and
+                    // an awaited handler could let a later piece overtake an earlier one.
                     var def = a.GetDeferral();
                     try
                     {
-                        var req = await a.GetRequestAsync();
-                        OnWrite(uuid, a.Session.DeviceId.Id, tx, req.Value.ToArray());
-                        if (req.Option == GattWriteOption.WriteWithResponse) req.Respond();
+                        lock (order)
+                        {
+                            var req = Wait(a.GetRequestAsync());
+                            OnWrite(uuid, a.Session.DeviceId.Id, tx, req.Value.ToArray());
+                            if (req.Option == GattWriteOption.WriteWithResponse) req.Respond();
+                        }
                     }
                     catch { }
                     finally { def.Complete(); }
                 };
                 tx.SubscribedClientsChanged += (s, a) =>
                 {
+                    Log($"{s.SubscribedClients.Count} machine(s) subscribed to our notifications");
                     var live = new HashSet<string>(s.SubscribedClients.Select(c => c.Session.DeviceId.Id + "|" + uuid));
                     lock (inPipes) foreach (var k in inPipes.Keys.Where(k => k.EndsWith("|" + uuid) && !live.Contains(k)).ToList()) { inPipes[k].Pipe.Close(); inPipes.Remove(k); }
                 };
@@ -148,7 +160,7 @@ namespace ClipBridge
                             int step = Math.Max(20, Math.Min(500, client.Session.MaxPduSize - 3));
                             var t0 = DateTime.UtcNow; int len = Math.Min(step, all.Length - i);
                             var r = Wait(tx.NotifyValueAsync(C.Sub(all, i, len).AsBuffer(), client));
-                            e.Trace("ble indicate", $"{len} B {r.Status} in {(DateTime.UtcNow - t0).TotalMilliseconds:0.0} ms");
+                            e.Trace("ble notify", $"{len} B {r.Status} in {(DateTime.UtcNow - t0).TotalMilliseconds:0.0} ms");
                             if (r.Status != GattCommunicationStatus.Success) throw new PipeClosed("bluetooth send failed: " + r.Status);
                             i += step;
                         }
@@ -156,7 +168,7 @@ namespace ClipBridge
                     inPipes[key] = inc = new Incoming { Pipe = pipe, Knocked = knock };
                     created = true;
                     var cl = tx.SubscribedClients.FirstOrDefault(c => c.Session.DeviceId.Id == device);
-                    Log($"connected as peripheral, piece size {(cl == null ? 0 : cl.Session.MaxPduSize - 3)} bytes");
+                    Log($"connected as peripheral to {Short(device)}, piece size {(cl == null ? 0 : cl.Session.MaxPduSize - 3)} bytes, fast mode (notifications)" + (knock ? "" : ", no knock first"));
                 }
             }
             if (created)
@@ -191,14 +203,69 @@ namespace ClipBridge
             {
                 var hit = a.Advertisement.ServiceUuids.Select(g => g.ToString().ToLowerInvariant()).FirstOrDefault(u => scanning.Contains(u));
                 if (hit == null) return;
+                lock (connecting) { if (connecting.Contains(a.BluetoothAddress)) return; }
+                var secret = e.GroupSecret();
+                bool group = secret != null && hit == C.GroupBleUuid(secret);
+                var dev = a.BluetoothAddress.ToString("X12");
+                if (group && !e.BleMayDial(dev)) return;       // invitations are always dialed at once
                 lock (connecting) { if (!connecting.Add(a.BluetoothAddress)) return; }
-                T.Spawn(() => { try { Connect(a.BluetoothAddress, hit); } catch (Exception ex) { Log("connect failed: " + ex.Message); } finally { lock (connecting) connecting.Remove(a.BluetoothAddress); } });
+                T.Spawn(() =>
+                {
+                    var started = DateTime.UtcNow; Pipe made = null;
+                    try { made = Connect(a.BluetoothAddress, hit); }
+                    catch (Exception ex) { Log($"connect to {dev} failed: " + ex.Message); }
+                    finally
+                    {
+                        lock (connecting) connecting.Remove(a.BluetoothAddress);
+                        if (group) e.BleDialDone(dev, made, started);
+                    }
+                });
             };
             watcher.Start();
         }
 
-        void Connect(ulong address, string uuid)
+        static string Short(string id) => id.Length > 17 ? id.Substring(id.Length - 17) : id;
+
+        /// Asks Windows 11 for its throughput-optimized connection settings and reports the connection interval.
+        /// Both calls are newer than the Windows 10 API this app builds against, so they are found at run time;
+        /// on Windows 10 they are simply missing. Returns the request, which must stay alive with the connection.
+        object AskForSpeed(BluetoothLEDevice dev)
         {
+            object req = null; string asked;
+            try
+            {
+                var pt = typeof(BluetoothLEDevice).Assembly.GetType("Windows.Devices.Bluetooth.BluetoothLEPreferredConnectionParameters")
+                         ?? Type.GetType("Windows.Devices.Bluetooth.BluetoothLEPreferredConnectionParameters, Windows, ContentType=WindowsRuntime");
+                var fast = pt?.GetProperty("ThroughputOptimized")?.GetValue(null);
+                var m = fast == null ? null : dev.GetType().GetMethod("RequestPreferredConnectionParameters");
+                if (m == null) asked = "not available on this Windows (needs Windows 11)";
+                else
+                {
+                    req = m.Invoke(dev, new[] { fast });
+                    asked = "asked for, answer " + (req?.GetType().GetProperty("Status")?.GetValue(req) ?? "?");
+                }
+            }
+            catch (Exception ex) { asked = "request failed: " + (ex.InnerException ?? ex).Message; }
+            Log("throughput-optimized connection " + asked + "; " + Interval(dev));
+            return req;
+        }
+
+        static string Interval(BluetoothLEDevice dev)
+        {
+            try
+            {
+                var p = dev.GetType().GetMethod("GetConnectionParameters")?.Invoke(dev, null);
+                if (p == null) return "connection interval not reported by this Windows";
+                var iv = Convert.ToDouble(p.GetType().GetProperty("ConnectionInterval").GetValue(p)) * 1.25;
+                var lat = p.GetType().GetProperty("ConnectionLatency")?.GetValue(p);
+                return $"connection interval {iv:0.##} ms, latency {lat}";
+            }
+            catch (Exception ex) { return "connection interval unknown: " + (ex.InnerException ?? ex).Message; }
+        }
+
+        Pipe Connect(ulong address, string uuid)
+        {
+            object speedReq = null;
             var dev = Wait(BluetoothLEDevice.FromBluetoothAddressAsync(address));
             if (dev == null) throw new Exception("device went away");
             GattDeviceService svc = null;
@@ -215,7 +282,14 @@ namespace ClipBridge
                 var session = svc.Session;
                 try { session.MaintainConnection = true; } catch { }
                 session.MaxPduSizeChanged += (gs, a) => Log($"piece size now {gs.MaxPduSize - 3} bytes (as central)");
-                Log($"connected as central, piece size {session.MaxPduSize - 3} bytes");
+                // Writes without response and notifications when the other side offers them (every 0.4.3 or later).
+                bool fast = rx.CharacteristicProperties.HasFlag(GattCharacteristicProperties.WriteWithoutResponse);
+                bool notify = tx.CharacteristicProperties.HasFlag(GattCharacteristicProperties.Notify);
+                var opt = fast ? GattWriteOption.WriteWithoutResponse : GattWriteOption.WriteWithResponse;
+                speedReq = AskForSpeed(dev);
+                Log($"connected as central to {address:X12}, piece size {session.MaxPduSize - 3} bytes, "
+                    + (fast ? "fast mode (writes without response" : "slow mode (acknowledged writes")
+                    + (notify ? ", notifications)" : ", indications: older ClipBridge)"));
                 QueuePipe pipe = null;
                 pipe = new QueuePipe("bluetooth", frame =>
                 {
@@ -224,28 +298,40 @@ namespace ClipBridge
                     {
                         int step = Math.Max(20, Math.Min(500, session.MaxPduSize - 3));
                         var t0 = DateTime.UtcNow; int len = Math.Min(step, all.Length - i);
-                        var r = Wait(rx.WriteValueWithResultAsync(C.Sub(all, i, len).AsBuffer(), GattWriteOption.WriteWithResponse));
+                        var r = Wait(rx.WriteValueWithResultAsync(C.Sub(all, i, len).AsBuffer(), opt));
                         e.Trace("ble write", $"{len} B {r.Status} in {(DateTime.UtcNow - t0).TotalMilliseconds:0.0} ms (piece size now {session.MaxPduSize - 3})");
                         i += step;
                         if (r.Status != GattCommunicationStatus.Success) throw new PipeClosed("bluetooth write failed: " + r.Status);
                     }
                 });
                 var de = new Deframer();
-                tx.ValueChanged += (c, a) => { e.Trace("ble piece in", $"{a.CharacteristicValue.Length} B indicated to us"); try { foreach (var f in de.Push(a.CharacteristicValue.ToArray())) pipe.Feed(f); } catch { pipe.Close(); } };
-                dev.ConnectionStatusChanged += (d, a) => { if (d.ConnectionStatus == BluetoothConnectionStatus.Disconnected) pipe.Close(); };
-                var st = Wait(tx.WriteClientCharacteristicConfigurationDescriptorAsync(GattClientCharacteristicConfigurationDescriptorValue.Indicate));
+                tx.ValueChanged += (c, a) => { e.Trace("ble piece in", $"{a.CharacteristicValue.Length} B notified to us"); try { foreach (var f in de.Push(a.CharacteristicValue.ToArray())) pipe.Feed(f); } catch { pipe.Close(); } };
+                dev.ConnectionStatusChanged += (d, a) =>
+                {
+                    if (d.ConnectionStatus != BluetoothConnectionStatus.Disconnected) return;
+                    if (!pipe.Closed) Log($"link to {address:X12} dropped by Windows");
+                    pipe.Close();
+                };
+                var st = Wait(tx.WriteClientCharacteristicConfigurationDescriptorAsync(notify
+                    ? GattClientCharacteristicConfigurationDescriptorValue.Notify : GattClientCharacteristicConfigurationDescriptorValue.Indicate));
                 if (st != GattCommunicationStatus.Success) throw new Exception("cannot subscribe: " + st);
                 pipe.Send(new byte[] { 0x00 });      // knock: opens the pipe on the peripheral
                 var w = waiter;
                 if (w != null && w.Item1 == uuid)
                 {
                     if (w.Item3(new OwningPipe(pipe, svc, dev))) { w.Item2.Set(); svc = null; dev = null; }      // we are the joiner; the pipe now owns the connection
-                    return;
+                    return pipe;
                 }
                 // Connecting to our own open invitation means the joiner is advertising: it speaks first.
                 e.HandlePipe(pipe, uuid != MyInviteUuid());
+                Log($"session with {address:X12} over, disconnecting; {Interval(dev)}");
+                return pipe;
             }
-            finally { try { svc?.Dispose(); } catch { } try { dev?.Dispose(); } catch { } }
+            finally
+            {
+                try { (speedReq as IDisposable)?.Dispose(); } catch { }
+                try { svc?.Dispose(); } catch { } try { dev?.Dispose(); } catch { }
+            }
         }
 
         /// Keeps the Bluetooth connection alive for as long as the joiner's pipe is in use.

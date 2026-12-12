@@ -23,7 +23,7 @@ namespace ClipBridge
         public static readonly Dictionary<string, Tuple<int, int, double, int>> SpeedPlans = new Dictionary<string, Tuple<int, int, double, int>>
         {
             ["network"] = Tuple.Create(10 * 1024 * 1024, 1024 * 1024, 20.0, 256 * 1024),
-            ["bluetooth"] = Tuple.Create(64 * 1024, 16 * 1024, 60.0, 2 * 1024),
+            ["bluetooth"] = Tuple.Create(256 * 1024, 64 * 1024, 60.0, 4 * 1024),
         };
         public const double BluetoothSeconds = 60, DefaultBleRate = 20000, Invite = 120;
         public const int InviteTries = 5, KeepDefault = 900;
@@ -146,6 +146,12 @@ namespace ClipBridge
         readonly Dictionary<string, double> wrote = new Dictionary<string, double>();
         public LastCopy Last { get; private set; }
         public readonly Dictionary<string, double> BleRate = new Dictionary<string, double>();
+        public const string MyOs = "windows";
+        public readonly Dictionary<string, string> PeerOs = new Dictionary<string, string>();   // peer id -> its OS, from its hello
+        sealed class BleDial { public string Mid; public DateTime Next = DateTime.MinValue; public int Fails; public DateTime Seen = DateTime.UtcNow; public string Why; }
+        readonly Dictionary<string, BleDial> bleDev = new Dictionary<string, BleDial>();          // Bluetooth device -> dialing state
+        readonly Dictionary<string, List<DateTime>> bleLinks = new Dictionary<string, List<DateTime>>();   // peer id -> link times
+        public string LastSpeedNote;          // why the last speed test did not run, for the window
         readonly Dictionary<string, ManualResetEventSlim> probes = new Dictionary<string, ManualResetEventSlim>();
         sealed class SpeedRun { public int Size, Bytes; public DateTime T0 = DateTime.UtcNow; public List<Tuple<double, int>> Samples = new List<Tuple<double, int>> { Tuple.Create(0.0, 0) }; public volatile bool Stop; public ManualResetEventSlim Done = new ManualResetEventSlim(); }
         readonly Dictionary<string, SpeedRun> speedRuns = new Dictionary<string, SpeedRun>();     // speed tests this machine runs
@@ -173,8 +179,17 @@ namespace ClipBridge
             progress = progress ?? ((a, b, c, d, e, f) => { });
             cancelled = cancelled ?? (() => false);
             var s = SessionFor(mid, kind);
+            LastSpeedNote = null;
             if (s == null || !Limits.SpeedPlans.ContainsKey(kind)) return null;
             if (kind != "bluetooth") return RunSpeedTest(s, mid, kind, progress, cancelled);
+            int n;
+            lock (gate) n = bleLinks.TryGetValue(mid, out var bl) ? bl.Count(t => (DateTime.UtcNow - t).TotalSeconds < 60) : 0;
+            if (n >= 3)
+            {
+                LastSpeedNote = $"not tested: the Bluetooth link to {NameOf(mid)} reconnected {n} times in the last minute. Try again when it has settled.";
+                Log(new D { ["what"] = "speed test", ["src"] = kind, ["peer"] = mid, ["note"] = LastSpeedNote });
+                return null;
+            }
             // trace this machine and the other one while the test runs
             SetTrace(300, "Bluetooth speed test with " + NameOf(mid));
             try { s.SendJson(new D { ["t"] = "trace", ["secs"] = 300 }); } catch { }
@@ -279,7 +294,7 @@ namespace ClipBridge
         public Engine(Store store, IClipboardWriter clip, IEngineUI ui)
         {
             Store = store; Clip = clip; UI = ui; Me = store.Me;
-            T.Spawn(() => { while (true) { Thread.Sleep(5000); Keepalive(); } });
+            T.Spawn(() => { while (true) { Thread.Sleep(2500); Keepalive(); } });
         }
 
         // ---- Bluetooth trace (runs on both machines during a Bluetooth speed test) ----------------------------
@@ -307,29 +322,99 @@ namespace ClipBridge
             Log(new D { ["what"] = "ble trace", ["src"] = "trace", ["note"] = (on ? "on: " : "off: ") + why + string.Concat(ble.Select(s => $"; link to {NameOf(s.PeerId)} {s.Counters()}")) });
         }
 
-        const double KeepaliveAfter = 15, DeadAfter = 40;   // seconds of silence on a Bluetooth link: ping, then reconnect
+        // seconds: of silence on a Bluetooth link before a ping; after that ping with no answer (a one-way link);
+        // of silence before the link is dropped whatever else; and even while the ping waits behind a long send
+        const double KeepaliveAfter = 10, OneWayAfter = 5, DeadAfter = 40, StuckAfter = 120;
 
-        /// Bluetooth can stop carrying data without either side being told. A quiet link gets a ping; a link that
-        /// stays silent is closed, so it is reconnected and the status shown is true.
+        /// Bluetooth can stop carrying data, in one direction or both, without either side being told. A quiet link
+        /// gets a ping; a link that doesn't answer is closed, so it is made again and the status shown is true.
         void Keepalive()
         {
             List<Session> ble;
             lock (gate) ble = sessions.Values.SelectMany(x => x).Where(x => x.Kind == "bluetooth").ToList();
+            var now = DateTime.UtcNow;
             foreach (var s in ble)
             {
-                var quiet = (DateTime.UtcNow - s.LastRecv).TotalSeconds;
-                if (quiet > DeadAfter)
+                var quiet = (now - s.LastRecv).TotalSeconds;
+                bool sendingPing = s.LastPing > s.PingDone && s.LastPing > s.LastRecv;
+                if (quiet > StuckAfter || (quiet > DeadAfter && !sendingPing))
                 {
                     Log(new D { ["what"] = "bluetooth", ["peer"] = s.PeerId, ["note"] = $"no answer for {quiet:0} s, reconnecting ({s.Counters()})" });
                     s.Close();
                 }
-                else if (quiet > KeepaliveAfter && (DateTime.UtcNow - s.LastPing).TotalSeconds > KeepaliveAfter)
+                else if (s.PingDone > s.LastRecv && (now - s.PingDone).TotalSeconds > OneWayAfter)
                 {
-                    s.LastPing = DateTime.UtcNow;
+                    Log(new D { ["what"] = "bluetooth", ["peer"] = s.PeerId, ["note"] = $"one-way link: no answer to a ping sent {(now - s.PingDone).TotalSeconds:0} s ago, reconnecting ({s.Counters()})" });
+                    s.Close();
+                }
+                else if (quiet > KeepaliveAfter && (now - s.LastPing).TotalSeconds > KeepaliveAfter)
+                {
+                    s.LastPing = now;
                     var ss = s;
-                    T.Spawn(() => ss.SendJson(new D { ["t"] = "probe", ["n"] = "keepalive", ["want"] = 0 }));
+                    T.Spawn(() => { try { ss.SendJson(new D { ["t"] = "probe", ["n"] = "keepalive", ["want"] = 0 }); ss.PingDone = DateTime.UtcNow; } catch { } });
                 }
             }
+        }
+
+        // ---- Bluetooth: who connects to whom -------------------------------------------------------------
+        /// Which side of a Bluetooth link to this member should do the connecting. A Mac can't ask for a faster
+        /// connection and Windows can, so a Mac lets a Windows or Linux machine connect to it; otherwise the member
+        /// with the smaller id connects.
+        public bool PrefersMeCentral(string mid)
+        {
+            string po; lock (gate) PeerOs.TryGetValue(mid, out po);
+            if (MyOs != "mac" && po == "mac") return true;
+            if (MyOs == "mac" && po != null && po != "mac") return false;
+            return string.CompareOrdinal(MeId, mid) < 0;
+        }
+
+        const double YieldSeconds = 20;   // how long the side that shouldn't connect waits for the other one to
+
+        /// Asked by the Bluetooth transport before it connects to a machine advertising our group: whether to connect
+        /// now. Spaces out attempts after short-lived links, doesn't dial a member we already have a live link to,
+        /// and lets the preferred side connect first. Logs only when the answer changes.
+        public bool BleMayDial(string dev)
+        {
+            var now = DateTime.UtcNow;
+            string why, text, mid; bool changed;
+            lock (gate)
+            {
+                if (!bleDev.TryGetValue(dev, out var d)) bleDev[dev] = d = new BleDial();
+                mid = d.Mid;
+                if (now < d.Next) { why = "wait"; text = $"waiting {(d.Next - now).TotalSeconds:0} s before connecting again"; }
+                else if (mid != null && sessions.TryGetValue(mid, out var l) && l.Any(x => x.Kind == "bluetooth" && (now - x.LastRecv).TotalSeconds < 20)) { why = "linked"; text = "already linked"; }
+                else if (mid != null && !PrefersMeCentral(mid) && (now - d.Seen).TotalSeconds < YieldSeconds) { why = "yield"; text = $"leaving it {YieldSeconds:0} s to connect to us first"; }
+                else { why = "dial"; text = "connecting"; }
+                changed = why != d.Why;
+                d.Why = why;
+            }
+            if (changed) Log(new D { ["what"] = "bluetooth", ["peer"] = mid, ["note"] = $"device {Tail(dev)}: {text}" });
+            return why == "dial";
+        }
+
+        static string Tail(string s) => s.Length > 8 ? s.Substring(s.Length - 8) : s;
+
+        /// Told by the Bluetooth transport when a link it made ends (or never got going).
+        public void BleDialDone(string dev, Pipe pipe, DateTime started)
+        {
+            var now = DateTime.UtcNow;
+            var mid = pipe?.PeerId;
+            var lasted = (now - started).TotalSeconds;
+            int wait;
+            lock (gate)
+            {
+                if (!bleDev.TryGetValue(dev, out var d)) bleDev[dev] = d = new BleDial();
+                if (mid != null) d.Mid = mid;
+                if (lasted >= 10) { d.Fails = 0; wait = 1; } else { d.Fails++; wait = Math.Min(30, 1 << Math.Min(d.Fails, 5)); }
+                d.Next = now.AddSeconds(wait); d.Seen = now; d.Why = null;
+            }
+            Log(new D { ["what"] = "bluetooth", ["peer"] = mid, ["note"] = $"device {Tail(dev)}: link ended after {lasted:0.0} s, next try in {wait} s" });
+        }
+
+        /// The menu's Bluetooth trace item: five minutes of trace on this machine, or off.
+        public void TraceToggle()
+        {
+            if (Tracing) SetTrace(0, "stopped from the menu"); else SetTrace(300, "started from the menu for 5 minutes");
         }
 
         public double KeepSeconds { get { var v = Store.Int("keep_seconds"); return Math.Max(30, Math.Min(Limits.KeepDefault, v == 0 ? Limits.KeepDefault : v)); } }
@@ -545,6 +630,7 @@ namespace ClipBridge
         /// Run by a transport for every new connection. Blocks for the life of the connection.
         public void HandlePipe(Pipe pipe, bool initiator)
         {
+            var orig = pipe;
             if (!initiator)
             {
                 byte[] first;
@@ -558,6 +644,7 @@ namespace ClipBridge
             Session s;
             try { s = Handshake.Member(pipe, initiator, MeId, Store.Sign, secret, LookupSignPub); }
             catch (Exception e) { Log(new D { ["what"] = "refused", ["src"] = pipe.Kind, ["note"] = e.Message }); pipe.Close(); return; }
+            orig.PeerId = s.PeerId;       // tells the transport which member was at the other end
             RunSession(s);
         }
 
@@ -570,7 +657,21 @@ namespace ClipBridge
             {
                 if (!sessions.TryGetValue(s.PeerId, out var lst)) sessions[s.PeerId] = lst = new List<Session>();
                 var twin = lst.FirstOrDefault(x => x.Kind == s.Kind);
-                if (twin != null) loser = string.CompareOrdinal(InitiatorId(twin), InitiatorId(s)) <= 0 ? s : twin;
+                if (twin != null && s.Kind == "bluetooth")
+                {
+                    // A link not heard from for 10 s is replaced; otherwise the link whose connecting side is the
+                    // preferred one stays (see PrefersMeCentral), and between equals the older one.
+                    bool me = PrefersMeCentral(s.PeerId);
+                    Func<Session, bool> pref = x => x.Initiator == me;
+                    loser = (DateTime.UtcNow - twin.LastRecv).TotalSeconds > 10 || (pref(s) && !pref(twin)) ? twin : s;
+                }
+                else if (twin != null) loser = string.CompareOrdinal(InitiatorId(twin), InitiatorId(s)) <= 0 ? s : twin;
+                if (loser != s && s.Kind == "bluetooth")
+                {
+                    if (!bleLinks.TryGetValue(s.PeerId, out var bl)) bleLinks[s.PeerId] = bl = new List<DateTime>();
+                    bl.RemoveAll(t => (DateTime.UtcNow - t).TotalSeconds > 300);
+                    bl.Add(DateTime.UtcNow);
+                }
                 if (loser != s)
                 {
                     lst.Add(s);
@@ -579,14 +680,14 @@ namespace ClipBridge
             }
             if (loser == s) { s.Close(); return; }
             loser?.Close();
-            Log(new D { ["what"] = "connected", ["src"] = s.Kind, ["peer"] = s.PeerId });
+            Log(new D { ["what"] = "connected", ["src"] = s.Kind, ["peer"] = s.PeerId, ["note"] = s.Kind == "bluetooth" ? (s.Initiator ? "we connected to it" : "it connected to us") : null });
             UI?.StateChanged();
             string reason = "";
             try
             {
                 s.SendJson(Bundle());
                 long c; string o; lock (gate) { c = appliedCtr; o = appliedOrigin; }
-                s.SendJson(new D { ["t"] = "hello", ["ctr"] = c, ["origin"] = o, ["port"] = ListenPort });
+                s.SendJson(new D { ["t"] = "hello", ["ctr"] = c, ["origin"] = o, ["port"] = ListenPort, ["os"] = MyOs });
                 if (s.Kind == "bluetooth") { if (Tracing) s.Tracer = Trace; if (s.Initiator) Probe(s); }
                 while (true)
                 {
@@ -641,6 +742,7 @@ namespace ClipBridge
             {
                 case "members": MergeMembers(m, s.PeerId); break;
                 case "hello":
+                    { var os = m.Str("os"); if (os == "mac" || os == "windows" || os == "linux") lock (gate) PeerOs[s.PeerId] = os; }
                     if (s.Kind == "network" && s.Pipe.PeerIp != null && m.Int("port") > 0)
                         foreach (var tp in Transports.ToList()) (tp as Lan)?.PeerListening(s.Pipe.PeerIp, (int)m.Int("port"), s);
                     D lm; byte[] ld; double la;

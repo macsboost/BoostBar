@@ -1,6 +1,8 @@
 """Bluetooth Low Energy transport on BlueZ, through D-Bus (Gio). Central and peripheral.
 NOT YET RUN ON REAL HARDWARE: written to PROTOCOL.md section 3; the test log's "bluetooth" lines say what happens.
-Peripheral limit on BlueZ: indications go to every subscriber, so one central at a time per service."""
+Data goes without per-piece replies (notifications one way, writes without response the other), so several
+pieces travel in each radio slot; the radio still resends anything lost, and the secure channel rejects any gap.
+Peripheral limit on BlueZ: notifications go to every subscriber, so one central at a time per service."""
 import threading
 import time
 
@@ -11,6 +13,8 @@ from . import proto as P
 
 RX = "c1b0b001-7a3c-4c1b-9b1d-626f6f737462"
 TX = "c1b0b002-7a3c-4c1b-9b1d-626f6f737462"
+RX_FLAGS = ["write", "write-without-response"]
+TX_FLAGS = ["notify"]
 BLUEZ = "org.bluez"
 APP = "/com/macsboost/clipbridge"
 
@@ -102,9 +106,19 @@ class Ble:
     invite_changed = group_changed
 
     def _tick(self):
+        n = 0
         while True:
-            time.sleep(15)
-            GLib.idle_add(self._sync)
+            time.sleep(2)
+            n += 1
+            if n % 8 == 0:
+                GLib.idle_add(self._sync)
+            GLib.idle_add(self._recheck)            # devices we held back from may be ready to dial now
+
+    def _recheck(self):
+        if self.scanning_for:
+            for o in self.om.get_objects():
+                self._device_seen(o)
+        return False
 
     def _sync(self):
         try:
@@ -120,7 +134,7 @@ class Ble:
         for i, (uuid, s) in enumerate(self.services.items()):
             sp = s["path"]
             out[sp] = {"org.bluez.GattService1": {"UUID": GLib.Variant("s", uuid), "Primary": GLib.Variant("b", True)}}
-            for cp, cu, flags in ((sp + "/rx", RX, ["write"]), (sp + "/tx", TX, ["indicate"])):
+            for cp, cu, flags in ((sp + "/rx", RX, RX_FLAGS), (sp + "/tx", TX, TX_FLAGS)):
                 out[cp] = {"org.bluez.GattCharacteristic1": {
                     "UUID": GLib.Variant("s", cu), "Service": GLib.Variant("o", sp), "Flags": GLib.Variant("as", flags)}}
         inv.return_value(GLib.Variant("(a{oa{sa{sv}}})", (out,)))
@@ -156,10 +170,10 @@ class Ble:
             s["reg"].append(self.bus.register_object(sp, svc_i, None, self._prop(
                 {"UUID": GLib.Variant("s", uuid), "Primary": GLib.Variant("b", True)}), None))
             s["reg"].append(self.bus.register_object(sp + "/rx", chr_i, lambda *a, u=uuid: self._chr_call(u, *a), self._prop(
-                {"UUID": GLib.Variant("s", RX), "Service": GLib.Variant("o", sp), "Flags": GLib.Variant("as", ["write"]),
+                {"UUID": GLib.Variant("s", RX), "Service": GLib.Variant("o", sp), "Flags": GLib.Variant("as", RX_FLAGS),
                  "Value": GLib.Variant("ay", b"")}), None))
             s["reg"].append(self.bus.register_object(sp + "/tx", chr_i, lambda *a, u=uuid: self._chr_call(u, *a), self._prop(
-                {"UUID": GLib.Variant("s", TX), "Service": GLib.Variant("o", sp), "Flags": GLib.Variant("as", ["indicate"]),
+                {"UUID": GLib.Variant("s", TX), "Service": GLib.Variant("o", sp), "Flags": GLib.Variant("as", TX_FLAGS),
                  "Value": GLib.Variant("ay", b"")}), None))
             self.services[uuid] = s
         try:
@@ -197,8 +211,10 @@ class Ble:
                     s["pipe"].close()
                 mtu = int(opts.get("mtu", 23))
                 s["device"], s["deframer"] = dev, P.Deframer()
-                s["pipe"] = P.QueuePipe(lambda frame, s=s, mtu=mtu: self._indicate(s, frame, mtu), "bluetooth")
+                s["pipe"] = P.QueuePipe(lambda frame, s=s, mtu=mtu: self._notify_out(s, frame, mtu), "bluetooth")
                 s["knocked"] = knock
+                self._log(f"connected as peripheral to {str(dev)[-17:]}, piece size {max(20, min(mtu - 3, 500))} bytes, "
+                          f"fast mode (notifications)" + ("" if knock else ", no knock first"))
                 w = self.invite_waiter
                 if w and w[0] == uuid:              # we are the joiner and the inviter connected to us
                     w[2].setdefault("pipe", s["pipe"])
@@ -221,7 +237,11 @@ class Ble:
         elif method == "Confirm":
             s["confirm"].set()
             inv.return_value(None)
+        elif method == "StartNotify":
+            self._log("a machine subscribed to our notifications")
+            inv.return_value(None)
         elif method == "StopNotify":
+            self._log("a machine unsubscribed from our notifications")
             if s["pipe"]:
                 s["pipe"].close()
             inv.return_value(None)
@@ -230,17 +250,15 @@ class Ble:
         else:
             inv.return_value(None)
 
-    def _indicate(self, s, frame, mtu):
+    def _notify_out(self, s, frame, mtu):
         data = P.frame(frame)
         step = max(20, min(mtu - 3, 500))
         for i in range(0, len(data), step):
             t0 = time.time()
-            s["confirm"].clear()
             self.bus.emit_signal(None, s["path"] + "/tx", "org.freedesktop.DBus.Properties", "PropertiesChanged",
                                  GLib.Variant("(sa{sv}as)", ("org.bluez.GattCharacteristic1",
                                                              {"Value": GLib.Variant("ay", data[i:i + step])}, [])))
-            ok = s["confirm"].wait(1.0)
-            self.e.trace("ble indicate", f"{min(step, len(data) - i)} B " + (f"confirmed in {(time.time() - t0) * 1000:.1f} ms" if ok else "NOT confirmed within 1 s"))
+            self.e.trace("ble notify", f"{min(step, len(data) - i)} B handed to BlueZ in {(time.time() - t0) * 1000:.1f} ms")
 
     # ---- central -----------------------------------------------------------------------------------------
     def _sync_scan(self):
@@ -271,6 +289,7 @@ class Ble:
             self._device_seen(obj)
             c = changed.unpack()
             if c.get("Connected") is False:
+                self._log(f"link to {obj.get_object_path()[-17:]} dropped by the system")
                 p = self.central_up.pop(obj.get_object_path(), None)
                 if p:
                     p.close()
@@ -294,10 +313,14 @@ class Ble:
         if not hit or path in self.central_up:
             return
         uuid = sorted(hit)[0]
+        secret = self.e.group_secret()
+        if secret and uuid == C.group_ble_uuid(secret) and not self.e.ble_may_dial(path):
+            return                                  # invitations are always dialed at once
         self.central_up[path] = None
         threading.Thread(target=self._connect, args=(path, uuid), daemon=True).start()
 
     def _connect(self, path, uuid):
+        started, pipe = time.time(), None
         try:
             self._call(path, "org.bluez.Device1", "Connect", None, 30000)
             rx = tx = None
@@ -317,12 +340,16 @@ class Ble:
                 raise RuntimeError("ClipBridge service not found on the device")
             rxp, txp = rx.get_object_path(), tx.get_object_path()
             rxi = rx.get_interface("org.bluez.GattCharacteristic1")
+            fl = rxi.get_cached_property("Flags")
+            fast = "write-without-response" in (fl.unpack() if fl else [])
+            wtype = "command" if fast else "request"
 
             def piece():
                 # The MTU is agreed just after connecting, so it is read for every frame, not once.
                 m = rxi.get_cached_property("MTU")
                 return max(20, min((m.unpack() if m else 23) - 3, 500))
-            self._log(f"connected as central, piece size {piece()} bytes")
+            self._log(f"connected as central to {path[-17:]}, piece size {piece()} bytes, "
+                      + ("fast mode (writes without response)" if fast else "slow mode (acknowledged writes: older ClipBridge)"))
 
             def out(frame):
                 data = P.frame(frame)
@@ -332,17 +359,18 @@ class Ble:
                     t0 = time.time()
                     try:
                         self._call(rxp, "org.bluez.GattCharacteristic1", "WriteValue", GLib.Variant(
-                            "(aya{sv})", (data[i:i + step], {"type": GLib.Variant("s", "request")})))
+                            "(aya{sv})", (data[i:i + step], {"type": GLib.Variant("s", wtype)})))
                     except Exception as ex:
                         self.e.trace("ble write", f"{min(step, len(data) - i)} B FAILED after {(time.time() - t0) * 1000:.0f} ms: {ex}")
                         raise P.PipeClosed(str(ex))
-                    self.e.trace("ble write", f"{min(step, len(data) - i)} B acknowledged in {(time.time() - t0) * 1000:.1f} ms")
+                    self.e.trace("ble write", f"{min(step, len(data) - i)} B " + ("sent" if fast else "acknowledged")
+                                 + f" in {(time.time() - t0) * 1000:.1f} ms")
                     i += step
             pipe = P.QueuePipe(out, "bluetooth")
             de = P.Deframer()
 
             def got(data):
-                self.e.trace("ble piece in", f"{len(data)} B indicated to us")
+                self.e.trace("ble piece in", f"{len(data)} B notified to us")
                 try:
                     for f in de.push(data):
                         pipe.feed(f)
@@ -370,6 +398,8 @@ class Ble:
         except Exception as ex:
             self._log(f"connect failed: {ex}")
         finally:
+            if not (self.invite_waiter and self.invite_waiter[0] == uuid):
+                self.e.ble_dial_done(path, pipe, started)
             if self.central_up.get(path) is None or not (self.invite_waiter and self.invite_waiter[2].get("pipe")):
                 self.central_up.pop(path, None)
 

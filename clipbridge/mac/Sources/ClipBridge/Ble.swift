@@ -1,5 +1,6 @@
 // Bluetooth Low Energy transport (CoreBluetooth), central and peripheral. See PROTOCOL.md section 3.
-// NOT YET RUN ON REAL HARDWARE: the test log's "bluetooth" lines say what happens.
+// Data goes without per-piece replies (notifications one way, writes without response the other), so several
+// pieces travel in each radio slot; the radio still resends anything lost, and the secure channel rejects any gap.
 import CoreBluetooth
 import Foundation
 
@@ -20,6 +21,7 @@ final class Ble: NSObject, Transport, CBCentralManagerDelegate, CBPeripheralDele
     // central side
     private var links: [UUID: Link] = [:]
     private var scanning: Set<String> = []
+    private var seen: [UUID: (p: CBPeripheral, uuid: String)] = [:]   // advertisers of our group, to dial when allowed
     private var waiter: (uuid: String, sem: DispatchSemaphore, set: (Pipe) -> Bool)?
 
     final class Link {
@@ -30,7 +32,10 @@ final class Ble: NSObject, Transport, CBCentralManagerDelegate, CBPeripheralDele
         var pipe: QueuePipe?
         let de = Deframer()
         let wrote = DispatchSemaphore(value: 0)
+        let room = DispatchSemaphore(value: 0)
         var failed = false
+        var started = Date()
+        var group = false                  // a link to our group (dial rules apply), not an invitation
         init(_ p: CBPeripheral, _ uuid: String) { self.p = p; self.uuid = uuid }
     }
 
@@ -40,7 +45,14 @@ final class Ble: NSObject, Transport, CBCentralManagerDelegate, CBPeripheralDele
         central = CBCentralManager(delegate: self, queue: q)
         periph = CBPeripheralManager(delegate: self, queue: q)
         engine.transports.append(self)
-        spawn { while true { Thread.sleep(forTimeInterval: 15); self.sync() } }
+        spawn {
+            var n = 0
+            while true {
+                Thread.sleep(forTimeInterval: 2); n += 1
+                if n % 8 == 0 { self.sync() }
+                self.q.async { self.redial() }      // machines we held back from may be ready to dial now
+            }
+        }
     }
 
     private func log(_ s: String) { engine.log(["what": "bluetooth", "note": s]) }
@@ -79,8 +91,8 @@ final class Ble: NSObject, Transport, CBCentralManagerDelegate, CBPeripheralDele
         for u in want where services[u] == nil {
             let s = CBMutableService(type: CBUUID(string: u), primary: true)
             s.characteristics = [
-                CBMutableCharacteristic(type: Ble.rxUUID, properties: [.write], value: nil, permissions: [.writeable]),
-                CBMutableCharacteristic(type: Ble.txUUID, properties: [.indicate], value: nil, permissions: [.readable]),
+                CBMutableCharacteristic(type: Ble.rxUUID, properties: [.write, .writeWithoutResponse], value: nil, permissions: [.writeable]),
+                CBMutableCharacteristic(type: Ble.txUUID, properties: [.notify], value: nil, permissions: [.readable]),
             ]
             periph.add(s)
             services[u] = s
@@ -132,19 +144,19 @@ final class Ble: NSObject, Transport, CBCentralManagerDelegate, CBPeripheralDele
                             if !sent {
                                 refused += 1
                                 if Date() > deadline {
-                                    self.engine.trace("ble indicate", "\(piece.count) B GAVE UP: queue full for 20 s (\(refused) tries)")
+                                    self.engine.trace("ble notify", "\(piece.count) B GAVE UP: queue full for 20 s (\(refused) tries)")
                                     throw PipeClosed("bluetooth send stalled for 20 s")
                                 }
                                 _ = self.ready.wait(timeout: .now() + 0.05)
                             }
                         }
-                        self.engine.trace("ble indicate", String(format: "%d B queued after %.1f ms", piece.count, Date().timeIntervalSince(t0) * 1000)
+                        self.engine.trace("ble notify", String(format: "%d B queued after %.1f ms", piece.count, Date().timeIntervalSince(t0) * 1000)
                                           + (refused > 0 ? " (queue full \(refused) times first)" : ""))
                         i += step
                     }
                 }
                 inPipes[key] = (pipe, Deframer(), knock)
-                log("connected as peripheral, piece size \(r.central.maximumUpdateValueLength) bytes")
+                log("connected as peripheral to central \(r.central.identifier.uuidString.prefix(8)), piece size \(r.central.maximumUpdateValueLength) bytes, fast mode (notifications)" + (knock ? "" : ", no knock first"))
                 if let w = waiter, w.uuid == svc {
                     if w.set(pipe) { w.sem.signal() }
                 } else {
@@ -173,7 +185,12 @@ final class Ble: NSObject, Transport, CBCentralManagerDelegate, CBPeripheralDele
         ready.signal()
     }
 
+    func peripheralManager(_ p: CBPeripheralManager, central: CBCentral, didSubscribeTo ch: CBCharacteristic) {
+        log("central \(central.identifier.uuidString.prefix(8)) subscribed, piece size \(central.maximumUpdateValueLength) bytes")
+    }
+
     func peripheralManager(_ p: CBPeripheralManager, central: CBCentral, didUnsubscribeFrom ch: CBCharacteristic) {
+        log("central \(central.identifier.uuidString.prefix(8)) unsubscribed")
         guard let svc = ch.service?.uuid.uuidString.lowercased() else { return }
         let key = central.identifier.uuidString + "|" + svc
         inPipes.removeValue(forKey: key)?.pipe.close()
@@ -200,13 +217,46 @@ final class Ble: NSObject, Transport, CBCentralManagerDelegate, CBPeripheralDele
     }
 
     func centralManager(_ c: CBCentralManager, didDiscover p: CBPeripheral, advertisementData: [String: Any], rssi: NSNumber) {
-        guard links[p.identifier] == nil else { return }
         let adv = ((advertisementData[CBAdvertisementDataServiceUUIDsKey] as? [CBUUID]) ?? [])
             + ((advertisementData[CBAdvertisementDataOverflowServiceUUIDsKey] as? [CBUUID]) ?? [])
         guard let uuid = adv.map({ $0.uuidString.lowercased() }).first(where: { scanning.contains($0) }) else { return }
-        links[p.identifier] = Link(p, uuid)
+        seen[p.identifier] = (p, uuid)
+        dial(p, uuid)
+    }
+
+    private func groupUUID() -> String? { engine.groupSecret().map { C.groupBleUUID($0) } }
+
+    /// Connects to an advertiser unless the engine's dial rules say to wait. Invitations are always dialed at once.
+    private func dial(_ p: CBPeripheral, _ uuid: String) {
+        guard links[p.identifier] == nil, central.state == .poweredOn, scanning.contains(uuid) else { return }
+        let group = uuid == groupUUID()
+        if group && !engine.bleMayDial(p.identifier.uuidString) { return }
+        let l = Link(p, uuid)
+        l.group = group
+        links[p.identifier] = l
         p.delegate = self
-        c.connect(p, options: nil)
+        central.connect(p, options: nil)
+        // CoreBluetooth never gives up on a connection by itself: a machine that went away would hold it forever.
+        q.asyncAfter(deadline: .now() + 15) { [weak self] in
+            guard let self = self, let cur = self.links[p.identifier], cur === l, l.pipe == nil else { return }
+            self.log("connection to \(p.identifier.uuidString.prefix(8)) not set up within 15 s, cancelling")
+            self.central.cancelPeripheralConnection(p)
+        }
+    }
+
+    private func redial() {
+        seen = seen.filter { scanning.contains($0.value.uuid) }
+        for (_, v) in seen { dial(v.p, v.uuid) }
+    }
+
+    /// A link this machine made has ended or failed: tell the engine (for the dial rules) and forget it.
+    private func finish(_ p: CBPeripheral, _ why: String) {
+        guard let l = links.removeValue(forKey: p.identifier) else { return }
+        l.failed = true
+        l.wrote.signal(); l.room.signal()
+        l.pipe?.close()
+        if !why.isEmpty { log(why) }
+        if l.group { engine.bleDialDone(p.identifier.uuidString, pipe: l.pipe, started: l.started) }
     }
 
     func centralManager(_ c: CBCentralManager, didConnect p: CBPeripheral) {
@@ -215,24 +265,16 @@ final class Ble: NSObject, Transport, CBCentralManagerDelegate, CBPeripheralDele
     }
 
     func centralManager(_ c: CBCentralManager, didFailToConnect p: CBPeripheral, error: Error?) {
-        log("connect failed: \(error?.localizedDescription ?? "?")")
-        links.removeValue(forKey: p.identifier)
+        finish(p, "connect to \(p.identifier.uuidString.prefix(8)) failed: \(error?.localizedDescription ?? "?")")
     }
 
     func centralManager(_ c: CBCentralManager, didDisconnectPeripheral p: CBPeripheral, error: Error?) {
-        if let l = links.removeValue(forKey: p.identifier) {
-            l.failed = true
-            l.wrote.signal()
-            l.pipe?.close()
-        }
-        // let the same peripheral be found again
-        let want = Array(scanning)
-        scanning = []
-        syncScan(want)
+        finish(p, "link to \(p.identifier.uuidString.prefix(8)) closed" + (error.map { " by the system: \($0.localizedDescription)" } ?? ""))
     }
 
     func peripheral(_ p: CBPeripheral, didDiscoverServices error: Error?) {
         guard let l = links[p.identifier], let s = p.services?.first(where: { $0.uuid.uuidString.lowercased() == l.uuid }) else {
+            log("ClipBridge service not found on \(p.identifier.uuidString.prefix(8)), cancelling")
             central.cancelPeripheralConnection(p); return
         }
         p.discoverCharacteristics([Ble.rxUUID, Ble.txUUID], for: s)
@@ -242,31 +284,60 @@ final class Ble: NSObject, Transport, CBCentralManagerDelegate, CBPeripheralDele
         guard let l = links[p.identifier] else { return }
         l.rx = s.characteristics?.first { $0.uuid == Ble.rxUUID }
         l.tx = s.characteristics?.first { $0.uuid == Ble.txUUID }
-        guard l.rx != nil, let tx = l.tx else { central.cancelPeripheralConnection(p); return }
+        guard l.rx != nil, let tx = l.tx else {
+            log("ClipBridge characteristics not found on \(p.identifier.uuidString.prefix(8)), cancelling")
+            central.cancelPeripheralConnection(p); return
+        }
         p.setNotifyValue(true, for: tx)
     }
 
     func peripheral(_ p: CBPeripheral, didUpdateNotificationStateFor ch: CBCharacteristic, error: Error?) {
         guard let l = links[p.identifier], l.pipe == nil, ch.isNotifying, let rx = l.rx else { return }
+        // Writes without response when the other side offers them (every 0.4.3 or later): no wait for a reply per
+        // piece, only for room in the system's send queue.
+        let fast = rx.properties.contains(.writeWithoutResponse)
         let pipe = QueuePipe(kind: "bluetooth") { [weak self] frame in
             guard let self = self else { throw PipeClosed("closed") }
             let all = ClipBridge.frame(frame)
-            let step = max(20, min(512, p.maximumWriteValueLength(for: .withResponse)))
+            let step = max(20, min(512, p.maximumWriteValueLength(for: fast ? .withoutResponse : .withResponse)))
             var i = 0
             while i < all.count {
                 let piece = all.subdata(in: i..<min(all.count, i + step))
                 let t0 = Date()
-                self.q.async { p.writeValue(piece, for: rx, type: .withResponse) }
-                if l.wrote.wait(timeout: .now() + 10) != .success || l.failed {
-                    self.engine.trace("ble write", String(format: "%d B FAILED after %.0f ms", piece.count, Date().timeIntervalSince(t0) * 1000))
-                    throw PipeClosed("bluetooth write failed")
+                if fast {
+                    var refused = 0
+                    let deadline = Date().addingTimeInterval(20)
+                    while true {
+                        if l.failed { throw PipeClosed("bluetooth link closed") }
+                        let sent: Bool = self.q.sync {
+                            guard p.canSendWriteWithoutResponse else { return false }
+                            p.writeValue(piece, for: rx, type: .withoutResponse)
+                            return true
+                        }
+                        if sent { break }
+                        refused += 1
+                        if Date() > deadline {
+                            self.engine.trace("ble write", "\(piece.count) B GAVE UP: queue full for 20 s (\(refused) tries)")
+                            throw PipeClosed("bluetooth send stalled for 20 s")
+                        }
+                        _ = l.room.wait(timeout: .now() + 0.05)
+                    }
+                    self.engine.trace("ble write", String(format: "%d B queued after %.1f ms", piece.count, Date().timeIntervalSince(t0) * 1000)
+                                      + (refused > 0 ? " (queue full \(refused) times first)" : ""))
+                } else {
+                    self.q.async { p.writeValue(piece, for: rx, type: .withResponse) }
+                    if l.wrote.wait(timeout: .now() + 10) != .success || l.failed {
+                        self.engine.trace("ble write", String(format: "%d B FAILED after %.0f ms", piece.count, Date().timeIntervalSince(t0) * 1000))
+                        throw PipeClosed("bluetooth write failed")
+                    }
+                    self.engine.trace("ble write", String(format: "%d B acknowledged in %.1f ms", piece.count, Date().timeIntervalSince(t0) * 1000))
                 }
-                self.engine.trace("ble write", String(format: "%d B acknowledged in %.1f ms", piece.count, Date().timeIntervalSince(t0) * 1000))
                 i += step
             }
         }
         l.pipe = pipe
-        log("connected as central, piece size \(p.maximumWriteValueLength(for: .withResponse)) bytes")
+        log("connected as central to \(p.identifier.uuidString.prefix(8)), piece size \(p.maximumWriteValueLength(for: fast ? .withoutResponse : .withResponse)) bytes, "
+            + (fast ? "fast mode (writes without response)" : "slow mode (acknowledged writes: older ClipBridge)"))
         let uuid = l.uuid
         let mine = myInviteUUID()
         let w = waiter
@@ -278,7 +349,10 @@ final class Ble: NSObject, Transport, CBCentralManagerDelegate, CBPeripheralDele
             }
             // Connecting to our own open invitation means the joiner is advertising: it speaks first.
             self.engine.handlePipe(pipe, initiator: uuid != mine)
-            self.q.async { self.central.cancelPeripheralConnection(p) }
+            self.q.async {
+                self.log("session with \(p.identifier.uuidString.prefix(8)) over, disconnecting")
+                self.central.cancelPeripheralConnection(p)
+            }
         }
     }
 
@@ -288,9 +362,13 @@ final class Ble: NSObject, Transport, CBCentralManagerDelegate, CBPeripheralDele
         l.wrote.signal()
     }
 
+    func peripheralIsReady(toSendWriteWithoutResponse p: CBPeripheral) {
+        links[p.identifier]?.room.signal()
+    }
+
     func peripheral(_ p: CBPeripheral, didUpdateValueFor ch: CBCharacteristic, error: Error?) {
         guard let l = links[p.identifier], let d = ch.value, let pipe = l.pipe else { return }
-        engine.trace("ble piece in", "\(d.count) B indicated to us")
+        engine.trace("ble piece in", "\(d.count) B notified to us")
         if let frames = try? l.de.push(d) { frames.forEach { pipe.feed($0) } } else { pipe.close() }
     }
 

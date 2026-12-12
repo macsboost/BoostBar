@@ -18,7 +18,8 @@ SPEED_TEST_BYTES = 64 * 1024
 MB = 1024 * 1024
 # Speed test per path: first size, the smaller size used when the first would take too long, that limit in
 # seconds, and the piece size.
-SPEED_PLANS = {"network": (10 * MB, 1 * MB, 20.0, 256 * 1024), "bluetooth": (64 * 1024, 16 * 1024, 60.0, 2 * 1024)}
+SPEED_PLANS = {"network": (10 * MB, 1 * MB, 20.0, 256 * 1024), "bluetooth": (256 * 1024, 64 * 1024, 60.0, 4 * 1024)}
+MY_OS = "linux"
 SPEED_MAX = 16 * MB
 SPEED_CHECK_AFTER = 2.0       # seconds into the first size before deciding it would take too long
 LIMIT_BLUETOOTH = 4 * 1024 * 1024
@@ -145,6 +146,10 @@ class Engine:
         self.watch_only = False
         self.trace_until = 0.0        # Bluetooth trace runs until this time (set by a Bluetooth speed test)
         self._trace_n = 0
+        self.peer_os = {}             # peer_id -> "mac", "windows" or "linux", from its hello
+        self.ble_dev = {}             # Bluetooth device we may connect to -> dialing state (see ble_may_dial)
+        self.ble_links = {}           # peer_id -> times a Bluetooth link to it was made, for the stability check
+        self.last_speed_note = None   # why the last speed test did not run, for the window
         threading.Thread(target=self._keepalive, daemon=True).start()
 
     def keep_seconds(self):
@@ -389,6 +394,7 @@ class Engine:
     # ---- sessions ----------------------------------------------------------------------------------------
     def handle_pipe(self, pipe: P.Pipe, initiator: bool):
         """Run by a transport for every new connection. Blocks for the life of the connection."""
+        orig = pipe
         if not initiator:
             # Peek the first frame to tell a pairing attempt from a member session.
             try:
@@ -410,6 +416,7 @@ class Engine:
             self._log(what="refused", src=pipe.kind, note=str(e))
             pipe.close()
             return
+        orig.peer_id = s.peer_id                # tells the transport which member was at the other end
         self._run_session(s)
 
     def _run_session(self, s: P.Session):
@@ -420,7 +427,15 @@ class Engine:
             init = lambda x: self.me["id"] if x.initiator else x.peer_id
             twin = next((e for e in lst if e.kind == s.kind), None)
             loser = None
-            if twin is not None:
+            if twin is not None and s.kind == "bluetooth":
+                # Bluetooth: a link not heard from for 10 s is replaced; otherwise the link whose connecting
+                # side is the preferred one stays (see _prefers_me_central), and between equals the older one.
+                pref = lambda x: x.initiator == self._prefers_me_central(s.peer_id)
+                if time.time() - twin.last_recv > 10 or (pref(s) and not pref(twin)):
+                    loser = twin
+                else:
+                    loser = s
+            elif twin is not None:
                 loser = s if init(twin) <= init(s) else twin
             lst.append(s)
             lst.sort(key=lambda x: (ROUTE_ORDER.get(x.kind, 9), init(x)))
@@ -431,11 +446,17 @@ class Engine:
                 self.sessions[s.peer_id].remove(s)
             s.close()
             return
-        self._log(what="connected", src=s.kind, peer=s.peer_id)
+        if s.kind == "bluetooth":
+            with self.lock:
+                self.ble_links.setdefault(s.peer_id, []).append(time.time())
+                self.ble_links[s.peer_id] = [t for t in self.ble_links[s.peer_id] if time.time() - t < 300]
+        self._log(what="connected", src=s.kind, peer=s.peer_id,
+                  note=("we connected to it" if s.initiator else "it connected to us") if s.kind == "bluetooth" else None)
         self.ui.state_changed()
         try:
             s.send_json(self._bundle())
-            s.send_json({"t": "hello", "ctr": self.applied[0], "origin": self.applied[1], "port": self.listen_port})
+            s.send_json({"t": "hello", "ctr": self.applied[0], "origin": self.applied[1], "port": self.listen_port,
+                         "os": MY_OS})
             if s.kind == "bluetooth":
                 if self.tracing():
                     s.tracer = self.trace
@@ -487,26 +508,101 @@ class Engine:
         self._log(what="ble trace", src="trace", note=("on: " if on else "off: ") + why
                   + "".join(f"; link to {self.name_of(s.peer_id)} {s.counters()}" for s in ble))
 
-    KEEPALIVE_AFTER = 15.0    # seconds of silence on a Bluetooth link before sending a ping
-    DEAD_AFTER = 40.0         # seconds of silence before the link is dropped and made again
+    KEEPALIVE_AFTER = 10.0    # seconds of silence on a Bluetooth link before sending a ping
+    ONE_WAY_AFTER = 5.0       # seconds after that ping went out with no answer: the link only works one way
+    DEAD_AFTER = 40.0         # seconds of silence before the link is dropped, whatever else is going on
+    STUCK_AFTER = 120.0       # ... even while the ping is still waiting behind a long send
 
     def _keepalive(self):
-        """Bluetooth can stop carrying data without either side being told. A quiet link gets a ping; a link
-        that stays silent is closed, so it is reconnected and the status shown is true."""
+        """Bluetooth can stop carrying data, in one direction or both, without either side being told. A quiet
+        link gets a ping; a link that doesn't answer is closed, so it is made again and the status shown is true."""
         while True:
-            time.sleep(5)
+            time.sleep(2.5)
             now = time.time()
             with self.lock:
                 ble = [x for ss in self.sessions.values() for x in ss if x.kind == "bluetooth"]
             for s in ble:
                 quiet = now - s.last_recv
-                if quiet > self.DEAD_AFTER:
+                done = getattr(s, "ping_done", 0.0)
+                sending_ping = s.last_ping > done and s.last_ping > s.last_recv
+                if quiet > self.STUCK_AFTER or (quiet > self.DEAD_AFTER and not sending_ping):
                     self._log(what="bluetooth", peer=s.peer_id, note=f"no answer for {quiet:.0f} s, reconnecting ({s.counters()})")
+                    s.close()
+                elif done > s.last_recv and now - done > self.ONE_WAY_AFTER:
+                    self._log(what="bluetooth", peer=s.peer_id,
+                              note=f"one-way link: no answer to a ping sent {now - done:.0f} s ago, reconnecting ({s.counters()})")
                     s.close()
                 elif quiet > self.KEEPALIVE_AFTER and now - s.last_ping > self.KEEPALIVE_AFTER:
                     s.last_ping = now
-                    threading.Thread(target=self._send_quiet, args=(s, {"t": "probe", "n": "keepalive", "want": 0}),
-                                     daemon=True).start()
+                    threading.Thread(target=self._send_ping, args=(s,), daemon=True).start()
+
+    @staticmethod
+    def _send_ping(s):
+        try:
+            s.send_json({"t": "probe", "n": "keepalive", "want": 0})
+            s.ping_done = time.time()
+        except Exception:
+            pass
+
+    # ---- Bluetooth: who connects to whom ----------------------------------------------------------------
+    def _prefers_me_central(self, mid):
+        """Which side of a Bluetooth link to this member should do the connecting. A Mac can't ask for a faster
+        connection and Windows can, so a Mac lets a Windows or Linux machine connect to it; otherwise the
+        member with the smaller id connects."""
+        po = self.peer_os.get(mid)
+        if MY_OS != "mac" and po == "mac":
+            return True
+        if MY_OS == "mac" and po and po != "mac":
+            return False
+        return self.me["id"] < mid
+
+    YIELD_SECONDS = 20.0      # how long the side that shouldn't connect waits for the other one to
+
+    def ble_may_dial(self, dev):
+        """Asked by a Bluetooth transport before it connects to a machine advertising our group: whether to
+        connect now. Spaces out attempts after short-lived links, doesn't dial a member we already have a live
+        link to, and lets the preferred side connect first. Logs only when the answer changes."""
+        now = time.time()
+        with self.lock:
+            d = self.ble_dev.setdefault(dev, {"mid": None, "next": 0.0, "fails": 0, "seen": now, "why": None})
+            mid = d["mid"]
+            if now < d["next"]:
+                why, text = "wait", f"waiting {d['next'] - now:.0f} s before connecting again"
+            elif mid and any(x.kind == "bluetooth" and now - x.last_recv < 20 for x in self.sessions.get(mid, [])):
+                why, text = "linked", "already linked"
+            elif mid and not self._prefers_me_central(mid) and now - d["seen"] < self.YIELD_SECONDS:
+                why, text = "yield", f"leaving it {self.YIELD_SECONDS:.0f} s to connect to us first"
+            else:
+                why, text = "dial", "connecting"
+            changed = why != d["why"]
+            d["why"] = why
+        if changed:
+            self._log(what="bluetooth", peer=mid, note=f"device {dev[-8:]}: {text}")
+        return why == "dial"
+
+    def ble_dial_done(self, dev, pipe, started):
+        """Told by a Bluetooth transport when a link it made ends (or never got going)."""
+        now = time.time()
+        mid = getattr(pipe, "peer_id", None) if pipe is not None else None
+        lasted = now - started
+        with self.lock:
+            d = self.ble_dev.setdefault(dev, {"mid": None, "next": 0.0, "fails": 0, "seen": now, "why": None})
+            if mid:
+                d["mid"] = mid
+            if lasted >= 10:
+                d["fails"], wait = 0, 1
+            else:
+                d["fails"] += 1
+                wait = min(30, 2 ** d["fails"])
+            d["next"], d["seen"], d["why"] = now + wait, now, None
+        self._log(what="bluetooth", peer=mid, note=f"device {dev[-8:]}: link ended after {lasted:.1f} s, next try in {wait} s")
+
+    def trace_toggle(self):
+        """The menu's Bluetooth trace item: five minutes of trace on this machine, or off."""
+        if self.tracing():
+            self.set_trace(0, "stopped from the menu")
+        else:
+            self.set_trace(300, "started from the menu for 5 minutes")
 
     @staticmethod
     def _send_quiet(s, msg):
@@ -560,6 +656,8 @@ class Engine:
         if t == "members":
             self._merge_members(m, from_id=s.peer_id)
         elif t == "hello":
+            if m.get("os") in ("mac", "windows", "linux"):
+                self.peer_os[s.peer_id] = m["os"]
             ip = getattr(s.pipe, "peer_ip", None)
             if s.kind == "network" and ip and m.get("port"):
                 for tr_ in self.transports:
@@ -971,8 +1069,17 @@ class Engine:
         progress = progress or (lambda **k: None)
         cancelled = cancelled or (lambda: False)
         s = self.session_for(mid, kind)
+        self.last_speed_note = None
         if s is None:
             return None
+        if kind == "bluetooth":
+            with self.lock:
+                n = len([t for t in self.ble_links.get(mid, []) if time.time() - t < 60])
+            if n >= 3:
+                self.last_speed_note = (f"not tested: the Bluetooth link to {self.name_of(mid)} reconnected {n} times "
+                                        "in the last minute. Try again when it has settled.")
+                self._log(what="speed test", src=kind, peer=mid, note=self.last_speed_note)
+                return None
         if kind == "bluetooth":                     # trace this machine and the other one while the test runs
             self.set_trace(300, f"Bluetooth speed test with {self.name_of(mid)}")
             self._send_quiet(s, {"t": "trace", "secs": 300})

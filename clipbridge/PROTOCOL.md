@@ -46,19 +46,31 @@ invite beacon. Each app listens for TCP on 47866 if free, else any port.
 ### Bluetooth
 A machine that can advertise publishes one GATT service per id it answers to (its group id, and the invite id
 while an invitation is open) and advertises those ids. Each service has two characteristics:
-- `c1b0b001-7a3c-4c1b-9b1d-626f6f737462`: write with response (central to peripheral)
-- `c1b0b002-7a3c-4c1b-9b1d-626f6f737462`: indicate (peripheral to central)
+- `c1b0b001-7a3c-4c1b-9b1d-626f6f737462`: write without response, and write (central to peripheral)
+- `c1b0b002-7a3c-4c1b-9b1d-626f6f737462`: notify (peripheral to central)
 
-Both directions are acknowledged by the radio, so nothing is dropped. Each direction is a byte stream of frames
+Since 0.4.3 data goes without a reply per piece: the central writes without response and the peripheral notifies,
+each waiting only for room in its system's send queue, so several pieces travel in each connection event. The
+radio's link layer still acknowledges and resends every packet, and a missing or damaged piece breaks the next
+frame's seal, which closes the link. (0.4.2 and earlier wrote with response and indicated: one piece per round
+trip, about 1.4 KB/s between a Mac and a PC.) Each direction is a byte stream of frames
 (section 4), cut into pieces of at most MTU - 3 bytes. The central first sends the one-byte frame `00` (a knock,
 discarded by the peripheral) to open the pipe. The knock is written on its own, as the 5 bytes
 `00 00 00 01 00`; a peripheral that receives exactly those bytes closes any pipe it still holds for that central and
 service and starts a fresh one, so leftovers from an earlier connection can never swallow the new one's frames. For a group id the central is the initiator. For an invite id the
 joiner always speaks first, whichever end is the central: a joiner both scans for the invite id and advertises
 it, so an inviter that cannot advertise can connect to the joiner instead. A new subscription to the
-indicate characteristic starts a new pipe; unsubscribing or disconnecting ends it. No system pairing or bonding.
-Every machine scans for its group id (and, while joining, the invite id) and connects as central to what it
-finds; the one-connection-per-path rule in section 5 removes the duplicate when both ends connect.
+notify characteristic starts a new pipe; unsubscribing or disconnecting ends it. No system pairing or bonding.
+Every machine scans for its group id (and, while joining, the invite id). Invitations are dialed at once. For the
+group id the transport asks the core before each connection, and the core holds back:
+- while the wait after the last link to that device runs: 1 s after a link that lasted 10 s or more, otherwise
+  2, 4, 8, 16, then 30 s after each short one in a row;
+- while a Bluetooth link to that member (known from an earlier link to the device) was heard from in the last 20 s;
+- for 20 s after first seeing the device, when the other side is the preferred central: a Mac lets a Windows or
+  Linux machine connect to it (only Windows can ask for a faster connection), otherwise the member with the
+  smaller id connects. The member's system comes from `os` in `hello`.
+A Windows central asks Windows 11 for its throughput-optimized connection parameters and logs the connection
+interval it gets.
 
 ## 4. Pipes and frames
 
@@ -83,13 +95,15 @@ After that every frame is `10 ‖ seal(k, n, payload)` with `n` counting from 1 
 `"J" ‖ JSON` (a control message) or `"C" ‖ transfer id (8) ‖ data` (a piece of a copy).
 
 If two members connect to each other at the same time on the same path, both keep the connection started by the
-member with the smaller id and close the other.
+member with the smaller id and close the other. On Bluetooth instead: an existing link not heard from for 10 s is
+replaced by the new one; otherwise the link made by the preferred central (above) stays, and between two made the
+same way the older one stays.
 
 ### Control messages
 | `t` | Fields | Meaning |
 |---|---|---|
 | `members` | `group_id`, `members` (entries), `removed` (id to ms) | Sent first on every session and on every change. Merge: add unknown entries whose id matches their keys; add unknown removals. A member that finds itself removed leaves the group. |
-| `hello` | `ctr`, `origin`, `port` | The newest copy this side has applied. If the receiver holds a newer copy younger than its keep time it sends it. `port` is the sender's TCP listening port: a member that accepted the connection records that address so it does not dial the same member again while this connection lives. |
+| `hello` | `ctr`, `origin`, `port`, `os` | `os` is `mac`, `windows` or `linux` (0.4.3 and later). The newest copy this side has applied. If the receiver holds a newer copy younger than its keep time it sends it. `port` is the sender's TCP listening port: a member that accepted the connection records that address so it does not dial the same member again while this connection lives. |
 | `start` | `id` (16 hex), `ctr`, `origin`, `kind`, `size`, `sha256`, `ts` (ms), and for text `chars`, `words`, `lines`, or for a picture `mime`, `width`, `height` | A copy begins. |
 | `end` | `id` | All pieces sent. |
 | `cancel` | `id` | Either side stops a transfer. |
@@ -120,8 +134,10 @@ member with the smaller id and close the other.
   clipboard changed since it last looked.
 - A frame that fails part-way through being sent ends the connection: the receiver could never find the next
   frame boundary, so continuing would jam the link silently. The connection is then made again.
-- Bluetooth keepalive: a Bluetooth link that has been silent for 15 s is sent a `probe`; one silent for 40 s is
-  closed and made again, and the log records the bytes it carried each way.
+- Bluetooth keepalive: a Bluetooth link that has been silent for 10 s is sent a `probe`. If 5 s after that probe
+  actually went out nothing has arrived, the link only works one way: it is closed and made again. One silent for
+  40 s is closed too (120 s while the probe is still waiting behind a long send). The log records the bytes it
+  carried each way.
 - A member that accepts a connection does not dial back the same member while that connection lives (the `port`
   in `hello`), so a pair of members keeps one connection per path instead of replacing it every few seconds.
 - Kinds: `text` (UTF-8) and `image` with `mime` `image/png` or `image/jpeg`, the bytes as copied. A receiver
@@ -137,7 +153,8 @@ member with the smaller id and close the other.
   machine to one path; members not reachable on it are then skipped.
 - Speed test (a tester's choice, not part of syncing): a ping, then sending, then receiving. Network: 10 MB each
   way in 256 KB pieces; if after 2 s the 10 MB would take longer than 20 s, it stops and tests 1 MB instead.
-  Bluetooth: 64 KB each way in 2 KB pieces, falling back to 16 KB past 60 s. The `probe`
+  Bluetooth: 256 KB each way in 4 KB pieces, falling back to 64 KB past 60 s. It is not run when the Bluetooth
+  link to that member was made 3 or more times in the last minute. The `probe`
   message still measures a Bluetooth link's speed, for the log and the time-left estimate.
 - Piece sizes: 32 KB on the network, 2 KB on Bluetooth.
 

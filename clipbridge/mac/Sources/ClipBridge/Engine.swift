@@ -12,7 +12,7 @@ enum Limits {
     /// Speed test per path: first size, the smaller size used when the first would take too long, that limit in
     /// seconds, and the piece size.
     static let speedPlans: [String: (big: Int, small: Int, limit: Double, piece: Int)] = [
-        "network": (10 * 1024 * 1024, 1024 * 1024, 20, 256 * 1024), "bluetooth": (64 * 1024, 16 * 1024, 60, 2 * 1024)]
+        "network": (10 * 1024 * 1024, 1024 * 1024, 20, 256 * 1024), "bluetooth": (256 * 1024, 64 * 1024, 60, 4 * 1024)]
     static let speedCheckAfter = 2.0
     static let bluetooth = 4 * 1024 * 1024
     static let relay = 256 * 1024
@@ -160,6 +160,12 @@ final class Engine {
     private var wrote: [String: TimeInterval] = [:]
     private(set) var lastCopy: LastCopy?
     var bleRate: [String: Double] = [:]
+    static let myOS = "mac"
+    var peerOS: [String: String] = [:]          // peer id -> "mac", "windows" or "linux", from its hello
+    private var bleDev: [String: BleDial] = [:] // Bluetooth device we may connect to -> dialing state
+    private var bleLinks: [String: [Date]] = [:] // peer id -> times a Bluetooth link to it was made
+    var lastSpeedNote: String?                  // why the last speed test did not run, for the window
+    struct BleDial { var mid: String?; var next = Date.distantPast; var fails = 0; var seen = Date(); var why: String? }
     private var probes: [String: DispatchSemaphore] = [:]
     private var speedRuns: [String: SpeedRun] = [:]      // speed tests this machine runs
     private var speedIn: [String: (Int, Int)] = [:]      // another machine's sending test: bytes so far, size
@@ -194,7 +200,7 @@ final class Engine {
     init(store: Store, clip: ClipboardWriter?, ui: EngineUI?) {
         self.store = store; self.clip = clip; self.ui = ui
         me = store.me
-        spawn { [weak self] in while let s = self { s.keepalive(); Thread.sleep(forTimeInterval: 5) } }
+        spawn { [weak self] in while let s = self { s.keepalive(); Thread.sleep(forTimeInterval: 2.5) } }
     }
 
     // MARK: Bluetooth trace (runs on both machines during a Bluetooth speed test)
@@ -221,23 +227,97 @@ final class Engine {
              + ble.map { "; link to \(nameOf($0.peerId)) \($0.counters())" }.joined()])
     }
 
-    static let keepaliveAfter: TimeInterval = 15   // seconds of silence on a Bluetooth link before sending a ping
-    static let deadAfter: TimeInterval = 40        // seconds of silence before the link is dropped and made again
+    static let keepaliveAfter: TimeInterval = 10   // seconds of silence on a Bluetooth link before sending a ping
+    static let oneWayAfter: TimeInterval = 5       // seconds after that ping went out with no answer: one-way link
+    static let deadAfter: TimeInterval = 40        // seconds of silence before the link is dropped, whatever else
+    static let stuckAfter: TimeInterval = 120      // ... even while the ping still waits behind a long send
 
-    /// Bluetooth can stop carrying data without either side being told. A quiet link gets a ping; a link that
-    /// stays silent is closed, so it is reconnected and the status shown is true.
+    /// Bluetooth can stop carrying data, in one direction or both, without either side being told. A quiet link
+    /// gets a ping; a link that doesn't answer is closed, so it is made again and the status shown is true.
     private func keepalive() {
         lock.lock(); let ble = sessions.values.flatMap { $0 }.filter { $0.kind == "bluetooth" }; lock.unlock()
+        let now = Date()
         for s in ble {
-            let quiet = Date().timeIntervalSince(s.lastRecv)
-            if quiet > Engine.deadAfter {
+            let quiet = now.timeIntervalSince(s.lastRecv)
+            let sendingPing = s.lastPing > s.pingDone && s.lastPing > s.lastRecv
+            if quiet > Engine.stuckAfter || (quiet > Engine.deadAfter && !sendingPing) {
                 log(["what": "bluetooth", "peer": s.peerId, "note": String(format: "no answer for %.0f s, reconnecting (%@)", quiet, s.counters())])
                 s.close()
-            } else if quiet > Engine.keepaliveAfter && Date().timeIntervalSince(s.lastPing) > Engine.keepaliveAfter {
-                s.lastPing = Date()
-                spawn { try? s.sendJSON(["t": "probe", "n": "keepalive", "want": 0]) }
+            } else if s.pingDone > s.lastRecv && now.timeIntervalSince(s.pingDone) > Engine.oneWayAfter {
+                log(["what": "bluetooth", "peer": s.peerId, "note": String(format: "one-way link: no answer to a ping sent %.0f s ago, reconnecting (%@)",
+                                                                          now.timeIntervalSince(s.pingDone), s.counters())])
+                s.close()
+            } else if quiet > Engine.keepaliveAfter && now.timeIntervalSince(s.lastPing) > Engine.keepaliveAfter {
+                s.lastPing = now
+                spawn { if (try? s.sendJSON(["t": "probe", "n": "keepalive", "want": 0])) != nil { s.pingDone = Date() } }
             }
         }
+    }
+
+    // MARK: Bluetooth: who connects to whom
+    /// Which side of a Bluetooth link to this member should do the connecting. A Mac can't ask for a faster
+    /// connection and Windows can, so a Mac lets a Windows or Linux machine connect to it; otherwise the member
+    /// with the smaller id connects.
+    func prefersMeCentral(_ mid: String) -> Bool {
+        let po = peerOS[mid]
+        if Engine.myOS != "mac" && po == "mac" { return true }
+        if Engine.myOS == "mac", let po = po, po != "mac" { return false }
+        return meId < mid
+    }
+
+    static let yieldSeconds: TimeInterval = 20      // how long the side that shouldn't connect waits for the other
+
+    /// Asked by the Bluetooth transport before it connects to a machine advertising our group: whether to connect
+    /// now. Spaces out attempts after short-lived links, doesn't dial a member we already have a live link to,
+    /// and lets the preferred side connect first. Logs only when the answer changes.
+    func bleMayDial(_ dev: String) -> Bool {
+        let now = Date()
+        lock.lock()
+        var d = bleDev[dev] ?? BleDial()
+        let why: String, text: String
+        if now < d.next {
+            why = "wait"; text = String(format: "waiting %.0f s before connecting again", d.next.timeIntervalSince(now))
+        } else if let mid = d.mid, (sessions[mid] ?? []).contains(where: { $0.kind == "bluetooth" && now.timeIntervalSince($0.lastRecv) < 20 }) {
+            why = "linked"; text = "already linked"
+        } else if let mid = d.mid, !prefersMeCentral(mid), now.timeIntervalSince(d.seen) < Engine.yieldSeconds {
+            why = "yield"; text = "leaving it \(Int(Engine.yieldSeconds)) s to connect to us first"
+        } else {
+            why = "dial"; text = "connecting"
+        }
+        let changed = why != d.why
+        d.why = why
+        bleDev[dev] = d
+        let mid = d.mid
+        lock.unlock()
+        if changed {
+            var l: [String: Any] = ["what": "bluetooth", "note": "device \(dev.suffix(8)): \(text)"]
+            if let m = mid { l["peer"] = m }
+            log(l)
+        }
+        return why == "dial"
+    }
+
+    /// Told by the Bluetooth transport when a link it made ends (or never got going).
+    func bleDialDone(_ dev: String, pipe: Pipe?, started: Date) {
+        let now = Date()
+        let mid = (pipe as? QueuePipe)?.peerId
+        let lasted = now.timeIntervalSince(started)
+        lock.lock()
+        var d = bleDev[dev] ?? BleDial()
+        if let m = mid { d.mid = m }
+        let wait: Int
+        if lasted >= 10 { d.fails = 0; wait = 1 } else { d.fails += 1; wait = min(30, 1 << min(d.fails, 5)) }
+        d.next = now.addingTimeInterval(TimeInterval(wait)); d.seen = now; d.why = nil
+        bleDev[dev] = d
+        lock.unlock()
+        var l: [String: Any] = ["what": "bluetooth", "note": String(format: "device %@: link ended after %.1f s, next try in %d s", String(dev.suffix(8)), lasted, wait)]
+        if let m = mid { l["peer"] = m }
+        log(l)
+    }
+
+    /// The menu's Bluetooth trace item: five minutes of trace on this machine, or off.
+    func traceToggle() {
+        if tracing { setTrace(0, "stopped from the menu") } else { setTrace(300, "started from the menu for 5 minutes") }
     }
 
     var keepSeconds: TimeInterval {
@@ -482,6 +562,7 @@ final class Engine {
         do {
             let s = try sessionHandshake(pipe, initiator: initiator, meId: meId, sign: store.sign, groupSecret: secret,
                                          lookup: lookupSignPub)
+            (pipeIn as? QueuePipe)?.peerId = s.peerId      // tells the transport which member was at the other end
             runSession(s)
         } catch {
             log(["what": "refused", "src": pipe.kind, "note": "\(error)"])
@@ -496,7 +577,18 @@ final class Engine {
         var lst = sessions[s.peerId] ?? []
         var loser: Session?
         if let twin = lst.first(where: { $0.kind == s.kind }) {
-            loser = initiatorId(twin) <= initiatorId(s) ? s : twin
+            if s.kind == "bluetooth" {
+                // A link not heard from for 10 s is replaced; otherwise the link whose connecting side is the
+                // preferred one stays (see prefersMeCentral), and between equals the older one.
+                let me = prefersMeCentral(s.peerId)
+                let pref = { (x: Session) in x.initiator == me }
+                loser = Date().timeIntervalSince(twin.lastRecv) > 10 || (pref(s) && !pref(twin)) ? twin : s
+            } else {
+                loser = initiatorId(twin) <= initiatorId(s) ? s : twin
+            }
+        }
+        if loser !== s && s.kind == "bluetooth" {
+            bleLinks[s.peerId] = (bleLinks[s.peerId] ?? []).filter { Date().timeIntervalSince($0) < 300 } + [Date()]
         }
         if loser !== s {
             lst.append(s)
@@ -506,12 +598,14 @@ final class Engine {
         lock.unlock()
         if loser === s { s.close(); return }
         loser?.close()
-        log(["what": "connected", "src": s.kind, "peer": s.peerId])
+        var cl: [String: Any] = ["what": "connected", "src": s.kind, "peer": s.peerId]
+        if s.kind == "bluetooth" { cl["note"] = s.initiator ? "we connected to it" : "it connected to us" }
+        log(cl)
         ui?.stateChanged()
         var reason = ""
         do {
             try s.sendJSON(bundle())
-            var hello: [String: Any] = ["t": "hello", "ctr": applied.0, "origin": applied.1]
+            var hello: [String: Any] = ["t": "hello", "ctr": applied.0, "origin": applied.1, "os": Engine.myOS]
             if let p = listenPort { hello["port"] = p }
             try s.sendJSON(hello)
             if s.kind == "bluetooth" {
@@ -599,7 +693,17 @@ final class Engine {
     func speedTest(_ mid: String, kind: String,
                    progress: @escaping (String, Int, Int, Double, Double, String) -> Void = { _, _, _, _, _, _ in },
                    cancelled: @escaping () -> Bool = { false }) -> SpeedResult? {
+        lastSpeedNote = nil
         guard let s = sessionFor(mid, kind), Limits.speedPlans[kind] != nil else { return nil }
+        if kind == "bluetooth" {
+            lock.lock(); let n = (bleLinks[mid] ?? []).filter { Date().timeIntervalSince($0) < 60 }.count; lock.unlock()
+            if n >= 3 {
+                let note = "not tested: the Bluetooth link to \(nameOf(mid)) reconnected \(n) times in the last minute. Try again when it has settled."
+                lastSpeedNote = note
+                log(["what": "speed test", "src": kind, "peer": mid, "note": note])
+                return nil
+            }
+        }
         if kind == "bluetooth" {                    // trace this machine and the other one while the test runs
             setTrace(300, "Bluetooth speed test with \(nameOf(mid))")
             try? s.sendJSON(["t": "trace", "secs": 300])
@@ -709,6 +813,7 @@ final class Engine {
         case "members":
             mergeMembers(m, from: s.peerId)
         case "hello":
+            if ["mac", "windows", "linux"].contains(strv(m["os"])) { lock.lock(); peerOS[s.peerId] = strv(m["os"]); lock.unlock() }
             if s.kind == "network", let ip = s.pipe.peerIP, intv(m["port"]) > 0 {
                 for t in transports { (t as? Lan)?.peerListening(ip, UInt16(intv(m["port"])), s) }
             }

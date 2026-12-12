@@ -429,6 +429,7 @@ namespace ClipBridge
             Add(m.Items, "Show content in log", () => Engine.ShowContent = !Engine.ShowContent, Engine.ShowContent);
             Add(m.Items, "Show log...", ShowLog);
             Add(m.Items, "Export log...", ExportLog);
+            Add(m.Items, "Bluetooth trace (5 min)", () => { Engine.TraceToggle(); dirty = true; }, Engine.Tracing);
             m.Items.Add(new ToolStripSeparator());
             Add(m.Items, "Quit ClipBridge Beta", () => { icon.Visible = false; Application.Exit(); });
         }
@@ -621,7 +622,7 @@ namespace ClipBridge
                 })), () => stop);
                 string Sz(int n) => n >= 1048576 ? $"{n / 1048576} MB" : $"{n / 1024} KB";
                 var line = $"{DateTime.Now:HH:mm:ss}  {title} to {name}: ";
-                if (r == null) line += $"not connected by {kind}.";
+                if (r == null) line += e.LastSpeedNote ?? $"not connected by {kind}.";
                 else
                 {
                     line += (r.PingMs.HasValue ? $"ping {r.PingMs.Value:0} ms, " : "ping failed, ") + $"sending {Rate(r.Up)} ({Sz(r.UpSize)}), receiving {Rate(r.Down)} ({Sz(r.DownSize)})";

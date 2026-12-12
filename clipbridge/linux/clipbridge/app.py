@@ -266,7 +266,10 @@ class Shell:
         sc.connect("toggled", lambda b: setattr(self.e, "show_content", b.get_active()))
         ex = Gtk.Button(label="Export log")
         ex.connect("clicked", self._export)
-        for x in (wo, sc, ex):
+        tr = Gtk.Button(label="Bluetooth trace (5 min)")
+        tr.connect("clicked", lambda b: (self.e.trace_toggle(),
+                                         b.set_label("Stop Bluetooth trace" if self.e.tracing() else "Bluetooth trace (5 min)")))
+        for x in (wo, sc, ex, tr):
             row.pack_start(x, False, False, 0)
 
         self.members = Gtk.Label(xalign=0)
@@ -616,7 +619,7 @@ class SpeedWindow:
         def run():
             r = self.e.speed_test(mid, kind, progress, lambda: self.stop)
             if r is None:
-                line = f"{kind.capitalize()} to {name}: not connected by {kind}."
+                line = f"{kind.capitalize()} to {name}: " + (self.e.last_speed_note or f"not connected by {kind}.")
             else:
                 sz = lambda d: f"{r.get(d + '_size', 0) / 1048576:g} MB" if r.get(d + '_size', 0) >= 1048576 else f"{r.get(d + '_size', 0) // 1024} KB"
                 line = (f"{time.strftime('%H:%M:%S')}  {kind.capitalize()} to {name}: "

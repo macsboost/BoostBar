@@ -14,6 +14,7 @@ namespace ClipBridge
     {
         public const int MaxFrame = 1 << 20;
         public const double HsTimeout = 15;
+        public string PeerId;                // set once the handshake says which member is at the other end
         public abstract string Kind { get; }
         public virtual string PeerIp => null;
         public abstract void Send(byte[] b);
@@ -169,6 +170,7 @@ namespace ClipBridge
         public Tuple<string, DateTime, int> Probe;
         public long SentBytes, RecvBytes;
         public DateTime LastRecv = DateTime.UtcNow, LastPing = DateTime.UtcNow;
+        public DateTime PingDone = DateTime.MinValue;    // when the last keepalive ping actually went out
         public Action<string, string> Tracer;
         public string RemoteListen;          // "ip:port" the member at the other end listens on, from its hello      // set while a Bluetooth trace runs: Tracer(where, detail)
 

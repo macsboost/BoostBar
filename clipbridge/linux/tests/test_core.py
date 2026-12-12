@@ -215,3 +215,38 @@ def test_vectors():
 if __name__ == "__main__":
     test_everything(); print("core ok")
     test_vectors(); print("vectors ok")
+
+
+def test_bluetooth_dial_rules():
+    """Who connects over Bluetooth, and how often: backoff after short links, the Mac yields to Windows and
+    Linux, and no dialing a member we already hear from."""
+    import clipbridge.engine as E
+    with tempfile.TemporaryDirectory() as tmp:
+        e = Engine(Store(os.path.join(tmp, "a.json"), "a", "linux"), FakeClip(), UI())
+        peer = "f" * 32 if e.me["id"] < "f" * 32 else "0" * 32
+
+        class Pipe:
+            peer_id = peer
+        dev = "/org/bluez/hci0/dev_AA_BB_CC_DD_EE_FF"
+        assert e.ble_may_dial(dev)                                  # never seen: dial
+        e.ble_dial_done(dev, Pipe(), time.time() - 1)               # a 1 s link: wait 2 s
+        assert not e.ble_may_dial(dev)
+        e.ble_dial_done(dev, Pipe(), time.time() - 1)               # again: wait 4 s
+        assert e.ble_dev[dev]["next"] - time.time() > 3
+        e.ble_dial_done(dev, Pipe(), time.time() - 60)              # a long link resets the wait to 1 s
+        assert e.ble_dev[dev]["fails"] == 0
+        e.ble_dev[dev]["next"] = 0
+        # This Linux machine is the side that should connect to a Mac, at once.
+        e.peer_os[peer] = "mac"
+        assert e._prefers_me_central(peer) and e.ble_may_dial(dev)
+        # A Mac lets Windows connect first.
+        E.MY_OS = "mac"
+        try:
+            e.peer_os[peer] = "windows"
+            e.ble_dev[dev].update(seen=time.time(), why=None)
+            assert not e._prefers_me_central(peer) and not e.ble_may_dial(dev)
+            e.ble_dev[dev]["seen"] = time.time() - 30                # it didn't: now the Mac connects
+            assert e.ble_may_dial(dev)
+        finally:
+            E.MY_OS = "linux"
+        assert "device" in " ".join(l.get("note", "") for l in e.log_lines)

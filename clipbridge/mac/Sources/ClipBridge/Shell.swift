@@ -416,6 +416,7 @@ final class Shell: NSObject, EngineUI, NSMenuDelegate {
         add("Show Content in Log", #selector(toggleContent), on: engine.showContent)
         add("Show Log…", #selector(showLog))
         add("Export Log…", #selector(exportLog))
+        add("Bluetooth Trace (5 min)", #selector(toggleTrace), on: engine.tracing)
         menu.addItem(.separator())
         add("Quit ClipBridge Beta", #selector(quit))
     }
@@ -423,6 +424,7 @@ final class Shell: NSObject, EngineUI, NSMenuDelegate {
     @objc private func togglePause() { engine.store.set("paused", !engine.store.bool("paused")); dirty = true }
     @objc private func toggleWatch() { engine.watchOnly.toggle(); dirty = true }
     @objc private func toggleContent() { engine.showContent.toggle() }
+    @objc private func toggleTrace() { engine.traceToggle(); dirty = true }
     @objc private func setRoute(_ s: NSMenuItem) { engine.store.set("route_mode", s.representedObject as? String ?? "auto"); dirty = true }
     @objc private func setNetLimit(_ s: NSMenuItem) { engine.store.set("network_limit_mb", s.tag) }
 
@@ -733,7 +735,7 @@ final class SpeedWindow: NSObject {
                 if r.fallback { line += ". Slow link: tested with the smaller size." }
                 if kind == "bluetooth", let up = r.up, up > 0 { line += String(format: " A 4 MB copy would take about %.0f s.", 4 * 1_048_576 / up) }
             } else {
-                line += "not connected by \(kind)."
+                line += self.engine.lastSpeedNote ?? "not connected by \(kind)."
             }
             DispatchQueue.main.async {
                 self.results.textStorage?.append(NSAttributedString(string: line + "\n", attributes: [.font: NSFont.systemFont(ofSize: 12), .foregroundColor: NSColor.labelColor]))

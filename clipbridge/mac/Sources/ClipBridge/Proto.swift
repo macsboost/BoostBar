@@ -121,6 +121,7 @@ final class TcpPipe: Pipe {
 /// A pipe fed by callbacks (Bluetooth pieces, relay messages). `out` is called with each frame to send.
 class QueuePipe: Pipe {
     let kind: String
+    var peerId: String?                // set once the handshake says which member is at the other end
     private let out: (Data) throws -> Void
     private var q: [Data?] = []
     private let cond = NSCondition()
@@ -230,6 +231,7 @@ final class Session {
     var remoteListen: String?          // "ip:port" the member at the other end listens on, from its hello      // set while a Bluetooth trace runs: tracer(where, detail)
     private(set) var lastRecv = Date()
     var lastPing = Date()
+    var pingDone = Date.distantPast    // when the last keepalive ping actually went out
 
     func counters() -> String {
         String(format: "in %d B, out %d B, last heard %.0f s ago", recvBytes, sentBytes, Date().timeIntervalSince(lastRecv))
