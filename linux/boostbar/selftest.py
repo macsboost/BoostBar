@@ -93,6 +93,20 @@ def selftest():
     fl = radar.frame_list(maps)
     expect(len(fl) == 6 and fl[-1] == ('https://h/p12', 0) and fl[0][1] == 50 and radar.frame_list({}) == [], 'radar frame list')
     # radar zoom: Automatic closes in with rain; tiles stop at zoom 7, so the tightest view is fewer pixels, scaled up
+    # the OpenStreetMap base map: a tiny vector tile (a city point and a water square) decodes, the scale matches,
+    # and the radar window's page is packaged with a boot line that can't close its script tag
+    import base64
+    from . import osm_map, radar_window
+    tl = osm_map.decode(base64.b64decode('GkIKBXBsYWNlEg8SBAAAAQEYASIFCYAggBAaBWNsYXNzGgRuYW1lIgYKBGNpdHkiDgoMTXlydGxlIEJlYWNoKIAgeAIaIAoFd2F0ZXISEhgDIg4JAAAayAEAAMgBxwEAByiAIHgC'))
+    pl = tl.get('place', (0, []))[1]
+    wa = tl.get('water', (0, []))[1]
+    expect(pl and pl[0][1].get('name') == 'Myrtle Beach' and pl[0][2] == [[(2048, 1024)]] and wa and wa[0][0] == 3
+           and len(wa[0][2][0]) == 4, 'map tiles decode')
+    zf = osm_map.zoom(420000, 368, 33.69)
+    across = (osm_map.world(33.69, -78.0, zf)[0] - osm_map.world(33.69, -78.89, zf)[0]) / 368 * 420000
+    expect(6 < zf < 7 and abs(across - 82300) < 2000, 'map scale (%.0f m)' % across)
+    expect('bbUpdate' in radar_window._page() and '</' not in radar_window.boot_script({'place': '</script>'}).split('=', 1)[1],
+           'radar window page')
     expect(radar.width_for('auto', 'clear') == 420000 and radar.width_for('auto', 'raining') == 80500
            and radar.width_for('wide', 'raining') == 805000, 'radar zoom setting')
     z1, n1 = radar.zoom_for(420000, 33.7)
@@ -338,8 +352,8 @@ def snapshot_radar(out):
     from . import render
     os.makedirs(out, exist_ok=True)
     r = radar.Radar()
-    r._work(33.70, -78.89, (33.7, -78.89))
-    print('radar: %d frames, borders %s, %s' % (len(r.frames), 'yes' if r.borders else 'no', r.problem or 'ok'))
+    r._work(33.70, -78.89, (33.7, -78.89, radar.METERS['regional']))
+    print('radar: %d frames, map %s, borders %s, %s' % (len(r.frames), 'OpenStreetMap' if r.base is not None else 'none', 'yes' if r.borders else 'no', r.problem or 'ok'))
     surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, 540, 540)
     cr = cairo.Context(surf)
     cr.scale(2, 2)
