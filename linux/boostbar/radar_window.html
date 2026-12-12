@@ -1,0 +1,287 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Radar</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<!-- BoostBar's radar window. The app shows this page in a web view and passes the place, units and the latest
+     readings through window.boostbar (before load) and window.bbUpdate(data) (after). Map: OpenFreeMap
+     (OpenStreetMap data); radar: RainViewer; rain timing: Open-Meteo; warnings: NWS (US only). -->
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/maplibre-gl@4.7.1/dist/maplibre-gl.css">
+<style>
+:root{--bg:#0d1117;--card:rgba(13,17,23,.9);--line:#30363d;--ink:#e6edf3;--dim:#9da7b3;--acc:#2f81f7}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:13px/1.4 -apple-system,"Segoe UI",system-ui,sans-serif;overflow:hidden}
+#map{position:absolute;inset:0 300px 0 0}
+#side{position:absolute;top:0;right:0;bottom:0;width:300px;overflow:auto;border-left:1px solid var(--line);background:#0b0f14;padding:12px 14px 20px}
+#side h2{font-size:11px;font-weight:600;color:var(--dim);margin:16px 0 6px;letter-spacing:.02em}
+#side h2:first-child{margin-top:0}
+.big{font-size:26px;font-weight:600;line-height:1.1}
+.row{color:var(--dim);margin-top:3px}
+.grid{display:grid;grid-template-columns:auto 1fr;gap:2px 10px}
+.grid span:nth-child(odd){color:var(--dim)}
+label.ck{display:flex;gap:8px;align-items:center;margin:4px 0;cursor:pointer}
+select,input[type=range]{width:100%}
+select{background:#161b22;color:var(--ink);border:1px solid var(--line);border-radius:6px;padding:4px 6px;font:inherit}
+.alert{border-left:3px solid;padding:4px 8px;margin:4px 0;background:#161b22;border-radius:4px;cursor:pointer}
+.alert small{display:block;color:var(--dim)}
+#bar{position:absolute;left:10px;right:310px;bottom:24px;display:flex;gap:10px;align-items:center;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:8px 12px;z-index:2}
+#bar input{flex:1}
+button{background:#21262d;color:var(--ink);border:1px solid var(--line);border-radius:6px;padding:5px 10px;font:inherit;cursor:pointer}
+button.primary{background:#238636;border-color:#2ea043}
+#time{min-width:130px;text-align:right;color:var(--dim);font-variant-numeric:tabular-nums}
+#ticks{position:absolute;left:10px;right:310px;bottom:66px;height:6px;display:flex;gap:2px;z-index:2;padding:0 12px}
+#ticks i{flex:1;background:#30363d;border-radius:2px}#ticks i.f{background:#6e40c9}#ticks i.on{background:var(--acc)}
+.maplibregl-ctrl-attrib{font-size:10px}
+@media (max-width:700px){#side{display:none}#map{right:0}#bar,#ticks{right:10px}}
+</style></head><body>
+<div id="map"></div>
+<div id="ticks"></div>
+<div id="bar">
+  <button id="back" title="Earlier (Left arrow)">◀</button>
+  <button id="play" class="primary" title="Play or pause (Space)">Pause</button>
+  <button id="fwd" title="Later (Right arrow)">▶</button>
+  <input type="range" id="slider" min="0" max="0" value="0" aria-label="Radar time">
+  <span id="time">Loading radar…</span>
+</div>
+<div id="side">
+  <h2>Now</h2>
+  <div class="big" id="now">…</div>
+  <div class="row" id="nowSub"></div>
+  <div class="row" id="rain"></div>
+
+  <div id="stationBox" hidden>
+    <h2 id="stationName">Your weather station</h2>
+    <div class="grid" id="station"></div>
+    <div class="row" id="stationAge"></div>
+  </div>
+
+  <h2>Warnings</h2>
+  <div id="alerts" class="row">Checking…</div>
+
+  <h2>Radar</h2>
+  <label>Speed <select id="speed"><option value="1100">Slow</option><option value="600" selected>Normal</option><option value="300">Fast</option></select></label>
+  <label style="display:block;margin-top:6px">Opacity <input type="range" id="opacity" min="20" max="100" value="75"></label>
+  <label class="ck"><input type="checkbox" id="nowcast" checked> Include the short forecast frames</label>
+  <label class="ck"><input type="checkbox" id="smooth" checked> Smooth the radar</label>
+  <label class="ck"><input type="checkbox" id="snowc" checked> Snow in its own colors</label>
+
+  <h2>Map</h2>
+  <label>Style <select id="style"><option value="dark">Dark</option><option value="positron">Light</option><option value="liberty">Streets</option></select></label>
+  <label class="ck"><input type="checkbox" id="warn" checked> Warning outlines (US)</label>
+  <label class="ck"><input type="checkbox" id="roads" checked> Roads</label>
+  <label class="ck"><input type="checkbox" id="labels" checked> Place names</label>
+  <label class="ck"><input type="checkbox" id="rings"> Distance rings</label>
+  <div style="margin-top:8px;display:flex;gap:6px"><button id="home">Back to my place</button></div>
+
+  <h2>Sources</h2>
+  <div class="row">Map: OpenFreeMap, © OpenMapTiles, data from OpenStreetMap. Radar: RainViewer. Rain timing: Open-Meteo. Warnings: National Weather Service.</div>
+</div>
+<script src="https://cdn.jsdelivr.net/npm/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+<script>
+{
+const cfg = Object.assign({lat:33.6891, lon:-78.8867, place:'', fahrenheit:true, miles:true, zoom:7}, window.boostbar || {});
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const store = (k, v) => { try { if (v === undefined) return localStorage.getItem('bb.' + k); localStorage.setItem('bb.' + k, v); } catch (e) { return null; } };
+for (const id of ['speed','opacity','style']) { const v = store(id); if (v != null) $(id).value = v; }
+for (const id of ['nowcast','smooth','snowc','warn','roads','labels','rings']) { const v = store(id); if (v != null) $(id).checked = v === '1'; }
+
+const T = c => cfg.fahrenheit ? Math.round(c * 9 / 5 + 32) + '°F' : Math.round(c) + '°C';
+const W = ms => cfg.miles ? Math.round(ms * 2.23694) + ' mph' : Math.round(ms * 3.6) + ' km/h';
+const D = km => cfg.miles ? (km / 1.609344).toFixed(km < 16 ? 1 : 0) + ' mi' : km.toFixed(km < 10 ? 1 : 0) + ' km';
+const R = mm => cfg.miles ? (mm / 25.4).toFixed(2) + ' in' : mm.toFixed(1) + ' mm';
+const dirs = ['N','NNE','NE','ENE','E','ESE','SE','SSE','S','SSW','SW','WSW','W','WNW','NW','NNW'];
+const dir = d => dirs[Math.round(d / 22.5) % 16];
+
+const styleURL = s => 'https://tiles.openfreemap.org/styles/' + s;
+const map = new maplibregl.Map({container:'map', style:styleURL($('style').value), center:[cfg.lon, cfg.lat], zoom:cfg.zoom,
+  attributionControl:{compact:false, customAttribution:'Radar: RainViewer · Rain timing: Open-Meteo · Warnings: NWS'}});
+map.addControl(new maplibregl.NavigationControl({visualizePitch:false}), 'top-right');
+map.addControl(new maplibregl.ScaleControl({unit: cfg.miles ? 'imperial' : 'metric'}), 'bottom-left');
+const me = new maplibregl.Marker({color:'#ff9f0a'}).setLngLat([cfg.lon, cfg.lat]).addTo(map);
+
+// ---- radar loop
+let rv = null, frames = [], idx = 0, timer = null, warnData = null;
+const tileOpts = () => '/256/{z}/{x}/{y}/2/' + ($('smooth').checked ? 1 : 0) + '_' + ($('snowc').checked ? 1 : 0) + '.png';
+function frameList() { return rv ? [...rv.radar.past.map(f => ({...f, fc:false})), ...($('nowcast').checked ? (rv.radar.nowcast || []).map(f => ({...f, fc:true})) : [])] : []; }
+function firstSymbol() { const l = map.getStyle().layers.find(l => l.type === 'symbol'); return l && l.id; }
+function clearRadar() { for (let k = 0; map.getLayer('r' + k) || map.getSource('r' + k); k++) { if (map.getLayer('r' + k)) map.removeLayer('r' + k); if (map.getSource('r' + k)) map.removeSource('r' + k); } }
+function buildRadar(keepTime) {
+  const t = frames[idx] && frames[idx].time;
+  clearRadar();
+  frames = frameList();
+  const below = firstSymbol();
+  frames.forEach((f, k) => {
+    map.addSource('r' + k, {type:'raster', tiles:[rv.host + f.path + tileOpts()], tileSize:256, maxzoom:7});
+    map.addLayer({id:'r' + k, type:'raster', source:'r' + k, paint:{'raster-opacity':0, 'raster-fade-duration':0}}, below);
+  });
+  $('slider').max = Math.max(0, frames.length - 1);
+  $('ticks').innerHTML = frames.map(f => '<i class="' + (f.fc ? 'f' : '') + '"></i>').join('');
+  let i = rv.radar.past.length - 1;
+  if (keepTime && t) { const j = frames.findIndex(f => f.time === t); if (j >= 0) i = j; }
+  show(i);
+}
+function show(i) {
+  if (!frames.length) return;
+  idx = (i + frames.length) % frames.length;
+  const op = $('opacity').value / 100;
+  frames.forEach((f, k) => map.getLayer('r' + k) && map.setPaintProperty('r' + k, 'raster-opacity', k === idx ? op : 0));
+  $('slider').value = idx;
+  [...$('ticks').children].forEach((el, k) => el.classList.toggle('on', k === idx));
+  const f = frames[idx], d = new Date(f.time * 1000);
+  const mins = Math.round((f.time - rv.radar.past[rv.radar.past.length - 1].time) / 60);
+  $('time').textContent = d.toLocaleTimeString([], {hour:'numeric', minute:'2-digit'}) + (f.fc ? '  forecast +' + mins + ' min' : mins === 0 ? '  latest' : '  ' + (-mins) + ' min ago');
+}
+function play() { stop(); timer = setInterval(() => show(idx + 1), +$('speed').value); $('play').textContent = 'Pause'; }
+function stop() { clearInterval(timer); timer = null; $('play').textContent = 'Play'; }
+async function loadRadar() {
+  try {
+    rv = await (await fetch('https://api.rainviewer.com/public/weather-maps.json')).json();
+    buildRadar(true); if (!timer && !store('paused')) play();
+  } catch (e) { $('time').textContent = 'Radar unavailable'; }
+}
+$('play').onclick = () => { if (timer) { stop(); store('paused', '1'); } else { play(); store('paused', ''); } };
+$('back').onclick = () => { stop(); show(idx - 1); };
+$('fwd').onclick = () => { stop(); show(idx + 1); };
+$('slider').oninput = () => { stop(); show(+$('slider').value); };
+$('speed').onchange = () => { store('speed', $('speed').value); if (timer) play(); };
+$('opacity').oninput = () => { store('opacity', $('opacity').value); show(idx); };
+for (const id of ['nowcast','smooth','snowc']) $(id).onchange = () => { store(id, $(id).checked ? '1' : '0'); if (rv) buildRadar(true); };
+document.addEventListener('keydown', e => {
+  if (e.target.tagName === 'SELECT' || e.target.tagName === 'INPUT' && e.target.type === 'range') return;
+  if (e.key === ' ') { e.preventDefault(); $('play').click(); }
+  else if (e.key === 'ArrowLeft') $('back').click();
+  else if (e.key === 'ArrowRight') $('fwd').click();
+});
+
+// ---- map layers
+const isRoad = l => /road|highway|transportation|bridge|tunnel|motorway|street|path/i.test(l.id) && l.type === 'line';
+const isLabel = l => l.type === 'symbol';
+function applyMapToggles() {
+  for (const l of map.getStyle().layers) {
+    if (l.id.startsWith('r') && /^r\d+$/.test(l.id) || l.id.startsWith('bb-')) continue;
+    if (isRoad(l)) map.setLayoutProperty(l.id, 'visibility', $('roads').checked ? 'visible' : 'none');
+    else if (isLabel(l)) map.setLayoutProperty(l.id, 'visibility', $('labels').checked ? 'visible' : 'none');
+  }
+  for (const id of ['bb-warn-fill','bb-warn-line']) map.getLayer(id) && map.setLayoutProperty(id, 'visibility', $('warn').checked ? 'visible' : 'none');
+  for (const id of ['bb-rings','bb-rings-label']) map.getLayer(id) && map.setLayoutProperty(id, 'visibility', $('rings').checked ? 'visible' : 'none');
+}
+for (const id of ['warn','roads','labels','rings']) $(id).onchange = () => { store(id, $(id).checked ? '1' : '0'); applyMapToggles(); };
+$('home').onclick = () => map.flyTo({center:[cfg.lon, cfg.lat], zoom:cfg.zoom});
+$('style').onchange = () => { store('style', $('style').value); map.setStyle(styleURL($('style').value)); };
+
+function circle(lat, lon, km) {
+  const pts = [], r = km / 6371;
+  for (let a = 0; a <= 360; a += 6) {
+    const b = a * Math.PI / 180, la = lat * Math.PI / 180, lo = lon * Math.PI / 180;
+    const p = Math.asin(Math.sin(la) * Math.cos(r) + Math.cos(la) * Math.sin(r) * Math.cos(b));
+    const q = lo + Math.atan2(Math.sin(b) * Math.sin(r) * Math.cos(la), Math.cos(r) - Math.sin(la) * Math.sin(p));
+    pts.push([q * 180 / Math.PI, p * 180 / Math.PI]);
+  }
+  return pts;
+}
+function addOverlays() {
+  const steps = cfg.miles ? [10, 25, 50, 100] : [10, 25, 50, 100, 150];
+  const km = s => cfg.miles ? s * 1.609344 : s;
+  const fc = {type:'FeatureCollection', features: steps.map(s => ({type:'Feature', properties:{label: s + (cfg.miles ? ' mi' : ' km')}, geometry:{type:'LineString', coordinates: circle(cfg.lat, cfg.lon, km(s))}}))};
+  if (!map.getSource('bb-rings')) map.addSource('bb-rings', {type:'geojson', data:fc});
+  if (!map.getLayer('bb-rings')) map.addLayer({id:'bb-rings', type:'line', source:'bb-rings', paint:{'line-color':'#8b949e', 'line-width':1, 'line-dasharray':[3, 3], 'line-opacity':.7}});
+  if (!map.getLayer('bb-rings-label')) map.addLayer({id:'bb-rings-label', type:'symbol', source:'bb-rings', layout:{'symbol-placement':'line', 'text-field':['get','label'], 'text-size':10, 'text-font':['Noto Sans Regular']}, paint:{'text-color':'#c9d1d9', 'text-halo-color':'#0d1117', 'text-halo-width':1}});
+  if (warnData) drawWarnings();
+  applyMapToggles();
+}
+map.on('style.load', () => { if (rv) buildRadar(true); addOverlays(); });
+
+// ---- NWS warnings (US only)
+const colorOf = e => /Tornado/.test(e) ? '#ff3b30' : /Thunderstorm/.test(e) ? '#ffcc00' : /Flood/.test(e) ? '#30d158' : /Winter|Snow|Ice|Freeze|Blizzard|Wind Chill/.test(e) ? '#64d2ff' : /Hurricane|Tropical|Storm Surge/.test(e) ? '#ff375f' : /Heat/.test(e) ? '#ff9f0a' : '#bf5af2';
+function drawWarnings() {
+  const feats = warnData.features.filter(f => f.geometry).map(f => ({...f, properties:{...f.properties, _c: colorOf(f.properties.event)}}));
+  const fc = {type:'FeatureCollection', features:feats};
+  if (map.getSource('bb-warn')) map.getSource('bb-warn').setData(fc);
+  else {
+    map.addSource('bb-warn', {type:'geojson', data:fc});
+    map.addLayer({id:'bb-warn-fill', type:'fill', source:'bb-warn', paint:{'fill-color':['get','_c'], 'fill-opacity':.12}});
+    map.addLayer({id:'bb-warn-line', type:'line', source:'bb-warn', paint:{'line-color':['get','_c'], 'line-width':2}});
+  }
+}
+async function loadWarnings() {
+  const inUS = cfg.lat > 17 && cfg.lat < 72 && cfg.lon > -180 && cfg.lon < -64;
+  if (!inUS) { $('alerts').textContent = 'Warning outlines come from the US National Weather Service, so they show in the US only.'; return; }
+  try {
+    const h = {headers:{Accept:'application/geo+json'}};
+    const here = await (await fetch(`https://api.weather.gov/alerts/active?point=${cfg.lat.toFixed(4)},${cfg.lon.toFixed(4)}`, h)).json();
+    const st = (here.features[0] && here.features[0].properties.geocode && here.features[0].properties.geocode.UGC || [])[0];
+    let area = '';
+    try { const p = await (await fetch(`https://api.weather.gov/points/${cfg.lat.toFixed(4)},${cfg.lon.toFixed(4)}`, h)).json(); area = p.properties.relativeLocation.properties.state; } catch (e) {}
+    const near = area ? await (await fetch(`https://api.weather.gov/alerts/active?area=${area}&status=actual`, h)).json() : {features:[]};
+    const all = new Map();
+    for (const f of [...here.features, ...near.features]) all.set(f.id, f);
+    warnData = {features:[...all.values()]};
+    drawWarnings(); applyMapToggles();
+    const mine = new Set(here.features.map(f => f.id));
+    const list = warnData.features.sort((a, b) => (mine.has(b.id) - mine.has(a.id)) || a.properties.event.localeCompare(b.properties.event));
+    $('alerts').innerHTML = list.length ? list.slice(0, 30).map((f, k) => '<div class="alert" data-k="' + k + '" style="border-color:' + colorOf(f.properties.event) + '"><b>' + esc(f.properties.event) + '</b>' + (mine.has(f.id) ? ' (your place)' : '') + '<small>' + esc(f.properties.areaDesc).slice(0, 120) + '</small><small>Until ' + esc(new Date(f.properties.ends || f.properties.expires).toLocaleString([], {weekday:'short', hour:'numeric', minute:'2-digit'})) + '</small></div>').join('') : 'None in effect for ' + esc(area || 'your area') + '.';
+    $('alerts').onclick = e => {
+      const el = e.target.closest('.alert'); if (!el) return;
+      const f = list[+el.dataset.k];
+      if (!f.geometry) { map.flyTo({center:[cfg.lon, cfg.lat], zoom:8}); return; }
+      const b = new maplibregl.LngLatBounds();
+      (f.geometry.type === 'Polygon' ? [f.geometry.coordinates] : f.geometry.coordinates).forEach(p => p[0].forEach(c => b.extend(c)));
+      map.fitBounds(b, {padding:60, maxZoom:9});
+    };
+  } catch (e) { $('alerts').textContent = 'Warnings unavailable right now.'; }
+}
+
+// ---- rain timing from Open-Meteo's 15-minute forecast
+async function loadRainTiming() {
+  try {
+    const u = `https://api.open-meteo.com/v1/forecast?latitude=${cfg.lat}&longitude=${cfg.lon}&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,wind_gusts_10m,wind_direction_10m,precipitation&minutely_15=precipitation&forecast_minutely_15=16&wind_speed_unit=ms&timezone=auto`;
+    const w = await (await fetch(u)).json(), c = w.current;
+    if (!cfg.now) setNow({tempC:c.temperature_2m, feelsC:c.apparent_temperature, humidity:c.relative_humidity_2m, windMS:c.wind_speed_10m, gustMS:c.wind_gusts_10m, windDir:c.wind_direction_10m});
+    const p = w.minutely_15.precipitation, wet = v => v >= 0.1, nowWet = c.precipitation > 0;
+    const k = p.findIndex(v => nowWet ? !wet(v) : wet(v));
+    $('rain').textContent = nowWet ? (k >= 0 ? 'Rain ending in about ' + (k * 15) + ' min' : 'Rain for the next 4 hours') : (k < 0 ? 'No rain in the next 4 hours' : k === 0 ? 'Rain starting now' : 'Rain in about ' + (k * 15) + ' min');
+  } catch (e) { $('rain').textContent = ''; }
+}
+
+// ---- readings from the app (forecast provider, overlaid by the station when there is one)
+function setNow(n) {
+  if (!n) return;
+  $('now').textContent = (n.tempC != null ? T(n.tempC) : '…') + (cfg.place ? ' in ' + cfg.place : '');
+  const bits = [];
+  if (n.feelsC != null && Math.abs(n.feelsC - n.tempC) >= 1) bits.push('feels ' + T(n.feelsC));
+  if (n.windMS != null) bits.push('wind ' + W(n.windMS) + (n.windDir != null ? ' from the ' + dir(n.windDir) : '') + (n.gustMS != null && n.gustMS > n.windMS + 1 ? ', gusts ' + W(n.gustMS) : ''));
+  if (n.humidity != null) bits.push(Math.round(n.humidity) + '% humidity');
+  $('nowSub').textContent = bits.join(' · ');
+}
+function setStation(s) {
+  if (!s) { $('stationBox').hidden = true; return; }
+  $('stationBox').hidden = false;
+  $('stationName').textContent = s.name || 'Your weather station';
+  const r = s.reading || {}, rows = [];
+  if (r.tempC != null) rows.push(['Temperature', T(r.tempC)]);
+  if (r.feelsC != null) rows.push(['Feels like', T(r.feelsC)]);
+  if (r.humidity != null) rows.push(['Humidity', Math.round(r.humidity) + '%']);
+  if (r.windMS != null) rows.push(['Wind', W(r.windMS) + (r.windDir != null ? ' ' + dir(r.windDir) : '')]);
+  if (r.gustMS != null) rows.push(['Gusts', W(r.gustMS)]);
+  if (r.pressureHPa != null) rows.push(['Pressure', cfg.miles ? (r.pressureHPa * 0.02953).toFixed(2) + ' inHg' : Math.round(r.pressureHPa) + ' hPa']);
+  if (r.rainRateMMH != null) rows.push(['Rain rate', R(r.rainRateMMH) + '/hr']);
+  if (r.rainTodayMM != null) rows.push(['Rain today', R(r.rainTodayMM)]);
+  const strikes = s.strikes || [];
+  if (strikes.length) {
+    const nearest = Math.min(...strikes.map(x => x.km));
+    rows.push(['Lightning', strikes.length + ' strike' + (strikes.length > 1 ? 's' : '') + ' in the last hour, nearest ' + D(nearest)]);
+  }
+  $('station').innerHTML = rows.map(([a, b]) => '<span>' + esc(a) + '</span><span>' + esc(b) + '</span>').join('') || '<span>Waiting for readings</span><span></span>';
+  $('stationAge').textContent = s.heardSecondsAgo == null ? '' : s.heardSecondsAgo < 90 ? 'Heard ' + Math.round(s.heardSecondsAgo) + ' s ago' : 'Last heard ' + Math.round(s.heardSecondsAgo / 60) + ' min ago';
+}
+window.bbUpdate = d => { if (!d) return; if (d.now) { cfg.now = d.now; setNow(d.now); } if ('station' in d) setStation(d.station); };
+if (cfg.now) setNow(cfg.now);
+if ('station' in cfg) setStation(cfg.station);
+
+map.on('load', () => { loadRadar(); loadWarnings(); });
+loadRainTiming();
+setInterval(loadRadar, 5 * 60 * 1000);
+setInterval(loadRainTiming, 10 * 60 * 1000);
+setInterval(loadWarnings, 5 * 60 * 1000);
+}
+</script>
+</body></html>
