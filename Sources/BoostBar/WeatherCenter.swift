@@ -323,6 +323,12 @@ final class WeatherCenter {
         return Date().timeIntervalSince(h) < Self.stationSilence
     }
 
+    /// The weather station, while it is talking, for the radar window: (name, reading, strikes, last heard).
+    var stationSnapshot: (name: String, reading: WeatherNow, strikes: [LightningStrike], lastHeard: Date?)? {
+        guard stationIsLive, let s = station else { return nil }
+        return (s.name, s.reading, s.strikes, s.lastHeard)
+    }
+
     var current: WeatherNow? {
         guard stationIsLive, let s = station else { return report?.now }
         return (report?.now ?? WeatherNow()).overlaid(with: s.reading)

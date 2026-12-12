@@ -39,5 +39,6 @@
     <Compile Include="..\Shared\Json.cs" Link="Json.cs" />
     <EmbeddedResource Include="..\Shared\BoostBar.ico" LogicalName="BoostBar.ico" />
     <EmbeddedResource Include="..\..\Resources\SupportBanner.jpg" LogicalName="SupportBanner.jpg" />
+    <EmbeddedResource Include="..\..\Resources\RadarWindow.html" LogicalName="RadarWindow.html" />
   </ItemGroup>
 </Project>

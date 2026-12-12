@@ -54,6 +54,17 @@ namespace BoostBar
                   WeatherRadar.WidthFor(RadarSpan.Auto, RadarOutlook.Clear) == 420000, WeatherRadar.WidthFor(RadarSpan.Auto, RadarOutlook.RainForecast) == 161000,
                   WeatherRadar.WidthFor(RadarSpan.Auto, RadarOutlook.Raining) == 80500, WeatherRadar.WidthFor(RadarSpan.Tight, RadarOutlook.Clear) == 40250));
             Check("radar coverage", WeatherRadar.Covers(33.69, -78.89) && !WeatherRadar.Covers(51.5, -0.1));
+            Check("RainViewer is worldwide, NEXRAD is not", WeatherRadar.Covers(RadarStyle.RainViewer, 51.5, -0.1) && !WeatherRadar.Covers(RadarStyle.Enhanced, 51.5, -0.1));
+            // the OpenStreetMap base map: a tiny vector tile (a city point and a water square) decodes, and the map's
+            // scale matches the width asked for
+            var tile = Mvt.Decode(Convert.FromBase64String("GkIKBXBsYWNlEg8SBAAAAQEYASIFCYAggBAaBWNsYXNzGgRuYW1lIgYKBGNpdHkiDgoMTXlydGxlIEJlYWNoKIAgeAIaIAoFd2F0ZXISEhgDIg4JAAAayAEAAMgBxwEAByiAIHgC"));
+            var place = tile?.FirstOrDefault(l => l.Name == "place")?.Features.FirstOrDefault();
+            var water = tile?.FirstOrDefault(l => l.Name == "water")?.Features.FirstOrDefault();
+            Check("map tiles decode", tile != null && tile.Count == 2 && place?.Str("name") == "Myrtle Beach" && place.Str("class") == "city" && place.Type == 1
+                  && place.Rings[0][0].X == 2048 && place.Rings[0][0].Y == 1024 && water?.Type == 3 && water.Rings[0].Count == 4 && water.Rings[0][1].X == 100);
+            var zf = OsmMap.Zoom(420000, 368, 33.69);
+            var across = (OsmMap.World(33.69, -78.0, zf).X - OsmMap.World(33.69, -78.89, zf).X) / 368 * 420000;
+            Check("map scale", zf > 6 && zf < 7 && Math.Abs(across - 82300) < 2000);
             // the picture's tiles: they cover it edge to edge, and the middle of the picture is the place asked for
             var layout = WeatherRadar.Layout(33.69, -78.89, 420000, 7);
             var mid = layout.Where(p => p.Rect.Contains(0.5f, 0.5f)).ToList();
