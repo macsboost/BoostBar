@@ -592,11 +592,11 @@ namespace ClipBridge
                     break;
                 case "speed":
                     {
-                        var h = m.Str("id"); var size = (int)Math.Max(0, Math.Min(m.Int("size"), Limits.SpeedMax));
-                        var piece = (int)Math.Max(512, Math.Min(m.Int("piece") == 0 ? 2048 : m.Int("piece"), 256 * 1024));
-                        if (h.Length != 16) break;
-                        if (m.Str("dir") == "up") lock (speedRuns) speedIn[h] = new[] { 0, size };
-                        else T.Spawn(() => SpeedServe(s, h, size, piece));
+                        var sid = m.Str("id"); var ssize = (int)Math.Max(0, Math.Min(m.Int("size"), Limits.SpeedMax));
+                        var spiece = (int)Math.Max(512, Math.Min(m.Int("piece") == 0 ? 2048 : m.Int("piece"), 256 * 1024));
+                        if (sid.Length != 16) break;
+                        if (m.Str("dir") == "up") lock (speedRuns) speedIn[sid] = new[] { 0, ssize };
+                        else T.Spawn(() => SpeedServe(s, sid, ssize, spiece));
                         break;
                     }
                 case "speed_got":

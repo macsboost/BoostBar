@@ -193,8 +193,8 @@ def test_everything():
     assert cc.text != "after removal"
 
     # --- a member that reconnects picks up the newest copy if it is fresh
+    lb.close()          # first stop bravo listening, so it can't reconnect at once (which it rightly would)
     for s in [s for ss in list(b.sessions.values()) for s in ss]: s.close()
-    lb.close()
     assert wait(lambda: not a.sessions)
     ca.user_copies("while bravo was away")
     time.sleep(0.2)
