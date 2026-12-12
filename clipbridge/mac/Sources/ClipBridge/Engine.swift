@@ -284,6 +284,12 @@ final class Engine {
     /// Asked about once a second by the Bluetooth transport while a connection it started is still being set up:
     /// false cancels it. A device not yet known to be a member is given up once every member is linked, or while a
     /// Bluetooth speed test runs, so it doesn't take radio time from the links in use.
+    /// Whether this Bluetooth device is known to be a member (from an earlier link).
+    func bleKnown(_ dev: String) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return bleDev[dev]?.mid != nil
+    }
+
     func bleKeepDialing(_ dev: String) -> Bool {
         lock.lock(); defer { lock.unlock() }
         if bleDev[dev]?.mid != nil { return true }
@@ -1170,7 +1176,7 @@ final class Engine {
                           extra: [String: Any] = [:]) {
         guard let text = text else {
             finishLocal()
-            log(["what": "seen", "src": source, "note": "no text or picture"].merging(extra) { a, _ in a })
+            log(["what": "seen", "src": source, "note": "no text or picture"].merging(extra) { _, b in b })
             return
         }
         var summary: [String: Any] = [:]

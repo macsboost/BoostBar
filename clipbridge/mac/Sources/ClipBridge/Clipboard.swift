@@ -40,6 +40,25 @@ final class ClipboardWatcher: ClipboardWriter {
             spawn { e?.clipboardChanged(text, secret: secret, source: source, extra: extra) }
             return
         }
+        // A photo copied in the iPhone's or iPad's Photos app arrives through Universal Clipboard as a file, not as
+        // picture data (0.4.9 logged "no text or picture"). It is read off the main thread: the file may still be on
+        // its way from the phone.
+        if remote, let url = remotePictureFile() {
+            let limit = engine?.networkLimit ?? Limits.network
+            spawn {
+                var x = extra
+                let pic = ClipboardWatcher.pictureFile(url, limit: limit)
+                x["read_ms"] = Int(Date().timeIntervalSince(t0) * 1000)
+                guard let pic = pic else {
+                    x["note"] = "a \(url.pathExtension.uppercased()) photo file from another device that could not be read"
+                    e?.clipboardChanged(nil, source: source, extra: x)
+                    return
+                }
+                if let n = pic.note { x["note"] = n }
+                e?.clipboardImage(pic.data, mime: pic.mime, width: pic.w, height: pic.h, source: source, extra: x)
+            }
+            return
+        }
         // No text: look for a picture. Reading it is what fetches it from the iPhone, so time it too.
         guard let pic = readPicture(types) else {
             extra["read_ms"] = Int(Date().timeIntervalSince(t0) * 1000)
@@ -53,6 +72,46 @@ final class ClipboardWatcher: ClipboardWriter {
     }
 
     private struct Picture { let data: Data; let mime: String; let w: Int; let h: Int; let note: String? }
+
+    static let photoExtensions: Set<String> = ["jpg", "jpeg", "png", "heic", "heif"]
+
+    /// The picture file a copy from another Apple device points to, if it holds one.
+    private func remotePictureFile() -> URL? {
+        guard let s = pb.string(forType: .fileURL), let u = URL(string: s), u.isFileURL,
+              ClipboardWatcher.photoExtensions.contains(u.pathExtension.lowercased()) else { return nil }
+        return u
+    }
+
+    /// Reads a photo file, waiting up to 10 s for it to arrive. A JPEG or PNG that needs no turning and fits is sent as
+    /// it is; anything else (HEIC, a turned photo, one too big) is drawn upright and saved as JPEG, because the other
+    /// systems would show a HEIC not at all and a turned photo on its side.
+    private static func pictureFile(_ u: URL, limit: Int) -> Picture? {
+        var data: Data?
+        let deadline = Date().addingTimeInterval(10)
+        while true {
+            if let d = try? Data(contentsOf: u), !d.isEmpty { data = d; break }
+            if Date() > deadline { break }
+            Thread.sleep(forTimeInterval: 0.25)
+        }
+        guard let d = data, let src = CGImageSourceCreateWithData(d as CFData, nil),
+              let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any] else { return nil }
+        let ext = u.pathExtension.lowercased()
+        let turned = intv(props[kCGImagePropertyOrientation]) > 1
+        let w = intv(props[kCGImagePropertyPixelWidth]), h = intv(props[kCGImagePropertyPixelHeight])
+        if !turned, d.count <= limit, ext == "jpg" || ext == "jpeg" || ext == "png" {
+            return Picture(data: d, mime: ext == "png" ? "image/png" : "image/jpeg", w: w, h: h, note: "photo file from another device")
+        }
+        let opts: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
+                                     kCGImageSourceCreateThumbnailWithTransform: true,
+                                     kCGImageSourceThumbnailMaxPixelSize: max(w, h, 1)]
+        guard let img = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else { return nil }
+        let out = NSMutableData()
+        guard let dst = CGImageDestinationCreateWithData(out, "public.jpeg" as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(dst, img, [kCGImageDestinationLossyCompressionQuality: 0.9] as CFDictionary)
+        guard CGImageDestinationFinalize(dst) else { return nil }
+        return Picture(data: out as Data, mime: "image/jpeg", w: img.width, h: img.height,
+                       note: "photo file from another device, \(ext.uppercased())" + (turned ? " turned upright" : "") + ", sent as JPEG")
+    }
 
     /// Takes the picture as it was copied when it is PNG or JPEG (the smaller if both), and converts anything
     /// else (TIFF, HEIC) to PNG, or to JPEG when the PNG would be too big to send on the network.

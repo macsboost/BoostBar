@@ -272,6 +272,10 @@ final class Ble: NSObject, Transport, CBCentralManagerDelegate, CBPeripheralDele
     private func dial(_ p: CBPeripheral, _ uuid: String) {
         guard links[p.identifier] == nil, central.state == .poweredOn, scanning.contains(uuid) else { return }
         let group = uuid == groupUUID()
+        // At most 3 connections to devices not yet known as members at a time: after a network drop the Mac saw about
+        // 15 of them (the PCs under changing Bluetooth addresses), and dialing them all at once crowds the radio.
+        if group && !engine.bleKnown(p.identifier.uuidString)
+            && links.values.filter({ $0.group && $0.pipe == nil && !engine.bleKnown($0.p.identifier.uuidString) }).count >= 3 { return }
         if group && !engine.bleMayDial(p.identifier.uuidString) { return }
         let l = Link(p, uuid)
         l.group = group
