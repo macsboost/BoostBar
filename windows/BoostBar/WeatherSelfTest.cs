@@ -54,6 +54,7 @@ namespace BoostBar
                   WeatherRadar.WidthFor(RadarSpan.Auto, RadarOutlook.Clear) == 420000, WeatherRadar.WidthFor(RadarSpan.Auto, RadarOutlook.RainForecast) == 161000,
                   WeatherRadar.WidthFor(RadarSpan.Auto, RadarOutlook.Raining) == 80500, WeatherRadar.WidthFor(RadarSpan.Tight, RadarOutlook.Clear) == 40250));
             Check("radar coverage", WeatherRadar.Covers(33.69, -78.89) && !WeatherRadar.Covers(51.5, -0.1));
+            Check("RainViewer is worldwide, NEXRAD is not", WeatherRadar.Covers(RadarStyle.RainViewer, 51.5, -0.1) && !WeatherRadar.Covers(RadarStyle.Enhanced, 51.5, -0.1));
             // the picture's tiles: they cover it edge to edge, and the middle of the picture is the place asked for
             var layout = WeatherRadar.Layout(33.69, -78.89, 420000, 7);
             var mid = layout.Where(p => p.Rect.Contains(0.5f, 0.5f)).ToList();
