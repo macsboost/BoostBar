@@ -886,11 +886,15 @@ final class StatusGraphView: NSView {
     private func pollHover() {
         guard let p = pointerInView(), bounds.insetBy(dx: -6, dy: -6).contains(p) || press != nil else {
             hoverPoll?.invalidate(); hoverPoll = nil
+            onExit?()       // in case the window's own "pointer left" never came
             return
         }
         let down = leftDown
         if down, !wasDown { pointerPressed() }
         wasDown = down
+        // The hover goes by where the pointer is, not only by mouse events: a resting pointer gets no events, and a
+        // panel that failed to open (or was closed behind the bar's back) is tried again.
+        if press == nil, !down { onHover?(target(at: p)) }
     }
 
     private var visibleSegmentCount: Int { order.filter { !rect(of: $0).isEmpty }.count }

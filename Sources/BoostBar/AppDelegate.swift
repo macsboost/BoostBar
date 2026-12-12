@@ -1324,6 +1324,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // MARK: - Hover panel
 
     private func hoverChanged(_ t: StatusGraphView.Target?) {
+        if t != nil, t == hoverTarget, !menuIsOpen, !HoverPanel.shared.isVisible, !(hoverTimer?.isValid ?? false) {
+            // still on the same piece but its panel isn't up (it didn't open, or something closed it): try again
+            hoverTimer = Timer.scheduledTimer(withTimeInterval: 0.35, repeats: false) { [weak self] _ in self?.showHover(t!) }
+            return
+        }
         guard t != hoverTarget else { return }
         hoverTarget = t
         hoverTimer?.invalidate()
