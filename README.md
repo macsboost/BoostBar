@@ -417,4 +417,4 @@ BoostBar sends one anonymous message to biz-cord.com per version per computer. I
 
 ## License
 
-BoostBar is MIT licensed: see [LICENSE](LICENSE). The Watercraft Racing screen saver ([Saver/watercraft](Saver/watercraft)) is the exception: it is under the PolyForm Noncommercial License 1.0.0. Other people's code that ships with BoostBar is listed in [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt), also under **About ▸ Licenses**.
+BoostBar is under the [PolyForm Strict License 1.0.0](LICENSE): free to use for any noncommercial purpose, but not to change, copy out or redistribute, and not for commercial use without Mac's permission. The source is here to read. (BoostBar 1.3.166 and earlier came out under the MIT License, and copies of those keep it.) The Watercraft Racing screen saver ([Saver/watercraft](Saver/watercraft)) is the exception: it is under the PolyForm Noncommercial License 1.0.0. Other people's code that ships with BoostBar is listed in [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt), also under **About ▸ Licenses**.

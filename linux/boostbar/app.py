@@ -983,7 +983,10 @@ class App(Gtk.Application):
         d.set_website('https://github.com/macsboost/BoostBar')
         d.set_website_label('github.com/macsboost/BoostBar')
         d.set_copyright('© 2026 MacsBoost / X1 Racing · Mac McAlpine')
-        d.set_license_type(Gtk.License.MIT_X11)
+        d.set_license('PolyForm Strict License 1.0.0 (https://polyformproject.org/licenses/strict/1.0.0): free to use '
+                      'for any noncommercial purpose; not to change, copy out or redistribute. See Settings > General > '
+                      'Licenses for the full text.')
+        d.set_wrap_license(True)
         d.set_logo_icon_name('boostbar')
         d.set_authors(['Mac McAlpine'])
         d.add_credit_section('Thanks', ['Dave Plummer, for the HDD LED inspiration (tmog.org)'])

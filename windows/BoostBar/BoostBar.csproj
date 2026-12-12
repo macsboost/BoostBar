@@ -14,7 +14,7 @@
     <Company>MacsBoost</Company>
     <Product>BoostBar</Product>
     <Authors>Mac McAlpine</Authors>
-    <Copyright>© 2026 MacsBoost / X1 Racing. MIT License.</Copyright>
+    <Copyright>© 2026 MacsBoost / X1 Racing. PolyForm Strict License 1.0.0 (noncommercial).</Copyright>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
     <EnableWindowsTargeting>true</EnableWindowsTargeting>

@@ -15,7 +15,7 @@
     <Version>0.0.0</Version>
     <Company>MacsBoost</Company>
     <Product>BoostBar Screen Savers</Product>
-    <Copyright>© 2026 MacsBoost / X1 Racing. MIT License.</Copyright>
+    <Copyright>© 2026 MacsBoost / X1 Racing. PolyForm Strict License 1.0.0 (noncommercial).</Copyright>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
     <NoWarn>$(NoWarn);CA1416</NoWarn>

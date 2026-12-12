@@ -138,7 +138,7 @@ namespace BoostBar
             Add(Lbl("Free to use either way, may the boost be with you!"), 0, 10);
             var small = new Font("Segoe UI", 8.5f);
             Add(Lbl("BoostBar sends biz-cord.com one anonymous install count per version (no personal info). Turn it off in Settings ▸ General.", Color.FromArgb(150, 150, 150), small));
-            Add(Lbl("© 2026 MacsBoost / X1 Racing · Mac McAlpine · MIT License", Color.FromArgb(150, 150, 150), small), 0, 2);
+            Add(Lbl("© 2026 MacsBoost / X1 Racing · Mac McAlpine · PolyForm Strict 1.0.0 (noncommercial)", Color.FromArgb(150, 150, 150), small), 0, 2);
             // the notices installed next to BoostBar.exe (falls back to the copy on GitHub)
             var licenses = new LinkLabel { Text = "Licenses", AutoSize = true, Font = small, LinkColor = Color.FromArgb(116, 251, 76), ActiveLinkColor = Color.White };
             licenses.LinkClicked += (s, e) =>

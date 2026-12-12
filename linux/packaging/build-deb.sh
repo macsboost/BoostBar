@@ -37,7 +37,7 @@ done
   echo
   echo "Files: *"
   echo "Copyright: 2026 MacsBoost / X1 Racing, Mac McAlpine"
-  echo "License: MIT"
+  echo "License: PolyForm-Strict-1.0.0"
   sed -e 's/^$/./' -e 's/^/ /' LICENSE; } > "$PKG/usr/share/doc/boostbar/copyright"
 gzip -9n -c > "$PKG/usr/share/doc/boostbar/changelog.gz" <<CH
 boostbar ($DEBVER) unstable; urgency=low

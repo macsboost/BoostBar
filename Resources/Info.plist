@@ -43,6 +43,6 @@
     <key>NSAppleEventsUsageDescription</key>
     <string>BoostBar asks for your admin password to change lid-closed sleep (pmset).</string>
     <key>NSHumanReadableCopyright</key>
-    <string>© 2026 MacsBoost / X1 Racing. MIT License.</string>
+    <string>© 2026 MacsBoost / X1 Racing. PolyForm Strict License 1.0.0 (noncommercial).</string>
 </dict>
 </plist>
