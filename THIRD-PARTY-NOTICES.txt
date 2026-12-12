@@ -40,3 +40,16 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
+
+--------------------------------------------------------------------------------
+Radar map and radar window
+
+The weather panel's radar map is drawn from OpenStreetMap data served as vector
+tiles by OpenFreeMap (https://openfreemap.org): © OpenMapTiles
+(https://www.openmaptiles.org/), © OpenStreetMap contributors
+(https://www.openstreetmap.org/copyright), data under the Open Database License.
+
+The radar window (click the weather piece) loads MapLibre GL JS 4.7.1
+(BSD 3-Clause, https://github.com/maplibre/maplibre-gl-js) from cdn.jsdelivr.net
+when it opens; it is not shipped inside BoostBar. Radar images: RainViewer.
+Rain timing: Open-Meteo (CC BY 4.0). Warnings: US National Weather Service.

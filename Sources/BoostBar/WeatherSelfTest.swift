@@ -58,6 +58,17 @@ enum WeatherSelfTest {
               WeatherRadar.rainViewerZoom(widthMeters: 420_000, lat: 33.69) == 6, WeatherRadar.rainViewerZoom(widthMeters: 40_250, lat: 33.69) == 7,
               WeatherRadar.Style.rainViewer.covers(lat: 51.5, lon: -0.1), !WeatherRadar.Style.enhanced.covers(lat: 51.5, lon: -0.1)))
         check("radar coverage", WeatherRadar.covers(lat: 33.69, lon: -78.89) && !WeatherRadar.covers(lat: 51.5, lon: -0.1))
+        // the OpenStreetMap base map: a tiny vector tile (a city point and a water square) decodes, and the map's
+        // projection puts the place at the middle of the picture and a point to the east to its right
+        let tile = MVT.decode(Data(base64Encoded: "GkIKBXBsYWNlEg8SBAAAAQEYASIFCYAggBAaBWNsYXNzGgRuYW1lIgYKBGNpdHkiDgoMTXlydGxlIEJlYWNoKIAgeAIaIAoFd2F0ZXISEhgDIg4JAAAayAEAAMgBxwEAByiAIHgC") ?? Data()) ?? []
+        let place = tile.first { $0.name == "place" }?.features.first, water = tile.first { $0.name == "water" }?.features.first
+        check("map tiles decode", all(tile.count == 2, place?.string("name") == "Myrtle Beach", place?.string("class") == "city",
+              place?.type == 1, place?.rings.first?.first?.x == 2048, place?.rings.first?.first?.y == 1024,
+              water?.type == 3, water?.rings.first?.count == 4, water?.rings.first?[1].x == 100), "\(tile.map(\.name))")
+        let zf = OSMMap.zoom(widthMeters: 420_000, points: 368, lat: 33.69)
+        let mid = OSMMap.world(lat: 33.69, lon: -78.89, zoom: zf), east = OSMMap.world(lat: 33.69, lon: -78.0, zoom: zf)
+        let across = (east.x - mid.x) / 368 * 420_000          // metres from the place to 0.89° east, per the map
+        check("map scale", all(zf > 6, zf < 7, east.x > mid.x, abs(across - 82_300) < 2_000), "zoom \(zf), \(Int(across)) m")
         check("typed coordinates", WeatherLocation.parseCoordinate("33.69, -78.89").map { near($0.lat, 33.69) && near($0.lon, -78.89) } ?? false)
         check("a ZIP code is not a coordinate", WeatherLocation.parseCoordinate("29577") == nil && WeatherLocation.parseCoordinate("Cornelius, NC") == nil)
         let m = splitMeasure("29.92 inHg"), dash = splitMeasure("--.-"), neg = splitMeasure("-5.2")

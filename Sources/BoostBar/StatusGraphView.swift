@@ -165,6 +165,8 @@ final class StatusGraphView: NSView {
     var enabledSegmentCount: Int { order.filter(shows).count }
     var onClick: (() -> Void)?
     var onEyesClick: (() -> Void)?
+    /// Clicking the weather piece opens the radar window.
+    var onWeatherClick: (() -> Void)?
     /// The holiday lights' wall switch (see LightSwitchArt): shown, its position, and toggle or decorator.
     /// The piece is shown when either switch is: the light switch (lights hung) and, with snow on its own switch, a
     /// snow switch right beside it.
@@ -757,6 +759,7 @@ final class StatusGraphView: NSView {
 
     private func click(_ seg: Segment?, at p: NSPoint? = nil) {
         if seg == .eyes, let open = onEyesClick { open(); return }
+        if seg == .weather, let open = onWeatherClick { open(); return }
         if seg == .lights {
             let which = p.flatMap(switchAt) ?? (showLightSwitch ? .lightSwitch : .snowSwitch)
             if which == .snowSwitch, let flip = onSnowClick { flip(); return }
