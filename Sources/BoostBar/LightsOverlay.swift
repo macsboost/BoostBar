@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import IOKit.ps
 
 /// The holiday lights on the desktop: click-through windows along the screen's edges showing `LightScene`'s strips,
@@ -132,6 +133,32 @@ final class LightsController {
     private static var firstSeen: [Int: CFTimeInterval] = [:]
     /// Whether each process is an ordinary app with a Dock icon. Helpers that float bits of interface over other apps are not.
     private static var regularApp: [pid_t: Bool] = [:]
+    /// Which process is a menu-bar app (no Dock icon, but its own windows), and which of their windows are real ones.
+    private static var menuBarApp: [pid_t: Bool] = [:]
+    private static var properWindow: [Int: Bool] = [:]
+
+    /// Whether a menu-bar app's window is a proper window (a log, its settings) rather than a pop-up. With
+    /// Accessibility allowed, macOS says whether it is a standard titled window; without it, it has to be a fair size.
+    private static func isProperWindow(pid: pid_t, rect r: CGRect) -> Bool {
+        guard AXIsProcessTrusted() else { return r.width >= 320 && r.height >= 200 }
+        let app = AXUIElementCreateApplication(pid)
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &value) == .success,
+              let windows = value as? [AXUIElement] else { return r.width >= 320 && r.height >= 200 }
+        for w in windows {
+            var pv: CFTypeRef?, sv: CFTypeRef?
+            var p = CGPoint.zero, z = CGSize.zero
+            guard AXUIElementCopyAttributeValue(w, kAXPositionAttribute as CFString, &pv) == .success,
+                  AXUIElementCopyAttributeValue(w, kAXSizeAttribute as CFString, &sv) == .success,
+                  let pv, let sv, CFGetTypeID(pv) == AXValueGetTypeID(), CFGetTypeID(sv) == AXValueGetTypeID(),
+                  AXValueGetValue(pv as! AXValue, .cgPoint, &p), AXValueGetValue(sv as! AXValue, .cgSize, &z),
+                  abs(p.x - r.minX) < 2, abs(p.y - r.minY) < 2, abs(z.width - r.width) < 2, abs(z.height - r.height) < 2 else { continue }
+            var sub: CFTypeRef?
+            _ = AXUIElementCopyAttributeValue(w, kAXSubroleAttribute as CFString, &sub)
+            return (sub as? String) == (kAXStandardWindowSubrole as String)
+        }
+        return false
+    }
     private static let settle: CFTimeInterval = 0.8
     /// How long the last full look at the window list took, and the last single-window look, in milliseconds.
     private(set) var scanMs = 0.0
@@ -227,24 +254,38 @@ final class LightsController {
         firstSeen = firstSeen.filter { ids.contains($0.key) }
         let pids = Set(list.compactMap { $0[kCGWindowOwnerPID as String] as? pid_t })
         regularApp = regularApp.filter { pids.contains($0.key) }
+        menuBarApp = menuBarApp.filter { pids.contains($0.key) }
+        properWindow = properWindow.filter { ids.contains($0.key) }
         for w in list {
             guard (w[kCGWindowLayer as String] as? Int) == 0,
                   (w[kCGWindowAlpha as String] as? Double ?? 1) > 0.05, let b = w[kCGWindowBounds as String] as? [String: Any],
-                  let r = CGRect(dictionaryRepresentation: b as CFDictionary), r.width > 160, r.height > 100 else { continue }
+                  let r = CGRect(dictionaryRepresentation: b as CFDictionary), r.width > 40, r.height > 30 else { continue }
+            guard front.count < 40 else { break }
             let id = w[kCGWindowNumber as String] as? Int ?? 0
-            // only ordinary app windows (and BoostBar's own Settings and About) that have stayed up a moment
+            // Every window hides the strings behind it, whoever it belongs to. Only ordinary app windows, proper windows
+            // of menu-bar apps, and BoostBar's own Settings and About get a string of their own, once they have stayed
+            // up a moment; pop-ups, tooltips and hover previews don't.
             let pid = w[kCGWindowOwnerPID as String] as? pid_t ?? 0
-            if pid != me {
+            let born = firstSeen[id] ?? { firstSeen[id] = now; return now }()
+            var strung = r.width > 160 && r.height > 100 && now - born >= settle
+            if strung, pid != me {
                 let regular = regularApp[pid] ?? {
                     let v = NSRunningApplication(processIdentifier: pid)?.activationPolicy == .regular
                     regularApp[pid] = v; return v
                 }()
-                guard regular else { continue }
+                if !regular {
+                    let menuBar = menuBarApp[pid] ?? {
+                        let v = NSRunningApplication(processIdentifier: pid)?.activationPolicy == .accessory
+                        menuBarApp[pid] = v; return v
+                    }()
+                    strung = menuBar && (properWindow[id] ?? {
+                        let v = isProperWindow(pid: pid, rect: r)
+                        properWindow[id] = v; return v
+                    }())
+                }
             }
-            let born = firstSeen[id] ?? { firstSeen[id] = now; return now }()
-            guard now - born >= settle else { continue }
+            guard strung else { front.append(r); continue }
             defer { front.append(r) }
-            guard front.count < 24 else { break }
             seen.append((id, r))
             let y = (Double(r.minY) - sy).rounded()
             guard y >= top - 1, y < Double(f.height) - 30 else { continue }
