@@ -1,7 +1,12 @@
 #!/usr/bin/env bash
-# Builds a signed apt repository (channel "beta") from .deb files, ready to serve from any static web host.
+# Builds a signed apt repository from .deb files, ready to serve from any static web host. Two channels:
 #
-#   linux/packaging/build-apt-repo.sh <out-dir> <deb>...
+#   APT_SUITE=stable linux/packaging/build-apt-repo.sh <out-dir> [<deb>...]   released versions (1.3.166)
+#   APT_SUITE=beta   linux/packaging/build-apt-repo.sh <out-dir> [<deb>...]   betas (1.3.166~beta3) and the releases
+#
+# Stable packages live in pool/stable, betas in pool/main. The beta channel lists both, so a beta tester moves on to
+# each release (apt puts 1.3.166 after 1.3.166~beta3) and then to the next beta. With no .deb given, the channel's
+# lists are rebuilt and signed again from what is already in the pool.
 #
 # apt doesn't check a signature on each .deb. It checks the signature on the repository's Release file, which
 # lists the checksum of the Packages index, which lists the checksum of every .deb. So signing the one file
@@ -14,20 +19,22 @@
 # Needs apt-ftparchive (Debian/Ubuntu package apt-utils) and gpg.
 set -euo pipefail
 OUT="$1"; shift
-SUITE=beta
-[[ $# -gt 0 ]] || { echo "no .deb files given" >&2; exit 2; }
+SUITE="${APT_SUITE:-beta}"
+case "$SUITE" in stable) POOL=pool/stable; LISTS="pool/stable"; LABEL="BoostBar"; DESC="BoostBar for Linux";;
+                 beta)   POOL=pool/main;   LISTS="pool";        LABEL="BoostBar (beta)"; DESC="BoostBar for Linux, beta channel (betas and releases)";;
+                 *) echo "APT_SUITE is stable or beta" >&2; exit 2;; esac
 KEY="${APT_KEY_ID:-$(gpg --batch --list-secret-keys --with-colons | awk -F: '$1 == "fpr" { print $10; exit }')}"
 [[ -n "$KEY" ]] || { echo "no signing key in the gpg keyring" >&2; exit 1; }
 
 ARCHES="amd64 arm64"
-mkdir -p "$OUT/pool/main/b/boostbar"
-for d in "$@"; do [[ -e "$OUT/pool/main/b/boostbar/$(basename "$d")" ]] || cp "$d" "$OUT/pool/main/b/boostbar/"; done
+mkdir -p "$OUT/$POOL/b/boostbar" "$OUT/pool/stable"
+for d in "$@"; do [[ -e "$OUT/$POOL/b/boostbar/$(basename "$d")" ]] || cp "$d" "$OUT/$POOL/b/boostbar/"; done
 cd "$OUT"
 
 # the list of packages for each kind of PC, with each one's size and checksums
 for a in $ARCHES; do
   mkdir -p "dists/$SUITE/main/binary-$a"
-  apt-ftparchive --arch "$a" packages pool > "dists/$SUITE/main/binary-$a/Packages"
+  apt-ftparchive --arch "$a" packages $LISTS > "dists/$SUITE/main/binary-$a/Packages"
   gzip -9nk -f "dists/$SUITE/main/binary-$a/Packages"
 done
 
@@ -35,12 +42,12 @@ done
 rm -f "dists/$SUITE/Release" "dists/$SUITE/InRelease" "dists/$SUITE/Release.gpg"
 apt-ftparchive \
   -o APT::FTPArchive::Release::Origin="BoostBar" \
-  -o APT::FTPArchive::Release::Label="BoostBar (beta)" \
+  -o APT::FTPArchive::Release::Label="$LABEL" \
   -o APT::FTPArchive::Release::Suite="$SUITE" \
   -o APT::FTPArchive::Release::Codename="$SUITE" \
   -o APT::FTPArchive::Release::Architectures="$ARCHES" \
   -o APT::FTPArchive::Release::Components="main" \
-  -o APT::FTPArchive::Release::Description="BoostBar for Linux, beta channel" \
+  -o APT::FTPArchive::Release::Description="$DESC" \
   release "dists/$SUITE" > Release.tmp
 mv Release.tmp "dists/$SUITE/Release"
 

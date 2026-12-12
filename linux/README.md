@@ -1,8 +1,8 @@
-# BoostBar for Linux (beta)
+# BoostBar for Linux
 
 The Linux edition of BoostBar, for Debian and Ubuntu on 64-bit Intel and AMD PCs (amd64) and ARM ones (arm64,
-which is also what an Ubuntu virtual machine on an Apple silicon Mac uses). It's a beta: it runs, but
-it's had far less use than the Mac and Windows apps.
+which is also what an Ubuntu virtual machine on an Apple silicon Mac uses). It comes out with each release, alongside
+the Mac and Windows apps; it's had less use than they have, so tell us what you find.
 
 ## Install
 
@@ -15,27 +15,32 @@ sudo apt install ./boostbar_*_amd64.deb
 
 Each release's `boostbar_<version>_amd64.deb.sha256` holds the checksum (`sha256sum -c` checks it).
 
-### With apt (beta channel)
+### With apt
 
-Once the apt repository is published at <https://macsboost.github.io/BoostBar/apt> (that page has these lines
-too), add it once and apt installs BoostBar and keeps it up to date with the rest of the system:
+Add the apt repository at <https://macsboost.github.io/BoostBar/apt> once (that page has these lines too), and apt
+installs BoostBar and keeps it up to date with each release, along with the rest of the system:
 
 ```sh
 sudo install -d -m 0755 /etc/apt/keyrings
 sudo curl -fsSL -o /etc/apt/keyrings/boostbar.gpg https://macsboost.github.io/BoostBar/apt/boostbar-archive-keyring.gpg
-echo "deb [signed-by=/etc/apt/keyrings/boostbar.gpg] https://macsboost.github.io/BoostBar/apt beta main" | sudo tee /etc/apt/sources.list.d/boostbar.list
+echo "deb [signed-by=/etc/apt/keyrings/boostbar.gpg] https://macsboost.github.io/BoostBar/apt stable main" | sudo tee /etc/apt/sources.list.d/boostbar.list
 sudo apt update
 sudo apt install boostbar
 ```
 
-Beta packages are numbered like `1.3.149~beta12`, which apt treats as older than the final `1.3.149`.
+Two channels: `stable` has the releases (`1.3.166`), and `beta` has the betas (`1.3.167~beta1`, which apt treats as
+older than the final `1.3.167`) plus every release, so a beta tester moves on to each release too. Use `beta` in
+place of `stable` in the line above for it.
 
 How the signing works, for whoever maintains it: apt doesn't check a signature on each .deb. It checks the
 signature on the repository's `Release` file, which lists the checksum of the package list, which lists the
 checksum of every .deb. `linux/packaging/build-apt-repo.sh` builds the repository and signs that one file with a
-GPG key; the "Linux apt repository (beta)" workflow tests it on every change with a throwaway key, and publishes
-to the `gh-pages` branch only on a push to `linux`, when the repository has the `APT_SIGNING_KEY` secret and the
-number in `linux/BETA` hasn't been published yet. To put out a new beta, raise that number and push.
+GPG key; the "Linux apt repository" workflow tests it on every change with a throwaway key, and publishes to the
+`gh-pages` branch only when the repository has the `APT_SIGNING_KEY` secret:
+
+- **stable**: when Publish Release publishes a version, it calls the apt workflow with that version. (It can also be
+  run by hand: Actions ▸ Linux apt repository ▸ Run workflow, with the version; its `v` tag must exist.)
+- **beta**: on a push to `main` that raises the number in `linux/BETA` to one not published yet.
 
 Installed this way, BoostBar's own update check reads the apt repository and tells you the apt command to run.
 

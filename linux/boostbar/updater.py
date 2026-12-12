@@ -1,4 +1,4 @@
-"""Looks for a newer BoostBar. Installed from the apt repository (the beta channel), it reads that repository's
+"""Looks for a newer BoostBar. Installed from the apt repository (the stable or the beta channel), it reads that channel's
 package list and says which apt command brings it up to date. Installed from a downloaded .deb, it reads the latest
 published GitHub release (drafts are never seen) and opens the download of the .deb. It never installs anything."""
 import json
@@ -49,6 +49,20 @@ def from_apt(path=APT_LIST):
             return 'BoostBar/apt' in f.read()
     except OSError:
         return False
+
+
+def apt_channel(path=APT_LIST):
+    """Which channel this computer's apt line follows: 'stable' or 'beta' (the line's suite, after the address)."""
+    try:
+        with open(path) as f:
+            for line in f:
+                parts = line.split('#', 1)[0].split()
+                for i, p in enumerate(parts):
+                    if 'BoostBar/apt' in p and i + 1 < len(parts):
+                        return 'stable' if parts[i + 1] == 'stable' else 'beta'
+    except OSError:
+        pass
+    return 'beta'
 
 
 def deb_newer(a, b):
@@ -136,7 +150,7 @@ def check(done):
     def work():
         try:
             if from_apt():
-                req = urllib.request.Request('%s/dists/beta/main/binary-%s/Packages' % (APT_URL, arch()),
+                req = urllib.request.Request('%s/dists/%s/main/binary-%s/Packages' % (APT_URL, apt_channel(), arch()),
                                              headers={'User-Agent': 'BoostBar-Linux'})
                 with urllib.request.urlopen(req, timeout=15) as r:
                     v = newest_in_packages(r.read().decode('utf-8', 'replace'))
