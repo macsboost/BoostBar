@@ -1,6 +1,7 @@
 """`boostbar --selftest`: the parsers, version comparison and notes cleanup, plus one real reading of this computer.
 `boostbar --snapshot DIR`: draws the bar, the tray icon and a hover chart to PNGs from made-up readings (CI looks at
 them). `boostbar --snapshot-ui DIR`: the same for the Settings pages, through GTK (needs a display; CI uses Xvfb)."""
+import json
 import os
 import sys
 import time
