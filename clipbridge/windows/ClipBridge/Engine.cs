@@ -608,6 +608,12 @@ namespace ClipBridge
             UI?.StateChanged();
         }
 
+        /// Whether a live network connection already goes to the member listening at this "ip:port".
+        public bool NetworkLinkTo(string key)
+        {
+            lock (gate) return sessions.Values.Any(l => l.Any(x => x.Kind == "network" && (x.RemoteListen == key || (x.Pipe as TcpPipe)?.RemoteListen == key)));
+        }
+
         public bool IsLive(Session s) { lock (gate) return sessions.TryGetValue(s.PeerId, out var l) && l.Contains(s); }
 
         public bool HasSession(string mid, string kind = null) { lock (gate) return sessions.TryGetValue(mid, out var l) && l.Any(x => kind == null || x.Kind == kind); }

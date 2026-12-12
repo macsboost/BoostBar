@@ -540,6 +540,12 @@ final class Engine {
         ui?.stateChanged()
     }
 
+    /// Whether a live network connection already goes to the member listening at this "ip:port".
+    func networkLink(to key: String) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return sessions.values.contains { $0.contains { $0.kind == "network" && ($0.remoteListen == key || ($0.pipe as? TcpPipe)?.remoteListen == key) } }
+    }
+
     func isLive(_ s: Session) -> Bool {
         lock.lock(); defer { lock.unlock() }
         return (sessions[s.peerId] ?? []).contains { $0 === s }

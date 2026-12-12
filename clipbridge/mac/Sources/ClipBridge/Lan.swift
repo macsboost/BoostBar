@@ -118,21 +118,20 @@ final class Lan: Transport {
         lock.lock()
         if let st = active[key] {
             if st is String || (st as? Double).map({ now() - $0 < 10 }) == true { lock.unlock(); return }
-            if let s = st as? Session, engine.isLive(s) { lock.unlock(); return }   // already connected, by the other side's dialing
+
         }
-        active[key] = "up"
         lock.unlock()
+        if engine.networkLink(to: key) { return }          // already connected to that address, whoever dialed
+        lock.lock(); active[key] = "up"; lock.unlock()
         spawn {
-            if let p = TcpPipe.connect(ip, port) { self.engine.handlePipe(p, initiator: true) }
+            if let p = TcpPipe.connect(ip, port) { p.remoteListen = key; self.engine.handlePipe(p, initiator: true) }
             self.lock.lock(); self.active[key] = now(); self.lock.unlock()
         }
     }
 
     /// A member connected to us and said where it listens: don't dial it while that connection lives.
     func peerListening(_ ip: String, _ port: UInt16, _ s: Session) {
-        lock.lock(); defer { lock.unlock() }
-        let key = "\(ip):\(port)"
-        if !(active[key] is String) { active[key] = s }
+        s.remoteListen = "\(ip):\(port)"
     }
 
     /// Add by IP address.

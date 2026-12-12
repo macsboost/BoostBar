@@ -118,8 +118,8 @@ class Lan:
         st = self.active.get(key)
         if st == "up" or (isinstance(st, float) and time.time() - st < 10):
             return
-        if isinstance(st, P.Session) and self.e.is_live(st):
-            return                      # already connected, by the other side's dialing
+        if self.e.network_link_to(key):
+            return                      # already connected to that address, whoever dialed
         self.active[key] = "up"
 
         def run():
@@ -128,16 +128,17 @@ class Lan:
             except OSError:
                 self.active[key] = time.time()
                 return
+            pipe = P.TcpPipe(s)
+            pipe.remote_listen = key
             try:
-                self.e.handle_pipe(P.TcpPipe(s), initiator=True)
+                self.e.handle_pipe(pipe, initiator=True)
             finally:
                 self.active[key] = time.time()
         threading.Thread(target=run, daemon=True).start()
 
     def peer_listening(self, ip, port, session):
         """A member connected to us and said where it listens: don't dial it while that connection lives."""
-        if self.active.get((ip, port)) != "up":
-            self.active[(ip, port)] = session
+        session.remote_listen = (ip, port)
 
     def connect(self, ip, port=PORT):
         """Add by IP address."""

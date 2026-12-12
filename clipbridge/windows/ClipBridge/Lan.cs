@@ -94,18 +94,18 @@ namespace ClipBridge
             lock (active)
             {
                 if (active.TryGetValue(key, out var st) && (st is string || (st is double d && T.Now() - d < 10))) return;
-                if (st is Session live && e.IsLive(live)) return;      // already connected, by the other side's dialing
+                if (e.NetworkLinkTo(key)) return;      // already connected to that address, whoever dialed
                 active[key] = "up";
             }
             T.Spawn(() =>
             {
-                try { var p = TcpPipe.Connect(ip, port); if (p != null) e.HandlePipe(p, true); }
+                try { var p = TcpPipe.Connect(ip, port); if (p != null) { p.RemoteListen = key; e.HandlePipe(p, true); } }
                 finally { lock (active) active[key] = T.Now(); }
             });
         }
 
         /// A member connected to us and said where it listens: don't dial it while that connection lives.
-        public void PeerListening(string ip, int port, Session s) { lock (active) { var key = ip + ":" + port; if (!(active.TryGetValue(key, out var st) && st is string)) active[key] = s; } }
+        public void PeerListening(string ip, int port, Session s) { s.RemoteListen = ip + ":" + port; }
 
         /// Add by IP address.
         public void Connect(string ip, int port = Port) => MaybeConnect(ip, port);

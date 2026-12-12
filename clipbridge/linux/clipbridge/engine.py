@@ -515,6 +515,13 @@ class Engine:
         except Exception:
             pass
 
+    def network_link_to(self, key):
+        """Whether a live network connection already goes to the member listening at this (ip, port)."""
+        with self.lock:
+            return any(x.kind == "network" and (getattr(x, "remote_listen", None) == key or
+                                                getattr(x.pipe, "remote_listen", None) == key)
+                       for ss in self.sessions.values() for x in ss)
+
     def is_live(self, s):
         return s in self.sessions.get(s.peer_id, [])
 

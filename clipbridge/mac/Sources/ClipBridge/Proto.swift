@@ -42,6 +42,7 @@ final class TcpPipe: Pipe {
     private var closed = false
 
     let peerIP: String?
+    var remoteListen: String?          // "ip:port" this connection was dialed to
 
     init(fd: Int32) {
         self.fd = fd
@@ -225,7 +226,8 @@ final class Session {
     private let wl = NSLock()
     var probe: (String, Date, Int)?
     private(set) var sentBytes = 0, recvBytes = 0
-    var tracer: ((String, String) -> Void)?      // set while a Bluetooth trace runs: tracer(where, detail)
+    var tracer: ((String, String) -> Void)?
+    var remoteListen: String?          // "ip:port" the member at the other end listens on, from its hello      // set while a Bluetooth trace runs: tracer(where, detail)
     private(set) var lastRecv = Date()
     var lastPing = Date()
 

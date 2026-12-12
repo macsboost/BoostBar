@@ -30,6 +30,7 @@ namespace ClipBridge
         public override string Kind => "network";
         readonly string peerIp;
         public override string PeerIp => peerIp;
+        public string RemoteListen;          // "ip:port" this connection was dialed to
         public TcpPipe(Socket sock) { s = sock; s.NoDelay = true; try { peerIp = ((System.Net.IPEndPoint)sock.RemoteEndPoint).Address.ToString(); } catch { } }
 
         public static TcpPipe Connect(string ip, int port, int timeoutMs = 5000)
@@ -168,7 +169,8 @@ namespace ClipBridge
         public Tuple<string, DateTime, int> Probe;
         public long SentBytes, RecvBytes;
         public DateTime LastRecv = DateTime.UtcNow, LastPing = DateTime.UtcNow;
-        public Action<string, string> Tracer;      // set while a Bluetooth trace runs: Tracer(where, detail)
+        public Action<string, string> Tracer;
+        public string RemoteListen;          // "ip:port" the member at the other end listens on, from its hello      // set while a Bluetooth trace runs: Tracer(where, detail)
 
         /// A short label for a frame in the Bluetooth trace: the message type, or the piece size.
         public static string Describe(byte[] plain)
