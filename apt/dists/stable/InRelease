@@ -1,0 +1,38 @@
+-----BEGIN PGP SIGNED MESSAGE-----
+Hash: SHA512
+
+Architectures: amd64 arm64
+Codename: stable
+Components: main
+Date: Sat, 12 Dec 2026 15:19:47 +0000
+Description: BoostBar for Linux
+Label: BoostBar
+Origin: BoostBar
+Suite: stable
+MD5Sum:
+ d7ea332324f4c921fc167f5fb2a37cb5             1449 main/binary-amd64/Packages
+ f45f6336aac0e283b9d86c0fbaba41c9              910 main/binary-amd64/Packages.gz
+ 194b1bc627f333af41ecebd52129a985             1449 main/binary-arm64/Packages
+ 2df6b53122cc053afcd05314d459f2b8              907 main/binary-arm64/Packages.gz
+SHA1:
+ 692ef396f3da103eb2457708ef0c75ff81cd4195             1449 main/binary-amd64/Packages
+ 7bd72b0818239efa729d91da46ddc8990fa1466b              910 main/binary-amd64/Packages.gz
+ 6337c73844e6cd96e662fc9eb4062a5910a5bdac             1449 main/binary-arm64/Packages
+ b2f3c7da1a92bc463525d154ef98cafc5bdd6416              907 main/binary-arm64/Packages.gz
+SHA256:
+ 889ff8205cc58af181bacc2a8209243addcfab9423baedad2d6dc4d09c3bfde6             1449 main/binary-amd64/Packages
+ 5644d5de1836bf81ef6abfa2364c6c54edd7a6edc884f7e1c65a72d35defe810              910 main/binary-amd64/Packages.gz
+ 0b6e010d8af7a8bcce1573e401c5ff2c5f74394d3ee48e9021c1705ab007016a             1449 main/binary-arm64/Packages
+ e4db5f5ca506055da6876cff2c39ae9ca252a1e903f2fa7925415d8e36ec1fa9              907 main/binary-arm64/Packages.gz
+SHA512:
+ d4a7ad597669f4e0d936d22a1df778791eb148ce5800e83bf00fbc8c4754d375a58b363db0b33994aa0392b600e68b2d65621a559da3941cf8dbf0d6fb008fb9             1449 main/binary-amd64/Packages
+ ba3f3563d4c4f8a445203c4a9cf722ee7b56e50f04c6ff9a89b16b55fd40220f280d86c6efcf00f03490a26a1a21edceb190f44166d2427e896c6322b85e70f7              910 main/binary-amd64/Packages.gz
+ 5958a3aabf99ed4b351e3b771411b088d9925cdad95f51aeb356c5fb5ac6943bcb8c46a2d83d80067b80db79f10657696617b438bdf8ad3b9c9c484166fb3b9e             1449 main/binary-arm64/Packages
+ a50ef21a372cce52d77f9120d8717a126071d234b3b3f08398ee37ef31cf413d0849eea93d6a6eb123116bfa51b2efd7abd4e7d0a36c3fbb85b4caa70e9f395f              907 main/binary-arm64/Packages.gz
+-----BEGIN PGP SIGNATURE-----
+
+iHUEARYKAB0WIQRH7QsUlzC+L+Va27KUfHBnB06EVgUCax1mEwAKCRCUfHBnB06E
+Vvo8AP44772bnYUc4ICW27yu/VxF1nIwbZSiTPqGql8EDg1BzwD+NT1yORM1Qbc1
+HEpVMoQQcLmUSlNSi2TqXtq1ht0o7As=
+=VjoJ
+-----END PGP SIGNATURE-----
