@@ -14,7 +14,7 @@ from gi.repository import Gdk, GdkPixbuf, GLib, Gtk  # noqa: E402
 import cairo  # noqa: E402
 
 from . import crypto as C  # noqa: E402
-from .engine import NETWORK_CHOICES_MB, Engine, describe, unpack_files  # noqa: E402
+from .engine import NETWORK_CHOICES_MB, Engine, describe, top_level, unpack_bundle  # noqa: E402
 
 try:
     gi.require_version("AyatanaAppIndicator3", "0.1")
@@ -110,24 +110,6 @@ def clean_received(older_than):
         pass
 
 
-def read_files(paths, engine, counter):
-    """Reads copied files for sending, leaving out folders and anything unreadable."""
-    folders = sum(1 for p in paths if os.path.isdir(p))
-    keep = [p for p in paths if os.path.isfile(p)]
-    note = f"{folders} {'folder' if folders == 1 else 'folders'} left out: folders aren't copied yet" if folders else None
-    total = sum(os.path.getsize(p) for p in keep)
-    if total > engine.network_limit():
-        return engine.clipboard_files([], counter=counter,
-                                      note=f"files too big: {total / 1048576:.1f} MB, more than the largest copy on the network")
-    files = []
-    for p in keep:
-        try:
-            with open(p, "rb") as f:
-                files.append((os.path.basename(p), f.read(), int(os.path.getmtime(p) * 1000)))
-        except OSError:
-            pass
-    engine.clipboard_files(files, counter=counter, note=note if files else (note or "copied files could not be read"))
-
 def only_placeholders(t):
     """True for text made only of object placeholders (U+FFFC) and white space."""
     return all(c == "\ufffc" or c.isspace() for c in t)
@@ -157,7 +139,26 @@ class Clipboard:
             if text is not None and not secret and only_placeholders(text) and self.cb.wait_is_image_available():
                 self.cb.request_image(got_image)
                 return
-            if text is not None or secret:
+            if text is not None and not secret:
+                # 0.4.15: the copy's formatting goes along when it has any
+                html = rtf = None
+                try:
+                    for target, kind in (("text/html", "html"), ("text/rtf", "rtf"), ("application/rtf", "rtf")):
+                        a = Gdk.Atom.intern(target, False)
+                        if self.cb.wait_is_target_available(a):
+                            sel = self.cb.wait_for_contents(a)
+                            d = bytes(sel.get_data()) if sel is not None else b""
+                            if d[:2] in (b"\xff\xfe", b"\xfe\xff"):
+                                d = d.decode("utf-16").encode("utf-8")
+                            if d and kind == "html":
+                                html = html or d
+                            elif d:
+                                rtf = rtf or d
+                except Exception:
+                    html = rtf = None
+                threading.Thread(target=self.engine.clipboard_rich, args=(text, html, rtf, False, "this machine", n),
+                                 daemon=True).start()
+            elif text is not None or secret:
                 threading.Thread(target=self.engine.clipboard_changed, args=(text, bool(secret), "this machine", n),
                                  daemon=True).start()
             elif self.cb.wait_is_image_available():
@@ -175,7 +176,7 @@ class Clipboard:
             paths = [GLib.filename_from_uri(u)[0] for u in (uris or []) if u.startswith("file://")]
             if not paths:
                 return self.cb.request_text(got_text)
-            threading.Thread(target=read_files, args=(paths, self.engine, n), daemon=True).start()
+            threading.Thread(target=self.engine.clipboard_paths, args=(paths, "this machine", n), daemon=True).start()
 
         if self.engine:
             if not secret and self.cb.wait_is_uris_available():
@@ -191,34 +192,23 @@ class Clipboard:
             return False
         GLib.idle_add(go)
 
-    def write_files(self, bundle):
-        """0.4.14: keeps received files ready and puts them on the clipboard as files (text/uri-list through wl-copy
-        or xclip, which the file manager pastes), or as their paths when neither is installed. They are removed when
-        the keep time runs out, as the copy is."""
-        files = unpack_files(bundle)
+    def write_rich(self, text, html, rtf):
+        """0.4.15: formatted text. This Linux app pastes it as plain text (it still sends formatting it copies)."""
+        self.write_text(text)
+
+    def _receive_dir(self):
         keep = self.engine.keep_seconds() if self.engine else 120
         clean_received(keep)
-        if not files:
-            return
         d = os.path.join(RECEIVE_ROOT, time.strftime("%Y-%m-%d %H.%M.%S"))
         n = 2
         while os.path.exists(d):
             d = os.path.join(RECEIVE_ROOT, time.strftime("%Y-%m-%d %H.%M.%S") + f" {n}"); n += 1
         os.makedirs(d, exist_ok=True)
-        paths = []
-        for name, data, mtime in files:
-            p, k = os.path.join(d, name), 2
-            while os.path.exists(p):
-                stem, ext = os.path.splitext(name)
-                p = os.path.join(d, f"{stem} {k}{ext}"); k += 1
-            try:
-                with open(p, "wb") as f:
-                    f.write(data)
-                if mtime:
-                    os.utime(p, (mtime / 1000, mtime / 1000))
-                paths.append(p)
-            except OSError:
-                pass
+        return d, keep
+
+    def _put_files(self, paths, d, keep):
+        """Puts received files on the clipboard as files (text/uri-list through wl-copy or xclip, which the file
+        manager pastes), or as their paths when neither is installed. They are removed when the keep time runs out."""
         threading.Timer(keep, lambda: (__import__("shutil").rmtree(d, ignore_errors=True),
                                        self.engine and self.engine._log(what="files removed",
                                                                          note=f"received files no longer kept (after {keep:.0f} s)"))).start()
@@ -234,6 +224,40 @@ class Clipboard:
             except Exception:
                 continue
         self.write_text("\n".join(paths))
+
+    def write_files(self, bundle):
+        """Received files and folders: kept ready and put on the clipboard as files."""
+        u = unpack_bundle(bundle)
+        if not u:
+            return
+        files, dirs = u
+        d, keep = self._receive_dir()
+        for rel in dirs:
+            os.makedirs(os.path.join(d, *rel.split("/")), exist_ok=True)
+        for name, data, mtime in files:
+            p = os.path.join(d, *name.split("/"))
+            try:
+                os.makedirs(os.path.dirname(p), exist_ok=True)
+                with open(p, "wb") as f:
+                    f.write(data)
+                if mtime:
+                    os.utime(p, (mtime / 1000, mtime / 1000))
+            except OSError:
+                pass
+        tops = top_level([(n, len(x), t) for n, x, t in files], dirs)
+        self._put_files([os.path.join(d, t) for t in tops if os.path.exists(os.path.join(d, t))], d, keep)
+
+    def write_offer(self, meta, manifest):
+        """0.4.15: files another machine sends when pasted. This Linux app can't wait for the paste, so it fetches
+        them at once and then puts them on the clipboard."""
+        def go():
+            d, keep = self._receive_dir()
+            paths, why = self.engine.fetch_offer(meta, manifest, d)
+            if paths is None:
+                __import__("shutil").rmtree(d, ignore_errors=True)
+                return
+            self._put_files(paths, d, keep)
+        threading.Thread(target=go, daemon=True).start()
 
     def write_image(self, data, mime):
         def go():

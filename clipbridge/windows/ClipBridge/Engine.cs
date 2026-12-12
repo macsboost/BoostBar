@@ -14,6 +14,15 @@ namespace ClipBridge
     {
         public const int Network = 128 * 1024 * 1024, Bluetooth = 4 * 1024 * 1024;
         public const int BluetoothFiles = 1024 * 1024;     // 0.4.14: files over Bluetooth (about 15 KB/s)
+        // 0.4.15
+        public const int EagerFiles = 8 * 1024 * 1024;     // files up to this size in all are sent at once; more are sent when pasted
+        public const int EagerFileCount = 500, OfferFileCount = 20000;
+        public const long OfferMax = 64L * 1024 * 1024 * 1024;   // most that one paste may fetch
+        public const int ManifestMax = 16 * 1024 * 1024;
+        public const int RichMax = 2 * 1024 * 1024;        // formatting (HTML and RTF together) beyond this is left out
+        public const int RichBluetooth = 32 * 1024;        // formatted text bigger than this goes as plain text over Bluetooth
+        public const double FetchStall = 30;               // a fetch with nothing arriving for this long has failed
+        public const int FetchChunk = 256 * 1024;
         public const int NetworkMax = 1024 * 1024 * 1024, SpeedTestBytes = 64 * 1024;
         public static readonly int[] NetworkChoicesMB = { 128, 256, 512, 1024 };
         public static readonly string[] RouteModes = { "auto", "network", "bluetooth" };
@@ -34,60 +43,38 @@ namespace ClipBridge
 
     static class Kinds
     {
-        public static readonly string[] ImageMimes = { "image/png", "image/jpeg" };
+        public static readonly string[] ImageMimes = { "image/png", "image/jpeg", "image/gif" };
         public static string ImageKey(long w, long h) => $"img:{w}x{h}";
 
-        /// 0.4.14: copied files travel as one bundle: "CBF1", a 4-byte big-endian manifest length, the manifest
-        /// {"files":[{"name","size","mtime"(ms)}]} as JSON, then each file's bytes in order.
-        public sealed class FileEntry { public string Name; public byte[] Data; public long Mtime; }
-
-        public static byte[] PackFiles(List<FileEntry> files)
+        /// The same text with or without its formatting: a key from the plain text's hash.
+        public static string TextKey(D meta)
         {
-            var man = J.Bytes(new D { ["files"] = files.Select(f => (object)new D { ["name"] = f.Name, ["size"] = f.Data.Length, ["mtime"] = f.Mtime }).ToList() });
-            var o = new System.IO.MemoryStream();
-            o.Write(Encoding.ASCII.GetBytes("CBF1"), 0, 4);
-            o.WriteByte((byte)(man.Length >> 24)); o.WriteByte((byte)(man.Length >> 16)); o.WriteByte((byte)(man.Length >> 8)); o.WriteByte((byte)man.Length);
-            o.Write(man, 0, man.Length);
-            foreach (var f in files) o.Write(f.Data, 0, f.Data.Length);
-            return o.ToArray();
+            if (meta.Str("kind") == "text") return "txt:" + meta.Str("sha256");
+            if (meta.Str("kind") == "rich" && !string.IsNullOrEmpty(meta.Str("tsha"))) return "txt:" + meta.Str("tsha");
+            return null;
         }
 
-        public static List<FileEntry> UnpackFiles(byte[] b)
+        /// Other marks a copy leaves, besides its hash, for recognising it when it comes back.
+        public static List<string> EchoKeys(D meta, byte[] data)
         {
-            if (b == null || b.Length < 8 || b[0] != 0x43 || b[1] != 0x42 || b[2] != 0x46 || b[3] != 0x31) return null;
-            int n = b[4] << 24 | b[5] << 16 | b[6] << 8 | b[7];
-            if (n <= 0 || 8L + n > b.Length) return null;
-            var list = J.Parse(Encoding.UTF8.GetString(b, 8, n)).List("files");
-            if (list == null || list.Count == 0) return null;
-            long at = 8 + n; var o = new List<FileEntry>();
-            foreach (var e in list)
-            {
-                long size = e.Int("size");
-                if (size < 0 || at + size > b.Length) return null;
-                var d = new byte[size]; Array.Copy(b, at, d, 0, size); at += size;
-                o.Add(new FileEntry { Name = SafeName(e.Str("name")), Data = d, Mtime = e.Int("mtime") });
-            }
-            return at == b.Length ? o : null;
-        }
-
-        /// A received file name kept to its last part, without characters any of the three systems refuse.
-        public static string SafeName(string s)
-        {
-            var last = (s ?? "").Replace('\\', '/').Split('/').LastOrDefault(x => x.Length > 0) ?? "";
-            var sb = new StringBuilder();
-            foreach (var c in last) sb.Append("<>:\"|?*".IndexOf(c) >= 0 || char.IsControl(c) ? '_' : c);
-            var n = sb.ToString().Trim().TrimStart('.').TrimEnd('.', ' ');
-            if (n.Length == 0) n = "file";
-            var stem = System.IO.Path.GetFileNameWithoutExtension(n).ToUpperInvariant();
-            if (new[] { "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "LPT1", "LPT2" }.Contains(stem)) n = "_" + n;
-            return n.Length > 200 ? n.Substring(0, 200) : n;
+            var keys = new List<string>(); var kind = meta.Str("kind");
+            if (kind == "image") keys.Add(ImageKey(meta.Int("width"), meta.Int("height")));
+            var tk = TextKey(meta); if (tk != null) keys.Add(tk);
+            Manifest man = null;
+            if (kind == "offer") man = Bundle.ParseManifest(data);
+            else if (kind == "files" && Bundle.UnpackBundle(data, out var fs, out var ds))
+                man = new Manifest { Files = fs.Select(f => new ManifestFile { Name = f.Name }).ToList(), Dirs = ds };
+            if (man != null) foreach (var t in Bundle.TopLevel(man)) keys.Add("fname:" + t);
+            return keys;
         }
 
         /// One line for the hover and the log: what a copy was, never what it said.
-        public static string Describe(string kind, long size, string mime, long chars, long words, long lines, long width, long height)
+        public static string Describe(string kind, long size, string mime, long chars, long words, long lines, long width, long height, long total = 0)
         {
+            if (kind == "offer") return $"{lines} {(lines == 1 ? "file" : "files")}, {Art.Human(total)}, sent when pasted";   // 0.4.15
+            if (kind == "rich") return $"formatted text, {Art.Human(size)}, {chars} characters, {words} words, {lines} lines";
             if (kind == "files") return $"{lines} {(lines == 1 ? "file" : "files")}, {Art.Human(size)}";   // count travels in "lines" too
-            if (kind == "image") return $"image ({(mime == "image/png" ? "PNG" : mime == "image/jpeg" ? "JPEG" : "image")}), {Art.Human(size)}, {width} × {height}";
+            if (kind == "image") return $"image ({(mime == "image/png" ? "PNG" : mime == "image/jpeg" ? "JPEG" : mime == "image/gif" ? "GIF" : "image")}), {Art.Human(size)}, {width} × {height}";
             return $"{kind}, {Art.Human(size)}, {chars} characters, {words} words, {lines} lines";
         }
     }
@@ -99,29 +86,34 @@ namespace ClipBridge
         public static void Spawn(Action f) { var t = new Thread(() => { try { f(); } catch { } }) { IsBackground = true }; t.Start(); }
     }
 
-    sealed class PeerState { public string Path, State = "active", Note; public int Done; public PeerState(string path) { Path = path; } }
+    sealed class PeerState
+    {
+        public string Path, State = "active", Note; public long Done;
+        public long? Size;          // 0.4.15: when this member gets a different size (plain text in place of formatted)
+        public PeerState(string path, long? size = null) { Path = path; Size = size; }
+    }
 
     sealed class Transfer
     {
-        public readonly string Id, Direction, Kind; public readonly int Size;
+        public readonly string Id, Direction, Kind; public readonly long Size, Total;
         public readonly int Chars, Words, Lines, Width, Height;
         public readonly string Mime;
         public readonly Dictionary<string, PeerState> Peers = new Dictionary<string, PeerState>();
         public readonly double Started = T.Now();
         public double? Finished;
-        readonly List<Tuple<double, int>> samples = new List<Tuple<double, int>>();
+        readonly List<Tuple<double, long>> samples = new List<Tuple<double, long>>();
         public volatile string State = "active";     // active | done | failed | cancelled
         public volatile bool Cancelled;
 
         public Transfer(string id, string direction, D meta)
         {
-            Id = id; Direction = direction; Kind = meta.Str("kind"); Size = (int)meta.Int("size");
+            Id = id; Direction = direction; Kind = meta.Str("kind"); Size = meta.Int("size"); Total = meta.Int("total");
             Chars = (int)meta.Int("chars"); Words = (int)meta.Int("words"); Lines = (int)meta.Int("lines");
             Width = (int)meta.Int("width"); Height = (int)meta.Int("height"); Mime = meta.Str("mime");
         }
-        public string Describe() => Kinds.Describe(Kind, Size, Mime, Chars, Words, Lines, Width, Height);
-        public int DoneBytes { get { lock (Peers) return Peers.Values.Sum(p => p.Done); } }
-        public int TotalBytes { get { lock (Peers) return Size * Math.Max(1, Peers.Count); } }
+        public string Describe() => Kinds.Describe(Kind, Size, Mime, Chars, Words, Lines, Width, Height, Total);
+        public long DoneBytes { get { lock (Peers) return Peers.Values.Sum(p => p.Done); } }
+        public long TotalBytes { get { lock (Peers) return Peers.Count == 0 ? Size : Peers.Values.Sum(p => p.Size ?? Size); } }
         public double Fraction => TotalBytes == 0 ? 1 : Math.Min(1.0, (double)DoneBytes / TotalBytes);
 
         public double Rate(double over = 1.0)
@@ -137,7 +129,7 @@ namespace ClipBridge
         public double AvgRate() { var dur = (Finished ?? T.Now()) - Started; return dur > 0 ? DoneBytes / dur : 0; }
         public double? SecondsLeft() { var r = Rate(2.0); if (r <= 0) r = AvgRate(); return r > 0 ? (TotalBytes - DoneBytes) / r : (double?)null; }
         public void Sample() { lock (samples) { samples.Add(Tuple.Create(T.Now() - Started, DoneBytes)); if (samples.Count > 2400) samples.RemoveRange(0, 1200); } }
-        public List<Tuple<double, int>> SamplesCopy() { lock (samples) return samples.ToList(); }
+        public List<Tuple<double, long>> SamplesCopy() { lock (samples) return samples.ToList(); }
     }
 
     interface IEngineUI
@@ -149,7 +141,12 @@ namespace ClipBridge
         void RemovedFromGroup();
     }
 
-    interface IClipboardWriter { void WriteText(string s); void WriteImage(byte[] data, string mime); void WriteFiles(byte[] bundle); }
+    interface IClipboardWriter
+    {
+        void WriteText(string s); void WriteImage(byte[] data, string mime); void WriteFiles(byte[] bundle);
+        void WriteRich(RichText r);                     // 0.4.15: text with its formatting
+        void WriteOffer(D meta, byte[] manifest);       // 0.4.15: files to fetch when the user pastes
+    }
 
     interface ITransport
     {
@@ -162,8 +159,8 @@ namespace ClipBridge
 
     sealed class LastCopy
     {
-        public double At, Secs, Rate; public string Direction, Kind, Mime; public List<string> Peers, Paths; public int Size, Chars, Words, Lines, Width, Height;
-        public string Describe() => Kinds.Describe(Kind, Size, Mime, Chars, Words, Lines, Width, Height);
+        public double At, Secs, Rate; public string Direction, Kind, Mime; public List<string> Peers, Paths; public long Size, Total; public int Chars, Words, Lines, Width, Height;
+        public string Describe() => Kinds.Describe(Kind, Size, Mime, Chars, Words, Lines, Width, Height, Total);
     }
 
     sealed class Engine
@@ -181,6 +178,17 @@ namespace ClipBridge
         readonly Dictionary<string, Transfer> transfers = new Dictionary<string, Transfer>();
         sealed class Recv { public D Meta; public MemoryStream Buf = new MemoryStream(); public Session Session; public Transfer Tr; }
         readonly Dictionary<string, Recv> recvs = new Dictionary<string, Recv>();
+        // 0.4.15: files sent when pasted
+        sealed class OfferEntry { public List<DiskFile> Files; public long Total; public double At = T.Now(); }
+        sealed class Fetch
+        {
+            public Session Session; public Transfer Tr; public FileSink Sink;
+            public readonly ManualResetEventSlim Ev = new ManualResetEventSlim(false);
+            public bool? Ok; public string Note; public double Last = T.Now();
+        }
+        readonly Dictionary<string, OfferEntry> offers = new Dictionary<string, OfferEntry>();   // copy id -> files offered here
+        readonly Dictionary<string, Fetch> fetches = new Dictionary<string, Fetch>();            // fetch id -> a fetch running here
+        readonly Dictionary<string, Transfer> serving = new Dictionary<string, Transfer>();      // fetch id -> a fetch we are answering
         Transfer outCurrent;
         D latestMeta; byte[] latestData; double latestAt;
         int bleTesting;                       // Bluetooth speed tests running here: no dialing unknown devices meanwhile
@@ -1056,15 +1064,16 @@ namespace ClipBridge
                         foreach (var tp in Transports.ToList()) (tp as Lan)?.PeerListening(s.Pipe.PeerIp, (int)m.Int("port"), s);
                     D lm; byte[] ld; double la;
                     lock (gate) { lm = latestMeta; ld = latestData; la = latestAt; }
-                    if (lm != null && T.Now() - la < KeepSeconds
-                        && (s.Kind == "network" || ld.Length <= (lm.Str("kind") == "files" ? Limits.BluetoothFiles : Limits.Bluetooth))
+                    if (lm != null && T.Now() - la < KeepSeconds && ForPath(lm, ld, s.Kind, out var hm, out var hd)
                         && Cmp(lm.Int("ctr"), lm.Str("origin"), m.Int("ctr"), m.Str("origin")) > 0)
-                        T.Spawn(() => SendToSession(s, lm, ld, null));
+                        T.Spawn(() => SendToSession(s, hm, hd, null));
                     break;
                 case "start":
                     var size = (int)m.Int("size");
-                    bool okKind = m.Str("kind") == "text" || m.Str("kind") == "files" || (m.Str("kind") == "image" && Kinds.ImageMimes.Contains(m.Str("mime")));
-                    if (size > (s.Kind == "network" ? Limits.NetworkMax : m.Str("kind") == "files" ? Limits.BluetoothFiles : Limits.Bluetooth) || !okKind)
+                    bool okKind = new[] { "text", "files", "rich", "offer" }.Contains(m.Str("kind")) || (m.Str("kind") == "image" && Kinds.ImageMimes.Contains(m.Str("mime")));
+                    long startLimit = s.Kind == "network" ? Limits.NetworkMax : m.Str("kind") == "files" ? Limits.BluetoothFiles : Limits.Bluetooth;
+                    if (m.Str("kind") == "offer") startLimit = s.Kind == "network" ? Limits.ManifestMax : 0;     // 0.4.15: network only
+                    if (size > startLimit || !okKind)
                     { try { s.SendJson(new D { ["t"] = "cancel", ["id"] = id }); } catch { } return; }
                     var tr = new Transfer(id, "recv", m);
                     tr.Peers[s.PeerId] = new PeerState(s.Kind);
@@ -1073,6 +1082,28 @@ namespace ClipBridge
                     UI?.TransferChanged(tr);
                     break;
                 case "end": FinishRecv(id); break;
+                case "fetch":                               // 0.4.15: a member pasted files we offered
+                    { var oid = m.Str("id") ?? ""; var fid = m.Str("fid") ?? ""; T.Spawn(() => ServeFetch(s, oid, fid)); }
+                    break;
+                case "fstart": break;
+                case "fend":
+                    {
+                        Fetch f; lock (gate) fetches.TryGetValue(m.Str("fid") ?? "", out f);
+                        if (f != null && f.Session == s)
+                        {
+                            bool ok = f.Sink.Complete && f.Sink.ShaHex() == m.Str("sha256");
+                            EndFetch(f, ok, ok ? null : "the files did not arrive whole");
+                        }
+                    }
+                    break;
+                case "fcancel":
+                    {
+                        var fid = m.Str("fid") ?? ""; Fetch f; Transfer st;
+                        lock (gate) { fetches.TryGetValue(fid, out f); serving.TryGetValue(fid, out st); }
+                        if (f != null && f.Session == s) EndFetch(f, false, string.IsNullOrEmpty(m.Str("note")) ? "cancelled on the other machine" : m.Str("note"));
+                        if (st != null) st.Cancelled = true;
+                    }
+                    break;
                 case "cancel":
                     bool has; Transfer t2;
                     lock (gate) { has = recvs.ContainsKey(id); transfers.TryGetValue(id, out t2); }
@@ -1157,6 +1188,17 @@ namespace ClipBridge
                 }
             }
             if (got >= 0) { try { s.SendJson(new D { ["t"] = "speed_got", ["id"] = tid, ["bytes"] = got }); } catch { } return; }
+            Fetch fe; bool live = false;
+            lock (gate) { if (fetches.TryGetValue(tid, out fe)) { live = fe.Session == s && fe.Ok == null; if (live) fe.Last = T.Now(); } }
+            if (fe != null)                                 // 0.4.15: files being fetched for a paste, written as they arrive
+            {
+                if (!live) return;
+                if (!fe.Sink.Write(data)) { EndFetch(fe, false, "the files could not be written, or more arrived than was offered"); return; }
+                lock (fe.Tr.Peers) if (fe.Tr.Peers.TryGetValue(s.PeerId, out var fp)) fp.Done = fe.Sink.Done;
+                fe.Tr.Sample();
+                UI?.TransferChanged(fe.Tr);
+                return;
+            }
             Recv r; int n;
             lock (gate)
             {
@@ -1208,7 +1250,8 @@ namespace ClipBridge
                 if (Cmp(ctr, origin, appliedCtr, appliedOrigin) <= 0)
                     what = latestMeta != null && latestMeta.Str("sha256") == sha ? "dropped as echo" : "dropped as old";
                 else if (Math.Abs(T.NowMs() - meta.Int("ts")) > KeepSeconds * 1000) what = "dropped as old";
-                else if (latestMeta != null && latestMeta.Str("sha256") == sha && latestMeta.Str("origin") != origin && T.Now() - latestAt < RepeatSeconds)
+                else if (latestMeta != null && latestMeta.Str("origin") != origin && T.Now() - latestAt < RepeatSeconds
+                         && (latestMeta.Str("sha256") == sha || (Kinds.TextKey(meta) != null && Kinds.TextKey(meta) == Kinds.TextKey(latestMeta))))
                 {
                     // The same content from a different machine within moments: Universal Clipboard put it on another Mac,
                     // whose ClipBridge sent it on as a new copy. It's already on the clipboard here: not written again.
@@ -1222,7 +1265,7 @@ namespace ClipBridge
                     BumpCtr(ctr);
                     latestMeta = meta; latestData = data; latestAt = T.Now();
                     wrote[sha] = T.Now();
-                    if (meta.Str("kind") == "image") wrote[Kinds.ImageKey(meta.Int("width"), meta.Int("height"))] = T.Now();
+                    foreach (var ek in Kinds.EchoKeys(meta, data)) wrote[ek] = T.Now();
                 }
             }
             bool isText = meta.Str("kind") == "text";
@@ -1254,6 +1297,13 @@ namespace ClipBridge
             var k = meta.Str("kind");
             if (k == "text") Clip?.WriteText(Encoding.UTF8.GetString(data));
             else if (k == "files") Clip?.WriteFiles(data);
+            else if (k == "rich") { var u = Bundle.UnpackRich(data); if (u != null) Clip?.WriteRich(u); }
+            else if (k == "offer")
+            {
+                if (SessionFor(meta.Str("origin"), "network") == null)
+                    Log(new D { ["what"] = "note", ["peer"] = meta.Str("origin"), ["note"] = "files offered for pasting can't be fetched: no network link to that machine" });
+                else Clip?.WriteOffer(meta, data);
+            }
             else Clip?.WriteImage(data, meta.Str("mime"));
         }
 
@@ -1298,27 +1348,62 @@ namespace ClipBridge
             Offer("image", data, new D { ["mime"] = mime, ["width"] = width, ["height"] = height }, false, source, extra, null);
         }
 
-        /// 0.4.14: called by the shell's clipboard watcher for a copy of files (folders are left out by the watcher).
-        public void ClipboardFiles(List<Kinds.FileEntry> files, string source = "this machine", D extra = null)
+        public bool PlainOnly => Store.Bool("plain_only");
+
+        /// 0.4.15: a text copy that also has formatting. Formatting that is too big, or switched off, is left out and
+        /// the copy goes as plain text.
+        public void ClipboardRich(string text, byte[] html, byte[] rtf, string source = "this machine", D extra = null)
         {
-            var x = extra != null ? new D(extra) : new D();
-            long total = files.Sum(f => (long)f.Data.Length);
-            x["files"] = files.Count;
-            if (ShowContent) x["names"] = string.Join(", ", files.Take(10).Select(f => f.Name));
-            if (files.Count == 0 || total > NetworkLimit)
-            {
-                FinishLocal();
-                var l = new D { ["what"] = "seen", ["src"] = source, ["size"] = total, ["note"] = files.Count == 0 ? "no files to send" : $"files too big: {Art.Human(total)}, more than the largest copy on the network" };
-                foreach (var kv in x) if (!l.ContainsKey(kv.Key)) l[kv.Key] = kv.Value;
-                Log(l); return;
-            }
-            Offer("files", Kinds.PackFiles(files), new D { ["count"] = files.Count, ["lines"] = files.Count }, false, source, x, null);
+            long more = (html?.Length ?? 0) + (rtf?.Length ?? 0);
+            if (more == 0 || more > Limits.RichMax || PlainOnly) { ClipboardChanged(text, false, source, extra); return; }
+            var summary = new D(C.TextSummary(text)) { ["tsha"] = C.Hex(C.Sha256(Encoding.UTF8.GetBytes(text))) };
+            Offer("rich", Bundle.PackRich(new RichText { Text = text, Html = html, Rtf = rtf }), summary, false, source, extra, ShowContent ? text : null);
         }
 
-        void Offer(string kind, byte[] data, D summary, bool secret, string source, D extra, string content)
+        /// 0.4.15: called by the shell's clipboard watcher for a copy of files and folders on disk. A small copy is sent
+        /// at once; a bigger one is offered, and sent to a machine when it is pasted there.
+        public void ClipboardPaths(IEnumerable<string> paths, string source = "this machine", D extra = null)
+        {
+            var w = Bundle.WalkPaths(paths);
+            long total = w.Files.Sum(f => f.Size);
+            var x = extra != null ? new D(extra) : new D();
+            if (w.Note != null) x["note"] = w.Note;
+            if (w.Files.Count == 0 && w.Dirs.Count == 0)
+            {
+                if (!x.ContainsKey("note")) x["note"] = "no files to send";
+                ClipboardChanged(null, false, source, x); return;
+            }
+            if (ShowContent) x["names"] = string.Join(", ", w.Files.Take(10).Select(f => f.Name));
+            if (total <= Math.Min(Limits.EagerFiles, NetworkLimit) && w.Files.Count <= Limits.EagerFileCount)
+            {
+                var loaded = new List<FileEntry>();
+                foreach (var f in w.Files)
+                    try { loaded.Add(new FileEntry { Name = f.Name, Data = File.ReadAllBytes(f.Path), Mtime = f.Mtime }); } catch { }
+                Offer("files", Bundle.PackFiles(loaded, w.Dirs), new D { ["count"] = loaded.Count, ["lines"] = loaded.Count }, false, source, x, null);
+                return;
+            }
+            if (total > Limits.OfferMax || w.Files.Count > Limits.OfferFileCount)
+            {
+                x["note"] = $"too much to copy: {w.Files.Count} files, {Art.Human(total)}";
+                ClipboardChanged(null, false, source, x); return;
+            }
+            var man = Bundle.MakeManifest(w.Files.Select(f => new ManifestFile { Name = f.Name, Size = f.Size, Mtime = f.Mtime }), w.Dirs);
+            var off = new OfferEntry { Files = w.Files, Total = total };
+            Offer("offer", man, new D { ["count"] = w.Files.Count, ["lines"] = w.Files.Count, ["total"] = total }, false, source, x, null, meta =>
+            {
+                // called with the gate held
+                offers[meta.Str("id")] = off;
+                double keep = KeepSeconds + 15, now = T.Now();
+                foreach (var k in offers.Where(kv => now - kv.Value.At > keep).Select(kv => kv.Key).ToList()) offers.Remove(k);
+            });
+        }
+
+        void Offer(string kind, byte[] data, D summary, bool secret, string source, D extra, string content, Action<D> after = null)
         {
             var sha = C.Hex(C.Sha256(data));
             var b0 = new D { ["src"] = source, ["kind"] = kind, ["size"] = data.Length, ["sha"] = sha.Substring(0, 12) };
+            if (kind == "files" || kind == "offer") b0["files"] = summary.Int("count");
+            string tkey = Kinds.TextKey(new D(summary) { ["kind"] = kind, ["sha256"] = sha });
             if (extra != null) foreach (var kv in extra) b0[kv.Key] = kv.Value;
             if (content != null) b0["content"] = content;
             string ikey = kind == "image" ? Kinds.ImageKey(summary.Int("width"), summary.Int("height")) : null;
@@ -1328,6 +1413,7 @@ namespace ClipBridge
                 foreach (var k in wrote.Where(kv => t - kv.Value > KeepSeconds).Select(kv => kv.Key).ToList()) wrote.Remove(k);
                 if (wrote.TryGetValue(sha, out var ww)) w = ww;
                 else if (ikey != null && source != "this machine" && wrote.TryGetValue(ikey, out var wi)) w = wi;
+                else if (tkey != null && wrote.TryGetValue(tkey, out var wt)) w = wt;      // the same text with or without its formatting
             }
             if (w >= 0 && (t - w < EchoSeconds || source != "this machine")) { FinishLocal(); b0["what"] = "dropped as echo"; Log(b0); return; }
             if (secret) { FinishLocal(); b0.Remove("sha"); b0["what"] = "skipped as secret"; Log(b0); return; }
@@ -1345,6 +1431,8 @@ namespace ClipBridge
                 foreach (var kv in summary) meta[kv.Key] = kv.Value;
                 appliedCtr = ctr; appliedOrigin = MeId;
                 latestMeta = meta; latestData = data; latestAt = t;
+                foreach (var ek in Kinds.EchoKeys(meta, data)) wrote[ek] = t;
+                after?.Invoke(meta);
                 if (outCurrent != null && outCurrent.State == "active") outCurrent.Cancelled = true;
             }
             SendCopy(meta, data, b0);
@@ -1356,17 +1444,37 @@ namespace ClipBridge
             return Limits.Bluetooth;
         }
 
+        /// What to send for this copy on this kind of connection; false when it can't go. Formatted text that is big
+        /// goes as its plain text over Bluetooth; an offer of files needs the network.
+        bool ForPath(D meta, byte[] data, string path, out D m, out byte[] d)
+        {
+            m = meta; d = data;
+            if (path == "network") return true;
+            var kind = meta.Str("kind");
+            if (kind == "offer") return false;
+            if (kind == "rich" && data.Length > Limits.RichBluetooth)
+            {
+                var u = Bundle.UnpackRich(data);
+                if (u == null) return false;
+                d = Encoding.UTF8.GetBytes(u.Text);
+                m = new D(meta) { ["kind"] = "text", ["size"] = d.Length, ["sha256"] = C.Hex(C.Sha256(d)) };
+                m.Remove("tsha");
+            }
+            return d.Length <= (kind == "files" ? Limits.BluetoothFiles : Limits.Bluetooth);
+        }
+
         void SendCopy(D meta, byte[] data, D b0)
         {
             var tr = new Transfer(meta.Str("id"), "send", meta);
-            var plan = new List<Tuple<D, string>>();
+            var plan = new List<Tuple<D, string, D, byte[]>>();
             foreach (var m in Members())
             {
                 var mid = m.Str("id"); var path = Route(mid);
                 if (path == null) continue;
-                if (data.Length > (meta.Str("kind") == "files" && path == "bluetooth" ? Limits.BluetoothFiles : LimitFor(mid, path))) { Log(new D { ["what"] = "too big for " + path, ["peer"] = mid, ["src"] = b0.Str("src"), ["size"] = data.Length }); continue; }
-                tr.Peers[mid] = new PeerState(path);
-                plan.Add(Tuple.Create(m, path));
+                if (!ForPath(meta, data, path, out var pm, out var pd) || (path == "network" && data.Length > LimitFor(mid, path)))
+                { Log(new D { ["what"] = "too big for " + path, ["peer"] = mid, ["src"] = b0.Str("src"), ["size"] = data.Length }); continue; }
+                tr.Peers[mid] = new PeerState(path, pd.Length);
+                plan.Add(Tuple.Create(m, path, pm, pd));
             }
             if (plan.Count == 0) { var l0 = new D(b0) { ["what"] = "no one reachable" }; Log(l0); SetLastCopy(meta, "not sent", new List<string>(), new List<string>(), tr); return; }
             lock (gate)
@@ -1379,12 +1487,12 @@ namespace ClipBridge
             var left = new CountdownEvent(plan.Count);
             foreach (var pl in plan)
             {
-                var m = pl.Item1; var path = pl.Item2; var mid = m.Str("id");
+                var m = pl.Item1; var path = pl.Item2; var mid = m.Str("id"); var pm = pl.Item3; var pd = pl.Item4;
                 T.Spawn(() =>
                 {
                     try
                     {
-                        var s = SessionFor(mid, path); if (s != null) SendToSession(s, meta, data, tr); else tr.Peers[mid].State = "failed";
+                        var s = SessionFor(mid, path); if (s != null) SendToSession(s, pm, pd, tr); else tr.Peers[mid].State = "failed";
                     }
                     finally { left.Signal(); }
                 });
@@ -1436,11 +1544,142 @@ namespace ClipBridge
             catch { if (peer != null) peer.State = "failed"; }
         }
 
+        // ---- 0.4.15: files sent when pasted ----
+        void EndFetch(Fetch f, bool ok, string note)
+        {
+            bool first;
+            lock (gate) { first = f.Ok == null; if (first) { f.Ok = ok; f.Note = note; } }
+            if (first) f.Ev.Set();
+        }
+
+        /// A member pasted files this machine offered: read them from disk and send them, in manifest order.
+        void ServeFetch(Session s, string oid, string fid)
+        {
+            if (fid.Length != 16) return;
+            Action<string> refuse = n =>
+            {
+                try { s.SendJson(new D { ["t"] = "fcancel", ["fid"] = fid, ["note"] = n }); } catch { }
+                Log(new D { ["what"] = "fetch refused", ["src"] = s.Kind, ["peer"] = s.PeerId, ["note"] = n });
+            };
+            OfferEntry o; lock (gate) offers.TryGetValue(oid, out o);
+            if (s.Kind != "network") { refuse("files are only sent over the network"); return; }
+            if (o == null || T.Now() - o.At > KeepSeconds + 15) { refuse("that copy is no longer available"); return; }
+            var tr = new Transfer(fid, "send", new D { ["kind"] = "files", ["size"] = o.Total, ["lines"] = o.Files.Count, ["count"] = o.Files.Count });
+            var peer = new PeerState(s.Kind);
+            lock (tr.Peers) tr.Peers[s.PeerId] = peer;
+            lock (gate) { transfers[fid] = tr; serving[fid] = tr; }
+            UI?.TransferChanged(tr);
+            string note = null;
+            using (var sha = System.Security.Cryptography.SHA256.Create())
+            {
+                try
+                {
+                    s.SendJson(new D { ["t"] = "fstart", ["fid"] = fid, ["size"] = o.Total });
+                    var tid = C.Unhex(fid); var buf = new byte[Limits.FetchChunk];
+                    foreach (var f in o.Files)
+                    {
+                        if (new FileInfo(f.Path).Length != f.Size) { note = f.Name + " changed after it was copied"; break; }
+                        using (var fs = new FileStream(f.Path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1 << 16))
+                        {
+                            long left = f.Size;
+                            while (left > 0 && note == null)
+                            {
+                                if (tr.Cancelled) { note = "cancelled"; break; }
+                                int n = fs.Read(buf, 0, (int)Math.Min(buf.Length, left));
+                                if (n <= 0) { note = f.Name + " changed after it was copied"; break; }
+                                var piece = n == buf.Length ? buf : C.Sub(buf, 0, n);
+                                s.SendChunk(tid, piece);
+                                sha.TransformBlock(piece, 0, n, null, 0);
+                                left -= n; peer.Done += n;
+                                tr.Sample();
+                                UI?.TransferChanged(tr);
+                            }
+                        }
+                        if (note != null) break;
+                    }
+                    if (note != null) s.SendJson(new D { ["t"] = "fcancel", ["fid"] = fid, ["note"] = note });
+                    else
+                    {
+                        sha.TransformFinalBlock(new byte[0], 0, 0);
+                        s.SendJson(new D { ["t"] = "fend", ["fid"] = fid, ["sha256"] = C.Hex(sha.Hash) });
+                    }
+                }
+                catch (Exception ex) { if (note == null) note = "could not send: " + ex.Message; }
+            }
+            lock (gate) serving.Remove(fid);
+            tr.Finished = T.Now();
+            tr.State = tr.Cancelled ? "cancelled" : note != null ? "failed" : "done";
+            peer.State = tr.State;
+            tr.Sample();
+            UI?.TransferChanged(tr);
+            double dur = tr.Finished.Value - tr.Started;
+            var line = new D { ["what"] = note == null ? "files sent" : "files not sent", ["src"] = s.Kind, ["peer"] = s.PeerId, ["size"] = peer.Done, ["files"] = o.Files.Count, ["secs"] = Math.Round(dur, 3), ["rate"] = dur > 0 ? (long)(peer.Done / dur) : 0 };
+            if (note != null) line["note"] = note;
+            Log(line);
+            if (note == null) SetLastCopy(new D { ["kind"] = "files", ["size"] = o.Total, ["lines"] = o.Files.Count }, "sent", new List<string> { s.PeerId }, new List<string> { s.Kind }, tr);
+        }
+
+        /// Fetches offered files from the machine that copied them into the folder `dest`. Blocks until done.
+        /// Returns the top-level files and folders, or null with why not in `note`.
+        public List<string> FetchOffer(D meta, byte[] manifest, string dest, out string note)
+        {
+            note = null;
+            var man = Bundle.ParseManifest(manifest);
+            if (man == null) { note = "the list of files could not be read"; return null; }
+            var origin = meta.Str("origin") ?? "";
+            long total = man.Files.Sum(f => f.Size);
+            var s = SessionFor(origin, "network");
+            if (s == null) { note = "no network link to " + NameOf(origin); return null; }
+            try
+            {
+                var free = new DriveInfo(Path.GetPathRoot(Path.GetFullPath(dest))).AvailableFreeSpace;
+                if (free < total + 64L * 1024 * 1024) { note = "not enough room on this disk for " + Art.Human(total); return null; }
+            }
+            catch { }
+            var fid = C.Hex(C.Random(8));
+            var tr = new Transfer(fid, "recv", new D { ["kind"] = "files", ["size"] = total, ["lines"] = man.Files.Count, ["count"] = man.Files.Count });
+            lock (tr.Peers) tr.Peers[origin] = new PeerState(s.Kind);
+            FileSink sink;
+            try { sink = new FileSink(dest, man); } catch (Exception ex) { note = "could not write the files: " + ex.Message; return null; }
+            var f = new Fetch { Session = s, Tr = tr, Sink = sink };
+            lock (gate) { fetches[fid] = f; transfers[fid] = tr; }
+            UI?.TransferChanged(tr);
+            try
+            {
+                s.SendJson(new D { ["t"] = "fetch", ["id"] = meta.Str("id"), ["fid"] = fid });
+                while (!f.Ev.Wait(500))
+                {
+                    bool alive; double quiet;
+                    lock (gate) { alive = sessions.TryGetValue(origin, out var l) && l.Contains(s); quiet = T.Now() - f.Last; }
+                    if (tr.Cancelled) { try { s.SendJson(new D { ["t"] = "fcancel", ["fid"] = fid }); } catch { } EndFetch(f, false, "cancelled here"); }
+                    else if (!alive) EndFetch(f, false, "connection lost");
+                    else if (quiet > Limits.FetchStall) { try { s.SendJson(new D { ["t"] = "fcancel", ["fid"] = fid }); } catch { } EndFetch(f, false, $"nothing arrived for {Limits.FetchStall:0} s"); }
+                }
+            }
+            catch (Exception ex) { EndFetch(f, false, ex.Message); }
+            bool ok;
+            lock (gate) { fetches.Remove(fid); ok = f.Ok == true; note = f.Note; }
+            sink.Abort();
+            tr.Finished = T.Now();
+            tr.State = ok ? "done" : tr.Cancelled ? "cancelled" : "failed";
+            lock (tr.Peers) tr.Peers[origin].State = tr.State;
+            tr.Sample();
+            UI?.TransferChanged(tr);
+            double dur = tr.Finished.Value - tr.Started;
+            var line = new D { ["what"] = ok ? "files fetched" : "fetch failed", ["src"] = s.Kind, ["peer"] = origin, ["size"] = sink.Done, ["files"] = man.Files.Count, ["secs"] = Math.Round(dur, 3), ["rate"] = dur > 0 ? (long)(sink.Done / dur) : 0 };
+            if (note != null) line["note"] = note;
+            Log(line);
+            if (!ok) { if (note == null) note = "failed"; return null; }
+            SetLastCopy(new D { ["kind"] = "files", ["size"] = total, ["lines"] = man.Files.Count }, "received", new List<string> { origin }, new List<string> { s.Kind }, tr);
+            return Bundle.TopLevel(man).Select(t => Path.Combine(dest, t)).ToList();
+        }
+
         public void CancelTransfer(string tid)
         {
-            Transfer tr; Recv r;
-            lock (gate) { transfers.TryGetValue(tid, out tr); recvs.TryGetValue(tid, out r); }
+            Transfer tr; Recv r; bool streaming;
+            lock (gate) { transfers.TryGetValue(tid, out tr); recvs.TryGetValue(tid, out r); streaming = fetches.ContainsKey(tid) || serving.ContainsKey(tid); }
             if (tr == null || tr.State != "active") return;
+            if (streaming) { tr.Cancelled = true; return; }
             if (tr.Direction == "send") tr.Cancelled = true;
             else if (r != null) { try { r.Session.SendJson(new D { ["t"] = "cancel", ["id"] = tid }); } catch { } FailRecv(tid, "cancelled here", "cancelled"); }
         }
@@ -1459,7 +1698,7 @@ namespace ClipBridge
             Last = new LastCopy
             {
                 At = T.Now(), Direction = direction, Peers = peers, Paths = paths.Distinct().OrderBy(x => x).ToList(), Kind = meta.Str("kind"),
-                Size = (int)meta.Int("size"), Chars = (int)meta.Int("chars"), Words = (int)meta.Int("words"), Lines = (int)meta.Int("lines"),
+                Size = meta.Int("size"), Total = meta.Int("total"), Chars = (int)meta.Int("chars"), Words = (int)meta.Int("words"), Lines = (int)meta.Int("lines"),
                 Mime = meta.Str("mime"), Width = (int)meta.Int("width"), Height = (int)meta.Int("height"),
                 Secs = tr != null && tr.Finished.HasValue ? tr.Finished.Value - tr.Started : 0, Rate = tr?.AvgRate() ?? 0,
             };

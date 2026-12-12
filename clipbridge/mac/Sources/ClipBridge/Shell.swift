@@ -459,6 +459,7 @@ final class Shell: NSObject, EngineUI, NSMenuDelegate {
         }
         set.append(.separator())
         set.append(mi("Reachable from Other Networks", #selector(toggleReachable), on: e.reachableEnabled))
+        set.append(mi("Send Formatting with Text", #selector(toggleFormatting), on: !e.plainOnly))
         set.append(sub("Keep Copies Available For", [(120, "2 Minutes (like Apple's own sync)"), (300, "5 Minutes"), (900, "15 Minutes")].map {
             mi($0.1, #selector(setKeep(_:)), on: Int(e.keepSeconds) == $0.0, tag: $0.0) }))
         set.append(sub("Largest Copy on the Network", Limits.networkChoicesMB.map {
@@ -485,6 +486,7 @@ final class Shell: NSObject, EngineUI, NSMenuDelegate {
         menu.addItem(mi("Quit ClipBridge Beta", #selector(quit)))
     }
 
+    @objc private func toggleFormatting() { engine.store.set("plain_only", !engine.plainOnly) }
     @objc private func togglePause() { engine.store.set("paused", !engine.store.bool("paused")); dirty = true }
     @objc private func toggleWatch() { engine.watchOnly.toggle(); dirty = true }
     @objc private func toggleContent() { engine.showContent.toggle() }

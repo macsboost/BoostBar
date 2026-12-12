@@ -24,6 +24,15 @@ SPEED_MAX = 16 * MB
 SPEED_CHECK_AFTER = 2.0       # seconds into the first size before deciding it would take too long
 LIMIT_BLUETOOTH = 4 * 1024 * 1024
 LIMIT_BLUETOOTH_FILES = 1024 * 1024     # 0.4.14: files over Bluetooth (about 15 KB/s)
+# 0.4.15
+EAGER_FILES = 8 * 1024 * 1024           # files up to this size in all are sent at once; more are sent when pasted
+EAGER_FILE_COUNT = 500
+OFFER_MAX = 64 * 1024 ** 3              # most that one paste may fetch
+OFFER_FILE_COUNT = 20000
+MANIFEST_MAX = 16 * 1024 * 1024
+RICH_MAX = 2 * 1024 * 1024              # formatting (HTML and RTF together) beyond this is left out
+RICH_BLUETOOTH = 32 * 1024              # formatted text bigger than this goes as plain text over Bluetooth
+FETCH_STALL = 30.0                      # a fetch with nothing arriving for this long has failed
 BLUETOOTH_SECONDS = 60
 DEFAULT_BLE_RATE = 20_000.0
 CHUNK = {"network": 32 * 1024, "bluetooth": 2 * 1024}
@@ -32,8 +41,8 @@ KEEP_CHOICES = (120, 300, 900)
 INVITE_SECONDS = 120
 INVITE_TRIES = 5
 ROUTE_ORDER = {"network": 0, "bluetooth": 1}
-IMAGE_MIMES = ("image/png", "image/jpeg")
-SUMMARY_KEYS = ("chars", "words", "lines", "mime", "width", "height")
+IMAGE_MIMES = ("image/png", "image/jpeg", "image/gif")
+SUMMARY_KEYS = ("chars", "words", "lines", "mime", "width", "height", "total")
 
 
 
@@ -45,40 +54,198 @@ def ble_grade(ping_ms):
     about one connection interval, 18 ms at 15 ms and 63-70 ms at 60 ms in tests)."""
     return "fast" if ping_ms < 30 else "ok" if ping_ms <= 50 else "slow"
 
-def pack_files(files):
-    """0.4.14: copied files travel as one bundle: b"CBF1", a 4-byte big-endian manifest length, the manifest
-    {"files":[{"name","size","mtime"(ms)}]} as JSON, then each file's bytes in order. files: [(name, data, mtime_ms)]"""
-    man = json.dumps({"files": [{"name": n, "size": len(d), "mtime": int(t)} for n, d, t in files]},
-                     separators=(",", ":")).encode()
+def safe_component(c):
+    """One part of a received path, without characters any of the three systems refuse."""
+    n = "".join("_" if ch in '<>:"|?*' or ord(ch) < 32 else ch for ch in c).strip().rstrip(". ")
+    if n in ("", ".", ".."):
+        return "_"
+    if n.split(".")[0].upper() in ("CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "LPT1", "LPT2"):
+        n = "_" + n
+    return n[:200]
+
+
+def safe_rel_path(s):
+    """A received relative path ("folder/sub/a.txt") with every part made safe; None if nothing is left."""
+    parts = [p for p in s.replace("\\", "/").split("/") if p]
+    return "/".join(safe_component(p) for p in parts) if parts else None
+
+
+def safe_file_name(s):
+    """A received file name kept to its last part."""
+    parts = [p for p in s.replace("\\", "/").split("/") if p]
+    return safe_component(parts[-1]) if parts else "file"
+
+
+def make_manifest(files, dirs=()):
+    """files: [(relative name, size, mtime_ms)], dirs: relative folder names (parents before children)."""
+    return json.dumps({"files": [{"name": n, "size": int(z), "mtime": int(t)} for n, z, t in files],
+                       "dirs": list(dirs)}, separators=(",", ":")).encode()
+
+
+def parse_manifest(b):
+    """([(safe relative name, size, mtime_ms)], [safe relative folder names]) or None. Names are made safe, and a
+    manifest naming the same place twice is refused."""
+    try:
+        m = json.loads(b.decode())
+        files, dirs, seen = [], [], set()
+        for d in m.get("dirs") or []:
+            p = safe_rel_path(str(d))
+            if p and p.lower() not in seen:
+                seen.add(p.lower()); dirs.append(p)
+        dset = set(seen)
+        for e in m["files"]:
+            p, size = safe_rel_path(str(e.get("name", ""))), int(e.get("size", -1))
+            if not p or size < 0 or p.lower() in seen:
+                return None
+            seen.add(p.lower())
+            files.append((p, size, int(e.get("mtime", 0) or 0)))
+        for p, _, _ in files:                      # a file can't sit inside another file
+            parts = p.lower().split("/")
+            if any("/".join(parts[:k]) in seen - dset for k in range(1, len(parts))):
+                return None
+        return (files, dirs) if files or dirs else None
+    except Exception:
+        return None
+
+
+def top_level(files, dirs):
+    """The names at the top of a manifest, in order: what goes on the clipboard."""
+    out = []
+    for n in list(dirs) + [f[0] for f in files]:
+        t = n.split("/")[0]
+        if t not in out:
+            out.append(t)
+    return out
+
+
+def pack_files(files, dirs=()):
+    """Copied files as one bundle: b"CBF1", a 4-byte big-endian manifest length, the manifest
+    {"files":[{"name","size","mtime"(ms)}],"dirs":[...]} as JSON, then each file's bytes in order.
+    files: [(relative name, data, mtime_ms)]; 0.4.15: names may be relative paths, dirs lists folders."""
+    man = make_manifest([(n, len(d), t) for n, d, t in files], dirs)
     return b"CBF1" + len(man).to_bytes(4, "big") + man + b"".join(d for _, d, _ in files)
 
 
-def unpack_files(b):
-    """The files in a bundle as [(safe name, data, mtime_ms)], or None if it isn't a whole, valid bundle."""
+def unpack_bundle(b):
+    """([(safe relative name, data, mtime_ms)], [folders]) or None if it isn't a whole, valid bundle."""
     if len(b) < 8 or b[:4] != b"CBF1":
         return None
     n = int.from_bytes(b[4:8], "big")
     if n <= 0 or 8 + n > len(b):
         return None
-    try:
-        lst = json.loads(b[8:8 + n].decode())["files"]
-    except Exception:
+    man = parse_manifest(b[8:8 + n])
+    if not man:
         return None
     at, out = 8 + n, []
-    for e in lst or []:
+    for name, size, mtime in man[0]:
+        if at + size > len(b):
+            return None
+        out.append((name, b[at:at + size], mtime))
+        at += size
+    return (out, man[1]) if at == len(b) else None
+
+
+def unpack_files(b):
+    """The files in a bundle as [(safe relative name, data, mtime_ms)], or None."""
+    u = unpack_bundle(b)
+    return u[0] if u and u[0] else None
+
+
+def pack_rich(text, html=None, rtf=None):
+    """0.4.15: formatted text as one bundle: b"CBR1", a 4-byte big-endian manifest length, the manifest
+    {"parts":[{"type","size"}]} as JSON, then each part's bytes: text/plain (UTF-8) first, then text/html (UTF-8)
+    and text/rtf when the copy had them."""
+    parts = [("text/plain", text.encode("utf-8"))]
+    if html:
+        parts.append(("text/html", bytes(html)))
+    if rtf:
+        parts.append(("text/rtf", bytes(rtf)))
+    man = json.dumps({"parts": [{"type": t, "size": len(d)} for t, d in parts]}, separators=(",", ":")).encode()
+    return b"CBR1" + len(man).to_bytes(4, "big") + man + b"".join(d for _, d in parts)
+
+
+def unpack_rich(b):
+    """{"text": str, "html": bytes or None, "rtf": bytes or None}, or None."""
+    if len(b) < 8 or b[:4] != b"CBR1":
+        return None
+    n = int.from_bytes(b[4:8], "big")
+    if n <= 0 or 8 + n > len(b):
+        return None
+    try:
+        parts = json.loads(b[8:8 + n].decode())["parts"]
+    except Exception:
+        return None
+    at, got = 8 + n, {}
+    for e in parts:
         size = int(e.get("size", -1))
         if size < 0 or at + size > len(b):
             return None
-        out.append((safe_file_name(str(e.get("name", ""))), b[at:at + size], int(e.get("mtime", 0) or 0)))
+        got.setdefault(str(e.get("type")), b[at:at + size])
         at += size
-    return out if out and at == len(b) else None
+    if at != len(b) or "text/plain" not in got:
+        return None
+    return {"text": got["text/plain"].decode("utf-8", "replace"), "html": got.get("text/html"), "rtf": got.get("text/rtf")}
 
 
-def safe_file_name(s):
-    """A received file name kept to its last part, without characters any of the three systems refuse."""
-    last = [p for p in s.replace("\\", "/").split("/") if p]
-    n = "".join("_" if c in '<>:"|?*' or ord(c) < 32 else c for c in (last[-1] if last else "")).strip().lstrip(".")
-    return (n or "file")[:200]
+class FileSink:
+    """Writes a fetched stream (every file's bytes, in manifest order) into a folder as it arrives."""
+    def __init__(self, dest, files, dirs):
+        self.dest, self.files, self.i, self.left, self.f = dest, files, 0, 0, None
+        self.sha, self.done = hashlib.sha256(), 0
+        self.total = sum(z for _, z, _ in files)
+        for d in dirs:
+            os.makedirs(self._path(d), exist_ok=True)
+        self._open_next()
+
+    def _path(self, rel):
+        return os.path.join(self.dest, *rel.split("/"))
+
+    def _open_next(self):
+        """Opens files until one still needs bytes (empty files are made at once)."""
+        while self.f is None and self.i < len(self.files):
+            name, size, mtime = self.files[self.i]
+            p = self._path(name)
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            self.f, self.left = open(p, "wb"), size
+            if size == 0:
+                self._close()
+
+    def _close(self):
+        name, size, mtime = self.files[self.i]
+        self.f.close()
+        self.f = None
+        if mtime:
+            try:
+                os.utime(self._path(name), (mtime / 1000, mtime / 1000))
+            except OSError:
+                pass
+        self.i += 1
+
+    def write(self, data):
+        """False if more arrived than the manifest promised."""
+        self.sha.update(data)
+        self.done += len(data)
+        at = 0
+        while at < len(data):
+            if self.f is None:
+                return False
+            n = min(self.left, len(data) - at)
+            self.f.write(data[at:at + n])
+            at += n
+            self.left -= n
+            if self.left == 0:
+                self._close()
+                self._open_next()
+        return True
+
+    @property
+    def complete(self):
+        return self.f is None and self.i == len(self.files)
+
+    def abort(self):
+        if self.f:
+            self.f.close()
+            self.f = None
 
 
 def describe(kind, size, s):
@@ -87,8 +254,13 @@ def describe(kind, size, s):
     if kind == "files":                     # a files copy carries its count in "count" and in "lines"
         n = s.get("lines", 0)
         return f"{n} {'file' if n == 1 else 'files'}, {sz}"
+    if kind == "offer":                     # 0.4.15: files sent when pasted; "total" is their size
+        n = s.get("lines", 0)
+        return f"{n} {'file' if n == 1 else 'files'}, {human(s.get('total', 0))}, sent when pasted"
+    if kind == "rich":
+        return f"formatted text, {sz}, {s.get('chars', 0)} characters, {s.get('words', 0)} words, {s.get('lines', 0)} lines"
     if kind == "image":
-        fmt = {"image/png": "PNG", "image/jpeg": "JPEG"}.get(s.get("mime"), "image")
+        fmt = {"image/png": "PNG", "image/jpeg": "JPEG", "image/gif": "GIF"}.get(s.get("mime"), "image")
         return f"image ({fmt}), {sz}, {s.get('width', 0)} × {s.get('height', 0)}"
     return f"{kind}, {sz}, {s.get('chars', 0)} characters, {s.get('words', 0)} words, {s.get('lines', 0)} lines"
 
@@ -125,7 +297,7 @@ class Transfer:
 
     @property
     def total_bytes(self):
-        return self.size * max(1, len(self.peers))
+        return sum(p.get("size", self.size) for p in self.peers.values()) if self.peers else self.size
 
     @property
     def fraction(self):
@@ -176,6 +348,9 @@ class Engine:
         self._recv = {}               # tid -> {"meta", "buf", "peer", "t"}
         self._out_current = None      # the outgoing Transfer in progress, if any
         self.latest = None            # {"meta", "data", "at"} newest copy seen, kept self.keep_seconds()
+        self._offers = {}             # 0.4.15: copy id -> files offered here, sent when another machine pastes
+        self._fetch = {}              # fetch id -> a fetch running here
+        self._serving = {}            # fetch id -> the transfer of a fetch we are answering
         self.ble_testing = 0          # Bluetooth speed tests running here: no dialing unknown devices meanwhile
         self.applied = (0, "")        # (ctr, origin) of the newest copy applied or sent
         self._wrote = {}              # sha256 hex -> time we wrote it to the clipboard
@@ -942,16 +1117,18 @@ class Engine:
                     if f:
                         f(ip, int(m["port"]), s)
             lat = self.latest
-            fits = s.kind == "network" or len(lat["data"] if lat else b"") <= (
-                LIMIT_BLUETOOTH_FILES if lat and lat["meta"].get("kind") == "files" else LIMIT_BLUETOOTH)
-            if lat and fits and time.time() - lat["at"] < self.keep_seconds() and \
+            lm, ld = self._for_path(lat["meta"], lat["data"], s.kind) if lat else (None, b"")
+            if lat and lm and time.time() - lat["at"] < self.keep_seconds() and \
                     (lat["meta"]["ctr"], lat["meta"]["origin"]) > (int(m.get("ctr", 0)), str(m.get("origin", ""))):
-                threading.Thread(target=self._send_to_session, args=(s, lat["meta"], lat["data"], None), daemon=True).start()
+                threading.Thread(target=self._send_to_session, args=(s, lm, ld, None), daemon=True).start()
         elif t == "start":
             size = int(m["size"])
             limit = LIMIT_NETWORK_MAX if s.kind == "network" else (
                 LIMIT_BLUETOOTH_FILES if m.get("kind") == "files" else LIMIT_BLUETOOTH)
-            ok_kind = m.get("kind") in ("text", "files") or (m.get("kind") == "image" and m.get("mime") in IMAGE_MIMES)
+            if m.get("kind") == "offer":            # 0.4.15: a list of files to fetch when pasted; network only
+                limit = MANIFEST_MAX if s.kind == "network" else 0
+            ok_kind = m.get("kind") in ("text", "files", "rich", "offer") or (
+                m.get("kind") == "image" and m.get("mime") in IMAGE_MIMES)
             if size > limit or not ok_kind:
                 s.send_json({"t": "cancel", "id": m["id"]})
                 return
@@ -972,6 +1149,28 @@ class Engine:
                 tr.peers[s.peer_id]["state"] = "cancelled"
         elif t == "where":
             self._got_where(s.peer_id, m)
+        elif t == "fetch":                          # 0.4.15: a member pasted files we offered
+            threading.Thread(target=self._serve_fetch, args=(s, str(m.get("id", "")), str(m.get("fid", ""))), daemon=True).start()
+        elif t == "fstart":
+            f = self._fetch.get(str(m.get("fid")))
+            if f and f["session"] is s:
+                f["started"] = True
+        elif t == "fend":
+            f = self._fetch.get(str(m.get("fid")))
+            if f and f["session"] is s:
+                sink = f["sink"]
+                f["ok"] = sink.complete and sink.done == sink.total and sink.sha.hexdigest() == m.get("sha256")
+                f["note"] = None if f["ok"] else "the files did not arrive whole"
+                f["ev"].set()
+        elif t == "fcancel":
+            fid = str(m.get("fid"))
+            f = self._fetch.get(fid)
+            if f and f["session"] is s:
+                f["ok"], f["note"] = False, str(m.get("note") or "cancelled on the other machine")
+                f["ev"].set()
+            tr = self._serving.get(fid)
+            if tr:
+                tr.cancelled = True
         elif t == "ack":
             with self.lock:                         # 0.4.9: the receiver's counter, so a copy dropped as old isn't repeated
                 self._bump_ctr(int(m.get("ctr", 0) or 0))
@@ -1041,6 +1240,20 @@ class Engine:
             if st["bytes"] >= st["size"]:
                 st["ev"].set()
             return
+        f = self._fetch.get(tid)
+        if f is not None:                               # 0.4.15: files being fetched for a paste, written as they arrive
+            if f["session"] is not s or f["ok"] is not None:
+                return
+            if not f["sink"].write(data):
+                f["ok"], f["note"] = False, "more arrived than was offered"
+                f["ev"].set()
+                return
+            f["last"] = time.time()
+            tr = f["tr"]
+            tr.peers[s.peer_id]["done"] = f["sink"].done
+            tr.sample()
+            self.ui.transfer(tr)
+            return
         r = self._recv.get(tid)
         if not r or r["session"] is not s:
             return
@@ -1093,7 +1306,8 @@ class Engine:
                 what = "dropped as echo" if self.latest and self.latest["meta"]["sha256"] == sha else "dropped as old"
             elif abs(now_ms() - int(meta.get("ts", 0))) > self.keep_seconds() * 1000:
                 what = "dropped as old"
-            elif (self.latest and self.latest["meta"]["sha256"] == sha and self.latest["meta"]["origin"] != meta["origin"]
+            elif (self.latest and self.latest["meta"]["origin"] != meta["origin"]
+                  and (self.latest["meta"]["sha256"] == sha or (_text_key(meta) and _text_key(meta) == _text_key(self.latest["meta"])))
                   and time.time() - self.latest["at"] < REPEAT_SECONDS):
                 # The same content from a different machine within moments: Apple's Universal Clipboard put it on
                 # another Mac, whose ClipBridge sent it on as a new copy. It's already on the clipboard here, so it
@@ -1107,8 +1321,8 @@ class Engine:
                 self._bump_ctr(key[0])
                 self.latest = {"meta": meta, "data": data, "at": time.time()}
                 self._wrote[sha] = time.time()
-                if meta.get("kind") == "image":
-                    self._wrote[_image_key(meta)] = time.time()
+                for k in _echo_keys(meta, data):
+                    self._wrote[k] = time.time()
         if what == "applied" and not self.watch_only:
             with self._write_lock:
                 with self.lock:
@@ -1126,7 +1340,8 @@ class Engine:
         self._log(what=what, src=path, peer=peer, size=len(data), sha=sha[:12], ctr=key[0],
                   secs=round(dur, 3), rate=int(len(data) / dur) if dur > 0 else 0,
                   kind=meta.get("kind"),
-                  content=data.decode("utf-8", "replace") if self.show_content and meta.get("kind") == "text" else None)
+                  content=data.decode("utf-8", "replace") if self.show_content and meta.get("kind") == "text" else None,
+                  files=meta.get("count") if meta.get("kind") in ("files", "offer") else None)
         return what
 
     def _write(self, meta, data):
@@ -1134,6 +1349,14 @@ class Engine:
             self.clip.write_image(data, meta.get("mime", "image/png"))
         elif meta.get("kind") == "files":
             self.clip.write_files(data)
+        elif meta.get("kind") == "rich":
+            u = unpack_rich(data)
+            if u:
+                self.clip.write_rich(u["text"], u["html"], u["rtf"])
+        elif meta.get("kind") == "offer":
+            if self.session_for(meta["origin"], "network") is None:
+                return self._log(what="note", peer=meta["origin"], note="files offered for pasting can't be fetched: no network link to that machine")
+            self.clip.write_offer(meta, data)
         else:
             self.clip.write_text(data.decode("utf-8", "replace"))
 
@@ -1177,6 +1400,102 @@ class Engine:
             return self._log(what="seen", src=source, note=f"picture in a format not sent ({mime})")
         self._offer("image", data, {"mime": mime, "width": int(width), "height": int(height)}, False, source, counter)
 
+    def plain_only(self):
+        return bool(self.store.get("plain_only"))
+
+    def clipboard_rich(self, text, html=None, rtf=None, secret=False, source="this machine", counter=None):
+        """0.4.15: a text copy that also has formatting (HTML and/or RTF, as bytes). Formatting that is too big,
+        or switched off, is left out and the copy goes as plain text."""
+        if text is None:
+            return self._finish_local()
+        extra = len(html or b"") + len(rtf or b"")
+        if secret or extra == 0 or extra > RICH_MAX or self.plain_only():
+            return self.clipboard_changed(text, secret, source, counter)
+        summary = dict(C.text_summary(text), tsha=hashlib.sha256(text.encode("utf-8")).hexdigest())
+        self._offer("rich", pack_rich(text, html, rtf), summary, False, source, counter,
+                    content=text if self.show_content else None)
+
+    @staticmethod
+    def walk_paths(paths):
+        """Copied files and folders as ([(relative name, path on disk, size, mtime_ms)], [folders], note).
+        Links, .DS_Store and anything unreadable are left out."""
+        files, dirs, tops, skipped = [], [], set(), 0
+
+        def add_file(rel, p):
+            nonlocal skipped
+            try:
+                st = os.stat(p)
+                files.append((rel, p, st.st_size, int(st.st_mtime * 1000)))
+            except OSError:
+                skipped += 1
+        for p in paths:
+            p = os.path.abspath(p)
+            top = os.path.basename(p.rstrip("/\\")) or "file"
+            if top.lower() in tops or os.path.islink(p):
+                skipped += 1
+                continue
+            tops.add(top.lower())
+            if os.path.isdir(p):
+                dirs.append(top)
+                for root, ds, fs in os.walk(p, followlinks=False):
+                    rel = top if root == p else top + "/" + os.path.relpath(root, p).replace(os.sep, "/")
+                    for d in sorted(ds):
+                        if os.path.islink(os.path.join(root, d)):
+                            skipped += 1
+                        else:
+                            dirs.append(rel + "/" + d)
+                    ds[:] = sorted(d for d in ds if not os.path.islink(os.path.join(root, d)))
+                    for f in sorted(fs):
+                        fp = os.path.join(root, f)
+                        if f == ".DS_Store":
+                            continue
+                        if os.path.islink(fp) or not os.path.isfile(fp):
+                            skipped += 1
+                        else:
+                            add_file(rel + "/" + f, fp)
+            elif os.path.isfile(p):
+                add_file(top, p)
+            else:
+                skipped += 1
+        note = f"{skipped} {'item' if skipped == 1 else 'items'} left out (links or unreadable)" if skipped else None
+        return files, dirs, note
+
+    def clipboard_paths(self, paths, source="this machine", counter=None, eager_max=EAGER_FILES):
+        """0.4.15: called by the shell's clipboard watcher for a copy of files and folders on disk. A small copy is
+        sent at once; a bigger one is offered, and sent to a machine when it is pasted there."""
+        files, dirs, note = self.walk_paths(paths)
+        total = sum(f[2] for f in files)
+        if not files and not dirs:
+            self._finish_local()
+            return self._log(what="seen", src=source, note=note or "no files to send", clip_counter=counter)
+        if total <= min(eager_max, self.network_limit()) and len(files) <= EAGER_FILE_COUNT:
+            loaded = []
+            for rel, p, size, mtime in files:
+                try:
+                    with open(p, "rb") as f:
+                        loaded.append((rel, f.read(), mtime))
+                except OSError:
+                    pass
+            if note:
+                self._log(what="note", src=source, note=note)
+            return self._offer("files", pack_files(loaded, dirs), {"count": len(loaded), "lines": len(loaded)},
+                               False, source, counter)
+        if total > OFFER_MAX or len(files) > OFFER_FILE_COUNT:
+            self._finish_local()
+            return self._log(what="seen", src=source, size=total, files=len(files), clip_counter=counter,
+                             note=f"too much to copy: {len(files)} files, {human(total)}")
+        if note:
+            self._log(what="note", src=source, note=note)
+        man = make_manifest([(rel, size, mtime) for rel, _, size, mtime in files], dirs)
+        entries = [(rel, p, size) for rel, p, size, _ in files]
+
+        def keep(meta):
+            self._offers[meta["id"]] = {"entries": entries, "at": time.time(), "total": total}
+            for k in [k for k, o in self._offers.items() if time.time() - o["at"] > self.keep_seconds() + 15]:
+                del self._offers[k]
+        self._offer("offer", man, {"count": len(files), "lines": len(files), "total": total}, False, source, counter,
+                    after=keep)
+
     def clipboard_files(self, files, source="this machine", counter=None, note=None):
         """0.4.14: called by the shell's clipboard watcher for a copy of files: [(name, data, mtime_ms)]."""
         total = sum(len(d) for _, d, _ in files)
@@ -1188,11 +1507,14 @@ class Engine:
             self._log(what="note", src=source, note=note)
         self._offer("files", pack_files(files), {"count": len(files), "lines": len(files)}, False, source, counter)
 
-    def _offer(self, kind, data, summary, secret, source, counter, content=None):
+    def _offer(self, kind, data, summary, secret, source, counter, content=None, after=None):
         sha = hashlib.sha256(data).hexdigest()
         base = dict(src=source, kind=kind, size=len(data), sha=sha[:12], clip_counter=counter, content=content)
+        if kind in ("files", "offer"):
+            base["files"] = summary.get("count")
         now = time.time()
         ikey = _image_key(dict(summary, kind=kind)) if kind == "image" else None
+        tkey = _text_key(dict(summary, kind=kind, sha256=sha))
         with self.lock:
             for h in [h for h, t in self._wrote.items() if now - t > self.keep_seconds()]:
                 del self._wrote[h]
@@ -1201,6 +1523,8 @@ class Engine:
             # pixels counts as an echo when it arrives from another device.
             if wrote is None and ikey and source != "this machine":
                 wrote = self._wrote.get(ikey)
+            if wrote is None and tkey:              # the same text with or without its formatting
+                wrote = self._wrote.get(tkey)
         if wrote is not None and (now - wrote < 1.5 or source != "this machine"):
             self._finish_local()
             return self._log(what="dropped as echo", **base)
@@ -1222,6 +1546,10 @@ class Engine:
                         size=len(data), sha256=sha, ts=now_ms())
             self.applied = (ctr, self.me["id"])
             self.latest = {"meta": meta, "data": data, "at": now}
+            for k in _echo_keys(meta, data):
+                self._wrote[k] = now
+            if after:
+                after(meta)
             prev = self._out_current
             if prev and prev.state == "active":
                 prev.cancelled = True
@@ -1232,6 +1560,26 @@ class Engine:
             return self.network_limit()
         return LIMIT_BLUETOOTH
 
+    def _for_path(self, meta, data, path):
+        """What to send for this copy on this kind of connection: (meta, data), or (None, None) when it can't go.
+        Formatted text that is big goes as its plain text over Bluetooth; an offer of files needs the network."""
+        kind = meta.get("kind")
+        if path == "network":
+            return meta, data
+        if kind == "offer":
+            return None, None
+        if kind == "rich" and len(data) > RICH_BLUETOOTH:
+            u = unpack_rich(data)
+            if not u:
+                return None, None
+            plain = u["text"].encode("utf-8")
+            m = {k: v for k, v in meta.items() if k != "tsha"}
+            m.update(kind="text", size=len(plain), sha256=hashlib.sha256(plain).hexdigest())
+            meta, data = m, plain
+        if len(data) > (LIMIT_BLUETOOTH_FILES if kind == "files" else LIMIT_BLUETOOTH):
+            return None, None
+        return meta, data
+
     def _send_copy(self, meta, data, base):
         tr = Transfer(meta["id"], "send", meta)
         plan = []
@@ -1239,12 +1587,12 @@ class Engine:
             path = self.route(m["id"])
             if path is None:
                 continue
-            if len(data) > (LIMIT_BLUETOOTH_FILES if meta.get("kind") == "files" and path == "bluetooth"
-                            else self._limit_for(m["id"], path)):
+            pm, pd = self._for_path(meta, data, path)
+            if pm is None or (path == "network" and len(data) > self._limit_for(m["id"], path)):
                 self._log(what=f"too big for {path}", peer=m["id"], **{k: base[k] for k in ("src", "size", "sha")})
                 continue
-            tr.peers[m["id"]] = {"path": path, "done": 0, "state": "active"}
-            plan.append((m, path))
+            tr.peers[m["id"]] = {"path": path, "done": 0, "state": "active", "size": len(pd)}
+            plan.append((m, path, pm, pd))
         if not plan:
             self._log(what="no one reachable", **base)
             self._set_last_copy(meta, "not sent", [], [], tr)
@@ -1257,9 +1605,9 @@ class Engine:
         tr.sample()
         self.ui.transfer(tr)
         threads = []
-        for m, path in plan:
+        for m, path, pm, pd in plan:
             s = self.session_for(m["id"], path)
-            th = threading.Thread(target=self._send_to_session, args=(s, meta, data, tr), daemon=True)
+            th = threading.Thread(target=self._send_to_session, args=(s, pm, pd, tr), daemon=True)
             th.start()
             threads.append(th)
 
@@ -1307,9 +1655,141 @@ class Engine:
             if peer:
                 peer["state"] = "failed"
 
+    # ---- 0.4.15: files sent when pasted -------------------------------------------------------------------
+    def _serve_fetch(self, s, oid, fid):
+        """A member pasted files this machine offered: read them from disk and send them, in manifest order."""
+        def refuse(note):
+            self._send_quiet(s, {"t": "fcancel", "fid": fid, "note": note})
+            self._log(what="fetch refused", src=s.kind, peer=s.peer_id, note=note)
+        o = self._offers.get(oid)
+        if len(fid) != 16:
+            return
+        if s.kind != "network":
+            return refuse("files are only sent over the network")
+        if not o or time.time() - o["at"] > self.keep_seconds() + 15:
+            return refuse("that copy is no longer available")
+        tr = Transfer(fid, "send", {"kind": "files", "size": o["total"], "lines": len(o["entries"]), "count": len(o["entries"])})
+        peer = tr.peers[s.peer_id] = {"path": s.kind, "done": 0, "state": "active"}
+        with self.lock:
+            self.transfers[fid] = tr
+            self._serving[fid] = tr
+        self.ui.transfer(tr)
+        sha, note = hashlib.sha256(), None
+        try:
+            s.send_json({"t": "fstart", "fid": fid, "size": o["total"]})
+            tid, step = bytes.fromhex(fid), 256 * 1024
+            for rel, p, size in o["entries"]:
+                if os.path.getsize(p) != size:
+                    note = f"{rel} changed after it was copied"
+                    break
+                left = size
+                with open(p, "rb") as f:
+                    while left > 0 and note is None:
+                        if tr.cancelled:
+                            note = "cancelled"
+                            break
+                        d = f.read(min(step, left))
+                        if not d:
+                            note = f"{rel} changed after it was copied"
+                            break
+                        s.send_chunk(tid, d)
+                        sha.update(d)
+                        left -= len(d)
+                        peer["done"] += len(d)
+                        tr.sample()
+                        self.ui.transfer(tr)
+                if note:
+                    break
+            if note:
+                s.send_json({"t": "fcancel", "fid": fid, "note": note})
+            else:
+                s.send_json({"t": "fend", "fid": fid, "sha256": sha.hexdigest()})
+        except Exception as ex:
+            note = note or f"could not send: {ex}"
+        with self.lock:
+            self._serving.pop(fid, None)
+        tr.finished = time.time()
+        peer["state"] = tr.state = "cancelled" if tr.cancelled else ("failed" if note else "done")
+        tr.sample()
+        self.ui.transfer(tr)
+        dur = tr.finished - tr.started
+        self._log(what="files sent" if not note else "files not sent", src=s.kind, peer=s.peer_id, size=peer["done"],
+                  files=len(o["entries"]), secs=round(dur, 3), rate=int(peer["done"] / dur) if dur > 0 else 0, note=note)
+        if not note:
+            self._set_last_copy({"kind": "files", "size": o["total"], "lines": len(o["entries"])}, "sent",
+                                [s.peer_id], [s.kind], tr)
+
+    def fetch_offer(self, meta, manifest, dest):
+        """Fetches offered files from the machine that copied them into the folder `dest`. Blocks until done.
+        Returns (paths of the top-level files and folders, None) or (None, why not)."""
+        man = parse_manifest(manifest)
+        origin = str(meta.get("origin"))
+        if not man:
+            return None, "the list of files could not be read"
+        files, dirs = man
+        total = sum(z for _, z, _ in files)
+        s = self.session_for(origin, "network")
+        if s is None:
+            return None, f"no network link to {self.name_of(origin)}"
+        try:
+            st = os.statvfs(dest)
+            if st.f_bavail * st.f_frsize < total + 64 * 1024 * 1024:
+                return None, f"not enough room on this disk for {human(total)}"
+        except (OSError, AttributeError):
+            pass
+        fid = os.urandom(8).hex()
+        tr = Transfer(fid, "recv", {"kind": "files", "size": total, "lines": len(files), "count": len(files),
+                                    "origin": origin, "ctr": meta.get("ctr")})
+        tr.peers[origin] = {"path": s.kind, "done": 0, "state": "active"}
+        try:
+            sink = FileSink(dest, files, dirs)
+        except OSError as ex:
+            return None, f"could not write the files: {ex}"
+        f = {"session": s, "tr": tr, "sink": sink, "ev": threading.Event(), "ok": None, "note": None, "last": time.time()}
+        with self.lock:
+            self._fetch[fid] = f
+            self.transfers[fid] = tr
+        self.ui.transfer(tr)
+        try:
+            s.send_json({"t": "fetch", "id": meta["id"], "fid": fid})
+            while not f["ev"].wait(0.5):
+                if tr.cancelled:
+                    f["ok"], f["note"] = False, "cancelled here"
+                    self._send_quiet(s, {"t": "fcancel", "fid": fid})
+                    break
+                if s not in self.sessions.get(origin, []):
+                    f["ok"], f["note"] = False, "connection lost"
+                    break
+                if time.time() - f["last"] > FETCH_STALL:
+                    f["ok"], f["note"] = False, f"nothing arrived for {FETCH_STALL:.0f} s"
+                    self._send_quiet(s, {"t": "fcancel", "fid": fid})
+                    break
+        except Exception as ex:
+            f["ok"], f["note"] = False, f"{ex}"
+        with self.lock:
+            self._fetch.pop(fid, None)
+        if f["ok"] is None:
+            f["ok"], f["note"] = False, "interrupted"
+        sink.abort()
+        tr.finished = time.time()
+        tr.state = "done" if f["ok"] else ("cancelled" if tr.cancelled else "failed")
+        tr.peers[origin]["state"] = tr.state
+        tr.sample()
+        self.ui.transfer(tr)
+        dur = tr.finished - tr.started
+        self._log(what="files fetched" if f["ok"] else "fetch failed", src=s.kind, peer=origin, size=sink.done,
+                  files=len(files), secs=round(dur, 3), rate=int(sink.done / dur) if dur > 0 else 0, note=f["note"])
+        if not f["ok"]:
+            return None, f["note"]
+        self._set_last_copy({"kind": "files", "size": total, "lines": len(files)}, "received", [origin], [s.kind], tr)
+        return [os.path.join(dest, t) for t in top_level(files, dirs)], None
+
     def cancel_transfer(self, tid):
         tr = self.transfers.get(tid)
         if not tr or tr.state != "active":
+            return
+        if tid in self._fetch or tid in self._serving:
+            tr.cancelled = True
             return
         if tr.direction == "send":
             tr.cancelled = True
@@ -1506,6 +1986,32 @@ class Engine:
             except OSError:
                 pass
         self.ui.log(line)
+
+
+def _text_key(meta):
+    """The same text with or without its formatting: a key from the plain text's hash."""
+    if meta.get("kind") == "text":
+        return "txt:" + str(meta.get("sha256"))
+    if meta.get("kind") == "rich" and meta.get("tsha"):
+        return "txt:" + str(meta.get("tsha"))
+    return None
+
+
+def _echo_keys(meta, data):
+    """Other marks a copy leaves, besides its hash, for recognising it when it comes back."""
+    keys = []
+    if meta.get("kind") == "image":
+        keys.append(_image_key(meta))
+    if _text_key(meta):
+        keys.append(_text_key(meta))
+    if meta.get("kind") in ("files", "offer"):          # by the names at the top: see the Mac's remote file copies
+        man = parse_manifest(data) if meta.get("kind") == "offer" else None
+        if meta.get("kind") == "files":
+            u = unpack_bundle(data)
+            man = ([(n, len(d), t) for n, d, t in u[0]], u[1]) if u else None
+        for t in top_level(*man) if man else []:
+            keys.append("fname:" + t)
+    return keys
 
 
 def _image_key(meta):

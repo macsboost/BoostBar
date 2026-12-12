@@ -16,6 +16,17 @@ enum Limits {
     static let speedCheckAfter = 2.0
     static let bluetooth = 4 * 1024 * 1024
     static let bluetoothFiles = 1024 * 1024         // 0.4.14: files over Bluetooth (about 15 KB/s): 1 MB is about a minute
+    // 0.4.15
+    static let eagerFiles = 8 * 1024 * 1024         // files up to this size in all are sent at once; more are sent when pasted
+    static let eagerFileCount = 500
+    static let eagerRemote = 256 * 1024 * 1024      // files from an iPhone are read at once: Apple's copy of them doesn't last
+    static let offerMax = 64 * 1024 * 1024 * 1024   // most that one paste may fetch
+    static let offerFileCount = 20000
+    static let manifestMax = 16 * 1024 * 1024
+    static let richMax = 2 * 1024 * 1024            // formatting (HTML and RTF together) beyond this is left out
+    static let richBluetooth = 32 * 1024            // formatted text bigger than this goes as plain text over Bluetooth
+    static let fetchStall: TimeInterval = 30        // a fetch with nothing arriving for this long has failed
+    static let fetchChunk = 256 * 1024
     static let bluetoothSeconds = 60.0
     static let defaultBleRate = 20_000.0
     static let keepDefault = 120        // how long a copy stays available to a machine that reconnects (0.4.11: 2 min, as Apple)
@@ -26,7 +37,7 @@ enum Limits {
     static func order(_ kind: String) -> Int { ["network": 0, "bluetooth": 1][kind] ?? 9 }
 }
 
-let imageMimes: Set<String> = ["image/png", "image/jpeg"]
+let imageMimes: Set<String> = ["image/png", "image/jpeg", "image/gif"]
 
 /// One line for the hover and the log: what a copy was, never what it said.
 func describe(kind: String, size: Int, mime: String, s: [String: Int]) -> String {
@@ -34,8 +45,15 @@ func describe(kind: String, size: Int, mime: String, s: [String: Int]) -> String
         let n = s["lines"] ?? 0                     // a files copy carries its count in "count" and in "lines"
         return "\(n) \(n == 1 ? "file" : "files"), \(human(Double(size)))"
     }
+    if kind == "offer" {                            // 0.4.15: files sent when pasted; "total" is their size
+        let n = s["lines"] ?? 0
+        return "\(n) \(n == 1 ? "file" : "files"), \(human(Double(s["total"] ?? 0))), sent when pasted"
+    }
+    if kind == "rich" {
+        return "formatted text, \(human(Double(size))), \(s["chars"] ?? 0) characters, \(s["words"] ?? 0) words, \(s["lines"] ?? 0) lines"
+    }
     if kind == "image" {
-        let fmt = ["image/png": "PNG", "image/jpeg": "JPEG"][mime] ?? "image"
+        let fmt = ["image/png": "PNG", "image/jpeg": "JPEG", "image/gif": "GIF"][mime] ?? "image"
         return "image (\(fmt)), \(human(Double(size))), \(s["width"] ?? 0) × \(s["height"] ?? 0)"
     }
     return "\(kind), \(human(Double(size))), \(s["chars"] ?? 0) characters, \(s["words"] ?? 0) words, \(s["lines"] ?? 0) lines"
@@ -43,44 +61,38 @@ func describe(kind: String, size: Int, mime: String, s: [String: Int]) -> String
 
 func imageKey(_ w: Int, _ h: Int) -> String { "img:\(w)x\(h)" }
 
-/// 0.4.14: copied files travel as one bundle: "CBF1", a 4-byte big-endian manifest length, the manifest
-/// {"files":[{"name","size","mtime"(ms)}]} as JSON, then each file's bytes in order.
-struct FileEntry { let name: String; let data: Data; let mtime: Int }
-
-func packFiles(_ files: [FileEntry]) -> Data {
-    let man = jsonData(["files": files.map { ["name": $0.name, "size": $0.data.count, "mtime": $0.mtime] as [String: Any] }])
-    var out = Data("CBF1".utf8)
-    var n = UInt32(man.count).bigEndian
-    out.append(Data(bytes: &n, count: 4))
-    out.append(man)
-    for f in files { out.append(f.data) }
-    return out
+/// The same text with or without its formatting: a key from the plain text's hash.
+func textKey(_ meta: [String: Any]) -> String? {
+    if strv(meta["kind"]) == "text" { return "txt:" + strv(meta["sha256"]) }
+    if strv(meta["kind"]) == "rich", !strv(meta["tsha"]).isEmpty { return "txt:" + strv(meta["tsha"]) }
+    return nil
 }
 
-func unpackFiles(_ d: Data) -> [FileEntry]? {
-    let b = [UInt8](d)
-    guard b.count >= 8, b[0] == 0x43, b[1] == 0x42, b[2] == 0x46, b[3] == 0x31 else { return nil }
-    let n = Int(b[4]) << 24 | Int(b[5]) << 16 | Int(b[6]) << 8 | Int(b[7])
-    guard n > 0, 8 + n <= b.count, let man = try? jsonDict(Data(b[8..<(8 + n)])),
-          let list = man["files"] as? [[String: Any]], !list.isEmpty else { return nil }
-    var at = 8 + n, out: [FileEntry] = []
-    for e in list {
-        let size = intv(e["size"])
-        guard size >= 0, at + size <= b.count else { return nil }
-        out.append(FileEntry(name: safeFileName(strv(e["name"])), data: Data(b[at..<(at + size)]), mtime: intv(e["mtime"])))
-        at += size
+/// Other marks a copy leaves, besides its hash, for recognising it when it comes back.
+func echoKeys(_ meta: [String: Any], _ data: Data) -> [String] {
+    var keys: [String] = []
+    let kind = strv(meta["kind"])
+    if kind == "image" { keys.append(imageKey(intv(meta["width"]), intv(meta["height"]))) }
+    if let t = textKey(meta) { keys.append(t) }
+    if kind == "offer", let m = parseManifest(data) { keys += topLevel(m.files, m.dirs).map { "fname:" + $0 } }
+    if kind == "files", let u = unpackBundle(data) {
+        keys += topLevel(u.files.map { ManifestFile(name: $0.name, size: $0.data.count, mtime: $0.mtime) }, u.dirs).map { "fname:" + $0 }
     }
-    return at == b.count ? out : nil
+    return keys
 }
 
-/// A received file name kept to its last part, without characters any of the three systems refuse.
-func safeFileName(_ s: String) -> String {
-    let last = s.replacingOccurrences(of: "\\", with: "/").split(separator: "/").last.map(String.init) ?? ""
-    let bad = CharacterSet(charactersIn: "<>:\"|?*").union(.controlCharacters)
-    var n = String(last.unicodeScalars.map { bad.contains($0) ? "_" : Character($0) }).trimmingCharacters(in: .whitespaces)
-    while n.hasPrefix(".") { n.removeFirst() }
-    if n.isEmpty { n = "file" }
-    return String(n.prefix(200))
+/// Files this machine offered: sent when another machine pastes them.
+final class Offer {
+    let files: [DiskFile], total: Int, at = Date()
+    init(files: [DiskFile]) { self.files = files; total = files.reduce(0) { $0 + $1.size } }
+}
+
+/// A fetch of offered files running here.
+final class Fetch {
+    let session: Session, tr: Transfer, sink: FileSink
+    let ev = DispatchSemaphore(value: 0)
+    var ok: Bool?, note: String?, last = Date()
+    init(session: Session, tr: Transfer, sink: FileSink) { self.session = session; self.tr = tr; self.sink = sink }
 }
 
 func nowMs() -> Int { Int(Date().timeIntervalSince1970 * 1000) }
@@ -98,7 +110,8 @@ final class PeerState {
     var done = 0
     var state = "active"
     var note: String?
-    init(path: String) { self.path = path }
+    var size: Int?              // 0.4.15: when this member gets a different size (plain text in place of formatted)
+    init(path: String, size: Int? = nil) { self.path = path; self.size = size }
 }
 
 final class Transfer {
@@ -117,12 +130,12 @@ final class Transfer {
         self.id = id; self.direction = direction
         kind = strv(meta["kind"]); size = intv(meta["size"])
         summary = ["chars": intv(meta["chars"]), "words": intv(meta["words"]), "lines": intv(meta["lines"]),
-                   "width": intv(meta["width"]), "height": intv(meta["height"])]
+                   "width": intv(meta["width"]), "height": intv(meta["height"]), "total": intv(meta["total"])]
         mime = strv(meta["mime"])
     }
 
     var doneBytes: Int { peers.values.reduce(0) { $0 + $1.done } }
-    var totalBytes: Int { size * max(1, peers.count) }
+    var totalBytes: Int { peers.isEmpty ? size : peers.values.reduce(0) { $0 + ($1.size ?? size) } }
     var fraction: Double { totalBytes == 0 ? 1 : min(1, Double(doneBytes) / Double(totalBytes)) }
 
     func rate(over: Double = 1.0) -> Double {
@@ -164,6 +177,8 @@ protocol ClipboardWriter: AnyObject {
     func writeText(_ s: String)
     func writeImage(_ data: Data, mime: String)
     func writeFiles(_ bundle: Data)                 // 0.4.14: a files bundle (see packFiles)
+    func writeRich(_ r: RichText)                   // 0.4.15: text with its formatting
+    func writeOffer(_ meta: [String: Any], _ manifest: Data)   // 0.4.15: files to fetch when the user pastes
 }
 
 protocol Transport: AnyObject {
@@ -178,7 +193,8 @@ struct LastCopy {
     let at: TimeInterval, direction: String, peers: [String], paths: [String], kind: String, size: Int
     let chars: Int, words: Int, lines: Int, secs: Double, rate: Double
     let mime: String, width: Int, height: Int
-    var summary: [String: Int] { ["chars": chars, "words": words, "lines": lines, "width": width, "height": height] }
+    var total = 0
+    var summary: [String: Int] { ["chars": chars, "words": words, "lines": lines, "width": width, "height": height, "total": total] }
 }
 
 final class Engine {
@@ -194,6 +210,9 @@ final class Engine {
     private(set) var sessions: [String: [Session]] = [:]
     private(set) var transfers: [String: Transfer] = [:]
     private var recvs: [String: Recv] = [:]
+    private var offers: [String: Offer] = [:]       // 0.4.15: copy id -> files offered here
+    private var fetches: [String: Fetch] = [:]      // fetch id -> a fetch running here
+    private var serving: [String: Transfer] = [:]   // fetch id -> the transfer of a fetch we are answering
     private var outCurrent: Transfer?
     private var latest: (meta: [String: Any], data: Data, at: TimeInterval)?
     private var bleTesting = 0              // Bluetooth speed tests running here: no dialing unknown devices meanwhile
@@ -1121,15 +1140,33 @@ final class Engine {
                 for t in transports { (t as? Lan)?.peerListening(ip, UInt16(intv(m["port"])), s) }
             }
             lock.lock(); let lat = latest; lock.unlock()
-            if let lat = lat, now() - lat.at < keepSeconds,
-               s.kind == "network" || lat.data.count <= (strv(lat.meta["kind"]) == "files" ? Limits.bluetoothFiles : Limits.bluetooth),
+            if let lat = lat, now() - lat.at < keepSeconds, let fp = forPath(lat.meta, lat.data, s.kind),
                (intv(lat.meta["ctr"]), strv(lat.meta["origin"])) > (intv(m["ctr"]), strv(m["origin"])) {
-                spawn { self.sendToSession(s, lat.meta, lat.data, nil) }
+                spawn { self.sendToSession(s, fp.0, fp.1, nil) }
             }
+        case "fetch":                               // 0.4.15: a member pasted files we offered
+            let oid = strv(m["id"]), fid = strv(m["fid"])
+            spawn { self.serveFetch(s, oid, fid) }
+        case "fstart":
+            break
+        case "fend":
+            lock.lock(); let f = fetches[strv(m["fid"])]; lock.unlock()
+            if let f = f, f.session === s {
+                let ok = f.sink.complete && f.sink.shaHex() == strv(m["sha256"])
+                endFetch(f, ok: ok, note: ok ? nil : "the files did not arrive whole")
+            }
+        case "fcancel":
+            let fid = strv(m["fid"])
+            lock.lock(); let f = fetches[fid]; let tr = serving[fid]; lock.unlock()
+            if let f = f, f.session === s {
+                endFetch(f, ok: false, note: strv(m["note"]).isEmpty ? "cancelled on the other machine" : strv(m["note"]))
+            }
+            tr?.cancelled = true
         case "start":
             let size = intv(m["size"])
-            let limit = s.kind == "network" ? Limits.networkMax : (strv(m["kind"]) == "files" ? Limits.bluetoothFiles : Limits.bluetooth)
-            let okKind = strv(m["kind"]) == "text" || strv(m["kind"]) == "files"
+            var limit = s.kind == "network" ? Limits.networkMax : (strv(m["kind"]) == "files" ? Limits.bluetoothFiles : Limits.bluetooth)
+            if strv(m["kind"]) == "offer" { limit = s.kind == "network" ? Limits.manifestMax : 0 }   // 0.4.15: network only
+            let okKind = ["text", "files", "rich", "offer"].contains(strv(m["kind"]))
                 || (strv(m["kind"]) == "image" && imageMimes.contains(strv(m["mime"])))
             if size > limit || !okKind {
                 try? s.sendJSON(["t": "cancel", "id": id])
@@ -1217,6 +1254,17 @@ final class Engine {
             lock.unlock()
             return
         }
+        if let f = fetches[tid] {                         // 0.4.15: files being fetched for a paste, written as they arrive
+            let live = f.session === s && f.ok == nil
+            if live { f.last = Date() }
+            lock.unlock()
+            guard live else { return }
+            if !f.sink.write(data) { endFetch(f, ok: false, note: "the files could not be written, or more arrived than was offered"); return }
+            f.tr.peers[s.peerId]?.done = f.sink.done
+            f.tr.sample()
+            ui?.transfer(f.tr)
+            return
+        }
         guard let r = recvs[tid], r.session === s else { lock.unlock(); return }
         r.buf.append(data)
         let n = r.buf.count
@@ -1265,7 +1313,8 @@ final class Engine {
             what = (latest.map { strv($0.meta["sha256"]) == sha } ?? false) ? "dropped as echo" : "dropped as old"
         } else if abs(nowMs() - intv(meta["ts"])) > Int(keepSeconds * 1000) {
             what = "dropped as old"
-        } else if let l = latest, strv(l.meta["sha256"]) == sha, strv(l.meta["origin"]) != key.1,
+        } else if let l = latest, strv(l.meta["origin"]) != key.1,
+                  strv(l.meta["sha256"]) == sha || (textKey(meta) != nil && textKey(meta) == textKey(l.meta)),
                   now() - l.at < Engine.repeatSeconds {
             // The same content from a different machine within moments: Universal Clipboard put it on another Mac,
             // whose ClipBridge sent it on as a new copy. It's already on the clipboard here, so it isn't written again.
@@ -1277,7 +1326,7 @@ final class Engine {
             bumpCtr(key.0)
             latest = (meta, data, now())
             wrote[sha] = now()
-            if strv(meta["kind"]) == "image" { wrote[imageKey(intv(meta["width"]), intv(meta["height"]))] = now() }
+            for k in echoKeys(meta, data) { wrote[k] = now() }
         }
         lock.unlock()
         let isText = strv(meta["kind"]) == "text"
@@ -1310,6 +1359,14 @@ final class Engine {
         switch strv(meta["kind"]) {
         case "text": clip?.writeText(String(decoding: data, as: UTF8.self))
         case "files": clip?.writeFiles(data)
+        case "rich":
+            if let u = unpackRich(data) { clip?.writeRich(u) }
+        case "offer":
+            if sessionFor(strv(meta["origin"]), "network") == nil {
+                log(["what": "note", "peer": strv(meta["origin"]), "note": "files offered for pasting can't be fetched: no network link to that machine"])
+            } else {
+                clip?.writeOffer(meta, data)
+            }
         default: clip?.writeImage(data, mime: strv(meta["mime"]))
         }
     }
@@ -1366,6 +1423,61 @@ final class Engine {
               source: source, extra: extra, content: nil)
     }
 
+    var plainOnly: Bool { store.bool("plain_only") }
+
+    /// 0.4.15: a text copy that also has formatting. Formatting that is too big, or switched off, is left out and
+    /// the copy goes as plain text.
+    func clipboardRich(_ text: String, html: Data?, rtf: Data?, source: String = "this machine", extra: [String: Any] = [:]) {
+        let more = (html?.count ?? 0) + (rtf?.count ?? 0)
+        if more == 0 || more > Limits.richMax || plainOnly {
+            clipboardChanged(text, source: source, extra: extra)
+            return
+        }
+        var summary: [String: Any] = [:]
+        for (k, v) in C.textSummary(text) { summary[k] = v }
+        summary["tsha"] = C.hex(C.sha256(Data(text.utf8)))
+        offer(kind: "rich", data: packRich(RichText(text: text, html: html, rtf: rtf)), summary: summary, secret: false,
+              source: source, extra: extra, content: showContent ? text : nil)
+    }
+
+    /// 0.4.15: called by the shell's clipboard watcher for a copy of files and folders on disk. A small copy is sent
+    /// at once; a bigger one is offered, and sent to a machine when it is pasted there.
+    func clipboardPaths(_ urls: [URL], source: String = "this machine", extra: [String: Any] = [:], eagerMax: Int = Limits.eagerFiles) {
+        let w = walkPaths(urls)
+        let total = w.files.reduce(0) { $0 + $1.size }
+        var x = extra
+        if let n = w.note { x["note"] = n }
+        if w.files.isEmpty && w.dirs.isEmpty {
+            if x["note"] == nil { x["note"] = "no files to send" }
+            clipboardChanged(nil, source: source, extra: x)
+            return
+        }
+        if total <= min(eagerMax, networkLimit) && w.files.count <= Limits.eagerFileCount {
+            var loaded: [FileEntry] = []
+            for f in w.files {
+                if let d = try? Data(contentsOf: f.url, options: .mappedIfSafe) { loaded.append(FileEntry(name: f.name, data: d, mtime: f.mtime)) }
+            }
+            if showContent { x["names"] = w.files.prefix(10).map { $0.name }.joined(separator: ", ") }
+            offer(kind: "files", data: packFiles(loaded, dirs: w.dirs), summary: ["count": loaded.count, "lines": loaded.count],
+                  secret: false, source: source, extra: x, content: nil)
+            return
+        }
+        if total > Limits.offerMax || w.files.count > Limits.offerFileCount {
+            x["note"] = "too much to copy: \(w.files.count) files, \(human(Double(total)))"
+            clipboardChanged(nil, source: source, extra: x)
+            return
+        }
+        if showContent { x["names"] = w.files.prefix(10).map { $0.name }.joined(separator: ", ") }
+        let man = makeManifest(w.files.map { ManifestFile(name: $0.name, size: $0.size, mtime: $0.mtime) }, dirs: w.dirs)
+        let off = Offer(files: w.files)
+        offer(kind: "offer", data: man, summary: ["count": w.files.count, "lines": w.files.count, "total": total], secret: false,
+              source: source, extra: x, content: nil) { meta in       // called with the lock held
+            self.offers[strv(meta["id"])] = off
+            let keep = self.keepSeconds + 15
+            self.offers = self.offers.filter { Date().timeIntervalSince($0.value.at) <= keep }
+        }
+    }
+
     /// 0.4.14: called by the shell's clipboard watcher for a copy of files (folders are left out by the watcher).
     func clipboardFiles(_ files: [FileEntry], source: String = "this machine", extra: [String: Any] = [:]) {
         let total = files.reduce(0) { $0 + $1.data.count }
@@ -1379,14 +1491,19 @@ final class Engine {
                 .merging(x) { a, _ in a })
             return
         }
-        offer(kind: "files", data: packFiles(files), summary: ["count": files.count, "lines": files.count], secret: false,
+        offer(kind: "files", data: packFiles(files, dirs: []), summary: ["count": files.count, "lines": files.count], secret: false,
               source: source, extra: x, content: nil)
     }
 
     private func offer(kind: String, data: Data, summary: [String: Any], secret: Bool, source: String,
-                       extra: [String: Any], content: String?) {
+                       extra: [String: Any], content: String?, after: (([String: Any]) -> Void)? = nil) {
         let sha = C.hex(C.sha256(data))
         var base: [String: Any] = ["src": source, "kind": kind, "size": data.count, "sha": String(sha.prefix(12))]
+        if kind == "files" || kind == "offer" { base["files"] = intv(summary["count"]) }
+        var keyMeta = summary
+        keyMeta["kind"] = kind
+        keyMeta["sha256"] = sha
+        let tkey = textKey(keyMeta)
         base.merge(extra) { a, _ in a }
         if let c = content { base["content"] = c }
         let t = now()
@@ -1397,6 +1514,7 @@ final class Engine {
         // A picture can come back re-encoded by Apple's clipboard sync, so the same size in pixels from another
         // device counts as an echo.
         if w == nil, let k = ikey, source != "this machine" { w = wrote[k] }
+        if w == nil, let k = tkey { w = wrote[k] }      // the same text with or without its formatting
         lock.unlock()
         if let w = w, t - w < 1.5 || source != "this machine" {
             finishLocal()
@@ -1428,6 +1546,8 @@ final class Engine {
         meta.merge(summary) { a, _ in a }
         applied = (ctr, meId)
         latest = (meta, data, t)
+        for k in echoKeys(meta, data) { wrote[k] = t }
+        after?(meta)
         if let prev = outCurrent, prev.state == "active" { prev.cancelled = true }
         lock.unlock()
         sendCopy(meta, data, base)
@@ -1440,18 +1560,35 @@ final class Engine {
         }
     }
 
+    /// What to send for this copy on this kind of connection, or nil when it can't go. Formatted text that is big
+    /// goes as its plain text over Bluetooth; an offer of files needs the network.
+    private func forPath(_ meta: [String: Any], _ data: Data, _ path: String) -> ([String: Any], Data)? {
+        if path == "network" { return (meta, data) }
+        let kind = strv(meta["kind"])
+        if kind == "offer" { return nil }
+        var m = meta, d = data
+        if kind == "rich" && data.count > Limits.richBluetooth {
+            guard let u = unpackRich(data) else { return nil }
+            d = Data(u.text.utf8)
+            m.removeValue(forKey: "tsha")
+            m["kind"] = "text"; m["size"] = d.count; m["sha256"] = C.hex(C.sha256(d))
+        }
+        if d.count > (kind == "files" ? Limits.bluetoothFiles : Limits.bluetooth) { return nil }
+        return (m, d)
+    }
+
     private func sendCopy(_ meta: [String: Any], _ data: Data, _ base: [String: Any]) {
         let tr = Transfer(id: strv(meta["id"]), direction: "send", meta: meta)
-        var plan: [([String: Any], String)] = []
+        var plan: [([String: Any], String, [String: Any], Data)] = []
         for m in members() {
             let mid = strv(m["id"])
             guard let path = route(mid) else { continue }
-            if data.count > (strv(meta["kind"]) == "files" && path == "bluetooth" ? Limits.bluetoothFiles : limitFor(mid, path)) {
+            guard let fp = forPath(meta, data, path), !(path == "network" && data.count > limitFor(mid, path)) else {
                 log(["what": "too big for \(path)", "peer": mid, "src": strv(base["src"]), "size": data.count])
                 continue
             }
-            tr.peers[mid] = PeerState(path: path)
-            plan.append((m, path))
+            tr.peers[mid] = PeerState(path: path, size: fp.1.count)
+            plan.append((m, path, fp.0, fp.1))
         }
         if plan.isEmpty {
             log(base.merging(["what": "no one reachable"]) { _, b in b })
@@ -1470,12 +1607,12 @@ final class Engine {
         tr.sample()
         ui?.transfer(tr)
         let group = DispatchGroup()
-        for (m, path) in plan {
+        for (m, path, pm, pd) in plan {
             let mid = strv(m["id"])
             group.enter()
             spawn {
                 let s = self.sessionFor(mid, path)
-                if let s = s { self.sendToSession(s, meta, data, tr) } else { tr.peers[mid]?.state = "failed" }
+                if let s = s { self.sendToSession(s, pm, pd, tr) } else { tr.peers[mid]?.state = "failed" }
                 group.leave()
             }
         }
@@ -1536,9 +1673,141 @@ final class Engine {
         }
     }
 
+    // MARK: 0.4.15: files sent when pasted
+    private func endFetch(_ f: Fetch, ok: Bool, note: String?) {
+        lock.lock()
+        let first = f.ok == nil
+        if first { f.ok = ok; f.note = note }
+        lock.unlock()
+        if first { f.ev.signal() }
+    }
+
+    /// A member pasted files this machine offered: read them from disk and send them, in manifest order.
+    private func serveFetch(_ s: Session, _ oid: String, _ fid: String) {
+        guard fid.count == 16 else { return }
+        func refuse(_ note: String) {
+            try? s.sendJSON(["t": "fcancel", "fid": fid, "note": note])
+            log(["what": "fetch refused", "src": s.kind, "peer": s.peerId, "note": note])
+        }
+        lock.lock(); let off = offers[oid]; lock.unlock()
+        if s.kind != "network" { refuse("files are only sent over the network"); return }
+        guard let o = off, Date().timeIntervalSince(o.at) <= keepSeconds + 15 else { refuse("that copy is no longer available"); return }
+        let tr = Transfer(id: fid, direction: "send", meta: ["kind": "files", "size": o.total, "lines": o.files.count, "count": o.files.count])
+        let peer = PeerState(path: s.kind)
+        tr.peers[s.peerId] = peer
+        lock.lock(); transfers[fid] = tr; serving[fid] = tr; lock.unlock()
+        ui?.transfer(tr)
+        var hasher = StreamHash()
+        var note: String?
+        do {
+            try s.sendJSON(["t": "fstart", "fid": fid, "size": o.total])
+            let tid = C.unhex(fid)
+            outer: for f in o.files {
+                let size = (try? f.url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? -1
+                if size != f.size { note = "\(f.name) changed after it was copied"; break }
+                let h = try FileHandle(forReadingFrom: f.url)
+                defer { try? h.close() }
+                var left = f.size
+                while left > 0 {
+                    if tr.cancelled { note = "cancelled"; break outer }
+                    guard let d = try h.read(upToCount: min(Limits.fetchChunk, left)), !d.isEmpty else {
+                        note = "\(f.name) changed after it was copied"; break outer
+                    }
+                    try s.sendChunk(tid, d)
+                    hasher.update(d)
+                    left -= d.count
+                    peer.done += d.count
+                    tr.sample()
+                    ui?.transfer(tr)
+                }
+            }
+            if let n = note { try s.sendJSON(["t": "fcancel", "fid": fid, "note": n]) }
+            else { try s.sendJSON(["t": "fend", "fid": fid, "sha256": hasher.hex()]) }
+        } catch {
+            if note == nil { note = "could not send: \(error)" }
+        }
+        lock.lock(); serving.removeValue(forKey: fid); lock.unlock()
+        tr.finished = now()
+        tr.state = tr.cancelled ? "cancelled" : (note != nil ? "failed" : "done")
+        peer.state = tr.state
+        tr.sample()
+        ui?.transfer(tr)
+        let dur = (tr.finished ?? now()) - tr.started
+        var line: [String: Any] = ["what": note == nil ? "files sent" : "files not sent", "src": s.kind, "peer": s.peerId,
+                                   "size": peer.done, "files": o.files.count, "secs": (dur * 1000).rounded() / 1000,
+                                   "rate": dur > 0 ? Int(Double(peer.done) / dur) : 0]
+        if let n = note { line["note"] = n }
+        log(line)
+        if note == nil { setLastCopy(["kind": "files", "size": o.total, "lines": o.files.count], "sent", [s.peerId], [s.kind], tr) }
+    }
+
+    /// Fetches offered files from the machine that copied them into the folder `dest`. Blocks until done.
+    /// Returns the top-level files and folders, or nil and why not.
+    func fetchOffer(_ meta: [String: Any], _ manifest: Data, into dest: URL) -> (urls: [URL]?, note: String?) {
+        guard let man = parseManifest(manifest) else { return (nil, "the list of files could not be read") }
+        let origin = strv(meta["origin"])
+        let total = man.files.reduce(0) { $0 + $1.size }
+        guard let s = sessionFor(origin, "network") else { return (nil, "no network link to \(nameOf(origin))") }
+        if let free = (try? dest.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?.volumeAvailableCapacityForImportantUsage,
+           free < Int64(total) + 64 * 1024 * 1024 {
+            return (nil, "not enough room on this disk for \(human(Double(total)))")
+        }
+        let fid = C.hex(C.random(8))
+        let tr = Transfer(id: fid, direction: "recv", meta: ["kind": "files", "size": total, "lines": man.files.count, "count": man.files.count])
+        tr.peers[origin] = PeerState(path: s.kind)
+        let sink: FileSink
+        do { sink = try FileSink(dest: dest, files: man.files, dirs: man.dirs) } catch { return (nil, "could not write the files: \(error)") }
+        let f = Fetch(session: s, tr: tr, sink: sink)
+        lock.lock(); fetches[fid] = f; transfers[fid] = tr; lock.unlock()
+        ui?.transfer(tr)
+        do {
+            try s.sendJSON(["t": "fetch", "id": strv(meta["id"]), "fid": fid])
+            while f.ev.wait(timeout: .now() + 0.5) == .timedOut {
+                lock.lock()
+                let alive = (sessions[origin] ?? []).contains { $0 === s }
+                let quiet = Date().timeIntervalSince(f.last)
+                lock.unlock()
+                if tr.cancelled {
+                    try? s.sendJSON(["t": "fcancel", "fid": fid])
+                    endFetch(f, ok: false, note: "cancelled here")
+                } else if !alive {
+                    endFetch(f, ok: false, note: "connection lost")
+                } else if quiet > Limits.fetchStall {
+                    try? s.sendJSON(["t": "fcancel", "fid": fid])
+                    endFetch(f, ok: false, note: "nothing arrived for \(Int(Limits.fetchStall)) s")
+                }
+            }
+        } catch {
+            endFetch(f, ok: false, note: "\(error)")
+        }
+        lock.lock(); fetches.removeValue(forKey: fid); let ok = f.ok == true; let note = f.note; lock.unlock()
+        sink.abort()
+        tr.finished = now()
+        tr.state = ok ? "done" : (tr.cancelled ? "cancelled" : "failed")
+        tr.peers[origin]?.state = tr.state
+        tr.sample()
+        ui?.transfer(tr)
+        let dur = (tr.finished ?? now()) - tr.started
+        var line: [String: Any] = ["what": ok ? "files fetched" : "fetch failed", "src": s.kind, "peer": origin, "size": sink.done,
+                                   "files": man.files.count, "secs": (dur * 1000).rounded() / 1000,
+                                   "rate": dur > 0 ? Int(Double(sink.done) / dur) : 0]
+        if let n = note { line["note"] = n }
+        log(line)
+        guard ok else { return (nil, note ?? "failed") }
+        setLastCopy(["kind": "files", "size": total, "lines": man.files.count], "received", [origin], [s.kind], tr)
+        return (topLevel(man.files, man.dirs).map { dest.appendingPathComponent($0) }, nil)
+    }
+
+    /// Whether a file or folder of this name was part of a copy sent or received here within the keep time.
+    func recentlyHandledFile(_ name: String) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return wrote["fname:" + name].map { now() - $0 <= keepSeconds } ?? false
+    }
+
     func cancelTransfer(_ tid: String) {
-        lock.lock(); let tr = transfers[tid]; let r = recvs[tid]; lock.unlock()
+        lock.lock(); let tr = transfers[tid]; let r = recvs[tid]; let streaming = fetches[tid] != nil || serving[tid] != nil; lock.unlock()
         guard let t = tr, t.state == "active" else { return }
+        if streaming { t.cancelled = true; return }
         if t.direction == "send" {
             t.cancelled = true
         } else if let r = r {
@@ -1560,7 +1829,8 @@ final class Engine {
         lastCopy = LastCopy(at: now(), direction: direction, peers: peers, paths: Array(Set(paths)).sorted(),
                             kind: strv(meta["kind"]), size: intv(meta["size"]), chars: intv(meta["chars"]),
                             words: intv(meta["words"]), lines: intv(meta["lines"]), secs: secs, rate: tr?.avgRate() ?? 0,
-                            mime: strv(meta["mime"]), width: intv(meta["width"]), height: intv(meta["height"]))
+                            mime: strv(meta["mime"]), width: intv(meta["width"]), height: intv(meta["height"]),
+                            total: intv(meta["total"]))
         ui?.stateChanged()
     }
 

@@ -28,6 +28,10 @@ class FakeClip:
         self.engine.clipboard_image(data, mime, 4032, 3024)
     def write_files(self, data):
         self.text = ("files", data); self.writes += 1
+    def write_rich(self, text, html, rtf):
+        self.text = ("rich", text, html, rtf); self.writes += 1
+    def write_offer(self, meta, manifest):
+        self.text = ("offer", meta, manifest); self.writes += 1
     def user_copies(self, t, secret=False):
         self.engine.local_change_started()
         self.text = t
@@ -213,6 +217,65 @@ def test_everything():
     assert wait(lambda: isinstance(cb.text, tuple) and cb.text[0] == "files"), "files arrive"
     got = unpack_files(cb.text[1])
     assert [(n, len(d), t) for n, d, t in got] == [("notes.txt", 10, 1700000000000), ("pic.png", 5004, 1700000001000)]
+
+    # --- 0.4.15: formatting travels with the text
+    a.local_change_started()
+    a.clipboard_rich("bold move", b"<b>bold</b> move", b"{\\rtf1 bold move}")
+    assert wait(lambda: isinstance(cb.text, tuple) and cb.text[0] == "rich"), "formatted text arrives"
+    assert cb.text[1:] == ("bold move", b"<b>bold</b> move", b"{\\rtf1 bold move}")
+    a.store.set("plain_only", True)
+    a.local_change_started()
+    a.clipboard_rich("plain please", b"<i>plain please</i>", None)
+    assert wait(lambda: cb.text == "plain please"), "formatting can be switched off"
+    a.store.set("plain_only", False)
+
+    # --- 0.4.15: a folder goes with everything in it
+    from clipbridge.engine import unpack_bundle
+    tree = os.path.join(tmp, "Project")
+    os.makedirs(os.path.join(tree, "src", "deep"))
+    os.makedirs(os.path.join(tree, "empty"))
+    open(os.path.join(tree, "readme.txt"), "w").write("read me")
+    open(os.path.join(tree, "src", "deep", "x.bin"), "wb").write(os.urandom(70000))
+    open(os.path.join(tree, "src", ".hidden"), "w").write("")
+    open(os.path.join(tree, ".DS_Store"), "w").write("junk")
+    os.utime(os.path.join(tree, "readme.txt"), (1700000000, 1700000000))
+    lone = os.path.join(tmp, "lone.txt")
+    open(lone, "w").write("alone")
+    a.local_change_started()
+    a.clipboard_paths([tree, lone])
+    assert wait(lambda: isinstance(cb.text, tuple) and cb.text[0] == "files" and b"Project" in cb.text[1]), "folder arrives"
+    fs, ds = unpack_bundle(cb.text[1])
+    assert sorted(ds) == ["Project", "Project/empty", "Project/src", "Project/src/deep"]
+    assert sorted(n for n, _, _ in fs) == ["Project/readme.txt", "Project/src/.hidden", "Project/src/deep/x.bin", "lone.txt"]
+
+    # --- 0.4.15: a big copy is only offered, and sent when the other machine pastes it
+    big = os.path.join(tree, "src", "big.bin")
+    blob = os.urandom(3 * 1024 * 1024 + 17)
+    open(big, "wb").write(blob)
+    a.local_change_started()
+    a.clipboard_paths([tree, lone], eager_max=0)
+    assert wait(lambda: isinstance(cb.text, tuple) and cb.text[0] == "offer"), "offer arrives"
+    _, ometa, oman = cb.text
+    assert ometa["total"] == 3 * 1024 * 1024 + 17 + 70000 + 7 + 5 and ometa["count"] == 5
+    dest = os.path.join(tmp, "pasted")
+    os.makedirs(dest)
+    paths, why = b.fetch_offer(ometa, oman, dest)
+    assert why is None and sorted(os.path.basename(x) for x in paths) == ["Project", "lone.txt"], why
+    assert open(os.path.join(dest, "Project", "src", "big.bin"), "rb").read() == blob
+    assert open(os.path.join(dest, "Project", "readme.txt")).read() == "read me"
+    assert os.path.isdir(os.path.join(dest, "Project", "empty")) and os.path.exists(os.path.join(dest, "Project", "src", ".hidden"))
+    assert not os.path.exists(os.path.join(dest, "Project", ".DS_Store"))
+    assert abs(os.path.getmtime(os.path.join(dest, "Project", "readme.txt")) - 1700000000) < 2
+    assert "files fetched" in whats(b) and wait(lambda: "files sent" in whats(a))
+    # a file that changed since it was copied is not sent
+    open(big, "ab").write(b"more")
+    dest2 = os.path.join(tmp, "pasted2")
+    os.makedirs(dest2)
+    paths, why = b.fetch_offer(ometa, oman, dest2)
+    assert paths is None and "changed" in why, why
+    # an offer nobody made is refused
+    paths, why = b.fetch_offer(dict(ometa, id="00" * 8), oman, dest2)
+    assert paths is None and "no longer available" in why, why
 
 
     for l in (la, lb2, lc, lo): l.close()
@@ -434,11 +497,46 @@ def test_two_pcs_use_the_network_first():
 
 
 def test_files_bundle():
-    """0.4.14: the files bundle round-trips, refuses damage, and keeps received names to a safe last part."""
-    from clipbridge.engine import pack_files, unpack_files, safe_file_name, describe
+    """The files bundle round-trips, refuses damage, and keeps received names safe."""
+    from clipbridge.engine import (pack_files, unpack_files, unpack_bundle, safe_file_name, safe_rel_path, describe,
+                                   parse_manifest, make_manifest, pack_rich, unpack_rich, FileSink)
     b = pack_files([("a.txt", b"one", 5), ("b.bin", b"", 6)])
     assert b[:4] == b"CBF1" and unpack_files(b) == [("a.txt", b"one", 5), ("b.bin", b"", 6)]
     assert unpack_files(b[:-1]) is None and unpack_files(b + b"x") is None and unpack_files(b"nope") is None
     assert safe_file_name("../../etc/passwd") == "passwd" and safe_file_name("C:\\x\\a:b?.txt") == "a_b_.txt"
-    assert safe_file_name("...") == "file" and safe_file_name(".hidden") == "hidden"
+    assert safe_file_name("...") == "_" and safe_file_name(".hidden") == ".hidden" and safe_file_name("CON.txt") == "_CON.txt"
+    assert safe_rel_path("../../x/./y") == "_/_/x/_/y" and safe_rel_path("//") is None
     assert describe("files", 2048, {"lines": 2}) == "2 files, 2.0 KB"
+    assert describe("offer", 90, {"lines": 1, "total": 3 * 1024 * 1024}) == "1 file, 3.0 MB, sent when pasted"
+    # folders, and manifests that name a place twice or put a file inside a file
+    fs, ds = unpack_bundle(pack_files([("d/a.txt", b"x", 1)], ["d", "d/e"]))
+    assert fs == [("d/a.txt", b"x", 1)] and ds == ["d", "d/e"]
+    assert parse_manifest(make_manifest([("a", 1, 0), ("A", 1, 0)])) is None
+    assert parse_manifest(make_manifest([("a", 1, 0), ("a/b", 1, 0)])) is None
+    assert parse_manifest(b"{}") is None
+    # formatted text
+    u = unpack_rich(pack_rich("h\u00e9", b"<p>h</p>", None))
+    assert u == {"text": "h\u00e9", "html": b"<p>h</p>", "rtf": None} and unpack_rich(b"CBR1") is None
+    # the sink splits a stream across files, makes empty files, and notices too much
+    with tempfile.TemporaryDirectory() as tmp:
+        sink = FileSink(tmp, [("z.bin", 0, 0), ("d/a.bin", 5, 0), ("b.bin", 3, 0)], ["d", "e"])
+        assert sink.write(b"12") and sink.write(b"345ab") and not sink.complete and sink.write(b"c") and sink.complete
+        assert open(os.path.join(tmp, "d", "a.bin"), "rb").read() == b"12345" and open(os.path.join(tmp, "b.bin"), "rb").read() == b"abc"
+        assert os.path.getsize(os.path.join(tmp, "z.bin")) == 0 and os.path.isdir(os.path.join(tmp, "e"))
+        assert not sink.write(b"x")
+
+
+def test_formatted_text_over_bluetooth():
+    """0.4.15: big formatted text goes as its plain text over Bluetooth, and offers of files don't go at all."""
+    from clipbridge.engine import pack_rich, RICH_BLUETOOTH
+    import hashlib
+    with tempfile.TemporaryDirectory() as tmp:
+        e = Engine(Store(os.path.join(tmp, "a.json"), "a", "linux"), FakeClip(), UI())
+        data = pack_rich("hi", b"<b>" + b"x" * RICH_BLUETOOTH + b"</b>", None)
+        meta = {"kind": "rich", "size": len(data), "sha256": "s", "tsha": hashlib.sha256(b"hi").hexdigest(), "chars": 2}
+        m, d = e._for_path(meta, data, "bluetooth")
+        assert d == b"hi" and m["kind"] == "text" and m["sha256"] == meta["tsha"] and "tsha" not in m and m["size"] == 2
+        assert e._for_path(meta, data, "network") == (meta, data)
+        small = pack_rich("hi", b"<b>hi</b>", None)
+        assert e._for_path(dict(meta, size=len(small)), small, "bluetooth")[1] == small
+        assert e._for_path({"kind": "offer", "size": 2}, b"{}", "bluetooth") == (None, None)

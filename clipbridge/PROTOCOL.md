@@ -228,25 +228,74 @@ other networks can connect to it directly. Only one machine of a pair needs this
   member session (pairing attempts excepted; they have their own limit of five wrong tries).
 - A setting turns it off ("Reachable from other networks", on by default).
 
-## 9. Copied files (0.4.14)
+## 9. Copied files and folders (0.4.14, folders 0.4.15)
 
-A copy of files has `kind` `"files"`. Its data is one bundle:
+A small copy of files has `kind` `"files"`. Its data is one bundle:
 
 | Bytes | Content |
 |---|---|
 | 4 | `CBF1` |
 | 4 | manifest length, big-endian |
-| n | manifest, JSON: `{"files":[{"name":"report.pdf","size":12345,"mtime":1765560000000}]}` (`mtime` in ms) |
+| n | manifest, JSON: `{"files":[{"name":"Project/src/a.c","size":12345,"mtime":1765560000000}],"dirs":["Project","Project/src"]}` (`mtime` in ms) |
 | … | each file's bytes, in manifest order |
 
-The `start` message carries `count` (number of files) and the same number in `lines`, so older displays show it.
-Folders are not sent. A receiver keeps only the last part of each name, replaces `<>:"|?*` and control characters
-with `_`, drops leading dots, and refuses a bundle whose sizes don't add up. Limits: the network limit as for any
-copy; over Bluetooth 1 MB for files.
+`name` is a path relative to the copy, with `/` between parts; `dirs` lists every folder (parents first), so empty
+folders arrive too. The `start` message carries `count` (number of files) and the same number in `lines`.
+
+A receiver makes every path part safe: `<>:"|?*` and control characters become `_`, trailing dots and spaces go,
+an empty part, `.` or `..` becomes `_`, and Windows device names get a `_` in front. It refuses a manifest that
+names the same place twice (ignoring case) or puts a file inside a file, and a bundle whose sizes don't add up.
+Links are not followed or sent, and `.DS_Store` is left out.
+
+Sent at once when the files total at most 8 MB (and at most 500 files); over Bluetooth at most 1 MB. Anything
+bigger is offered instead (section 11).
 
 Received files are kept in a cache folder (Mac `~/Library/Caches/ClipBridge/Received`, Windows
 `%LOCALAPPDATA%\ClipBridge\Received`, Linux `~/.cache/clipbridge/received`) and put on the clipboard as files, so
-they paste wherever the user pastes. They are deleted when the keep time runs out, and at start.
+they paste wherever the user pastes. They are deleted when the keep time runs out (and the clipboard emptied if it
+still holds them), and at start.
 
 `ble_role` with `"central": ""` and `"after_test": true` ends a Bluetooth speed test: the receiver also sets its own
 testing role setting back to automatic.
+
+## 10. Formatted text (0.4.15)
+
+A text copy that also had formatting has `kind` `"rich"`. Its data is one bundle:
+
+| Bytes | Content |
+|---|---|
+| 4 | `CBR1` |
+| 4 | manifest length, big-endian |
+| n | manifest, JSON: `{"parts":[{"type":"text/plain","size":9},{"type":"text/html","size":40},{"type":"text/rtf","size":60}]}` |
+| … | each part's bytes, in order |
+
+`text/plain` (UTF-8) is always first. `text/html` is the page or fragment as UTF-8, without the Windows clipboard
+header; `text/rtf` is the RTF as copied. The `start` message carries the plain text's `chars`, `words`, `lines`,
+and `tsha`, the SHA-256 of the plain text: a copy with the same `tsha` (or a `text` copy with that `sha256`) is the
+same text, for recognising echoes and repeats.
+
+Formatting is left out (the copy goes as `text`) when HTML and RTF together exceed 2 MB or the user has switched
+it off. Over Bluetooth a bundle above 32 KB goes as its plain text: same `id`, `ctr` and `origin`, `kind` `"text"`,
+`sha256` equal to `tsha`. `image/gif` is also an accepted picture type from 0.4.15.
+
+## 11. Files sent when pasted (0.4.15)
+
+A bigger copy of files (up to 64 GB, 20,000 files) has `kind` `"offer"`. Its data is only the manifest of
+section 9; `start` carries `count`, `lines` and `total` (bytes of all files). It is sent on network sessions only.
+The receiver puts a promise of the files on its clipboard and fetches them when something asks for them: a paste.
+(The Linux app fetches at once.) The machine that copied them serves the offer for the keep time; the receiver
+withdraws its promise after the same time.
+
+On the network session to the offer's `origin`:
+
+| Message | Direction | Meaning |
+|---|---|---|
+| `{"t":"fetch","id":<copy id>,"fid":<16 hex>}` | receiver → origin | send the files of this offer |
+| `{"t":"fstart","fid":…,"size":<total>}` | origin → receiver | they follow |
+| chunk frames with the 8 bytes of `fid` as their id | origin → receiver | every file's bytes, in manifest order, in pieces of up to 256 KB |
+| `{"t":"fend","fid":…,"sha256":<hex>}` | origin → receiver | all sent; the hash is of the whole stream |
+| `{"t":"fcancel","fid":…,"note":…}` | either | stopped: refused, cancelled, or a file changed since it was copied |
+
+The origin reads the files from where they were copied and stops if a size no longer matches. The receiver writes
+each file as it arrives and accepts the result only if every file is complete and the hash matches. A fetch with
+nothing arriving for 30 s has failed.

@@ -78,6 +78,8 @@ enum Vectors {
             func writeText(_ s: String) { text = s; engine?.localChangeStarted(); engine?.clipboardChanged(s) }
             var image: Data?
             func writeFiles(_ d: Data) { image = d }
+            func writeRich(_ r: RichText) { text = r.text }
+            func writeOffer(_ meta: [String: Any], _ manifest: Data) { image = manifest }
             func writeImage(_ d: Data, mime: String) { image = d; engine?.localChangeStarted(); engine?.clipboardImage(d, mime: mime, width: 4032, height: 3024) }
         }
         final class UI: EngineUI {

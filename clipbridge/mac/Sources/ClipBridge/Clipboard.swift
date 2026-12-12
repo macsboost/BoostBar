@@ -14,6 +14,7 @@ final class ClipboardWatcher: ClipboardWriter {
     static let png = NSPasteboard.PasteboardType("public.png")
     static let jpeg = NSPasteboard.PasteboardType("public.jpeg")
     static let heic = NSPasteboard.PasteboardType("public.heic")
+    static let gif = NSPasteboard.PasteboardType("com.compuserve.gif")
 
     init() { last = pb.changeCount }
 
@@ -44,21 +45,47 @@ final class ClipboardWatcher: ClipboardWriter {
             spawn { e?.clipboardImage(pic.data, mime: pic.mime, width: pic.w, height: pic.h, source: source, extra: extra) }
             return
         }
-        // 0.4.14: files copied in Finder (or another app that copies files). Finder also puts the names on the
-        // clipboard as text, so this comes before the text. Folders are left out for now.
-        if !secret, !remote, types.contains(NSPasteboard.PasteboardType.fileURL.rawValue) {
+        // Files and folders copied in Finder (or another app that copies files). Finder also puts the names on the
+        // clipboard as text, so this comes before the text. 0.4.15: folders too, big copies sent when pasted, and
+        // files from an iPhone or another Mac (a photo from one still goes as a picture, below).
+        if !secret, types.contains(NSPasteboard.PasteboardType.fileURL.rawValue), !(remote && remotePictureFile() != nil) {
             let urls = (pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? []
             if !urls.isEmpty {
-                let limit = engine?.networkLimit ?? Limits.network
                 extra["read_ms"] = Int(Date().timeIntervalSince(t0) * 1000)
                 extra["counter_after_read"] = pb.changeCount
-                spawn { ClipboardWatcher.readFiles(urls, limit: limit, source: source, extra: extra, engine: e) }
+                if remote {
+                    if e?.recentlyHandledFile(urls[0].lastPathComponent) == true {
+                        extra["note"] = "the same files ClipBridge already carried here: not sent again"
+                        spawn { e?.clipboardChanged(nil, source: source, extra: extra) }
+                        return
+                    }
+                    spawn {
+                        ClipboardWatcher.waitForFiles(urls, upTo: 30)
+                        e?.clipboardPaths(urls, source: source, extra: extra, eagerMax: Limits.eagerRemote)
+                    }
+                } else {
+                    spawn { e?.clipboardPaths(urls, source: source, extra: extra) }
+                }
                 return
             }
         }
         if text != nil || secret {
             extra["read_ms"] = Int(Date().timeIntervalSince(t0) * 1000)
             extra["counter_after_read"] = pb.changeCount
+            if !secret, let t = text {                  // 0.4.15: the copy's formatting goes along when it has any
+                var html = pb.data(forType: .html)
+                let rtf = pb.data(forType: .rtf)
+                if let h = html, h.count >= 2 {
+                    let b0 = h[h.startIndex], b1 = h[h.startIndex + 1]
+                    if (b0 == 0xFF && b1 == 0xFE) || (b0 == 0xFE && b1 == 0xFF) {
+                        html = String(data: h, encoding: .utf16).map { Data($0.utf8) }
+                    }
+                }
+                if html != nil || rtf != nil {
+                    spawn { e?.clipboardRich(t, html: html, rtf: rtf, source: source, extra: extra) }
+                    return
+                }
+            }
             spawn { e?.clipboardChanged(text, secret: secret, source: source, extra: extra) }
             return
         }
@@ -93,34 +120,21 @@ final class ClipboardWatcher: ClipboardWriter {
         spawn { e?.clipboardImage(pic.data, mime: pic.mime, width: pic.w, height: pic.h, source: source, extra: extra) }
     }
 
-    /// Reads copied files for sending, leaving out folders and anything unreadable.
-    private static func readFiles(_ urls: [URL], limit: Int, source: String, extra: [String: Any], engine e: Engine?) {
-        var x = extra, folders = 0, total = 0
-        var keep: [(URL, Int)] = []
-        for u in urls {
-            let v = try? u.resourceValues(forKeys: [.isDirectoryKey, .fileSizeKey])
-            if v?.isDirectory == true { folders += 1; continue }
-            let size = v?.fileSize ?? 0
-            keep.append((u, size)); total += size
+    /// Waits until files from another Apple device have arrived (they exist and have stopped growing).
+    private static func waitForFiles(_ urls: [URL], upTo secs: TimeInterval) {
+        let fm = FileManager.default
+        let deadline = Date().addingTimeInterval(secs)
+        var before: [Int] = []
+        while Date() < deadline {
+            let sizes = urls.map { u -> Int in
+                var isDir: ObjCBool = false
+                guard fm.fileExists(atPath: u.path, isDirectory: &isDir) else { return -1 }
+                return isDir.boolValue ? 1 : ((try? u.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0)
+            }
+            if !sizes.contains(where: { $0 <= 0 }) && sizes == before { return }
+            before = sizes
+            Thread.sleep(forTimeInterval: 0.3)
         }
-        if folders > 0 { x["note"] = "\(folders) \(folders == 1 ? "folder" : "folders") left out: folders aren't copied yet" }
-        if total > limit {
-            x["note"] = "files too big: \(human(Double(total))), more than the largest copy on the network (\(human(Double(limit))))"
-            e?.clipboardChanged(nil, source: source, extra: x)
-            return
-        }
-        var files: [FileEntry] = []
-        for (u, _) in keep {
-            guard let d = try? Data(contentsOf: u) else { continue }
-            let mt = (try? u.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? Date()
-            files.append(FileEntry(name: u.lastPathComponent, data: d, mtime: Int(mt.timeIntervalSince1970 * 1000)))
-        }
-        if files.isEmpty {
-            if x["note"] == nil { x["note"] = "copied files could not be read" }
-            e?.clipboardChanged(nil, source: source, extra: x)
-            return
-        }
-        e?.clipboardFiles(files, source: source, extra: x)
     }
 
     static var receiveRoot: URL? {
@@ -128,12 +142,16 @@ final class ClipboardWatcher: ClipboardWriter {
             .appendingPathComponent("ClipBridge/Received", isDirectory: true)
     }
 
-    /// Removes received files kept longer than `olderThan` seconds (0 at start: everything from before).
+    private static let busyLock = NSLock()
+    private static var busy = Set<String>()         // receive folders still in use: each is removed by its own timer
+
+    /// Removes received files left behind (at start: everything from before).
     static func cleanReceived(olderThan: TimeInterval) {
         let fm = FileManager.default
         guard let root = receiveRoot,
               let old = try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: [.creationDateKey]) else { return }
-        for o in old where o.lastPathComponent.hasPrefix("20") {
+        busyLock.lock(); let inUse = busy; busyLock.unlock()
+        for o in old where o.lastPathComponent.hasPrefix("20") && !inUse.contains(o.lastPathComponent) {
             let c = (try? o.resourceValues(forKeys: [.creationDateKey]))?.creationDate ?? .distantPast
             if Date().timeIntervalSince(c) >= olderThan { try? fm.removeItem(at: o) }
         }
@@ -151,53 +169,125 @@ final class ClipboardWatcher: ClipboardWriter {
         var n = 2
         while fm.fileExists(atPath: dir.path) { dir = root.appendingPathComponent(f.string(from: Date()) + " \(n)", isDirectory: true); n += 1 }
         do { try fm.createDirectory(at: dir, withIntermediateDirectories: true) } catch { return nil }
+        busyLock.lock(); busy.insert(dir.lastPathComponent); busyLock.unlock()
         return dir
     }
 
-    /// 0.4.14: keeps received files ready and puts them on the clipboard as files, so they paste wherever the user
-    /// pastes in Finder. A single picture
-    /// file goes on as a picture too, so apps that take pictures can paste it.
+    /// The keep time ran out for received files: they are removed and, if the clipboard still holds them, emptied.
+    fileprivate func expire(_ dir: URL, change: Int, keep: TimeInterval) {
+        try? FileManager.default.removeItem(at: dir)
+        ClipboardWatcher.busyLock.lock(); ClipboardWatcher.busy.remove(dir.lastPathComponent); ClipboardWatcher.busyLock.unlock()
+        engine?.log(["what": "files removed", "note": "received files no longer kept (after \(Int(keep)) s)"])
+        DispatchQueue.main.async {
+            if change >= 0 && self.pb.changeCount == change {
+                self.pb.clearContents()
+                self.last = self.pb.changeCount
+            }
+        }
+    }
+
+    /// Keeps received files and folders ready and puts them on the clipboard as files, so they paste wherever the
+    /// user pastes in Finder. A single picture file goes on as a picture too, so apps that take pictures can paste it.
     func writeFiles(_ bundle: Data) {
         let keep = engine?.keepSeconds ?? TimeInterval(Limits.keepDefault)
-        guard let files = unpackFiles(bundle), let dir = ClipboardWatcher.receiveFolder(keep: keep) else {
+        guard let u = unpackBundle(bundle), let dir = ClipboardWatcher.receiveFolder(keep: keep) else {
             engine?.log(["what": "failed", "kind": "files", "note": "could not save the received files for pasting"])
             return
         }
         let fm = FileManager.default
-        var urls: [URL] = []
-        for f in files {
-            var u = dir.appendingPathComponent(f.name)
-            var n = 2
-            while fm.fileExists(atPath: u.path) {
-                let ext = (f.name as NSString).pathExtension, base = (f.name as NSString).deletingPathExtension
-                u = dir.appendingPathComponent(ext.isEmpty ? "\(base) \(n)" : "\(base) \(n).\(ext)"); n += 1
-            }
-            guard (try? f.data.write(to: u)) != nil else { continue }
-            if f.mtime > 0 { try? fm.setAttributes([.modificationDate: Date(timeIntervalSince1970: Double(f.mtime) / 1000)], ofItemAtPath: u.path) }
-            urls.append(u)
+        func place(_ rel: String) -> URL { rel.split(separator: "/").reduce(dir) { $0.appendingPathComponent(String($1)) } }
+        for d in u.dirs { try? fm.createDirectory(at: place(d), withIntermediateDirectories: true) }
+        for f in u.files {
+            let at = place(f.name)
+            try? fm.createDirectory(at: at.deletingLastPathComponent(), withIntermediateDirectories: true)
+            guard (try? f.data.write(to: at)) != nil else { continue }
+            if f.mtime > 0 { try? fm.setAttributes([.modificationDate: Date(timeIntervalSince1970: Double(f.mtime) / 1000)], ofItemAtPath: at.path) }
         }
-        guard !urls.isEmpty else { return }
-        // 0.4.14: the files go when the keep time runs out, as the copy does
-        DispatchQueue.global().asyncAfter(deadline: .now() + keep) {
-            try? FileManager.default.removeItem(at: dir)
-            self.engine?.log(["what": "files removed", "note": "received files no longer kept (after \(Int(keep)) s)"])
-        }
+        let tops = topLevel(u.files.map { ManifestFile(name: $0.name, size: $0.data.count, mtime: $0.mtime) }, u.dirs)
+        let urls = tops.map { dir.appendingPathComponent($0) }.filter { fm.fileExists(atPath: $0.path) }
         let pic: (Data, NSPasteboard.PasteboardType)? = {
-            guard files.count == 1 else { return nil }
-            let ext = urls[0].pathExtension.lowercased()
-            if ext == "png" { return (files[0].data, ClipboardWatcher.png) }
-            if ext == "jpg" || ext == "jpeg" { return (files[0].data, ClipboardWatcher.jpeg) }
+            guard u.files.count == 1, u.dirs.isEmpty else { return nil }
+            let ext = (u.files[0].name as NSString).pathExtension.lowercased()
+            if ext == "png" { return (u.files[0].data, ClipboardWatcher.png) }
+            if ext == "jpg" || ext == "jpeg" { return (u.files[0].data, ClipboardWatcher.jpeg) }
             return nil
         }()
         DispatchQueue.main.async {
-            if self.pb.changeCount != self.last { return }   // the user copied something we haven't read yet: theirs wins
-            self.pb.clearContents()
-            self.pb.writeObjects(urls.map { $0 as NSURL })
-            if let p = pic, let item = self.pb.pasteboardItems?.first {
-                item.setData(p.0, forType: p.1)
-                if let tiff = NSImage(data: p.0)?.tiffRepresentation { item.setData(tiff, forType: .tiff) }
+            var change = -1
+            if !urls.isEmpty && self.pb.changeCount == self.last {   // else the user copied something we haven't read yet: theirs wins
+                self.pb.clearContents()
+                self.pb.writeObjects(urls.map { $0 as NSURL })
+                if let p = pic, let item = self.pb.pasteboardItems?.first {
+                    item.setData(p.0, forType: p.1)
+                    if let tiff = NSImage(data: p.0)?.tiffRepresentation { item.setData(tiff, forType: .tiff) }
+                }
+                self.last = self.pb.changeCount
+                change = self.last
             }
+            DispatchQueue.global().asyncAfter(deadline: .now() + keep) { self.expire(dir, change: change, keep: keep) }
+        }
+    }
+
+    /// 0.4.15: text with its formatting, for apps that paste formatted.
+    func writeRich(_ r: RichText) {
+        DispatchQueue.main.async {
+            if self.pb.changeCount != self.last { return }   // the user copied something we haven't read yet: theirs wins
+            let item = NSPasteboardItem()
+            item.setString(r.text, forType: .string)
+            if var h = r.html, !h.isEmpty {
+                // HTML from Windows often names no character set; without one, Mac apps guess wrong for accents
+                if String(decoding: h.prefix(2048), as: UTF8.self).range(of: "charset", options: .caseInsensitive) == nil {
+                    h = Data("<meta charset=\"utf-8\">".utf8) + h
+                }
+                item.setData(h, forType: .html)
+            }
+            if let x = r.rtf, !x.isEmpty { item.setData(x, forType: .rtf) }
+            self.pb.clearContents()
+            self.pb.writeObjects([item])
             self.last = self.pb.changeCount
+        }
+    }
+
+    private var promise: OfferPromise?              // the offer now on the clipboard, kept alive while it is
+
+    /// 0.4.15: files another machine sends when pasted. They go on the clipboard as a promise: nothing is fetched
+    /// until something asks for them (a paste in Finder), and then they are fetched and handed over.
+    func writeOffer(_ meta: [String: Any], _ manifest: Data) {
+        let keep = engine?.keepSeconds ?? TimeInterval(Limits.keepDefault)
+        guard let man = parseManifest(manifest), let dir = ClipboardWatcher.receiveFolder(keep: keep) else {
+            engine?.log(["what": "failed", "kind": "offer", "note": "could not get ready for the offered files"])
+            return
+        }
+        let p = OfferPromise(meta: meta, manifest: manifest, dir: dir, keep: keep, watcher: self)
+        DispatchQueue.main.async {
+            guard self.pb.changeCount == self.last else { self.expire(dir, change: -1, keep: keep); return }
+            var items: [NSPasteboardItem] = []
+            for name in topLevel(man.files, man.dirs) {
+                let item = NSPasteboardItem()
+                item.setDataProvider(p, forTypes: [.fileURL])
+                p.names[ObjectIdentifier(item)] = name
+                items.append(item)
+            }
+            self.pb.clearContents()
+            self.pb.writeObjects(items)
+            self.last = self.pb.changeCount
+            p.change = self.last
+            self.promise = p
+            DispatchQueue.main.asyncAfter(deadline: .now() + keep) {
+                if p.state == 0 {                       // nobody pasted in time: the offer is over
+                    p.state = 3
+                    DispatchQueue.global().async { self.expire(dir, change: p.change, keep: keep) }
+                }
+            }
+        }
+    }
+
+    /// Called when a promise's fetch has ended.
+    fileprivate func offerFetched(_ p: OfferPromise, ok: Bool) {
+        if ok {
+            DispatchQueue.global().asyncAfter(deadline: .now() + p.keep) { self.expire(p.dir, change: p.change, keep: p.keep) }
+        } else {
+            DispatchQueue.global().async { self.expire(p.dir, change: p.change, keep: p.keep) }
         }
     }
 
@@ -290,6 +380,12 @@ final class ClipboardWatcher: ClipboardWriter {
     /// Takes the picture as it was copied when it is PNG or JPEG (the smaller if both), and converts anything
     /// else (TIFF, HEIC) to PNG, or to JPEG when the PNG would be too big to send on the network.
     private func readPicture(_ types: [String]) -> Picture? {
+        // 0.4.15: a GIF goes as it is, so a moving one keeps moving
+        if types.contains(ClipboardWatcher.gif.rawValue), let d = pb.data(forType: ClipboardWatcher.gif), !d.isEmpty,
+           d.count <= (engine?.networkLimit ?? Limits.network) {
+            let size = ClipboardWatcher.pixelSize(d)
+            return Picture(data: d, mime: "image/gif", w: size.0, h: size.1, note: nil)
+        }
         var choices: [(Data, String)] = []
         if types.contains(ClipboardWatcher.jpeg.rawValue), let d = pb.data(forType: ClipboardWatcher.jpeg) { choices.append((d, "image/jpeg")) }
         if types.contains(ClipboardWatcher.png.rawValue), let d = pb.data(forType: ClipboardWatcher.png) { choices.append((d, "image/png")) }
@@ -335,11 +431,48 @@ final class ClipboardWatcher: ClipboardWriter {
         DispatchQueue.main.async {
             if self.pb.changeCount != self.last { return }   // the user copied something we haven't read yet: theirs wins
             let item = NSPasteboardItem()
-            item.setData(data, forType: mime == "image/png" ? ClipboardWatcher.png : ClipboardWatcher.jpeg)
+            item.setData(data, forType: mime == "image/png" ? ClipboardWatcher.png : mime == "image/gif" ? ClipboardWatcher.gif : ClipboardWatcher.jpeg)
             if let tiff = NSImage(data: data)?.tiffRepresentation { item.setData(tiff, forType: .tiff) }
             self.pb.clearContents()
             self.pb.writeObjects([item])
             self.last = self.pb.changeCount
         }
+    }
+}
+
+/// Offered files on the clipboard: fetched from the machine that copied them the first time something asks.
+final class OfferPromise: NSObject, NSPasteboardItemDataProvider {
+    let meta: [String: Any], manifest: Data, dir: URL, keep: TimeInterval
+    weak var watcher: ClipboardWatcher?
+    var names: [ObjectIdentifier: String] = [:]
+    var change = -1
+    var state = 0                   // 0 not asked for yet, 1 fetching, 2 fetched, 3 failed or over
+
+    init(meta: [String: Any], manifest: Data, dir: URL, keep: TimeInterval, watcher: ClipboardWatcher) {
+        self.meta = meta; self.manifest = manifest; self.dir = dir; self.keep = keep; self.watcher = watcher
+    }
+
+    private func pump() {
+        if !RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.05)) { Thread.sleep(forTimeInterval: 0.02) }
+    }
+
+    func pasteboard(_ pasteboard: NSPasteboard?, item: NSPasteboardItem, provideDataForType type: NSPasteboard.PasteboardType) {
+        if state == 0 {
+            state = 1
+            let e = watcher?.engine, meta = self.meta, manifest = self.manifest, dir = self.dir
+            spawn {
+                let ok = e?.fetchOffer(meta, manifest, into: dir).urls != nil
+                self.watcher?.offerFetched(self, ok: ok)
+                self.state = ok ? 2 : 3         // set by the fetching thread: every waiting request below sees it
+            }
+        }
+        // The paste waits here. The run loop keeps turning so the menu bar shows the transfer; a second request that
+        // arrives meanwhile waits in the same way, above this one, and both go on when the fetch ends.
+        while state == 1 { pump() }
+        guard state == 2, let name = names[ObjectIdentifier(item)] else { return }
+        var isDir: ObjCBool = false
+        let path = dir.appendingPathComponent(name).path
+        guard FileManager.default.fileExists(atPath: path, isDirectory: &isDir) else { return }
+        item.setString(URL(fileURLWithPath: path, isDirectory: isDir.boolValue).absoluteString, forType: .fileURL)
     }
 }

@@ -81,6 +81,8 @@ namespace ClipBridge
             public volatile string Text; public volatile byte[] Image; public Engine E;
             public void WriteText(string s) { Text = s; E?.LocalChangeStarted(); E?.ClipboardChanged(s); }
             public void WriteFiles(byte[] d) { Image = d; }
+            public void WriteRich(RichText r) { Text = r.Text; }
+            public void WriteOffer(Dictionary<string, object> meta, byte[] manifest) { Image = manifest; }
             public void WriteImage(byte[] d, string mime) { Image = d; E?.LocalChangeStarted(); E?.ClipboardImage(d, mime, 4032, 3024); }
         }
         sealed class UI : IEngineUI

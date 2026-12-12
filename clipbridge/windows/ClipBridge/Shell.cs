@@ -66,6 +66,71 @@ namespace ClipBridge
     }
 
     /// Hidden window that hears clipboard changes and owns clipboard writes (both must happen on an STA thread).
+    /// Offered files on the clipboard: Windows asks for them when they are pasted, and they are fetched then.
+    sealed class OfferData : DataObject
+    {
+        readonly ClipboardWatcher watcher;
+        public readonly D Meta; public readonly byte[] Manifest; public readonly string Dir; public readonly double Keep;
+        public readonly List<string> Tops;
+        public int State;           // 0 not asked for yet, 1 fetching, 2 fetched, 3 failed or over (under lock on this)
+        public uint Seq;
+        const string Effect = "Preferred DropEffect";
+
+        public OfferData(ClipboardWatcher w, D meta, byte[] manifest, string dir, double keep, List<string> tops)
+        { watcher = w; Meta = meta; Manifest = manifest; Dir = dir; Keep = keep; Tops = tops; }
+
+        public override string[] GetFormats(bool autoConvert) => new[] { DataFormats.FileDrop, Effect };
+        public override string[] GetFormats() => GetFormats(true);
+        public override bool GetDataPresent(string format, bool autoConvert) => format == DataFormats.FileDrop || format == Effect;
+        public override bool GetDataPresent(string format) => GetDataPresent(format, true);
+        public override object GetData(string format) => GetData(format, true);
+        public override object GetData(string format, bool autoConvert)
+        {
+            if (format == Effect) return new MemoryStream(BitConverter.GetBytes(1));     // copy, not move
+            if (format != DataFormats.FileDrop) return null;
+            return watcher.ResolveOffer(this);
+        }
+    }
+
+    /// The Windows clipboard's "HTML Format": a short header of byte positions, then the page as UTF-8.
+    static class CfHtml
+    {
+        /// The page itself from what the clipboard gave, as UTF-8; null if there is none.
+        public static byte[] Document(string clip)
+        {
+            if (string.IsNullOrEmpty(clip)) return null;
+            int i = clip.IndexOf('<');
+            if (i < 0) return null;
+            var doc = clip.Substring(i).TrimEnd('\0');
+            return doc.Length == 0 ? null : Encoding.UTF8.GetBytes(doc);
+        }
+
+        /// What to put on the clipboard for a page: the header, then the page with its fragment marked.
+        public static byte[] Build(byte[] utf8)
+        {
+            const string S = "<!--StartFragment-->", E = "<!--EndFragment-->";
+            var html = Encoding.UTF8.GetString(utf8);
+            if (html.IndexOf(S, StringComparison.OrdinalIgnoreCase) < 0 || html.IndexOf(E, StringComparison.OrdinalIgnoreCase) < 0)
+            {
+                int b = html.IndexOf("<body", StringComparison.OrdinalIgnoreCase);
+                int be = b >= 0 ? html.IndexOf('>', b) : -1;
+                int end = html.LastIndexOf("</body", StringComparison.OrdinalIgnoreCase);
+                if (be >= 0 && end > be) html = html.Substring(0, be + 1) + S + html.Substring(be + 1, end - be - 1) + E + html.Substring(end);
+                else html = "<html><body>" + S + html + E + "</body></html>";
+            }
+            const string head = "Version:0.9\r\nStartHTML:{0:D10}\r\nEndHTML:{1:D10}\r\nStartFragment:{2:D10}\r\nEndFragment:{3:D10}\r\n";
+            int hl = string.Format(head, 0, 0, 0, 0).Length;
+            var body = Encoding.UTF8.GetBytes(html);
+            int sf = Encoding.UTF8.GetByteCount(html.Substring(0, html.IndexOf(S, StringComparison.OrdinalIgnoreCase) + S.Length));
+            int ef = Encoding.UTF8.GetByteCount(html.Substring(0, html.IndexOf(E, StringComparison.OrdinalIgnoreCase)));
+            var h = Encoding.ASCII.GetBytes(string.Format(head, hl, hl + body.Length, hl + sf, hl + ef));
+            var o = new byte[h.Length + body.Length + 1];
+            Buffer.BlockCopy(h, 0, o, 0, h.Length);
+            Buffer.BlockCopy(body, 0, o, h.Length, body.Length);
+            return o;
+        }
+    }
+
     sealed class ClipboardWatcher : Form, IClipboardWriter
     {
         [DllImport("user32.dll")] static extern bool AddClipboardFormatListener(IntPtr hwnd);
@@ -88,7 +153,7 @@ namespace ClipBridge
             seen = seq;
             if (seq == ignore) return;             // our own write is not a new copy
             Engine?.LocalChangeStarted();
-            string[] files = null;
+            string[] files = null; string htmlS = null, rtfS = null;
             string text = null; bool secret = false; byte[] pic = null; string mime = null; int w = 0, h = 0, fmts = 0;
             var sw = Stopwatch.StartNew();
             for (int i = 0; i < 5; i++)
@@ -113,6 +178,12 @@ namespace ClipBridge
                         if (pic == null) ReadPictureFile(data, out pic, out mime, out w, out h);
                         if (pic != null) text = null;
                     }
+                    else
+                    {
+                        // 0.4.15: the copy's formatting goes along when it has any
+                        try { htmlS = data.GetDataPresent(DataFormats.Html) ? data.GetData(DataFormats.Html) as string : null; } catch { }
+                        try { rtfS = data.GetDataPresent(DataFormats.Rtf) ? data.GetData(DataFormats.Rtf) as string : null; } catch { }
+                    }
                     break;
                 }
                 catch { System.Threading.Thread.Sleep(30); }     // another program has the clipboard open
@@ -121,8 +192,14 @@ namespace ClipBridge
             var e = Engine; bool sec = secret; string t = text; byte[] p = pic; string mm = mime; int ww = w, hh = h;
             if (files != null)
             {
-                var ff = files; long limit = e?.NetworkLimit ?? Limits.Network;
-                T.Spawn(() => ReadFiles(ff, limit, e, extra));
+                var ff = files;
+                T.Spawn(() => e?.ClipboardPaths(ff, "this machine", extra));
+                return;
+            }
+            if (t != null && !sec && (htmlS != null || rtfS != null))
+            {
+                byte[] html = CfHtml.Document(htmlS), rtf = string.IsNullOrEmpty(rtfS) ? null : Encoding.Default.GetBytes(rtfS.TrimEnd('\0'));
+                T.Spawn(() => e?.ClipboardRich(t, html, rtf, "this machine", extra));
                 return;
             }
             if (t == null && p != null) T.Spawn(() => e?.ClipboardImage(p, mm, ww, hh, "this machine", extra));
@@ -133,7 +210,7 @@ namespace ClipBridge
         static void ReadPicture(IDataObject d, out byte[] data, out string mime, out int w, out int h)
         {
             data = null; mime = null; w = h = 0;
-            foreach (var f in new[] { Tuple.Create("PNG", "image/png"), Tuple.Create("image/png", "image/png"), Tuple.Create("JFIF", "image/jpeg") })
+            foreach (var f in new[] { Tuple.Create("GIF", "image/gif"), Tuple.Create("PNG", "image/png"), Tuple.Create("image/png", "image/png"), Tuple.Create("JFIF", "image/jpeg") })
             {
                 if (!d.GetDataPresent(f.Item1)) continue;
                 if (d.GetData(f.Item1) is MemoryStream ms && ms.Length > 0) { data = ms.ToArray(); mime = f.Item2; break; }
@@ -145,52 +222,21 @@ namespace ClipBridge
             catch { data = null; }
         }
 
-        /// Reads copied files for sending, leaving out folders and anything unreadable.
-        static void ReadFiles(string[] paths, long limit, Engine e, D extra)
-        {
-            var x = new D(extra); int folders = 0; long total = 0;
-            var keep = new List<string>();
-            foreach (var f in paths)
-            {
-                if (Directory.Exists(f)) { folders++; continue; }
-                if (!File.Exists(f)) continue;
-                keep.Add(f); total += new FileInfo(f).Length;
-            }
-            if (folders > 0) x["note"] = $"{folders} {(folders == 1 ? "folder" : "folders")} left out: folders aren't copied yet";
-            if (total > limit)
-            {
-                x["note"] = $"files too big: {Art.Human(total)}, more than the largest copy on the network ({Art.Human(limit)})";
-                e?.ClipboardChanged(null, false, "this machine", x); return;
-            }
-            var list = new List<Kinds.FileEntry>();
-            foreach (var f in keep)
-            {
-                try
-                {
-                    list.Add(new Kinds.FileEntry { Name = Path.GetFileName(f), Data = File.ReadAllBytes(f),
-                        Mtime = new DateTimeOffset(File.GetLastWriteTimeUtc(f)).ToUnixTimeMilliseconds() });
-                }
-                catch { }
-            }
-            if (list.Count == 0)
-            {
-                if (!x.ContainsKey("note")) x["note"] = "copied files could not be read";
-                e?.ClipboardChanged(null, false, "this machine", x); return;
-            }
-            e?.ClipboardFiles(list, "this machine", x);
-        }
-
         static string ReceiveRoot => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ClipBridge", "Received");
+        static readonly HashSet<string> busy = new HashSet<string>();     // receive folders still in use: each is removed by its own timer
 
-        /// Removes received files kept longer than `olderThan` seconds (0 at start: everything from before).
+        /// Removes received files left behind (at start: everything from before).
         public static void CleanReceived(double olderThan)
         {
             try
             {
                 if (!Directory.Exists(ReceiveRoot)) return;
                 foreach (var d in Directory.GetDirectories(ReceiveRoot))
-                    if (Path.GetFileName(d).StartsWith("20") && (DateTime.Now - Directory.GetCreationTime(d)).TotalSeconds >= olderThan)
+                {
+                    bool inUse; lock (busy) inUse = busy.Contains(d);
+                    if (!inUse && Path.GetFileName(d).StartsWith("20") && (DateTime.Now - Directory.GetCreationTime(d)).TotalSeconds >= olderThan)
                         try { Directory.Delete(d, true); } catch { }
+                }
             }
             catch { }
         }
@@ -207,42 +253,62 @@ namespace ClipBridge
                 var dir = Path.Combine(root, stamp);
                 for (int n = 2; Directory.Exists(dir); n++) dir = Path.Combine(root, stamp + " " + n);
                 Directory.CreateDirectory(dir);
+                lock (busy) busy.Add(dir);
                 return dir;
             }
             catch { return null; }
         }
 
-        /// 0.4.14: keeps received files ready and puts them on the clipboard as files, so they paste wherever the user
-        /// pastes in File Explorer. A single picture file goes on as a picture too, so Word and the like can paste it.
+        /// The keep time ran out for received files: they are removed and, if the clipboard still holds them, emptied.
+        void Expire(string dir, uint seqAtWrite, double keep)
+        {
+            try { Directory.Delete(dir, true); } catch { }
+            lock (busy) busy.Remove(dir);
+            Engine?.Log(new D { ["what"] = "files removed", ["note"] = $"received files no longer kept (after {keep:0} s)" });
+            if (seqAtWrite == 0) return;
+            try
+            {
+                BeginInvoke((Action)(() =>
+                {
+                    try { if (GetClipboardSequenceNumber() == seqAtWrite) { Clipboard.Clear(); ignore = seen = GetClipboardSequenceNumber(); } } catch { }
+                }));
+            }
+            catch { }
+        }
+
+        void ExpireLater(string dir, Func<uint> seqAtWrite, double keep)
+        {
+            T.Spawn(() => { System.Threading.Thread.Sleep(TimeSpan.FromSeconds(keep)); Expire(dir, seqAtWrite(), keep); });
+        }
+
+        /// Keeps received files and folders ready and puts them on the clipboard as files, so they paste wherever the
+        /// user pastes in File Explorer. A single picture file goes on as a picture too, so Word and the like can paste it.
         public void WriteFiles(byte[] bundle)
         {
-            var files = Kinds.UnpackFiles(bundle);
             double keep = Engine?.KeepSeconds ?? Limits.KeepDefault;
-            var dir = files == null ? null : ReceiveFolder(keep);
+            List<FileEntry> files = null; List<string> dirs = null;
+            var dir = Bundle.UnpackBundle(bundle, out files, out dirs) ? ReceiveFolder(keep) : null;
             if (dir == null) { Engine?.Log(new D { ["what"] = "failed", ["kind"] = "files", ["note"] = "could not save the received files for pasting" }); return; }
-            var paths = new System.Collections.Specialized.StringCollection();
+            Func<string, string> place = rel => Path.Combine(new[] { dir }.Concat(rel.Split('/')).ToArray());
+            foreach (var d in dirs) try { Directory.CreateDirectory(place(d)); } catch { }
             foreach (var f in files)
             {
-                var path = Path.Combine(dir, f.Name);
-                for (int n = 2; File.Exists(path); n++)
-                    path = Path.Combine(dir, Path.GetFileNameWithoutExtension(f.Name) + " " + n + Path.GetExtension(f.Name));
                 try
                 {
+                    var path = place(f.Name);
+                    Directory.CreateDirectory(Path.GetDirectoryName(path));
                     File.WriteAllBytes(path, f.Data);
                     if (f.Mtime > 0) File.SetLastWriteTimeUtc(path, DateTimeOffset.FromUnixTimeMilliseconds(f.Mtime).UtcDateTime);
-                    paths.Add(path);
                 }
                 catch { }
             }
+            var man = new Manifest { Files = files.Select(f => new ManifestFile { Name = f.Name }).ToList(), Dirs = dirs };
+            var paths = new System.Collections.Specialized.StringCollection();
+            foreach (var t in Bundle.TopLevel(man)) { var p = Path.Combine(dir, t); if (File.Exists(p) || Directory.Exists(p)) paths.Add(p); }
+            uint wrote = 0;
+            ExpireLater(dir, () => wrote, keep);
             if (paths.Count == 0) return;
-            // 0.4.14: the files go when the keep time runs out, as the copy does
-            T.Spawn(() =>
-            {
-                System.Threading.Thread.Sleep(TimeSpan.FromSeconds(keep));
-                try { Directory.Delete(dir, true); } catch { }
-                Engine?.Log(new D { ["what"] = "files removed", ["note"] = $"received files no longer kept (after {keep:0} s)" });
-            });
-            var ext = files.Count == 1 ? Path.GetExtension(paths[0]).ToLowerInvariant() : "";
+            var ext = files.Count == 1 && dirs.Count == 0 ? Path.GetExtension(paths[0]).ToLowerInvariant() : "";
             byte[] picData = ext == ".png" || ext == ".jpg" || ext == ".jpeg" ? files[0].Data : null;
             BeginInvoke((Action)(() =>
             {
@@ -256,12 +322,94 @@ namespace ClipBridge
                         try { using (var ms = new MemoryStream(picData)) using (var img = Image.FromStream(ms)) obj.SetData(DataFormats.Bitmap, true, new Bitmap(img)); } catch { }
                     for (int i = 0; i < 5; i++)
                     {
-                        try { Clipboard.SetDataObject(obj, true, 3, 50); ignore = seen = GetClipboardSequenceNumber(); return; }
+                        try { Clipboard.SetDataObject(obj, true, 3, 50); ignore = seen = GetClipboardSequenceNumber(); wrote = seen; return; }
                         catch { System.Threading.Thread.Sleep(40); }
                     }
                 }
                 catch (Exception ex) { Engine?.Log(new D { ["what"] = "failed", ["note"] = "could not put the files on the clipboard: " + ex.Message }); }
             }));
+        }
+
+        /// 0.4.15: text with its formatting, for apps that paste formatted.
+        public void WriteRich(RichText r)
+        {
+            BeginInvoke((Action)(() =>
+            {
+                try
+                {
+                    if (GetClipboardSequenceNumber() != seen) return;   // the user copied something we haven't read yet: theirs wins
+                    var obj = new DataObject();
+                    obj.SetData(DataFormats.UnicodeText, true, r.Text);
+                    if (r.Html != null && r.Html.Length > 0) obj.SetData(DataFormats.Html, false, new MemoryStream(CfHtml.Build(r.Html)));
+                    if (r.Rtf != null && r.Rtf.Length > 0) obj.SetData(DataFormats.Rtf, false, Encoding.Default.GetString(r.Rtf));
+                    for (int i = 0; i < 5; i++)
+                    {
+                        try { Clipboard.SetDataObject(obj, true, 3, 50); ignore = seen = GetClipboardSequenceNumber(); return; }
+                        catch { System.Threading.Thread.Sleep(40); }
+                    }
+                }
+                catch (Exception ex) { Engine?.Log(new D { ["what"] = "failed", ["note"] = "could not put the formatted text on the clipboard: " + ex.Message }); }
+            }));
+        }
+
+        OfferData offer;        // the offer now on the clipboard, kept alive while it is
+
+        /// 0.4.15: files another machine sends when pasted. They go on the clipboard without their data: nothing is
+        /// fetched until something asks for them (a paste in File Explorer), and then they are fetched and handed over.
+        public void WriteOffer(D meta, byte[] manifest)
+        {
+            double keep = Engine?.KeepSeconds ?? Limits.KeepDefault;
+            var man = Bundle.ParseManifest(manifest);
+            var dir = man == null ? null : ReceiveFolder(keep);
+            if (dir == null) { Engine?.Log(new D { ["what"] = "failed", ["kind"] = "offer", ["note"] = "could not get ready for the offered files" }); return; }
+            var o = new OfferData(this, meta, manifest, dir, keep, Bundle.TopLevel(man));
+            BeginInvoke((Action)(() =>
+            {
+                try
+                {
+                    if (GetClipboardSequenceNumber() != seen) { T.Spawn(() => Expire(dir, 0, keep)); return; }
+                    for (int i = 0; i < 5; i++)
+                    {
+                        // copy: false, so Windows asks this object for the files when they are pasted instead of now
+                        try { Clipboard.SetDataObject(o, false, 3, 50); ignore = seen = GetClipboardSequenceNumber(); o.Seq = seen; offer = o; break; }
+                        catch { System.Threading.Thread.Sleep(40); }
+                    }
+                    T.Spawn(() =>
+                    {
+                        System.Threading.Thread.Sleep(TimeSpan.FromSeconds(keep));
+                        bool over; lock (o) { over = o.State == 0; if (over) o.State = 3; }     // nobody pasted in time: the offer is over
+                        if (over) Expire(dir, o.Seq, keep);
+                    });
+                }
+                catch (Exception ex) { Engine?.Log(new D { ["what"] = "failed", ["note"] = "could not put the offered files on the clipboard: " + ex.Message }); }
+            }));
+        }
+
+        /// Asked by Windows for an offer's files (on the clipboard's thread, in the middle of another program's paste):
+        /// fetches them the first time, and waits here until they are in. Messages keep being handled meanwhile, so
+        /// the tray shows the transfer.
+        internal string[] ResolveOffer(OfferData o)
+        {
+            bool start; lock (o) { start = o.State == 0; if (start) o.State = 1; }
+            if (start)
+            {
+                T.Spawn(() =>
+                {
+                    string note = null; List<string> got = null;
+                    try { got = Engine?.FetchOffer(o.Meta, o.Manifest, o.Dir, out note); } catch { }
+                    lock (o) o.State = got != null ? 2 : 3;
+                    if (got != null) ExpireLater(o.Dir, () => o.Seq, o.Keep); else Expire(o.Dir, o.Seq, o.Keep);
+                });
+            }
+            while (true)
+            {
+                int st; lock (o) st = o.State;
+                if (st != 1) break;
+                try { Application.DoEvents(); } catch { }
+                System.Threading.Thread.Sleep(15);
+            }
+            lock (o) if (o.State != 2) return null;
+            return o.Tops.Select(t => Path.Combine(o.Dir, t)).Where(p => File.Exists(p) || Directory.Exists(p)).ToArray();
         }
 
         /// True for text made only of object placeholders (U+FFFC) and white space.
@@ -302,7 +450,7 @@ namespace ClipBridge
                     using (var ms = new MemoryStream(data))
                     using (var img = Image.FromStream(ms))
                         obj.SetData(DataFormats.Bitmap, true, new Bitmap(img));
-                    obj.SetData(mime == "image/png" ? "PNG" : "JFIF", false, new MemoryStream(data));
+                    obj.SetData(mime == "image/png" ? "PNG" : mime == "image/gif" ? "GIF" : "JFIF", false, new MemoryStream(data));
                     for (int i = 0; i < 5; i++)
                     {
                         try { Clipboard.SetDataObject(obj, true, 3, 50); ignore = seen = GetClipboardSequenceNumber(); return; }
@@ -550,6 +698,7 @@ namespace ClipBridge
             if (tr != null) Add(m.Items, "Cancel transfer", () => Engine.CancelTransfer(tr.Id));
             m.Items.Add(new ToolStripSeparator());
             Add(m.Items, "Reachable from other networks", () => { Engine.SetReachable(!Engine.ReachableEnabled); dirty = true; }, Engine.ReachableEnabled);
+            Add(m.Items, "Send formatting with text", () => Engine.Store.Set("plain_only", !Engine.PlainOnly), !Engine.PlainOnly);
             var d = Add(m.Items, "Show in tray", () => { });
             for (int i = 0; i < Levels.Length; i++) { int lv = i + 1; Add(d.DropDownItems, Levels[i], () => { Engine.Store.Set("display_level", lv); dirty = true; }, Engine.Store.Int("display_level") == lv); }
             var rt = Add(m.Items, "Send by", () => { });
