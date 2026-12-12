@@ -14,7 +14,8 @@ from gi.repository import Gdk, GdkPixbuf, GLib, Gtk  # noqa: E402
 import cairo  # noqa: E402
 
 from . import crypto as C  # noqa: E402
-from .engine import NETWORK_CHOICES_MB, Engine, describe, top_level, unpack_bundle  # noqa: E402
+from .engine import NETWORK_CHOICES_MB, OFFER_WINDOW, Engine, describe, unpack_bundle  # noqa: E402
+from .transfer import place_bundle  # noqa: E402
 
 try:
     gi.require_version("AyatanaAppIndicator3", "0.1")
@@ -226,37 +227,26 @@ class Clipboard:
         self.write_text("\n".join(paths))
 
     def write_files(self, bundle):
-        """Received files and folders: kept ready and put on the clipboard as files."""
+        """Received files and folders: kept ready under their exact names (a .zip for any the disk refuses) and put
+        on the clipboard as files."""
         u = unpack_bundle(bundle)
         if not u:
             return
-        files, dirs = u
         d, keep = self._receive_dir()
-        for rel in dirs:
-            os.makedirs(os.path.join(d, *rel.split("/")), exist_ok=True)
-        for name, data, mtime in files:
-            p = os.path.join(d, *name.split("/"))
-            try:
-                os.makedirs(os.path.dirname(p), exist_ok=True)
-                with open(p, "wb") as f:
-                    f.write(data)
-                if mtime:
-                    os.utime(p, (mtime / 1000, mtime / 1000))
-            except OSError:
-                pass
-        tops = top_level([(n, len(x), t) for n, x, t in files], dirs)
-        self._put_files([os.path.join(d, t) for t in tops if os.path.exists(os.path.join(d, t))], d, keep)
+        tops, zipped = place_bundle(d, *u)
+        if zipped and self.engine:
+            self.engine._log(what="note", note="kept in a .zip (the disk refused the name): " +
+                             "; ".join(f"{o} -> {os.path.basename(z)}" for o, z in zipped))
+        self._put_files(tops, d, keep)
 
     def write_offer(self, meta, manifest):
         """0.4.15: files another machine sends when pasted. This Linux app can't wait for the paste, so it fetches
         them at once and then puts them on the clipboard."""
         def go():
-            d, keep = self._receive_dir()
+            d, _ = self._receive_dir()
             paths, why = self.engine.fetch_offer(meta, manifest, d)
-            if paths is None:
-                __import__("shutil").rmtree(d, ignore_errors=True)
-                return
-            self._put_files(paths, d, keep)
+            # kept 15 minutes either way: a part that arrived is used again if the same files are copied again
+            self._put_files(paths or [], d, OFFER_WINDOW)
         threading.Thread(target=go, daemon=True).start()
 
     def write_image(self, data, mime):

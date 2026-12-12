@@ -8,6 +8,7 @@ import threading
 import time
 
 from . import crypto as C
+from . import transfer as X
 from . import proto as P
 
 LIMIT_NETWORK = 128 * 1024 * 1024          # default largest copy sent on the network; the user may choose more
@@ -32,7 +33,10 @@ OFFER_FILE_COUNT = 20000
 MANIFEST_MAX = 16 * 1024 * 1024
 RICH_MAX = 2 * 1024 * 1024              # formatting (HTML and RTF together) beyond this is left out
 RICH_BLUETOOTH = 32 * 1024              # formatted text bigger than this goes as plain text over Bluetooth
-FETCH_STALL = 30.0                      # a fetch with nothing arriving for this long has failed
+FETCH_STALL = 30.0                      # a fetch attempt with nothing arriving for this long is tried again
+OFFER_WINDOW = 900                      # 0.4.16: an offer can be started, and a fetch can resume, for 15 min
+APPLE_FRESH = 3600                      # 0.4.16: two Macs seen sharing Apple's clipboard this lately count as linked
+APPLE_KINDS = ("text", "rich", "image", "files")   # what Apple's clipboard carries between Macs
 BLUETOOTH_SECONDS = 60
 DEFAULT_BLE_RATE = 20_000.0
 CHUNK = {"network": 32 * 1024, "bluetooth": 2 * 1024}
@@ -55,13 +59,10 @@ def ble_grade(ping_ms):
     return "fast" if ping_ms < 30 else "ok" if ping_ms <= 50 else "slow"
 
 def safe_component(c):
-    """One part of a received path, without characters any of the three systems refuse."""
-    n = "".join("_" if ch in '<>:"|?*' or ord(ch) < 32 else ch for ch in c).strip().rstrip(". ")
-    if n in ("", ".", ".."):
-        return "_"
-    if n.split(".")[0].upper() in ("CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "LPT1", "LPT2"):
-        n = "_" + n
-    return n[:200]
+    """One part of a received path. 0.4.16: kept exactly as sent; only what could step outside the folder ("", ".",
+    "..") and the NUL character are replaced. A name the disk refuses goes into a .zip (see transfer.Placer)."""
+    n = c.replace("\0", "_")
+    return "_" if n in ("", ".", "..") else n
 
 
 def safe_rel_path(s):
@@ -83,24 +84,25 @@ def make_manifest(files, dirs=()):
 
 
 def parse_manifest(b):
-    """([(safe relative name, size, mtime_ms)], [safe relative folder names]) or None. Names are made safe, and a
-    manifest naming the same place twice is refused."""
+    """([(safe relative name, size, mtime_ms)], [safe relative folder names]) or None. Names are kept exact (see
+    safe_component); a manifest naming exactly the same place twice, or a file inside a file, is refused. Names that
+    differ only in case are allowed: the receiving disk decides, and a clash goes into a .zip."""
     try:
         m = json.loads(b.decode())
         files, dirs, seen = [], [], set()
         for d in m.get("dirs") or []:
             p = safe_rel_path(str(d))
-            if p and p.lower() not in seen:
-                seen.add(p.lower()); dirs.append(p)
+            if p and p not in seen:
+                seen.add(p); dirs.append(p)
         dset = set(seen)
         for e in m["files"]:
             p, size = safe_rel_path(str(e.get("name", ""))), int(e.get("size", -1))
-            if not p or size < 0 or p.lower() in seen:
+            if not p or size < 0 or p in seen:
                 return None
-            seen.add(p.lower())
+            seen.add(p)
             files.append((p, size, int(e.get("mtime", 0) or 0)))
         for p, _, _ in files:                      # a file can't sit inside another file
-            parts = p.lower().split("/")
+            parts = p.split("/")
             if any("/".join(parts[:k]) in seen - dset for k in range(1, len(parts))):
                 return None
         return (files, dirs) if files or dirs else None
@@ -185,67 +187,6 @@ def unpack_rich(b):
     if at != len(b) or "text/plain" not in got:
         return None
     return {"text": got["text/plain"].decode("utf-8", "replace"), "html": got.get("text/html"), "rtf": got.get("text/rtf")}
-
-
-class FileSink:
-    """Writes a fetched stream (every file's bytes, in manifest order) into a folder as it arrives."""
-    def __init__(self, dest, files, dirs):
-        self.dest, self.files, self.i, self.left, self.f = dest, files, 0, 0, None
-        self.sha, self.done = hashlib.sha256(), 0
-        self.total = sum(z for _, z, _ in files)
-        for d in dirs:
-            os.makedirs(self._path(d), exist_ok=True)
-        self._open_next()
-
-    def _path(self, rel):
-        return os.path.join(self.dest, *rel.split("/"))
-
-    def _open_next(self):
-        """Opens files until one still needs bytes (empty files are made at once)."""
-        while self.f is None and self.i < len(self.files):
-            name, size, mtime = self.files[self.i]
-            p = self._path(name)
-            os.makedirs(os.path.dirname(p), exist_ok=True)
-            self.f, self.left = open(p, "wb"), size
-            if size == 0:
-                self._close()
-
-    def _close(self):
-        name, size, mtime = self.files[self.i]
-        self.f.close()
-        self.f = None
-        if mtime:
-            try:
-                os.utime(self._path(name), (mtime / 1000, mtime / 1000))
-            except OSError:
-                pass
-        self.i += 1
-
-    def write(self, data):
-        """False if more arrived than the manifest promised."""
-        self.sha.update(data)
-        self.done += len(data)
-        at = 0
-        while at < len(data):
-            if self.f is None:
-                return False
-            n = min(self.left, len(data) - at)
-            self.f.write(data[at:at + n])
-            at += n
-            self.left -= n
-            if self.left == 0:
-                self._close()
-                self._open_next()
-        return True
-
-    @property
-    def complete(self):
-        return self.f is None and self.i == len(self.files)
-
-    def abort(self):
-        if self.f:
-            self.f.close()
-            self.f = None
 
 
 def describe(kind, size, s):
@@ -349,8 +290,15 @@ class Engine:
         self._out_current = None      # the outgoing Transfer in progress, if any
         self.latest = None            # {"meta", "data", "at"} newest copy seen, kept self.keep_seconds()
         self._offers = {}             # 0.4.15: copy id -> files offered here, sent when another machine pastes
-        self._fetch = {}              # fetch id -> a fetch running here
+        self._fetch = {}              # fetch attempt id -> an attempt running here
+        self._jobs = {}               # 0.4.16: transfer id -> a fetch running here (all its attempts)
         self._serving = {}            # fetch id -> the transfer of a fetch we are answering
+        self._recent = []             # 0.4.16: files received lately, for reuse when the same files come again
+        self.apple_pairs = {}         # 0.4.16: "id|id" (sorted) -> {"seen", "delay", "misses", "at"}: Macs linked by Apple's clipboard
+        self._expects = {}            # copy id -> a copy Apple's clipboard should bring here: {"keys", "from", "via", "at", "ctr", "origin"}
+        self._apple_ok = {}           # copy id -> set of Macs that said Apple's clipboard brought it
+        self._applied_from = {}       # echo key -> (origin, time) of copies applied here, for learning which Macs Apple links
+        self._load_offers()
         self.ble_testing = 0          # Bluetooth speed tests running here: no dialing unknown devices meanwhile
         self.applied = (0, "")        # (ctr, origin) of the newest copy applied or sent
         self._wrote = {}              # sha256 hex -> time we wrote it to the clipboard
@@ -771,6 +719,8 @@ class Engine:
             s.send_json({"t": "hello", "ctr": self.applied[0], "origin": self.applied[1], "port": self.listen_port,
                          "os": MY_OS})
             s.send_json(self.my_where())
+            if self.apple_pairs:
+                s.send_json({"t": "apple_pairs", "pairs": self.apple_pairs})
             if s.kind == "bluetooth":
                 if self.tracing():
                     s.tracer = self.trace
@@ -1149,26 +1099,20 @@ class Engine:
                 tr.peers[s.peer_id]["state"] = "cancelled"
         elif t == "where":
             self._got_where(s.peer_id, m)
-        elif t == "fetch":                          # 0.4.15: a member pasted files we offered
-            threading.Thread(target=self._serve_fetch, args=(s, str(m.get("id", "")), str(m.get("fid", ""))), daemon=True).start()
-        elif t == "fstart":
-            f = self._fetch.get(str(m.get("fid")))
-            if f and f["session"] is s:
-                f["started"] = True
-        elif t == "fend":
-            f = self._fetch.get(str(m.get("fid")))
-            if f and f["session"] is s:
-                sink = f["sink"]
-                f["ok"] = sink.complete and sink.done == sink.total and sink.sha.hexdigest() == m.get("sha256")
-                f["note"] = None if f["ok"] else "the files did not arrive whole"
-                f["ev"].set()
+        elif t == "apple_pairs":                    # 0.4.16
+            self._merge_pairs(m.get("pairs") or {})
+        elif t == "expect":
+            self._got_expect(s, m)
+        elif t == "expect_ok":
+            with self.lock:
+                self._apple_ok.setdefault(str(m.get("id")), set()).add(s.peer_id)
+        elif t == "fetch":                          # a member pasted files we offered (0.4.16: resumable)
+            threading.Thread(target=self._serve_fetch, args=(s, m), daemon=True).start()
+        elif t in ("fstart", "ffile", "fdone", "fsame", "fskip", "fend"):
+            self._fetch_msg(s, t, m)
         elif t == "fcancel":
-            fid = str(m.get("fid"))
-            f = self._fetch.get(fid)
-            if f and f["session"] is s:
-                f["ok"], f["note"] = False, str(m.get("note") or "cancelled on the other machine")
-                f["ev"].set()
-            tr = self._serving.get(fid)
+            self._fetch_msg(s, t, m)
+            tr = self._serving.get(str(m.get("fid")))
             if tr:
                 tr.cancelled = True
         elif t == "ack":
@@ -1241,18 +1185,9 @@ class Engine:
                 st["ev"].set()
             return
         f = self._fetch.get(tid)
-        if f is not None:                               # 0.4.15: files being fetched for a paste, written as they arrive
-            if f["session"] is not s or f["ok"] is not None:
-                return
-            if not f["sink"].write(data):
-                f["ok"], f["note"] = False, "more arrived than was offered"
-                f["ev"].set()
-                return
-            f["last"] = time.time()
-            tr = f["tr"]
-            tr.peers[s.peer_id]["done"] = f["sink"].done
-            tr.sample()
-            self.ui.transfer(tr)
+        if f is not None:                               # files being fetched for a paste, written as they arrive
+            if f["session"] is s and f["end"] is None:
+                self._fetch_chunk(s, f, data)
             return
         r = self._recv.get(tid)
         if not r or r["session"] is not s:
@@ -1301,6 +1236,7 @@ class Engine:
         """Applies a complete, verified copy from another member. Returns what was done."""
         key = (int(meta["ctr"]), str(meta["origin"]))
         sha = meta["sha256"]
+        learn = None
         with self.lock:
             if key <= self.applied:
                 what = "dropped as echo" if self.latest and self.latest["meta"]["sha256"] == sha else "dropped as old"
@@ -1313,6 +1249,8 @@ class Engine:
                 # another Mac, whose ClipBridge sent it on as a new copy. It's already on the clipboard here, so it
                 # isn't written again. (The same text copied again on purpose comes from the same machine: it goes.)
                 what = "dropped as repeat"
+                if self.latest.get("source") == "apple remote" and self._os_of(meta["origin"]) == "mac":
+                    learn = (meta["origin"], time.time() - self.latest["at"])
                 self.applied = key
                 self._bump_ctr(key[0])
             else:
@@ -1321,8 +1259,12 @@ class Engine:
                 self._bump_ctr(key[0])
                 self.latest = {"meta": meta, "data": data, "at": time.time()}
                 self._wrote[sha] = time.time()
-                for k in _echo_keys(meta, data):
+                for k in _echo_keys(meta, data) + [sha]:
                     self._wrote[k] = time.time()
+                    self._applied_from[k] = (str(meta["origin"]), time.time())
+                self._expects.pop(str(meta.get("id")), None)
+        if learn:                                   # Apple's clipboard brought it here before ClipBridge did
+            self._pair_seen(learn[0], self.me["id"], learn[1])
         if what == "applied" and not self.watch_only:
             with self._write_lock:
                 with self.lock:
@@ -1490,9 +1432,9 @@ class Engine:
         entries = [(rel, p, size) for rel, p, size, _ in files]
 
         def keep(meta):
-            self._offers[meta["id"]] = {"entries": entries, "at": time.time(), "total": total}
-            for k in [k for k, o in self._offers.items() if time.time() - o["at"] > self.keep_seconds() + 15]:
-                del self._offers[k]
+            self._offers[meta["id"]] = {"entries": [list(e) + [m] for e, m in zip(entries, [f[3] for f in files])],
+                                        "at": time.time(), "last": 0.0, "total": total}
+            self._prune_offers()
         self._offer("offer", man, {"count": len(files), "lines": len(files), "total": total}, False, source, counter,
                     after=keep)
 
@@ -1527,6 +1469,8 @@ class Engine:
                 wrote = self._wrote.get(tkey)
         if wrote is not None and (now - wrote < 1.5 or source != "this machine"):
             self._finish_local()
+            if source == "apple remote":
+                self._apple_brought([sha] + _echo_keys(dict(summary, kind=kind, sha256=sha), data))
             return self._log(what="dropped as echo", **base)
         if secret:
             self._finish_local()
@@ -1545,7 +1489,7 @@ class Engine:
             meta = dict(summary, id=os.urandom(8).hex(), ctr=ctr, origin=self.me["id"], kind=kind,
                         size=len(data), sha256=sha, ts=now_ms())
             self.applied = (ctr, self.me["id"])
-            self.latest = {"meta": meta, "data": data, "at": now}
+            self.latest = {"meta": meta, "data": data, "at": now, "source": source}
             for k in _echo_keys(meta, data):
                 self._wrote[k] = now
             if after:
@@ -1583,9 +1527,12 @@ class Engine:
     def _send_copy(self, meta, data, base):
         tr = Transfer(meta["id"], "send", meta)
         plan = []
+        expected = self._apple_plan(meta)       # Macs that Apple's clipboard should reach: mid -> the Mac it comes from
+        for mid, via in expected.items():
+            self._send_expect(mid, via, meta, data)
         for m in self.members():
             path = self.route(m["id"])
-            if path is None:
+            if path is None or m["id"] in expected:
                 continue
             pm, pd = self._for_path(meta, data, path)
             if pm is None or (path == "network" and len(data) > self._limit_for(m["id"], path)):
@@ -1593,9 +1540,12 @@ class Engine:
                 continue
             tr.peers[m["id"]] = {"path": path, "done": 0, "state": "active", "size": len(pd)}
             plan.append((m, path, pm, pd))
+        if expected:
+            threading.Thread(target=self._await_apple, args=(meta, data, base, expected, tr), daemon=True).start()
         if not plan:
-            self._log(what="no one reachable", **base)
-            self._set_last_copy(meta, "not sent", [], [], tr)
+            if not expected:
+                self._log(what="no one reachable", **base)
+                self._set_last_copy(meta, "not sent", [], [], tr)
             return
         with self.lock:
             self.transfers[tr.id] = tr
@@ -1655,57 +1605,336 @@ class Engine:
             if peer:
                 peer["state"] = "failed"
 
-    # ---- 0.4.15: files sent when pasted -------------------------------------------------------------------
-    def _serve_fetch(self, s, oid, fid):
-        """A member pasted files this machine offered: read them from disk and send them, in manifest order."""
+    # ---- 0.4.16: Macs that share Apple's clipboard get one copy between them ------------------------------------
+    def _pair_key(self, a, b):
+        return "|".join(sorted((a, b)))
+
+    def _merge_pairs(self, pairs):
+        with self.lock:
+            for k, v in pairs.items():
+                if not isinstance(v, dict) or k.count("|") != 1:
+                    continue
+                cur = self.apple_pairs.get(k)
+                if cur is None or float(v.get("at", 0)) > float(cur.get("at", 0)):
+                    nv = {"seen": float(v.get("seen", 0)), "delay": float(v.get("delay", 2.0)),
+                          "misses": int(v.get("misses", 0)), "at": float(v.get("at", 0))}
+                    if cur:
+                        nv["seen"] = max(nv["seen"], cur["seen"])
+                    self.apple_pairs[k] = nv
+
+    def _pair_event(self, a, b, delay=None, miss=False):
+        """Records that Apple's clipboard linked two Macs (or missed one), and tells every member."""
+        k, now = self._pair_key(a, b), time.time()
+        with self.lock:
+            p = dict(self.apple_pairs.get(k) or {"seen": 0.0, "delay": 2.0, "misses": 0})
+            if miss:
+                p["misses"] = p.get("misses", 0) + 1
+            else:
+                p["seen"], p["misses"] = now, 0
+                if delay is not None:
+                    p["delay"] = 0.5 * p.get("delay", 2.0) + 0.5 * max(0.0, min(delay, 30.0))
+            p["at"] = now
+            self.apple_pairs[k] = p
+            ss = [x for v in self.sessions.values() for x in v[:1]]
+        for x in ss:
+            self._send_quiet(x, {"t": "apple_pairs", "pairs": {k: p}})
+
+    def _pair_seen(self, a, b, delay):
+        if a != b:
+            new = self._pair_key(a, b) not in self.apple_pairs
+            self._pair_event(a, b, delay)
+            if new:
+                self._log(what="apple sync", peer=a, note=f"{self.name_of(a)} and {self.name_of(b)} share Apple's clipboard")
+
+    def _pair_active(self, k):
+        p = self.apple_pairs.get(k)
+        return bool(p) and time.time() - p["seen"] <= APPLE_FRESH and p["misses"] < 2
+
+    def apple_linked(self, mid=None):
+        """Members Apple's clipboard links with this machine (or with `mid`) now."""
+        mid = mid or self.me["id"]
+        out = []
+        with self.lock:
+            for k in self.apple_pairs:
+                a, b = k.split("|")
+                if mid in (a, b) and self._pair_active(k):
+                    out.append(b if a == mid else a)
+        return out
+
+    def _apple_plan(self, meta):
+        """Which Macs get this copy from Apple's clipboard instead: {mid: the Mac it comes from}. Macs that Apple has
+        been seen linking lately form a set; one Mac in each set gets the copy (this machine when it is one of them,
+        else the one with the best connection) and the rest get a short note to expect it."""
+        if meta.get("kind") not in APPLE_KINDS:
+            return {}
+        me = self.me["id"]
+        macs = [m["id"] for m in self.members() if self._os_of(m["id"]) == "mac" and self.route(m["id"])]
+        if MY_OS == "mac":
+            macs.append(me)
+        parent = {x: x for x in macs}
+
+        def find(x):
+            while parent[x] != x:
+                parent[x] = parent[parent[x]]
+                x = parent[x]
+            return x
+        with self.lock:
+            for k in list(self.apple_pairs):
+                a, b = k.split("|")
+                if a in parent and b in parent and self._pair_active(k):
+                    parent[find(a)] = find(b)
+        sets = {}
+        for x in macs:
+            sets.setdefault(find(x), []).append(x)
+        out = {}
+        for group in sets.values():
+            if len(group) < 2:
+                continue
+            if me in group:
+                relay = me
+            else:
+                def rank(x):
+                    path = self.route(x)
+                    s = self.session_for(x, path) if path else None
+                    return (ROUTE_ORDER.get(path, 9), getattr(s, "rtt_ms", None) or 999)
+                relay = min(group, key=rank)
+            for x in group:
+                if x not in (relay, me):
+                    out[x] = relay
+        return out
+
+    def _send_expect(self, mid, via, meta, data):
+        path = self.route(mid)
+        s = self.session_for(mid, path) if path else None
+        if s:
+            keys = sorted(set([meta["sha256"]] + _echo_keys(meta, data)))
+            self._send_quiet(s, {"t": "expect", "id": meta["id"], "ctr": meta["ctr"], "origin": meta["origin"],
+                                 "kind": meta.get("kind"), "keys": keys, "via": via})
+
+    def _got_expect(self, s, m):
+        """A member says Apple's clipboard should bring this copy here: its marks are kept, so when it arrives it is
+        recognised (not sent on as a new copy) and reported."""
+        keys = [str(k) for k in (m.get("keys") or [])][:16]
+        now = time.time()
+        with self.lock:
+            self._expects = {k: v for k, v in self._expects.items() if now - v["at"] < 60}
+            self._expects[str(m.get("id"))] = {"keys": keys, "from": s.peer_id, "via": str(m.get("via")), "at": now,
+                                               "ctr": int(m.get("ctr", 0) or 0), "origin": str(m.get("origin"))}
+            for k in keys:
+                self._wrote[k] = now
+
+    def _apple_brought(self, keys):
+        """Apple's clipboard brought a copy here that ClipBridge knows: report it, and learn which Macs Apple links."""
+        now = time.time()
+        with self.lock:
+            hit = next(((i, e) for i, e in self._expects.items() if set(keys) & set(e["keys"])), None)
+            if hit:
+                del self._expects[hit[0]]
+                key = (hit[1]["ctr"], hit[1]["origin"])
+                if key > self.applied:
+                    self.applied = key
+                    self._bump_ctr(key[0])
+            src = next((self._applied_from[k] for k in keys if k in self._applied_from), None)
+        if hit:
+            i, e = hit
+            for x in self.sessions.get(e["from"], [])[:1]:
+                self._send_quiet(x, {"t": "expect_ok", "id": i})
+            self._pair_seen(e["via"], self.me["id"], now - e["at"])
+            self._log(what="delivered by Apple", peer=e["via"], note=f"from {self.name_of(e['via'])}")
+        elif src and now - src[1] < 30:
+            # Which Mac did Apple bring it from? The one it was copied on, if that is a Mac; else, when this group has
+            # only one other Mac, that one. (With more, copies made on a Mac teach it.)
+            others = [m["id"] for m in self.members() if self._os_of(m["id"]) == "mac"]
+            via = src[0] if self._os_of(src[0]) == "mac" else (others[0] if len(others) == 1 else None)
+            if via and via != self.me["id"]:
+                self._pair_seen(via, self.me["id"], now - src[1])
+
+    def _await_apple(self, meta, data, base, expected, tr):
+        """Waits for each Mac to say Apple's clipboard brought the copy; any that hasn't gets it directly."""
+        cid, t0 = meta["id"], time.time()
+        relays = set(expected.values())
+        while any(v != self.me["id"] and tr.peers.get(v, {}).get("state") == "active" for v in relays) \
+                and time.time() - t0 < 60:
+            time.sleep(0.1)
+        start = time.time()
+        waits = {}
+        for mid, via in expected.items():
+            p = self.apple_pairs.get(self._pair_key(mid, via)) or {}
+            relay_ok = via == self.me["id"] or tr.peers.get(via, {}).get("state") == "done"
+            waits[mid] = (min(8.0, max(2.0, 2 * p.get("delay", 2.0) + 0.5))) if relay_ok else 0.0
+        pending = dict(expected)
+        while pending:
+            with self.lock:
+                got = self._apple_ok.get(cid, set())
+            for mid in [x for x in pending if x in got]:
+                del pending[mid]
+                self._log(what="sent", peer=mid, note=f"delivered by Apple from {self.name_of(expected[mid])}", **base)
+            late = [x for x in pending if time.time() - start >= waits[x]]
+            for mid in late:
+                via = pending.pop(mid)
+                if via != self.me["id"] and tr.peers.get(via, {}).get("state") != "done":
+                    why = f"{self.name_of(via)} didn't get it"
+                else:
+                    why = "Apple's clipboard missed it"
+                    self._pair_event(mid, via, miss=True)
+                path = self.route(mid)
+                s = self.session_for(mid, path) if path else None
+                pm, pd = self._for_path(meta, data, path) if s else (None, None)
+                if pm is not None:
+                    tr.peers[mid] = {"path": path, "done": 0, "state": "active", "size": len(pd)}
+                    self._send_to_session(s, pm, pd, tr)
+                self._log(what="sent" if pm is not None and tr.peers[mid]["state"] == "done" else "failed",
+                          peer=mid, note=f"{why}: sent directly", **base)
+            if pending:
+                time.sleep(0.1)
+        with self.lock:
+            self._apple_ok.pop(cid, None)
+
+    # ---- 0.4.15/0.4.16: files sent when pasted, resumable --------------------------------------------------
+    def _side_path(self, ext):
+        return (self.store.path or "clipbridge") + ext
+
+    def _load_offers(self):
+        """Offers made here survive a restart for their 15 minutes, so a fetch can resume."""
+        try:
+            with open(self._side_path(".offers")) as f:
+                self._offers = {k: v for k, v in json.load(f).items()}
+        except Exception:
+            self._offers = {}
+        try:
+            with open(self._side_path(".recent")) as f:
+                self._recent = json.load(f)
+        except Exception:
+            self._recent = []
+        self._prune_offers()
+
+    def _offer_alive(self, o):
+        return time.time() - max(o.get("at", 0), o.get("last", 0)) <= OFFER_WINDOW
+
+    def _prune_offers(self):
+        with self.lock:
+            for k in [k for k, o in self._offers.items() if not self._offer_alive(o)]:
+                del self._offers[k]
+            self._recent = [e for e in self._recent if time.time() - e.get("at", 0) <= OFFER_WINDOW
+                            and os.path.exists(e.get("path", ""))]
+            self._save_side(".offers", self._offers)
+            self._save_side(".recent", self._recent)
+
+    def _save_side(self, ext, obj):
+        try:
+            p = self._side_path(ext)
+            with open(p + ".tmp", "w") as f:
+                json.dump(obj, f)
+            os.replace(p + ".tmp", p)
+        except Exception:
+            pass
+
+    @staticmethod
+    def _file_sha(path, n):
+        """SHA-256 of the first n bytes of a file, or None if it is shorter."""
+        h, left = hashlib.sha256(), n
+        try:
+            with open(path, "rb") as f:
+                while left > 0:
+                    b = f.read(min(1 << 20, left))
+                    if not b:
+                        return None
+                    h.update(b)
+                    left -= len(b)
+        except OSError:
+            return None
+        return h
+
+    def _serve_fetch(self, s, m):
+        """A member pasted files this machine offered: send what it still needs, from where it stopped. Each file is
+        checked against what was copied; a changed one is skipped, the rest still go."""
+        oid, fid = str(m.get("id", "")), str(m.get("fid", ""))
+        if len(fid) != 16:
+            return
+
         def refuse(note):
             self._send_quiet(s, {"t": "fcancel", "fid": fid, "note": note})
             self._log(what="fetch refused", src=s.kind, peer=s.peer_id, note=note)
         o = self._offers.get(oid)
-        if len(fid) != 16:
-            return
         if s.kind != "network":
             return refuse("files are only sent over the network")
-        if not o or time.time() - o["at"] > self.keep_seconds() + 15:
+        if not o or not self._offer_alive(o):
             return refuse("that copy is no longer available")
-        tr = Transfer(fid, "send", {"kind": "files", "size": o["total"], "lines": len(o["entries"]), "count": len(o["entries"])})
+        entries = o["entries"]                  # [relative name, path, size, mtime_ms]
+        need = m.get("need")
+        if not isinstance(need, list):
+            need = [[i, 0, None] for i in range(len(entries))]
+        o["last"] = time.time()
+        self._save_side(".offers", self._offers)
+        left_total = sum(entries[n[0]][2] - int(n[1]) for n in need
+                         if isinstance(n, list) and len(n) >= 2 and 0 <= int(n[0]) < len(entries))
+        tr = Transfer(fid, "send", {"kind": "files", "size": max(0, left_total), "lines": len(need), "count": len(need)})
         peer = tr.peers[s.peer_id] = {"path": s.kind, "done": 0, "state": "active"}
         with self.lock:
             self.transfers[fid] = tr
             self._serving[fid] = tr
         self.ui.transfer(tr)
-        sha, note = hashlib.sha256(), None
+        tid, note, skipped, last_save = bytes.fromhex(fid), None, 0, time.time()
         try:
-            s.send_json({"t": "fstart", "fid": fid, "size": o["total"]})
-            tid, step = bytes.fromhex(fid), 256 * 1024
-            for rel, p, size in o["entries"]:
-                if os.path.getsize(p) != size:
-                    note = f"{rel} changed after it was copied"
+            s.send_json({"t": "fstart", "fid": fid})
+            for n in need:
+                if tr.cancelled:
+                    note = "cancelled"
                     break
-                left = size
-                with open(p, "rb") as f:
-                    while left > 0 and note is None:
-                        if tr.cancelled:
-                            note = "cancelled"
-                            break
-                        d = f.read(min(step, left))
-                        if not d:
-                            note = f"{rel} changed after it was copied"
-                            break
-                        s.send_chunk(tid, d)
-                        sha.update(d)
-                        left -= len(d)
-                        peer["done"] += len(d)
-                        tr.sample()
-                        self.ui.transfer(tr)
-                if note:
-                    break
+                try:
+                    i, off, want = int(n[0]), int(n[1]), (n[2] if len(n) > 2 else None)
+                    rel, path, size, mtime = entries[i]
+                except Exception:
+                    continue
+                try:
+                    st = os.stat(path)
+                    if st.st_size != size or int(st.st_mtime * 1000) != mtime:
+                        raise ValueError("changed")
+                    if not 0 <= off <= size:
+                        raise ValueError("changed")
+                    h = self._file_sha(path, off) if off else hashlib.sha256()
+                    if h is None or (off and h.hexdigest() != want):
+                        raise ValueError("changed")
+                    if off == size and size > 0:
+                        s.send_json({"t": "fsame", "fid": fid, "i": i})
+                        continue
+                    s.send_json({"t": "ffile", "fid": fid, "i": i, "off": off})
+                    with open(path, "rb") as f:
+                        f.seek(off)
+                        at = off
+                        while at < size:
+                            if tr.cancelled:
+                                break
+                            d = f.read(min(256 * 1024, size - at))
+                            if not d:
+                                raise ValueError("changed")
+                            s.send_chunk(tid, d)
+                            h.update(d)
+                            at += len(d)
+                            peer["done"] += len(d)
+                            tr.sample()
+                            self.ui.transfer(tr)
+                            if time.time() - last_save > 60:
+                                o["last"] = last_save = time.time()
+                                self._save_side(".offers", self._offers)
+                    if tr.cancelled:
+                        note = "cancelled"
+                        break
+                    s.send_json({"t": "fdone", "fid": fid, "i": i, "sha256": h.hexdigest()})
+                except (ValueError, OSError) as ex:
+                    if isinstance(ex, P.PipeClosed):
+                        raise
+                    skipped += 1
+                    s.send_json({"t": "fskip", "fid": fid, "i": i,
+                                 "note": f"{rel} changed after it was copied" if str(ex) == "changed" else f"{rel} could not be read"})
             if note:
                 s.send_json({"t": "fcancel", "fid": fid, "note": note})
             else:
-                s.send_json({"t": "fend", "fid": fid, "sha256": sha.hexdigest()})
+                s.send_json({"t": "fend", "fid": fid})
         except Exception as ex:
             note = note or f"could not send: {ex}"
+        o["last"] = time.time()
+        self._save_side(".offers", self._offers)
         with self.lock:
             self._serving.pop(fid, None)
         tr.finished = time.time()
@@ -1714,81 +1943,254 @@ class Engine:
         self.ui.transfer(tr)
         dur = tr.finished - tr.started
         self._log(what="files sent" if not note else "files not sent", src=s.kind, peer=s.peer_id, size=peer["done"],
-                  files=len(o["entries"]), secs=round(dur, 3), rate=int(peer["done"] / dur) if dur > 0 else 0, note=note)
+                  files=len(need), skipped=skipped or None, secs=round(dur, 3),
+                  rate=int(peer["done"] / dur) if dur > 0 else 0, note=note)
         if not note:
-            self._set_last_copy({"kind": "files", "size": o["total"], "lines": len(o["entries"])}, "sent",
-                                [s.peer_id], [s.kind], tr)
+            self._set_last_copy({"kind": "files", "size": peer["done"], "lines": len(need)}, "sent", [s.peer_id], [s.kind], tr)
+
+    def _reuse(self, rel, size, mtime):
+        """A file received lately with the same name, size and date: (path, bytes we have), or None."""
+        with self.lock:
+            for e in reversed(self._recent):
+                if e["rel"] == rel and e["size"] == size and e["mtime"] == mtime and os.path.exists(e["path"]):
+                    return e["path"], min(os.path.getsize(e["path"]), size)
+        return None
+
+    def _remember(self, rel, size, mtime, path):
+        with self.lock:
+            self._recent = [e for e in self._recent if e["path"] != path]
+            self._recent.append({"rel": rel, "size": size, "mtime": mtime, "path": path, "at": time.time()})
+            self._recent = self._recent[-5000:]
 
     def fetch_offer(self, meta, manifest, dest):
-        """Fetches offered files from the machine that copied them into the folder `dest`. Blocks until done.
-        Returns (paths of the top-level files and folders, None) or (None, why not)."""
+        """Fetches offered files from the machine that copied them into the folder `dest` (empty), under their exact
+        names; anything the disk refuses goes into a .zip in its place. Interruptions are retried, resuming where
+        they stopped, for up to 15 minutes without progress. Blocks until done.
+        Returns (top-level paths, None) or (None, why not)."""
         man = parse_manifest(manifest)
         origin = str(meta.get("origin"))
         if not man:
             return None, "the list of files could not be read"
         files, dirs = man
         total = sum(z for _, z, _ in files)
-        s = self.session_for(origin, "network")
-        if s is None:
-            return None, f"no network link to {self.name_of(origin)}"
-        try:
-            st = os.statvfs(dest)
-            if st.f_bavail * st.f_frsize < total + 64 * 1024 * 1024:
-                return None, f"not enough room on this disk for {human(total)}"
-        except (OSError, AttributeError):
-            pass
-        fid = os.urandom(8).hex()
-        tr = Transfer(fid, "recv", {"kind": "files", "size": total, "lines": len(files), "count": len(files),
+        xid = os.urandom(8).hex()
+        tr = Transfer(xid, "recv", {"kind": "files", "size": total, "lines": len(files), "count": len(files),
                                     "origin": origin, "ctr": meta.get("ctr")})
-        tr.peers[origin] = {"path": s.kind, "done": 0, "state": "active"}
+        peer = tr.peers[origin] = {"path": "network", "done": 0, "state": "active", "note": None}
         try:
-            sink = FileSink(dest, files, dirs)
+            pl = X.Placer(dest)
+            for d in dirs:
+                pl.add_dir(d)
         except OSError as ex:
             return None, f"could not write the files: {ex}"
-        f = {"session": s, "tr": tr, "sink": sink, "ev": threading.Event(), "ok": None, "note": None, "last": time.time()}
+        job = {"files": files, "pl": pl, "have": [0] * len(files), "state": ["todo"] * len(files),
+               "notes": [None] * len(files), "tries": [0] * len(files), "tr": tr, "origin": origin,
+               "last": time.time(), "lock": threading.Lock()}
+        reused = 0
+        for i, (rel, size, mtime) in enumerate(files):
+            got = self._reuse(rel, size, mtime)
+            if got:
+                try:
+                    try:
+                        os.link(got[0], pl.staging(i))
+                    except OSError:
+                        __import__("shutil").copyfile(got[0], pl.staging(i))
+                    job["have"][i] = got[1]
+                    reused += got[1]
+                except OSError:
+                    pass
+        peer["done"] = sum(job["have"])
         with self.lock:
-            self._fetch[fid] = f
-            self.transfers[fid] = tr
+            self._jobs[xid] = job
+            self.transfers[xid] = tr
         self.ui.transfer(tr)
-        try:
-            s.send_json({"t": "fetch", "id": meta["id"], "fid": fid})
-            while not f["ev"].wait(0.5):
-                if tr.cancelled:
-                    f["ok"], f["note"] = False, "cancelled here"
-                    self._send_quiet(s, {"t": "fcancel", "fid": fid})
+        note, attempts = None, 0
+        while "todo" in job["state"]:
+            now = time.time()
+            if tr.cancelled:
+                note = "cancelled here"
+                break
+            if now - job["last"] > OFFER_WINDOW:
+                note = f"nothing arrived for {OFFER_WINDOW // 60} minutes"
+                break
+            s = self.session_for(origin, "network")
+            if s is None:
+                peer["note"] = f"waiting for a network link to {self.name_of(origin)}"
+                self.ui.transfer(tr)
+                time.sleep(1)
+                continue
+            needed = sum(files[i][1] - job["have"][i] for i, st in enumerate(job["state"]) if st == "todo")
+            try:
+                sv = os.statvfs(dest)
+                if sv.f_bavail * sv.f_frsize < needed + 64 * 1024 * 1024:
+                    peer["note"] = f"paused: not enough room on this disk for {human(needed)}"
+                    self.ui.transfer(tr)
+                    time.sleep(5)
+                    continue
+            except (OSError, AttributeError):
+                pass
+            attempts += 1
+            peer["note"] = "reconnected, resuming" if attempts > 1 else None
+            fid = os.urandom(8).hex()
+            need = []
+            for i, st in enumerate(job["state"]):
+                if st != "todo":
+                    continue
+                h = self._file_sha(pl.staging(i), job["have"][i]) if job["have"][i] else None
+                if job["have"][i] and h is None:
+                    job["have"][i] = 0
+                need.append([i, job["have"][i], h.hexdigest() if h else None])
+            a = {"session": s, "job": job, "ev": threading.Event(), "end": None, "cur": None, "last": time.time()}
+            with self.lock:
+                self._fetch[fid] = a
+            try:
+                s.send_json({"t": "fetch", "id": meta["id"], "fid": fid, "need": need})
+                while not a["ev"].wait(0.5):
+                    if tr.cancelled:
+                        self._send_quiet(s, {"t": "fcancel", "fid": fid})
+                        break
+                    if s not in self.sessions.get(origin, []):
+                        a["end"] = "connection lost"
+                        break
+                    if time.time() - a["last"] > FETCH_STALL:
+                        self._send_quiet(s, {"t": "fcancel", "fid": fid})
+                        a["end"] = f"nothing arrived for {FETCH_STALL:.0f} s"
+                        break
+            except Exception as ex:
+                a["end"] = str(ex)
+            with self.lock:
+                self._fetch.pop(fid, None)
+            with job["lock"]:
+                if a["cur"]:
+                    a["cur"][1].close()
+                    a["cur"] = None
+            end = a["end"]
+            if end and end != "ok" and "todo" in job["state"]:
+                if "no longer available" in end or "only sent over the network" in end:
+                    note = end
                     break
-                if s not in self.sessions.get(origin, []):
-                    f["ok"], f["note"] = False, "connection lost"
-                    break
-                if time.time() - f["last"] > FETCH_STALL:
-                    f["ok"], f["note"] = False, f"nothing arrived for {FETCH_STALL:.0f} s"
-                    self._send_quiet(s, {"t": "fcancel", "fid": fid})
-                    break
-        except Exception as ex:
-            f["ok"], f["note"] = False, f"{ex}"
+                peer["note"] = f"interrupted ({end}), reconnecting"
+                self.ui.transfer(tr)
+                self._log(what="fetch interrupted", peer=origin, note=end, done=sum(job["have"]), size=total)
+                time.sleep(1)
         with self.lock:
-            self._fetch.pop(fid, None)
-        if f["ok"] is None:
-            f["ok"], f["note"] = False, "interrupted"
-        sink.abort()
+            self._jobs.pop(xid, None)
+        tops = pl.close()
+        done = [i for i, st in enumerate(job["state"]) if st == "done"]
+        skipped = [(files[i][0], job["notes"][i]) for i, st in enumerate(job["state"]) if st == "skip"]
+        for i, st in enumerate(job["state"]):   # what is here now can be used again if the same files come again
+            p = pl.staging(i) if st == "todo" else (os.path.join(dest, *files[i][0].split("/"))
+                                                    if files[i][0] in pl.created else None)
+            if p and os.path.exists(p) and (st == "done" or job["have"][i] > 0):
+                self._remember(files[i][0], files[i][1], files[i][2], p)
+        self._prune_offers()
+        ok = note is None and (done or not files)
         tr.finished = time.time()
-        tr.state = "done" if f["ok"] else ("cancelled" if tr.cancelled else "failed")
-        tr.peers[origin]["state"] = tr.state
+        tr.state = "done" if ok else ("cancelled" if tr.cancelled else "failed")
+        peer["state"], peer["note"] = tr.state, None
         tr.sample()
         self.ui.transfer(tr)
         dur = tr.finished - tr.started
-        self._log(what="files fetched" if f["ok"] else "fetch failed", src=s.kind, peer=origin, size=sink.done,
-                  files=len(files), secs=round(dur, 3), rate=int(sink.done / dur) if dur > 0 else 0, note=f["note"])
-        if not f["ok"]:
-            return None, f["note"]
-        self._set_last_copy({"kind": "files", "size": total, "lines": len(files)}, "received", [origin], [s.kind], tr)
-        return [os.path.join(dest, t) for t in top_level(files, dirs)], None
+        got = sum(files[i][1] for i in done)
+        self._log(what="files fetched" if ok else "fetch failed", src="network", peer=origin, size=got,
+                  files=len(done), secs=round(dur, 3), rate=int(got / dur) if dur > 0 else 0, note=note,
+                  reused=reused or None, attempts=attempts if attempts > 1 else None,
+                  skipped="; ".join(f"{n}: {w}" for n, w in skipped) or None,
+                  zipped="; ".join(f"{o} -> {os.path.basename(z)}" for o, z in pl.zipped) or None)
+        if not ok:
+            return None, note or "nothing arrived"
+        self._set_last_copy({"kind": "files", "size": got, "lines": len(done)}, "received", [origin], ["network"], tr)
+        return tops, None
+
+    def _fetch_msg(self, s, t, m):
+        """Messages and chunks of a fetch attempt running here."""
+        a = self._fetch.get(str(m.get("fid")))
+        if not a or a["session"] is not s:
+            return
+        job = a["job"]
+        files, pl, tr = job["files"], job["pl"], job["tr"]
+        a["last"] = time.time()
+        if t == "fend":
+            a["end"] = "ok"
+            return a["ev"].set()
+        if t == "fcancel":
+            a["end"] = str(m.get("note") or "cancelled on the other machine")
+            return a["ev"].set()
+        try:
+            i = int(m.get("i", -1))
+        except (TypeError, ValueError):
+            return
+        if not 0 <= i < len(files) or job["state"][i] != "todo":
+            return
+        rel, size, mtime = files[i]
+        with job["lock"]:
+            if a["cur"]:
+                a["cur"][1].close()
+                a["cur"] = None
+            if t == "ffile":
+                off = int(m.get("off", 0))
+                if off != job["have"][i]:
+                    if off != 0:
+                        a["end"] = "out of step"
+                        return a["ev"].set()
+                    job["have"][i] = 0
+                h = self._file_sha(pl.staging(i), off) if off else hashlib.sha256()
+                fh = open(pl.staging(i), "r+b" if off else "wb")
+                fh.seek(off)
+                fh.truncate()
+                a["cur"] = (i, fh, h)
+            elif t == "fdone" or t == "fsame":
+                ok = job["have"][i] == size
+                if ok and size == 0:
+                    open(pl.staging(i), "ab").close()
+                if ok and t == "fdone":
+                    h = self._file_sha(pl.staging(i), size)
+                    ok = h is not None and h.hexdigest() == m.get("sha256")
+                if ok:
+                    job["state"][i] = "done"
+                    try:
+                        pl.add_file(rel, pl.staging(i), mtime)
+                    except OSError as ex:
+                        job["state"][i], job["notes"][i] = "skip", f"could not be written: {ex}"
+                else:
+                    job["tries"][i] += 1
+                    job["have"][i] = 0
+                    if job["tries"][i] >= 2:
+                        job["state"][i], job["notes"][i] = "skip", "did not arrive whole"
+            elif t == "fskip":
+                job["state"][i], job["notes"][i] = "skip", str(m.get("note") or "skipped")
+                job["have"][i] = 0
+                try:
+                    os.remove(pl.staging(i))
+                except OSError:
+                    pass
+            job["last"] = time.time()
+        tr.peers[job["origin"]]["done"] = sum(job["have"])
+        self.ui.transfer(tr)
+
+    def _fetch_chunk(self, s, a, data):
+        job = a["job"]
+        with job["lock"]:
+            cur = a["cur"]
+            if not cur:
+                return
+            i, fh, h = cur
+            if job["have"][i] + len(data) > job["files"][i][1]:
+                a["end"] = "more arrived than was offered"
+                return a["ev"].set()
+            fh.write(data)
+            job["have"][i] += len(data)
+            a["last"] = job["last"] = time.time()
+        tr = job["tr"]
+        tr.peers[job["origin"]]["done"] = sum(job["have"])
+        tr.sample()
+        self.ui.transfer(tr)
 
     def cancel_transfer(self, tid):
         tr = self.transfers.get(tid)
         if not tr or tr.state != "active":
             return
-        if tid in self._fetch or tid in self._serving:
+        if tid in self._jobs or tid in self._serving:
             tr.cancelled = True
             return
         if tr.direction == "send":

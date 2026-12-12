@@ -272,7 +272,36 @@ def test_everything():
     dest2 = os.path.join(tmp, "pasted2")
     os.makedirs(dest2)
     paths, why = b.fetch_offer(ometa, oman, dest2)
-    assert paths is None and "changed" in why, why
+    assert why is None, why                          # 0.4.16: the changed file is skipped, the rest arrive
+    assert not os.path.exists(os.path.join(dest2, "Project", "src", "big.bin"))
+    assert open(os.path.join(dest2, "Project", "readme.txt")).read() == "read me"
+    last = [l for l in b.log_lines if l.get("what") == "files fetched"][-1]
+    assert "changed" in last.get("skipped", "") and last.get("reused"), last
+
+    # --- 0.4.16: an interrupted fetch resumes where it stopped
+    blob2 = os.urandom(2 * 1024 * 1024 + 99)
+    open(big, "wb").write(blob2)
+    a.local_change_started()
+    a.clipboard_paths([big], eager_max=0)
+    assert wait(lambda: isinstance(cb.text, tuple) and cb.text[0] == "offer" and cb.text[1]["total"] == len(blob2))
+    _, ometa, oman = cb.text
+    real, cut = b._fetch_chunk, {"done": False}
+    def chunk(s, f, data):
+        real(s, f, data)
+        if not cut["done"] and sum(f["job"]["have"]) >= 512 * 1024:
+            cut["done"] = True
+            s.close()                                   # the connection drops partway through
+    b._fetch_chunk = chunk
+    dest3 = os.path.join(tmp, "pasted3")
+    os.makedirs(dest3)
+    paths, why = b.fetch_offer(ometa, oman, dest3)
+    b._fetch_chunk = real
+    assert why is None, why
+    assert open(os.path.join(dest3, "big.bin"), "rb").read() == blob2
+    last = [l for l in b.log_lines if l.get("what") == "files fetched"][-1]
+    assert last.get("attempts", 1) >= 2 and "fetch interrupted" in whats(b), last
+    sent = [l for l in a.log_lines if l.get("what") == "files sent"][-1]
+    assert sent["size"] < len(blob2), "only the rest was sent again"
     # an offer nobody made is refused
     paths, why = b.fetch_offer(dict(ometa, id="00" * 8), oman, dest2)
     assert paths is None and "no longer available" in why, why
@@ -499,32 +528,25 @@ def test_two_pcs_use_the_network_first():
 def test_files_bundle():
     """The files bundle round-trips, refuses damage, and keeps received names safe."""
     from clipbridge.engine import (pack_files, unpack_files, unpack_bundle, safe_file_name, safe_rel_path, describe,
-                                   parse_manifest, make_manifest, pack_rich, unpack_rich, FileSink)
+                                   parse_manifest, make_manifest, pack_rich, unpack_rich)
     b = pack_files([("a.txt", b"one", 5), ("b.bin", b"", 6)])
     assert b[:4] == b"CBF1" and unpack_files(b) == [("a.txt", b"one", 5), ("b.bin", b"", 6)]
     assert unpack_files(b[:-1]) is None and unpack_files(b + b"x") is None and unpack_files(b"nope") is None
-    assert safe_file_name("../../etc/passwd") == "passwd" and safe_file_name("C:\\x\\a:b?.txt") == "a_b_.txt"
-    assert safe_file_name("...") == "_" and safe_file_name(".hidden") == ".hidden" and safe_file_name("CON.txt") == "_CON.txt"
+    assert safe_file_name("../../etc/passwd") == "passwd" and safe_file_name("C:\\x\\a:b?.txt") == "a:b?.txt"
+    assert safe_file_name("...") == "..." and safe_file_name(".hidden") == ".hidden" and safe_file_name("CON.txt") == "CON.txt"
     assert safe_rel_path("../../x/./y") == "_/_/x/_/y" and safe_rel_path("//") is None
     assert describe("files", 2048, {"lines": 2}) == "2 files, 2.0 KB"
     assert describe("offer", 90, {"lines": 1, "total": 3 * 1024 * 1024}) == "1 file, 3.0 MB, sent when pasted"
     # folders, and manifests that name a place twice or put a file inside a file
     fs, ds = unpack_bundle(pack_files([("d/a.txt", b"x", 1)], ["d", "d/e"]))
     assert fs == [("d/a.txt", b"x", 1)] and ds == ["d", "d/e"]
-    assert parse_manifest(make_manifest([("a", 1, 0), ("A", 1, 0)])) is None
+    assert parse_manifest(make_manifest([("a", 1, 0), ("a", 1, 0)])) is None
+    assert parse_manifest(make_manifest([("a", 1, 0), ("A", 1, 0)])) is not None     # the disk decides
     assert parse_manifest(make_manifest([("a", 1, 0), ("a/b", 1, 0)])) is None
     assert parse_manifest(b"{}") is None
     # formatted text
     u = unpack_rich(pack_rich("h\u00e9", b"<p>h</p>", None))
     assert u == {"text": "h\u00e9", "html": b"<p>h</p>", "rtf": None} and unpack_rich(b"CBR1") is None
-    # the sink splits a stream across files, makes empty files, and notices too much
-    with tempfile.TemporaryDirectory() as tmp:
-        sink = FileSink(tmp, [("z.bin", 0, 0), ("d/a.bin", 5, 0), ("b.bin", 3, 0)], ["d", "e"])
-        assert sink.write(b"12") and sink.write(b"345ab") and not sink.complete and sink.write(b"c") and sink.complete
-        assert open(os.path.join(tmp, "d", "a.bin"), "rb").read() == b"12345" and open(os.path.join(tmp, "b.bin"), "rb").read() == b"abc"
-        assert os.path.getsize(os.path.join(tmp, "z.bin")) == 0 and os.path.isdir(os.path.join(tmp, "e"))
-        assert not sink.write(b"x")
-
 
 def test_formatted_text_over_bluetooth():
     """0.4.15: big formatted text goes as its plain text over Bluetooth, and offers of files don't go at all."""
@@ -540,3 +562,89 @@ def test_formatted_text_over_bluetooth():
         small = pack_rich("hi", b"<b>hi</b>", None)
         assert e._for_path(dict(meta, size=len(small)), small, "bluetooth")[1] == small
         assert e._for_path({"kind": "offer", "size": 2}, b"{}", "bluetooth") == (None, None)
+
+
+def test_names_the_disk_refuses_go_in_a_zip():
+    """0.4.16: exact names first; a name the disk refuses (here: too long for Linux) goes into a .zip in its place,
+    with the exact name inside. A folder that is refused takes everything in it along."""
+    import zipfile
+    from clipbridge.transfer import place_bundle, zip_name
+    long_file = "R" * 300 + ".txt"
+    long_dir = "\u6587" * 100                      # 300 bytes: refused by Linux
+    with tempfile.TemporaryDirectory() as tmp:
+        tops, zipped = place_bundle(tmp, [("ok.txt", b"fine", 1700000000000), (long_file, b"long", 0),
+                                          (long_dir + "/inner/a.txt", b"inside", 0)], [long_dir, long_dir + "/inner"])
+        names = sorted(os.path.basename(t) for t in tops)
+        assert "ok.txt" in names and open(os.path.join(tmp, "ok.txt"), "rb").read() == b"fine"
+        assert len(zipped) == 2 and all(z.endswith(".zip") for _, z in zipped)
+        for orig, zp in zipped:
+            with zipfile.ZipFile(zp) as z:
+                assert z.testzip() is None
+                got = z.namelist()
+                if orig == long_file:
+                    assert got == [long_file] and z.read(long_file) == b"long"
+                else:
+                    assert long_dir + "/inner/a.txt" in got and z.read(long_dir + "/inner/a.txt") == b"inside"
+                    assert long_dir + "/" in got and long_dir + "/inner/" in got
+        assert not os.path.exists(os.path.join(tmp, ".cb-staging"))
+    assert zip_name("Meeting 10:30.docx") == "Meeting 10_30.docx.zip" and zip_name("CON.txt") == "_CON.txt.zip"
+    assert zip_name("end. ") == "end.zip" and len(zip_name("\u6587" * 200).encode()) <= 244
+
+
+def test_apple_linked_macs_share_one_copy():
+    """0.4.16: Macs that Apple's clipboard links get one copy between them: the best one gets it, the other a note to
+    expect it. When Apple brings it, nothing more is sent; when Apple misses, it is sent directly."""
+    tmp = tempfile.mkdtemp()
+    pc, cp, _, lp = make("pc", tmp)
+    m1, c1, _, l1 = make("mac1", tmp)
+    m2, c2, _, l2 = make("mac2", tmp)
+    for joiner in (m1, m2):
+        code = pc.start_invite()
+        assert joiner.join(code, lambda *x: None) == "ok"
+    assert wait(lambda: all(len(x.members()) == 2 for x in (pc, m1, m2)))
+    assert wait(lambda: all(len(x.sessions) == 2 for x in (pc, m1, m2)))
+    ids = {x: x.me["id"] for x in (pc, m1, m2)}
+    for e in (pc, m1, m2):                              # pretend the two are Macs
+        e.peer_os[ids[m1]] = e.peer_os[ids[m2]] = "mac"
+
+    # learning: mac1 gets a copy from ClipBridge, then Apple's clipboard brings the same copy to mac2
+    cp.user_copies("first copy")
+    assert wait(lambda: c1.text == "first copy" and c2.text == "first copy")
+    m2.local_change_started()
+    m2.clipboard_changed("first copy", source="apple remote")      # recognised: not sent on, and the link learned
+    key = m2._pair_key(ids[m1], ids[m2])
+    assert key in m2.apple_pairs
+    assert wait(lambda: key in pc.apple_pairs and key in m1.apple_pairs), "every member learns the link"
+    assert m2.apple_linked() == [ids[m1]]
+
+    # sharing: the next copy goes to one Mac; Apple brings it to the other, which reports it
+    c1.writes = c2.writes = 0
+    cp.user_copies("second copy")
+    assert wait(lambda: c1.text == "second copy" or c2.text == "second copy")
+    got, other = (c1, c2) if c1.text == "second copy" else (c2, c1)
+    om = m2 if other is c2 else m1
+    assert wait(lambda: om._expects), "the other Mac was told to expect it"
+    om.local_change_started()
+    om.clipboard_changed("second copy", source="apple remote")
+    assert wait(lambda: any(l.get("note", "").startswith("delivered by Apple") for l in pc.log_lines))
+    time.sleep(0.5)
+    assert other.writes == 0, "nothing sent to the Mac Apple reached"
+    assert "delivered by Apple" in whats(om)
+
+    # a miss: Apple doesn't bring the third copy, so after a short wait it is sent directly
+    cp.user_copies("third copy")
+    assert wait(lambda: c1.text == "third copy" and c2.text == "third copy", 15), "filled in"
+    assert any("sent directly" in l.get("note", "") for l in pc.log_lines)
+    for l in (lp, l1, l2): l.close()
+
+
+def test_offers_survive_a_restart():
+    """0.4.16: files offered here are still served after the app restarts, for their 15 minutes."""
+    with tempfile.TemporaryDirectory() as tmp:
+        st = os.path.join(tmp, "a.json")
+        e = Engine(Store(st, "a", "linux"), FakeClip(), UI())
+        e._offers["abc"] = {"entries": [["x.txt", "/tmp/x.txt", 1, 0]], "at": time.time(), "last": 0.0, "total": 1}
+        e._offers["old"] = {"entries": [], "at": time.time() - 2000, "last": 0.0, "total": 0}
+        e._prune_offers()
+        e2 = Engine(Store(st, "a", "linux"), FakeClip(), UI())
+        assert list(e2._offers) == ["abc"]
