@@ -94,7 +94,10 @@ member with the smaller id and close the other.
 | `end` | `id` | All pieces sent. |
 | `cancel` | `id` | Either side stops a transfer. |
 | `ack` | `id`, `what` | The receiver finished (`applied`, `dropped as echo`, `dropped as old`). |
-| `probe` / `probe_ack` | `n`, `pad`, `want` | Speed test. The receiver answers `probe_ack` with the same `n` and a `pad` of `want` bytes (at most 64 KB). Timing a large `pad` measures sending; timing a large `want` measures receiving. |
+| `probe` / `probe_ack` | `n`, `pad`, `want` | Round trip (ping), and the Bluetooth speed estimate at connect. The receiver answers `probe_ack` with the same `n` and a `pad` of `want` bytes (at most 64 KB). Timing a large `pad` measures sending; timing a large `want` measures receiving. |
+| `speed` | `id` (16 hex), `dir` ("up" or "down"), `size` (at most 16 MB), `piece` | Speed test. "up": the tester then sends `size` bytes as pieces (`C` payloads with this `id` as the transfer id), and the receiver answers each piece with `speed_got`. "down": the receiver sends `size` bytes as pieces of `piece` bytes and the tester counts them. Speed-test pieces are never treated as copies. |
+| `speed_got` | `id`, `bytes` | Bytes of an "up" test received so far. |
+| `speed_stop` | `id` | The tester gave up (stopped, or falling back to a smaller size): stop sending and forget the test. |
 
 ### Copy rules
 - Only the member where the copy happened sends it, to every member it can reach. Receivers never forward (the
@@ -126,7 +129,10 @@ member with the smaller id and close the other.
   sends to 256 MB, 512 MB or 1 GB (every member accepts up to 1 GB on the network); Bluetooth 4 MB; relay 256 KB
   (text only), inside the account's monthly allowance.
 - Path: by default the fastest connected path (network, then Bluetooth, then the relay). A user may fix their
-  machine to one path; members not reachable on it are then skipped. The `probe`
+  machine to one path; members not reachable on it are then skipped.
+- Speed test (a tester's choice, not part of syncing): a ping, then sending, then receiving. Network: 10 MB each
+  way in 256 KB pieces; if after 2 s the 10 MB would take longer than 20 s, it stops and tests 1 MB instead.
+  Bluetooth: 64 KB each way in 2 KB pieces, falling back to 16 KB past 60 s. The `probe`
   message still measures a Bluetooth link's speed, for the log and the time-left estimate.
 - Piece sizes: 32 KB on the network, 2 KB on Bluetooth.
 

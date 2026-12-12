@@ -15,6 +15,12 @@ NETWORK_CHOICES_MB = (128, 256, 512, 1024)
 LIMIT_NETWORK_MAX = 1024 * 1024 * 1024     # largest copy a member accepts on the network, whatever the sender chose
 ROUTE_MODES = ("auto", "network", "bluetooth", "relay")
 SPEED_TEST_BYTES = 64 * 1024
+MB = 1024 * 1024
+# Speed test per path: first size, the smaller size used when the first would take too long, that limit in
+# seconds, and the piece size.
+SPEED_PLANS = {"network": (10 * MB, 1 * MB, 20.0, 256 * 1024), "bluetooth": (64 * 1024, 16 * 1024, 60.0, 2 * 1024)}
+SPEED_MAX = 16 * MB
+SPEED_CHECK_AFTER = 2.0       # seconds into the first size before deciding it would take too long
 LIMIT_BLUETOOTH = 4 * 1024 * 1024
 LIMIT_RELAY = 256 * 1024
 BLUETOOTH_SECONDS = 60
@@ -125,7 +131,10 @@ class Engine:
         self._wrote = {}              # sha256 hex -> time we wrote it to the clipboard
         self.last_copy = None         # summary for the idle hover
         self.ble_rate = {}            # peer_id -> bytes/s
-        self._probes = {}             # probe id -> threading.Event, for the speed test
+        self._probes = {}             # probe id -> threading.Event, for the ping
+        self._speed = {}              # speed tests this machine runs: id -> state
+        self._speed_in = {}           # speed tests another machine sends us: id -> bytes so far
+        self._speed_stop = set()      # speed tests another machine asked us to stop sending
         self.invite = None            # {"code", "key", "until", "tries"}
         self.relay = None             # set by relay.RelayClient
         self.transports = []          # objects with invite_changed(), group_changed(), find_invite(...)
@@ -521,6 +530,25 @@ class Engine:
             tr = self.transfers.get(m["id"])
             if tr and s.peer_id in tr.peers:
                 tr.peers[s.peer_id]["acked"] = True
+        elif t == "speed":
+            h, size = str(m.get("id", "")), max(0, min(int(m.get("size", 0) or 0), SPEED_MAX))
+            piece = max(512, min(int(m.get("piece", 2048) or 2048), 256 * 1024))
+            if len(h) != 16:
+                return
+            if m.get("dir") == "up":
+                self._speed_in[h] = [0, size]
+            else:
+                threading.Thread(target=self._speed_serve, args=(s, h, size, piece), daemon=True).start()
+        elif t == "speed_got":
+            st = self._speed.get(m.get("id"))
+            if st:
+                st["bytes"] = int(m.get("bytes", 0))
+                st["samples"].append((time.time() - st["t0"], st["bytes"]))
+                if st["bytes"] >= st["size"]:
+                    st["ev"].set()
+        elif t == "speed_stop":
+            self._speed_stop.add(str(m.get("id")))
+            self._speed_in.pop(m.get("id"), None)
         elif t == "probe":
             want = max(0, min(int(m.get("want", 0) or 0), SPEED_TEST_BYTES))
             s.send_json({"t": "probe_ack", "n": m.get("n"), "pad": "0" * want})
@@ -537,6 +565,23 @@ class Engine:
 
     def _on_chunk(self, s, tid_raw, data):
         tid = tid_raw.hex()
+        inc = self._speed_in.get(tid)
+        if inc is not None:                             # another machine's sending test
+            inc[0] += len(data)
+            if inc[0] >= inc[1]:
+                self._speed_in.pop(tid, None)
+            try:
+                s.send_json({"t": "speed_got", "id": tid, "bytes": inc[0]})
+            except Exception:
+                pass
+            return
+        st = self._speed.get(tid)
+        if st is not None:                              # our receiving test
+            st["bytes"] += len(data)
+            st["samples"].append((time.time() - st["t0"], st["bytes"]))
+            if st["bytes"] >= st["size"]:
+                st["ev"].set()
+            return
         r = self._recv.get(tid)
         if not r or r["session"] is not s:
             return
@@ -835,32 +880,113 @@ class Engine:
                     pass
                 self._fail_recv(tid, "cancelled here", state="cancelled")
 
-    def speed_test(self, mid, kind="bluetooth", size=SPEED_TEST_BYTES, timeout=120):
-        """Times `size` bytes each way over this member's connection of the given kind. Blocks. Returns
-        {"up": bytes/s or None, "down": ...}, or None if there is no such connection."""
+    def ping(self, s, timeout=10.0):
+        """Round trip of one small message, in milliseconds, or None."""
+        n = os.urandom(4).hex()
+        ev = threading.Event()
+        self._probes[n] = ev
+        t0 = time.time()
+        try:
+            s.send_json({"t": "probe", "n": n, "want": 0})
+            ok = ev.wait(timeout)
+        except Exception:
+            ok = False
+        finally:
+            self._probes.pop(n, None)
+        return (time.time() - t0) * 1000 if ok else None
+
+    def speed_test(self, mid, kind="network", progress=None, cancelled=None):
+        """Tests this member's connection of the given kind: ping, then sending, then receiving. Blocks.
+        `progress(**info)` is called about five times a second with phase ("ping", "up", "down"), done, total,
+        rate (bytes/s over the last second), elapsed and note. Returns a dict, or None with no such connection."""
+        progress = progress or (lambda **k: None)
+        cancelled = cancelled or (lambda: False)
         s = self.session_for(mid, kind)
         if s is None:
             return None
-        res = {}
-        for direction, pad, want in (("up", size, 0), ("down", 0, size)):
-            n = os.urandom(4).hex()
-            ev = threading.Event()
-            self._probes[n] = ev
-            t0 = time.time()
-            try:
-                s.send_json({"t": "probe", "n": n, "pad": "0" * pad, "want": want})
-                ok = ev.wait(timeout)
-            except Exception:
-                ok = False
-            finally:
-                self._probes.pop(n, None)
-            dt = time.time() - t0
-            res[direction] = size / dt if ok and dt > 0 else None
-        if res.get("up"):
-            self.ble_rate[mid] = res["up"] if kind == "bluetooth" else self.ble_rate.get(mid)
-        self._log(what="speed test", src=kind, peer=mid, size=size,
-                  note=" ".join(f"{d} {res[d] / 1024:.1f} KB/s" if res[d] else f"{d} timed out" for d in ("up", "down")))
+        big, small, limit, piece = SPEED_PLANS[kind]
+        progress(phase="ping", done=0, total=0, rate=0, elapsed=0, note="measuring the round trip")
+        res = {"kind": kind, "ping_ms": self.ping(s), "fallback": False}
+        progress(phase="ping", done=0, total=0, rate=0, elapsed=0, note=f"round trip {res['ping_ms']:.0f} ms" if res["ping_ms"] else "no answer")
+        for d in ("up", "down"):
+            if cancelled() or not self.is_live(s):
+                res[d] = None
+                continue
+            r = self._speed_run(s, d, big, piece, limit, True, progress, cancelled)
+            size = big
+            if r == "slow":
+                res["fallback"], size = True, small
+                r = self._speed_run(s, d, small, piece, limit * 3, False, progress, cancelled)
+            res[d] = r if isinstance(r, float) else None
+            res[d + "_size"] = size
+            if r is None or r == "no answer":
+                res[d + "_note"] = "no answer" if r == "no answer" else "stopped"
+        if kind == "bluetooth" and res.get("up"):
+            self.ble_rate[mid] = res["up"]
+        fmt = lambda v: f"{v / MB:.2f} MB/s" if v and v >= MB else (f"{v / 1024:.1f} KB/s" if v else "failed")
+        ping = f"ping {res['ping_ms']:.0f} ms" if res["ping_ms"] else "ping failed"
+        self._log(what="speed test", src=kind, peer=mid,
+                  note=f"{ping}, sending {fmt(res.get('up'))}, receiving {fmt(res.get('down'))}"
+                  + (" (slow link: smaller test)" if res["fallback"] else ""))
         return res
+
+    def _speed_run(self, s, direction, size, piece, limit, may_fall_back, progress, cancelled):
+        """One direction. Returns bytes/s, "slow" (would take longer than `limit`), "no answer" or None (stopped)."""
+        tid = os.urandom(8)
+        h = tid.hex()
+        st = {"bytes": 0, "size": size, "ev": threading.Event(), "t0": time.time(), "samples": [(0.0, 0)], "stop": False}
+        self._speed[h] = st
+        result = None
+        try:
+            s.send_json({"t": "speed", "id": h, "dir": direction, "size": size, "piece": piece})
+            if direction == "up":
+                def send():
+                    try:
+                        for i in range(0, size, piece):
+                            if st["stop"]:
+                                return
+                            s.send_chunk(tid, bytes(min(piece, size - i)))
+                    except Exception:
+                        st["stop"] = True
+                threading.Thread(target=send, daemon=True).start()
+            while True:
+                finished = st["ev"].wait(0.2)
+                el = time.time() - st["t0"]
+                done = st["bytes"]
+                smp = st["samples"]
+                old = next((x for x in reversed(smp) if el - x[0] >= 1.0), smp[0])
+                rate = (done - old[1]) / (el - old[0]) if el > old[0] else 0.0
+                progress(phase=direction, done=done, total=size, rate=rate, elapsed=el, note="")
+                if finished:
+                    result = size / el if el > 0 else None
+                    return result
+                if cancelled() or not self.is_live(s):
+                    return None
+                if may_fall_back and el > SPEED_CHECK_AFTER and (done == 0 or el * size / done > limit):
+                    progress(phase=direction, done=done, total=size, rate=rate, elapsed=el, note="slow link: trying a smaller test")
+                    return "slow"
+                if (done == 0 and el > 15) or el > max(limit * 3, 30):
+                    return "no answer"
+        finally:
+            st["stop"] = True
+            self._speed.pop(h, None)
+            if result is None:
+                try:
+                    s.send_json({"t": "speed_stop", "id": h})
+                except Exception:
+                    pass
+
+    def _speed_serve(self, s, h, size, piece):
+        """The other machine asked us to send `size` bytes for its receiving test."""
+        tid = bytes.fromhex(h)
+        try:
+            for i in range(0, size, piece):
+                if h in self._speed_stop:
+                    break
+                s.send_chunk(tid, bytes(min(piece, size - i)))
+        except Exception:
+            pass
+        self._speed_stop.discard(h)
 
     def probe(self, s, size=8192):
         """Measures a Bluetooth link's speed with one padded message."""

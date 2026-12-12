@@ -8,6 +8,12 @@ enum Limits {
     static let networkMax = 1024 * 1024 * 1024      // largest copy a member accepts on the network, whatever the sender chose
     static let routeModes = ["auto", "network", "bluetooth", "relay"]
     static let speedTestBytes = 64 * 1024
+    static let speedMax = 16 * 1024 * 1024
+    /// Speed test per path: first size, the smaller size used when the first would take too long, that limit in
+    /// seconds, and the piece size.
+    static let speedPlans: [String: (big: Int, small: Int, limit: Double, piece: Int)] = [
+        "network": (10 * 1024 * 1024, 1024 * 1024, 20, 256 * 1024), "bluetooth": (64 * 1024, 16 * 1024, 60, 2 * 1024)]
+    static let speedCheckAfter = 2.0
     static let bluetooth = 4 * 1024 * 1024
     static let relay = 256 * 1024
     static let bluetoothSeconds = 60.0
@@ -155,6 +161,27 @@ final class Engine {
     private(set) var lastCopy: LastCopy?
     var bleRate: [String: Double] = [:]
     private var probes: [String: DispatchSemaphore] = [:]
+    private var speedRuns: [String: SpeedRun] = [:]      // speed tests this machine runs
+    private var speedIn: [String: (Int, Int)] = [:]      // another machine's sending test: bytes so far, size
+    private var speedStop: Set<String> = []              // tests another machine asked us to stop sending
+
+    final class SpeedRun {
+        let size: Int
+        let t0 = Date()
+        var bytes = 0
+        var samples: [(Double, Int)] = [(0, 0)]
+        var stop = false
+        let done = DispatchSemaphore(value: 0)
+        var finished = false
+        init(size: Int) { self.size = size }
+    }
+
+    struct SpeedResult {
+        var pingMs: Double?
+        var up: Double?, down: Double?
+        var upSize = 0, downSize = 0
+        var fallback = false
+    }
     private(set) var invite: Invite?
     weak var relay: RelayLike?
     var transports: [Transport] = []
@@ -501,29 +528,106 @@ final class Engine {
         return sessions[mid]?.first { $0.kind == kind }
     }
 
-    /// Times `size` bytes each way over this member's connection of the given kind. Blocks.
-    /// Returns (up, down) in bytes per second (nil where it timed out), or nil if there is no such connection.
-    func speedTest(_ mid: String, kind: String = "bluetooth", size: Int = Limits.speedTestBytes,
-                   timeout: TimeInterval = 120) -> (up: Double?, down: Double?)? {
-        guard let s = sessionFor(mid, kind) else { return nil }
-        var out: [Double?] = []
-        for (pad, want) in [(size, 0), (0, size)] {
-            let n = C.hex(C.random(4))
-            let sem = DispatchSemaphore(value: 0)
-            lock.lock(); probes[n] = sem; lock.unlock()
-            let t0 = Date()
-            var ok = false
-            if (try? s.sendJSON(["t": "probe", "n": n, "pad": String(repeating: "0", count: pad), "want": want])) != nil {
-                ok = sem.wait(timeout: .now() + timeout) == .success
+    /// Round trip of one small message, in milliseconds, or nil.
+    func ping(_ s: Session, timeout: TimeInterval = 10) -> Double? {
+        let n = C.hex(C.random(4))
+        let sem = DispatchSemaphore(value: 0)
+        lock.lock(); probes[n] = sem; lock.unlock()
+        let t0 = Date()
+        var ok = false
+        if (try? s.sendJSON(["t": "probe", "n": n, "want": 0])) != nil { ok = sem.wait(timeout: .now() + timeout) == .success }
+        lock.lock(); probes.removeValue(forKey: n); lock.unlock()
+        return ok ? Date().timeIntervalSince(t0) * 1000 : nil
+    }
+
+    /// Tests this member's connection of the given kind: ping, then sending, then receiving. Blocks.
+    /// `progress(phase, done, total, rate, elapsed, note)` is called about five times a second; phase is
+    /// "ping", "up" or "down" and rate is bytes per second over the last second. Nil with no such connection.
+    func speedTest(_ mid: String, kind: String,
+                   progress: @escaping (String, Int, Int, Double, Double, String) -> Void = { _, _, _, _, _, _ in },
+                   cancelled: @escaping () -> Bool = { false }) -> SpeedResult? {
+        guard let s = sessionFor(mid, kind), let plan = Limits.speedPlans[kind] else { return nil }
+        var res = SpeedResult()
+        progress("ping", 0, 0, 0, 0, "measuring the round trip")
+        res.pingMs = ping(s)
+        progress("ping", 0, 0, 0, 0, res.pingMs.map { String(format: "round trip %.0f ms", $0) } ?? "no answer")
+        for d in ["up", "down"] {
+            if cancelled() || !isLive(s) { continue }
+            var size = plan.big
+            var r = speedRun(s, d, size, plan.piece, plan.limit, true, progress, cancelled)
+            if r == -1 {
+                res.fallback = true
+                size = plan.small
+                r = speedRun(s, d, size, plan.piece, plan.limit * 3, false, progress, cancelled)
             }
-            lock.lock(); probes.removeValue(forKey: n); lock.unlock()
-            let dt = Date().timeIntervalSince(t0)
-            out.append(ok && dt > 0 ? Double(size) / dt : nil)
+            let v: Double? = r > 0 ? r : nil
+            if d == "up" { res.up = v; res.upSize = size } else { res.down = v; res.downSize = size }
         }
-        if kind == "bluetooth", let up = out[0] { bleRate[mid] = up }
-        let fmt = { (d: String, v: Double?) in v.map { String(format: "%@ %.1f KB/s", d, $0 / 1024) } ?? "\(d) timed out" }
-        log(["what": "speed test", "src": kind, "peer": mid, "size": size, "note": fmt("up", out[0]) + " " + fmt("down", out[1])])
-        return (out[0], out[1])
+        if kind == "bluetooth", let up = res.up { bleRate[mid] = up }
+        let fmt = { (v: Double?) -> String in
+            guard let v = v else { return "failed" }
+            return v >= 1_048_576 ? String(format: "%.2f MB/s", v / 1_048_576) : String(format: "%.1f KB/s", v / 1024)
+        }
+        let ping = res.pingMs.map { String(format: "ping %.0f ms", $0) } ?? "ping failed"
+        log(["what": "speed test", "src": kind, "peer": mid,
+             "note": "\(ping), sending \(fmt(res.up)), receiving \(fmt(res.down))" + (res.fallback ? " (slow link: smaller test)" : "")])
+        return res
+    }
+
+    /// One direction. Returns bytes per second, -1 when the first size would take longer than `limit`, 0 when it
+    /// failed or was stopped.
+    private func speedRun(_ s: Session, _ direction: String, _ size: Int, _ piece: Int, _ limit: Double, _ mayFallBack: Bool,
+                          _ progress: (String, Int, Int, Double, Double, String) -> Void, _ cancelled: () -> Bool) -> Double {
+        let tid = C.random(8), h = C.hex(tid)
+        let st = SpeedRun(size: size)
+        lock.lock(); speedRuns[h] = st; lock.unlock()
+        var result = 0.0
+        defer {
+            st.stop = true
+            lock.lock(); speedRuns.removeValue(forKey: h); lock.unlock()
+            if result <= 0 { try? s.sendJSON(["t": "speed_stop", "id": h]) }
+        }
+        guard (try? s.sendJSON(["t": "speed", "id": h, "dir": direction, "size": size, "piece": piece])) != nil else { return 0 }
+        if direction == "up" {
+            spawn {
+                var i = 0
+                let zeros = Data(count: piece)
+                while i < size && !st.stop {
+                    let n = min(piece, size - i)
+                    if (try? s.sendChunk(tid, n == piece ? zeros : Data(count: n))) == nil { st.stop = true; return }
+                    i += n
+                }
+            }
+        }
+        while true {
+            let finished = st.done.wait(timeout: .now() + 0.2) == .success
+            let el = Date().timeIntervalSince(st.t0)
+            lock.lock(); let done = st.bytes; let smp = st.samples; lock.unlock()
+            let old = smp.last { el - $0.0 >= 1.0 } ?? smp[0]
+            let rate = el > old.0 ? Double(done - old.1) / (el - old.0) : 0
+            progress(direction, done, size, rate, el, "")
+            if finished { result = el > 0 ? Double(size) / el : 0; return result }
+            if cancelled() || !isLive(s) { return 0 }
+            if mayFallBack && el > Limits.speedCheckAfter && (done == 0 || el * Double(size) / Double(done) > limit) {
+                progress(direction, done, size, rate, el, "slow link: trying a smaller test")
+                result = -1
+                return -1
+            }
+            if (done == 0 && el > 15) || el > max(limit * 3, 30) { return 0 }
+        }
+    }
+
+    private func speedServe(_ s: Session, _ h: String, _ size: Int, _ piece: Int) {
+        let tid = C.unhex(h)
+        var i = 0
+        while i < size {
+            lock.lock(); let stop = speedStop.contains(h); lock.unlock()
+            if stop { break }
+            let n = min(piece, size - i)
+            if (try? s.sendChunk(tid, Data(count: n))) == nil { break }
+            i += n
+        }
+        lock.lock(); speedStop.remove(h); lock.unlock()
     }
 
     // MARK: receiving
@@ -563,6 +667,25 @@ final class Engine {
             lock.lock(); let has = recvs[id] != nil; let tr = transfers[id]; lock.unlock()
             if has { failRecv(id, note: "cancelled", state: "cancelled") }
             if let tr = tr, tr.direction == "send" { tr.peers[s.peerId]?.state = "cancelled" }
+        case "speed":
+            let h = strv(m["id"]), size = max(0, min(intv(m["size"]), Limits.speedMax))
+            let piece = max(512, min(intv(m["piece"]) == 0 ? 2048 : intv(m["piece"]), 256 * 1024))
+            guard h.count == 16 else { return }
+            if strv(m["dir"]) == "up" {
+                lock.lock(); speedIn[h] = (0, size); lock.unlock()
+            } else {
+                spawn { self.speedServe(s, h, size, piece) }
+            }
+        case "speed_got":
+            lock.lock()
+            if let st = speedRuns[strv(m["id"])] {
+                st.bytes = intv(m["bytes"])
+                st.samples.append((Date().timeIntervalSince(st.t0), st.bytes))
+                if st.bytes >= st.size && !st.finished { st.finished = true; st.done.signal() }
+            }
+            lock.unlock()
+        case "speed_stop":
+            lock.lock(); speedStop.insert(strv(m["id"])); speedIn.removeValue(forKey: strv(m["id"])); lock.unlock()
         case "probe":
             let want = max(0, min(intv(m["want"]), Limits.speedTestBytes))
             try? s.sendJSON(["t": "probe_ack", "n": strv(m["n"]), "pad": String(repeating: "0", count: want)])
@@ -582,6 +705,20 @@ final class Engine {
     private func onChunk(_ s: Session, _ tidRaw: Data, _ data: Data) {
         let tid = C.hex(tidRaw)
         lock.lock()
+        if var inc = speedIn[tid] {                       // another machine's sending test
+            inc.0 += data.count
+            if inc.0 >= inc.1 { speedIn.removeValue(forKey: tid) } else { speedIn[tid] = inc }
+            lock.unlock()
+            try? s.sendJSON(["t": "speed_got", "id": tid, "bytes": inc.0])
+            return
+        }
+        if let st = speedRuns[tid] {                      // our receiving test
+            st.bytes += data.count
+            st.samples.append((Date().timeIntervalSince(st.t0), st.bytes))
+            if st.bytes >= st.size && !st.finished { st.finished = true; st.done.signal() }
+            lock.unlock()
+            return
+        }
         guard let r = recvs[tid], r.session === s else { lock.unlock(); return }
         r.buf.append(data)
         let n = r.buf.count

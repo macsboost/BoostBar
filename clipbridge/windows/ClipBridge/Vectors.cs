@@ -133,8 +133,8 @@ namespace ClipBridge
                 A.Item2.Image = photo; a.ClipboardImage(photo, "image/jpeg", 4032, 3024);
                 if (!Wait(() => B.Item2.Image != null && C.Eq(B.Item2.Image, photo), 20)) bad.Add("picture a to b");
                 if (b.Last == null || b.Last.Kind != "image" || b.Last.Width != 4032) bad.Add("picture summary");
-                var sp = a.SpeedTest(b.MeId, "network", 64 * 1024);
-                if (sp == null || !sp[0].HasValue || !sp[1].HasValue) bad.Add("speed test");
+                var sp = a.SpeedTest(b.MeId, "network");
+                if (sp == null || !sp.Up.HasValue || !sp.Down.HasValue || !sp.PingMs.HasValue || sp.UpSize != 10 * 1024 * 1024) bad.Add("speed test");
                 a.Store.Set("route_mode", "bluetooth");
                 if (a.Route(b.MeId) != null) bad.Add("bluetooth only");
                 a.Store.Set("route_mode", "auto");

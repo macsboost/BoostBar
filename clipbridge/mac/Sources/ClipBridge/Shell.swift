@@ -410,7 +410,7 @@ final class Shell: NSObject, EngineUI, NSMenuDelegate {
         let li = NSMenuItem(title: "Largest Copy on the Network", action: nil, keyEquivalent: "")
         li.submenu = lim
         menu.addItem(li)
-        add("Test Bluetooth Speed…", #selector(speedTest))
+        add("Speed Test…", #selector(speedTest))
         menu.addItem(.separator())
         add("Watch Only (log, send nothing)", #selector(toggleWatch), on: engine.watchOnly)
         add("Show Content in Log", #selector(toggleContent), on: engine.showContent)
@@ -426,27 +426,11 @@ final class Shell: NSObject, EngineUI, NSMenuDelegate {
     @objc private func setRoute(_ s: NSMenuItem) { engine.store.set("route_mode", s.representedObject as? String ?? "auto"); dirty = true }
     @objc private func setNetLimit(_ s: NSMenuItem) { engine.store.set("network_limit_mb", s.tag) }
 
+    private var speedWindow: SpeedWindow?
+
     @objc private func speedTest() {
-        let ble = engine.members().filter { engine.hasSession(strv($0["id"]), kind: "bluetooth") }
-        if ble.isEmpty {
-            info("No machine is connected by Bluetooth right now. Choose Send By ▸ Bluetooth Only, or turn Wi-Fi off on one machine, wait for it to connect, then test again.")
-            return
-        }
-        note("Testing Bluetooth speed\n64 KB each way, up to 4 minutes per machine…", key: "speed")
-        spawn {
-            var lines: [String] = []
-            let fmt = { (v: Double?) in v.map { String(format: "%.1f KB/s", $0 / 1024) } ?? "timed out" }
-            for m in ble {
-                guard let r = self.engine.speedTest(strv(m["id"]), kind: "bluetooth") else { continue }
-                var l = "\(strv(m["name"])): sending \(fmt(r.up)), receiving \(fmt(r.down))"
-                if let up = r.up, up > 0 { l += String(format: ". A 4 MB copy would take about %.0f s.", 4 * 1_048_576 / up) }
-                lines.append(l)
-            }
-            DispatchQueue.main.async {
-                self.closeNote()
-                self.info(lines.isEmpty ? "The test did not run." : lines.joined(separator: "\n"))
-            }
-        }
+        if speedWindow == nil { speedWindow = SpeedWindow(engine: engine) }
+        speedWindow?.show()
     }
 
     @objc private func setKeep(_ s: NSMenuItem) { engine.store.set("keep_seconds", s.tag) }
@@ -620,5 +604,143 @@ final class Shell: NSObject, EngineUI, NSMenuDelegate {
         let text = engine.logSnapshot().compactMap { (try? JSONSerialization.data(withJSONObject: $0)).map { String(decoding: $0, as: UTF8.self) } }
             .joined(separator: "\n") + "\n"
         try? text.write(to: url, atomically: true, encoding: .utf8)
+    }
+}
+
+
+func rateText(_ v: Double?) -> String {
+    guard let v = v, v > 0 else { return "-" }
+    return v >= 1_048_576 ? String(format: "%.2f MB/s", v / 1_048_576) : String(format: "%.1f KB/s", v / 1024)
+}
+
+/// Live speed test: choose a machine, test the network or Bluetooth link, watch it run.
+final class SpeedWindow: NSObject {
+    let engine: Engine
+    private let win: NSWindow
+    private let who = NSPopUpButton()
+    private let net = NSButton(title: "Test Network (10 MB)", target: nil, action: nil)
+    private let ble = NSButton(title: "Test Bluetooth (64 KB)", target: nil, action: nil)
+    private let halt = NSButton(title: "Stop", target: nil, action: nil)
+    private let links = NSTextField(labelWithString: "")
+    private let status = NSTextField(labelWithString: "")
+    private let live = NSTextField(labelWithString: " ")
+    private let bar = NSProgressIndicator()
+    private let results = NSTextView()
+    private var running = false
+    private var stop = false
+    private var ids: [String] = []
+
+    init(engine: Engine) {
+        self.engine = engine
+        win = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 380), styleMask: [.titled, .closable, .resizable],
+                       backing: .buffered, defer: false)
+        super.init()
+        win.title = "ClipBridge Speed Test"
+        win.isReleasedWhenClosed = false
+        for (b, sel) in [(net, #selector(testNet)), (ble, #selector(testBle)), (halt, #selector(doStop))] {
+            b.target = self; b.action = sel; b.bezelStyle = .rounded
+        }
+        who.target = self; who.action = #selector(refresh)
+        live.font = .monospacedDigitSystemFont(ofSize: 22, weight: .semibold)
+        bar.isIndeterminate = false; bar.minValue = 0; bar.maxValue = 1; bar.style = .bar
+        results.isEditable = false
+        results.font = .systemFont(ofSize: 12)
+        let scroll = NSScrollView()
+        scroll.documentView = results
+        scroll.hasVerticalScroller = true
+        results.autoresizingMask = [.width]
+        let buttons = NSStackView(views: [net, ble, halt])
+        let top = NSStackView(views: [NSTextField(labelWithString: "Machine"), who])
+        let stack = NSStackView(views: [top, buttons, links, status, bar, live, scroll])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 8
+        stack.edgeInsets = NSEdgeInsets(top: 14, left: 14, bottom: 14, right: 14)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        win.contentView = NSView()
+        win.contentView!.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: win.contentView!.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: win.contentView!.trailingAnchor),
+            stack.topAnchor.constraint(equalTo: win.contentView!.topAnchor),
+            stack.bottomAnchor.constraint(equalTo: win.contentView!.bottomAnchor),
+            bar.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -28),
+            scroll.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -28),
+            scroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 120),
+            who.widthAnchor.constraint(greaterThanOrEqualToConstant: 300),
+        ])
+        Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+            guard let self = self, self.win.isVisible, !self.running else { return }
+            self.refresh()
+        }
+    }
+
+    func show() {
+        who.removeAllItems()
+        ids = engine.members().map { strv($0["id"]) }
+        for m in engine.members() { who.addItem(withTitle: strv(m["name"])) }
+        refresh()
+        win.center()
+        NSApp.activate(ignoringOtherApps: true)
+        win.makeKeyAndOrderFront(nil)
+    }
+
+    private var mid: String? { who.indexOfSelectedItem >= 0 && who.indexOfSelectedItem < ids.count ? ids[who.indexOfSelectedItem] : nil }
+
+    @objc private func refresh() {
+        guard let m = mid else {
+            links.stringValue = "No other machine in the group yet."
+            net.isEnabled = false; ble.isEnabled = false; halt.isEnabled = false
+            return
+        }
+        let n = engine.hasSession(m, kind: "network"), b = engine.hasSession(m, kind: "bluetooth")
+        links.stringValue = "Network: \(n ? "connected" : "not connected")     Bluetooth: \(b ? "connected" : "not connected")     Copies go by: \((engine.route(m) ?? "nothing").capitalized)"
+        net.isEnabled = n && !running
+        ble.isEnabled = b && !running
+        halt.isEnabled = running
+    }
+
+    @objc private func testNet() { start("network") }
+    @objc private func testBle() { start("bluetooth") }
+    @objc private func doStop() { stop = true }
+
+    private func start(_ kind: String) {
+        guard let m = mid, !running else { return }
+        running = true; stop = false
+        refresh()
+        let name = engine.nameOf(m), title = kind == "network" ? "Network" : "Bluetooth"
+        let words = ["ping": "Round trip", "up": "Sending", "down": "Receiving"]
+        spawn {
+            let r = self.engine.speedTest(m, kind: kind, progress: { phase, done, total, rate, el, note in
+                DispatchQueue.main.async {
+                    if phase == "ping" {
+                        self.status.stringValue = "\(title) to \(name): \(note)"
+                        self.bar.doubleValue = 0
+                        return
+                    }
+                    self.status.stringValue = String(format: "%@ to %@: %@ %.2f of %.2f MB, %.1f s", title, name, words[phase] ?? phase,
+                                                     Double(done) / 1_048_576, Double(total) / 1_048_576, el) + (note.isEmpty ? "" : "  (\(note))")
+                    self.bar.doubleValue = total > 0 ? Double(done) / Double(total) : 0
+                    self.live.stringValue = "\(words[phase] ?? phase) \(rateText(rate))"
+                }
+            }, cancelled: { self.stop })
+            let f = DateFormatter(); f.dateFormat = "HH:mm:ss"
+            var line = "\(f.string(from: Date()))  \(title) to \(name): "
+            if let r = r {
+                let sz = { (n: Int) in n >= 1_048_576 ? "\(n / 1_048_576) MB" : "\(n / 1024) KB" }
+                line += r.pingMs.map { String(format: "ping %.0f ms, ", $0) } ?? "ping failed, "
+                line += "sending \(rateText(r.up)) (\(sz(r.upSize))), receiving \(rateText(r.down)) (\(sz(r.downSize)))"
+                if r.fallback { line += ". Slow link: tested with the smaller size." }
+                if kind == "bluetooth", let up = r.up, up > 0 { line += String(format: " A 4 MB copy would take about %.0f s.", 4 * 1_048_576 / up) }
+            } else {
+                line += "not connected by \(kind)."
+            }
+            DispatchQueue.main.async {
+                self.results.textStorage?.append(NSAttributedString(string: line + "\n", attributes: [.font: NSFont.systemFont(ofSize: 12), .foregroundColor: NSColor.labelColor]))
+                self.status.stringValue = self.stop ? "Stopped." : "Done."
+                self.running = false
+                self.refresh()
+            }
+        }
     }
 }

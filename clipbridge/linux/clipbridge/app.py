@@ -246,7 +246,7 @@ class Shell:
         self.netlim.set_active_id(str(self.e.network_limit() // (1024 * 1024)))
         self.netlim.connect("changed", lambda c: self.e.store.set("network_limit_mb", int(c.get_active_id())))
         row.pack_start(self.netlim, False, False, 0)
-        speed = Gtk.Button(label="Test Bluetooth speed")
+        speed = Gtk.Button(label="Speed test")
         speed.connect("clicked", self._speed_test)
         row.pack_start(speed, False, False, 0)
 
@@ -505,23 +505,7 @@ class Shell:
         threading.Thread(target=run, daemon=True).start()
 
     def _speed_test(self, *a):
-        ble = [m for m in self.e.members() if self.e.has_session(m["id"], "bluetooth")]
-        if not ble:
-            return self._info("No machine is connected by Bluetooth right now. Choose \"Bluetooth only\" or "
-                              "turn Wi-Fi off on one machine, wait for it to connect, then test again.")
-        self.status.set_text("Testing Bluetooth speed (64 KB each way, up to 4 minutes per machine)...")
-
-        def run():
-            lines = []
-            for m in ble:
-                r = self.e.speed_test(m["id"], "bluetooth")
-                fmt = lambda v: f"{v / 1024:.1f} KB/s" if v else "timed out"
-                if r:
-                    up = r["up"]
-                    lines.append(f"{m['name']}: sending {fmt(up)}, receiving {fmt(r['down'])}"
-                                 + (f". A 4 MB copy would take about {4 * 1048576 / up:.0f} s." if up else ""))
-            GLib.idle_add(self._info, "\n".join(lines) or "The test did not run.")
-        threading.Thread(target=run, daemon=True).start()
+        SpeedWindow(self).win.present()
 
     def _export(self, *a):
         path = os.path.expanduser(f"~/clipbridge-log-{self.e.me['name'].replace(' ', '_')}-{time.strftime('%Y%m%d-%H%M%S')}.jsonl")
@@ -529,3 +513,126 @@ class Shell:
             for line in self.e.log_lines:
                 f.write(json.dumps(line) + "\n")
         self._info(f"Saved {path}")
+
+
+def rate_text(v):
+    if not v:
+        return "-"
+    return f"{v / 1048576:.2f} MB/s" if v >= 1048576 else f"{v / 1024:.1f} KB/s"
+
+
+class SpeedWindow:
+    """Live speed test: choose a machine, test the network or Bluetooth link, watch it run."""
+
+    def __init__(self, shell):
+        self.sh, self.e = shell, shell.e
+        self.running = False
+        self.stop = False
+        w = self.win = Gtk.Window(title="ClipBridge Speed Test", transient_for=shell.win)
+        w.set_default_size(520, 360)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin=12)
+        w.add(box)
+        row = Gtk.Box(spacing=6)
+        box.pack_start(row, False, False, 0)
+        row.pack_start(Gtk.Label(label="Machine"), False, False, 0)
+        self.who = Gtk.ComboBoxText()
+        for m in self.e.members():
+            self.who.append(m["id"], m["name"])
+        self.who.set_active(0)
+        self.who.connect("changed", lambda *_: self._links())
+        row.pack_start(self.who, True, True, 0)
+        row = Gtk.Box(spacing=6)
+        box.pack_start(row, False, False, 0)
+        self.net = Gtk.Button(label="Test network (10 MB)")
+        self.net.connect("clicked", lambda *_: self._start("network"))
+        self.ble = Gtk.Button(label="Test Bluetooth (64 KB)")
+        self.ble.connect("clicked", lambda *_: self._start("bluetooth"))
+        self.halt = Gtk.Button(label="Stop")
+        self.halt.connect("clicked", lambda *_: setattr(self, "stop", True))
+        for x in (self.net, self.ble, self.halt):
+            row.pack_start(x, False, False, 0)
+        self.links = Gtk.Label(xalign=0)
+        self.status = Gtk.Label(xalign=0)
+        self.bar = Gtk.ProgressBar()
+        self.live = Gtk.Label(xalign=0)
+        self.live.set_markup("<big> </big>")
+        for x in (self.links, self.status, self.bar, self.live):
+            box.pack_start(x, False, False, 0)
+        sw = Gtk.ScrolledWindow()
+        self.results = Gtk.TextView(editable=False)
+        sw.add(self.results)
+        box.pack_start(sw, True, True, 0)
+        box.show_all()
+        self._links()
+        GLib.timeout_add(500, self._tick)
+
+    def _mid(self):
+        return self.who.get_active_id()
+
+    def _links(self):
+        mid = self._mid()
+        if not mid:
+            self.links.set_text("No other machine in the group yet.")
+            self.net.set_sensitive(False)
+            self.ble.set_sensitive(False)
+            return
+        net, ble = self.e.has_session(mid, "network"), self.e.has_session(mid, "bluetooth")
+        self.links.set_text(f"Network: {'connected' if net else 'not connected'}     "
+                            f"Bluetooth: {'connected' if ble else 'not connected'}     "
+                            f"Copies go by: {(self.e.route(mid) or 'nothing').capitalize()}")
+        self.net.set_sensitive(net and not self.running)
+        self.ble.set_sensitive(ble and not self.running)
+        self.halt.set_sensitive(self.running)
+
+    def _tick(self):
+        if not self.win.get_visible():
+            return False
+        if not self.running:
+            self._links()
+        return True
+
+    def _start(self, kind):
+        mid = self._mid()
+        if not mid or self.running:
+            return
+        self.running, self.stop = True, False
+        self._links()
+        name = self.e.name_of(mid)
+        words = {"ping": "Round trip", "up": "Sending", "down": "Receiving"}
+
+        def progress(phase, done, total, rate, elapsed, note):
+            def show():
+                if phase == "ping":
+                    self.status.set_text(f"{kind.capitalize()} to {name}: {note}")
+                    self.bar.set_fraction(0)
+                    return False
+                self.status.set_text(f"{kind.capitalize()} to {name}: {words[phase]} {done / 1048576:.2f} of "
+                                     f"{total / 1048576:.2f} MB, {elapsed:.1f} s" + (f"  ({note})" if note else ""))
+                self.bar.set_fraction(done / total if total else 0)
+                self.live.set_markup(f"<big><b>{words[phase]} {rate_text(rate)}</b></big>")
+                return False
+            GLib.idle_add(show)
+
+        def run():
+            r = self.e.speed_test(mid, kind, progress, lambda: self.stop)
+            if r is None:
+                line = f"{kind.capitalize()} to {name}: not connected by {kind}."
+            else:
+                sz = lambda d: f"{r.get(d + '_size', 0) / 1048576:g} MB" if r.get(d + '_size', 0) >= 1048576 else f"{r.get(d + '_size', 0) // 1024} KB"
+                line = (f"{time.strftime('%H:%M:%S')}  {kind.capitalize()} to {name}: "
+                        f"ping {r['ping_ms']:.0f} ms, " if r["ping_ms"] else f"{time.strftime('%H:%M:%S')}  {kind.capitalize()} to {name}: ping failed, ")
+                line += f"sending {rate_text(r.get('up'))} ({sz('up')}), receiving {rate_text(r.get('down'))} ({sz('down')})"
+                if r["fallback"]:
+                    line += ". Slow link: tested with the smaller size."
+                if kind == "bluetooth" and r.get("up"):
+                    line += f" A 4 MB copy would take about {4 * 1048576 / r['up']:.0f} s."
+
+            def done():
+                buf = self.results.get_buffer()
+                buf.insert(buf.get_end_iter(), line + "\n")
+                self.status.set_text("Stopped." if self.stop else "Done.")
+                self.running = False
+                self._links()
+                return False
+            GLib.idle_add(done)
+        threading.Thread(target=run, daemon=True).start()

@@ -140,8 +140,17 @@ def test_everything():
     assert "dropped as echo" == b.log_lines[-1]["what"]
 
     # --- speed test over the network connection, both directions
-    r = a.speed_test(b.me["id"], kind="network", size=64 * 1024)
-    assert r and r["up"] and r["down"], r
+    seen_phases = set()
+    r = a.speed_test(b.me["id"], kind="network", progress=lambda **k: seen_phases.add(k["phase"]))
+    assert r and r["up"] and r["down"] and r["ping_ms"] is not None and r["up_size"] == 10 * 1024 * 1024, r
+    assert {"ping", "up", "down"} <= seen_phases
+    # a link too slow for 10 MB in the time allowed falls back to 1 MB
+    from clipbridge import engine as E
+    saved = E.SPEED_PLANS["network"]
+    E.SPEED_PLANS["network"], E.SPEED_CHECK_AFTER = (16 * 1024 * 1024, saved[1], 0.001, 512), 0.0
+    r = a.speed_test(b.me["id"], kind="network")
+    E.SPEED_PLANS["network"], E.SPEED_CHECK_AFTER = saved, 2.0
+    assert r["fallback"] and r["up_size"] == 1024 * 1024 and r["up"] and r["down"], r
     assert a.speed_test(b.me["id"], kind="bluetooth") is None
 
     # --- choosing a path: Bluetooth only, with no Bluetooth connection, leaves nobody reachable

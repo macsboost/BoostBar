@@ -420,7 +420,7 @@ namespace ClipBridge
             var nl = Add(m.Items, "Largest copy on the network", () => { });
             foreach (var mb in Limits.NetworkChoicesMB)
             { var v = mb; Add(nl.DropDownItems, v == 1024 ? "1 GB" : v + " MB", () => Engine.Store.Set("network_limit_mb", v), Engine.NetworkLimit == v * 1024 * 1024); }
-            Add(m.Items, "Test Bluetooth speed...", SpeedTest);
+            Add(m.Items, "Speed test...", SpeedTest);
             var k = Add(m.Items, "Keep copies available for", () => { });
             foreach (var kv in new[] { Tuple.Create(120, "2 minutes"), Tuple.Create(300, "5 minutes"), Tuple.Create(900, "15 minutes") })
             { int secs = kv.Item1; Add(k.DropDownItems, kv.Item2, () => Engine.Store.Set("keep_seconds", secs), (int)Engine.KeepSeconds == secs); }
@@ -433,23 +433,11 @@ namespace ClipBridge
             Add(m.Items, "Quit ClipBridge Beta", () => { icon.Visible = false; Application.Exit(); });
         }
 
+        SpeedForm speedForm;
         void SpeedTest()
         {
-            var ble = Engine.Members().Where(x => Engine.HasSession(x.Str("id"), "bluetooth")).ToList();
-            if (ble.Count == 0) { Info("No machine is connected by Bluetooth right now. Choose Send by > Bluetooth only, or turn Wi-Fi off on one machine, wait for it to connect, then test again."); return; }
-            Note("Testing Bluetooth speed\n\n64 KB each way, up to 4 minutes per machine...", "speed");
-            T.Spawn(() =>
-            {
-                var lines = new List<string>();
-                string F(double? v) => v.HasValue ? $"{v.Value / 1024:0.0} KB/s" : "timed out";
-                foreach (var mem in ble)
-                {
-                    var r = Engine.SpeedTest(mem.Str("id"), "bluetooth");
-                    if (r == null) continue;
-                    lines.Add($"{mem.Str("name")}: sending {F(r[0])}, receiving {F(r[1])}" + (r[0] > 0 ? $". A 4 MB copy would take about {4 * 1048576 / r[0].Value:0} s." : ""));
-                }
-                Post(() => { CloseNote(); Info(lines.Count == 0 ? "The test did not run." : string.Join("\n", lines)); });
-            });
+            if (speedForm == null || speedForm.IsDisposed) speedForm = new SpeedForm(Engine);
+            speedForm.ShowNow();
         }
 
         void AddMachine()
@@ -552,6 +540,101 @@ namespace ClipBridge
         {
             using (var d = new SaveFileDialog { FileName = $"clipbridge-log-{Engine.Me.Str("name").Replace(' ', '_')}-{DateTime.Now:yyyyMMdd-HHmmss}.jsonl", Filter = "Log (*.jsonl)|*.jsonl" })
                 if (d.ShowDialog() == DialogResult.OK) File.WriteAllText(d.FileName, string.Join("\n", Engine.LogSnapshot().Select(J.Write)) + "\n");
+        }
+    }
+
+    /// Live speed test: choose a machine, test the network or Bluetooth link, watch it run.
+    sealed class SpeedForm : Form
+    {
+        readonly Engine e;
+        readonly ComboBox who = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 340 };
+        readonly Button net = new Button { Text = "Test network (10 MB)", AutoSize = true };
+        readonly Button ble = new Button { Text = "Test Bluetooth (64 KB)", AutoSize = true };
+        readonly Button halt = new Button { Text = "Stop", AutoSize = true };
+        readonly Label links = new Label { AutoSize = true }, status = new Label { AutoSize = true };
+        readonly Label live = new Label { AutoSize = true, Font = new Font("Segoe UI", 16f, FontStyle.Bold) };
+        readonly ProgressBar bar = new ProgressBar { Maximum = 1000, Width = 520, Height = 16 };
+        readonly TextBox results = new TextBox { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Width = 520, Height = 130, BackColor = Color.White };
+        readonly Timer timer = new Timer { Interval = 500 };
+        List<string> ids = new List<string>();
+        volatile bool running, stop;
+
+        public SpeedForm(Engine engine)
+        {
+            e = engine;
+            Text = "ClipBridge Speed Test"; StartPosition = FormStartPosition.CenterScreen; AutoSize = true; AutoSizeMode = AutoSizeMode.GrowAndShrink;
+            Font = new Font("Segoe UI", 9f); Padding = new Padding(12);
+            var flow = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, AutoSize = true, WrapContents = false, Dock = DockStyle.Fill };
+            var top = new FlowLayoutPanel { AutoSize = true };
+            top.Controls.Add(new Label { Text = "Machine", AutoSize = true, Padding = new Padding(0, 6, 0, 0) }); top.Controls.Add(who);
+            var btns = new FlowLayoutPanel { AutoSize = true };
+            btns.Controls.AddRange(new Control[] { net, ble, halt });
+            flow.Controls.AddRange(new Control[] { top, btns, links, status, bar, live, results });
+            Controls.Add(flow);
+            net.Click += (s, a) => Start("network");
+            ble.Click += (s, a) => Start("bluetooth");
+            halt.Click += (s, a) => stop = true;
+            who.SelectedIndexChanged += (s, a) => Refresh2();
+            timer.Tick += (s, a) => { if (!running) Refresh2(); };
+            timer.Start();
+            FormClosed += (s, a) => timer.Stop();
+        }
+
+        public void ShowNow()
+        {
+            who.Items.Clear(); ids = new List<string>();
+            foreach (var m in e.Members()) { ids.Add(m.Str("id")); who.Items.Add(m.Str("name")); }
+            if (who.Items.Count > 0) who.SelectedIndex = 0;
+            Refresh2();
+            Show(); Activate();
+        }
+
+        string Mid => who.SelectedIndex >= 0 && who.SelectedIndex < ids.Count ? ids[who.SelectedIndex] : null;
+
+        void Refresh2()
+        {
+            var m = Mid;
+            if (m == null) { links.Text = "No other machine in the group yet."; net.Enabled = ble.Enabled = halt.Enabled = false; return; }
+            bool n = e.HasSession(m, "network"), b = e.HasSession(m, "bluetooth");
+            var r = e.Route(m);
+            links.Text = $"Network: {(n ? "connected" : "not connected")}     Bluetooth: {(b ? "connected" : "not connected")}     Copies go by: {(r == null ? "Nothing" : char.ToUpper(r[0]) + r.Substring(1))}";
+            net.Enabled = n && !running; ble.Enabled = b && !running; halt.Enabled = running;
+        }
+
+        static string Rate(double? v) => !v.HasValue || v.Value <= 0 ? "-" : v.Value >= 1048576 ? $"{v.Value / 1048576:0.00} MB/s" : $"{v.Value / 1024:0.0} KB/s";
+
+        void Start(string kind)
+        {
+            var m = Mid;
+            if (m == null || running) return;
+            running = true; stop = false; Refresh2();
+            string name = e.NameOf(m), title = kind == "network" ? "Network" : "Bluetooth";
+            var words = new Dictionary<string, string> { ["ping"] = "Round trip", ["up"] = "Sending", ["down"] = "Receiving" };
+            T.Spawn(() =>
+            {
+                var r = e.SpeedTest(m, kind, (phase, done, total, rate, el, note) => BeginInvoke((Action)(() =>
+                {
+                    if (phase == "ping") { status.Text = $"{title} to {name}: {note}"; bar.Value = 0; return; }
+                    status.Text = $"{title} to {name}: {words[phase]} {done / 1048576.0:0.00} of {total / 1048576.0:0.00} MB, {el:0.0} s" + (note.Length > 0 ? $"  ({note})" : "");
+                    bar.Value = total > 0 ? (int)Math.Min(1000, 1000.0 * done / total) : 0;
+                    live.Text = $"{words[phase]} {Rate(rate)}";
+                })), () => stop);
+                string Sz(int n) => n >= 1048576 ? $"{n / 1048576} MB" : $"{n / 1024} KB";
+                var line = $"{DateTime.Now:HH:mm:ss}  {title} to {name}: ";
+                if (r == null) line += $"not connected by {kind}.";
+                else
+                {
+                    line += (r.PingMs.HasValue ? $"ping {r.PingMs.Value:0} ms, " : "ping failed, ") + $"sending {Rate(r.Up)} ({Sz(r.UpSize)}), receiving {Rate(r.Down)} ({Sz(r.DownSize)})";
+                    if (r.Fallback) line += ". Slow link: tested with the smaller size.";
+                    if (kind == "bluetooth" && r.Up > 0) line += $" A 4 MB copy would take about {4 * 1048576 / r.Up.Value:0} s.";
+                }
+                BeginInvoke((Action)(() =>
+                {
+                    results.AppendText(line + "\r\n");
+                    status.Text = stop ? "Stopped." : "Done.";
+                    running = false; Refresh2();
+                }));
+            });
         }
     }
 }

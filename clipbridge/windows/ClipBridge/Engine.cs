@@ -16,6 +16,15 @@ namespace ClipBridge
         public const int NetworkMax = 1024 * 1024 * 1024, SpeedTestBytes = 64 * 1024;
         public static readonly int[] NetworkChoicesMB = { 128, 256, 512, 1024 };
         public static readonly string[] RouteModes = { "auto", "network", "bluetooth", "relay" };
+        public const int SpeedMax = 16 * 1024 * 1024;
+        public static double SpeedCheckAfter = 2.0;
+        /// Speed test per path: first size, the smaller size used when the first would take too long, that limit in
+        /// seconds, and the piece size.
+        public static readonly Dictionary<string, Tuple<int, int, double, int>> SpeedPlans = new Dictionary<string, Tuple<int, int, double, int>>
+        {
+            ["network"] = Tuple.Create(10 * 1024 * 1024, 1024 * 1024, 20.0, 256 * 1024),
+            ["bluetooth"] = Tuple.Create(64 * 1024, 16 * 1024, 60.0, 2 * 1024),
+        };
         public const double BluetoothSeconds = 60, DefaultBleRate = 20000, Invite = 120;
         public const int InviteTries = 5, KeepDefault = 900;
         public static int Chunk(string kind) => kind == "bluetooth" ? 2 * 1024 : 32 * 1024;
@@ -138,6 +147,107 @@ namespace ClipBridge
         public LastCopy Last { get; private set; }
         public readonly Dictionary<string, double> BleRate = new Dictionary<string, double>();
         readonly Dictionary<string, ManualResetEventSlim> probes = new Dictionary<string, ManualResetEventSlim>();
+        sealed class SpeedRun { public int Size, Bytes; public DateTime T0 = DateTime.UtcNow; public List<Tuple<double, int>> Samples = new List<Tuple<double, int>> { Tuple.Create(0.0, 0) }; public volatile bool Stop; public ManualResetEventSlim Done = new ManualResetEventSlim(); }
+        readonly Dictionary<string, SpeedRun> speedRuns = new Dictionary<string, SpeedRun>();     // speed tests this machine runs
+        readonly Dictionary<string, int[]> speedIn = new Dictionary<string, int[]>();            // another machine's sending test: bytes, size
+        readonly HashSet<string> speedStop = new HashSet<string>();                              // tests another machine asked us to stop
+
+        public sealed class SpeedResult { public double? PingMs, Up, Down; public int UpSize, DownSize; public bool Fallback; }
+
+        /// Round trip of one small message, in milliseconds, or null.
+        public double? Ping(Session s, double timeout = 10)
+        {
+            var n = C.Hex(C.Random(4)); var ev = new ManualResetEventSlim();
+            lock (probes) probes[n] = ev;
+            var t0 = T.Now(); bool ok = false;
+            try { s.SendJson(new D { ["t"] = "probe", ["n"] = n, ["want"] = 0 }); ok = ev.Wait(TimeSpan.FromSeconds(timeout)); } catch { }
+            lock (probes) probes.Remove(n);
+            return ok ? (T.Now() - t0) * 1000 : (double?)null;
+        }
+
+        /// Tests this member's connection of the given kind: ping, then sending, then receiving. Blocks.
+        /// `progress(phase, done, total, rate, elapsed, note)` is called about five times a second; phase is "ping",
+        /// "up" or "down" and rate is bytes per second over the last second. Null with no such connection.
+        public SpeedResult SpeedTest(string mid, string kind, Action<string, int, int, double, double, string> progress = null, Func<bool> cancelled = null)
+        {
+            progress = progress ?? ((a, b, c, d, e, f) => { });
+            cancelled = cancelled ?? (() => false);
+            var s = SessionFor(mid, kind);
+            if (s == null || !Limits.SpeedPlans.TryGetValue(kind, out var plan)) return null;
+            var res = new SpeedResult();
+            progress("ping", 0, 0, 0, 0, "measuring the round trip");
+            res.PingMs = Ping(s);
+            progress("ping", 0, 0, 0, 0, res.PingMs.HasValue ? $"round trip {res.PingMs.Value:0} ms" : "no answer");
+            foreach (var d in new[] { "up", "down" })
+            {
+                if (cancelled() || !IsLive(s)) continue;
+                int size = plan.Item1;
+                var r = SpeedRun1(s, d, size, plan.Item4, plan.Item3, true, progress, cancelled);
+                if (r == -1) { res.Fallback = true; size = plan.Item2; r = SpeedRun1(s, d, size, plan.Item4, plan.Item3 * 3, false, progress, cancelled); }
+                double? v = r > 0 ? r : (double?)null;
+                if (d == "up") { res.Up = v; res.UpSize = size; } else { res.Down = v; res.DownSize = size; }
+            }
+            if (kind == "bluetooth" && res.Up.HasValue) lock (BleRate) BleRate[mid] = res.Up.Value;
+            string F(double? v) => !v.HasValue ? "failed" : v.Value >= 1048576 ? $"{v.Value / 1048576:0.00} MB/s" : $"{v.Value / 1024:0.0} KB/s";
+            Log(new D { ["what"] = "speed test", ["src"] = kind, ["peer"] = mid, ["note"] = (res.PingMs.HasValue ? $"ping {res.PingMs.Value:0} ms" : "ping failed") + $", sending {F(res.Up)}, receiving {F(res.Down)}" + (res.Fallback ? " (slow link: smaller test)" : "") });
+            return res;
+        }
+
+        /// One direction. Returns bytes per second, -1 when the first size would take longer than `limit`, 0 when it failed or was stopped.
+        double SpeedRun1(Session s, string direction, int size, int piece, double limit, bool mayFallBack, Action<string, int, int, double, double, string> progress, Func<bool> cancelled)
+        {
+            var tid = C.Random(8); var h = C.Hex(tid);
+            var st = new SpeedRun { Size = size };
+            lock (speedRuns) speedRuns[h] = st;
+            double result = 0;
+            try
+            {
+                s.SendJson(new D { ["t"] = "speed", ["id"] = h, ["dir"] = direction, ["size"] = size, ["piece"] = piece });
+                if (direction == "up")
+                    T.Spawn(() =>
+                    {
+                        var zeros = new byte[piece];
+                        try { for (int i = 0; i < size && !st.Stop; i += piece) s.SendChunk(tid, size - i >= piece ? zeros : new byte[size - i]); }
+                        catch { st.Stop = true; }
+                    });
+                while (true)
+                {
+                    bool finished = st.Done.Wait(200);
+                    double el = (DateTime.UtcNow - st.T0).TotalSeconds;
+                    int done; Tuple<double, int> old;
+                    lock (speedRuns) { done = st.Bytes; old = st.Samples.LastOrDefault(x => el - x.Item1 >= 1.0) ?? st.Samples[0]; }
+                    double rate = el > old.Item1 ? (done - old.Item2) / (el - old.Item1) : 0;
+                    progress(direction, done, size, rate, el, "");
+                    if (finished) { result = el > 0 ? size / el : 0; return result; }
+                    if (cancelled() || !IsLive(s)) return 0;
+                    if (mayFallBack && el > Limits.SpeedCheckAfter && (done == 0 || el * size / done > limit))
+                    { progress(direction, done, size, rate, el, "slow link: trying a smaller test"); return -1; }
+                    if ((done == 0 && el > 15) || el > Math.Max(limit * 3, 30)) return 0;
+                }
+            }
+            catch { return 0; }
+            finally
+            {
+                st.Stop = true;
+                lock (speedRuns) speedRuns.Remove(h);
+                if (result <= 0) try { s.SendJson(new D { ["t"] = "speed_stop", ["id"] = h }); } catch { }
+            }
+        }
+
+        void SpeedServe(Session s, string h, int size, int piece)
+        {
+            var tid = C.Unhex(h); var zeros = new byte[piece];
+            try
+            {
+                for (int i = 0; i < size; i += piece)
+                {
+                    lock (speedStop) if (speedStop.Contains(h)) break;
+                    s.SendChunk(tid, size - i >= piece ? zeros : new byte[size - i]);
+                }
+            }
+            catch { }
+            lock (speedStop) speedStop.Remove(h);
+        }
         public Invite Invite { get; private set; }
         public IRelay Relay;
         public readonly List<ITransport> Transports = new List<ITransport>();
@@ -447,29 +557,6 @@ namespace ClipBridge
 
         public Session SessionFor(string mid, string kind) { lock (gate) return sessions.TryGetValue(mid, out var l) ? l.FirstOrDefault(x => x.Kind == kind) : null; }
 
-        /// Times `size` bytes each way over this member's connection of the given kind. Blocks.
-        /// Returns {up, down} in bytes per second (null where it timed out), or null if there is no such connection.
-        public double?[] SpeedTest(string mid, string kind = "bluetooth", int size = Limits.SpeedTestBytes, double timeout = 120)
-        {
-            var s = SessionFor(mid, kind);
-            if (s == null) return null;
-            var o = new double?[2];
-            for (int i = 0; i < 2; i++)
-            {
-                var n = C.Hex(C.Random(4)); var ev = new ManualResetEventSlim();
-                lock (probes) probes[n] = ev;
-                var t0 = T.Now(); bool ok = false;
-                try { s.SendJson(new D { ["t"] = "probe", ["n"] = n, ["pad"] = new string('0', i == 0 ? size : 0), ["want"] = i == 0 ? 0 : size }); ok = ev.Wait(TimeSpan.FromSeconds(timeout)); } catch { }
-                lock (probes) probes.Remove(n);
-                var dt = T.Now() - t0;
-                o[i] = ok && dt > 0 ? size / dt : (double?)null;
-            }
-            if (kind == "bluetooth" && o[0].HasValue) lock (BleRate) BleRate[mid] = o[0].Value;
-            string F(string d, double? v) => v.HasValue ? $"{d} {v.Value / 1024:0.0} KB/s" : d + " timed out";
-            Log(new D { ["what"] = "speed test", ["src"] = kind, ["peer"] = mid, ["size"] = size, ["note"] = F("up", o[0]) + " " + F("down", o[1]) });
-            return o;
-        }
-
         // ---- receiving -----------------------------------------------------------------------------------
         void OnJson(Session s, D m)
         {
@@ -503,6 +590,28 @@ namespace ClipBridge
                     if (has) FailRecv(id, "cancelled", "cancelled");
                     if (t2 != null && t2.Direction == "send") lock (t2.Peers) if (t2.Peers.TryGetValue(s.PeerId, out var ps)) ps.State = "cancelled";
                     break;
+                case "speed":
+                    {
+                        var h = m.Str("id"); var size = (int)Math.Max(0, Math.Min(m.Int("size"), Limits.SpeedMax));
+                        var piece = (int)Math.Max(512, Math.Min(m.Int("piece") == 0 ? 2048 : m.Int("piece"), 256 * 1024));
+                        if (h.Length != 16) break;
+                        if (m.Str("dir") == "up") lock (speedRuns) speedIn[h] = new[] { 0, size };
+                        else T.Spawn(() => SpeedServe(s, h, size, piece));
+                        break;
+                    }
+                case "speed_got":
+                    lock (speedRuns)
+                        if (speedRuns.TryGetValue(m.Str("id"), out var sr))
+                        {
+                            sr.Bytes = (int)m.Int("bytes");
+                            sr.Samples.Add(Tuple.Create((DateTime.UtcNow - sr.T0).TotalSeconds, sr.Bytes));
+                            if (sr.Bytes >= sr.Size) sr.Done.Set();
+                        }
+                    break;
+                case "speed_stop":
+                    lock (speedStop) speedStop.Add(m.Str("id"));
+                    lock (speedRuns) speedIn.Remove(m.Str("id"));
+                    break;
                 case "probe":
                     var want = (int)Math.Max(0, Math.Min(m.Int("want"), Limits.SpeedTestBytes));
                     try { s.SendJson(new D { ["t"] = "probe_ack", ["n"] = m.Str("n"), ["pad"] = new string('0', want) }); } catch { }
@@ -524,6 +633,23 @@ namespace ClipBridge
         void OnChunk(Session s, byte[] tidRaw, byte[] data)
         {
             var tid = C.Hex(tidRaw);
+            int got = -1;
+            lock (speedRuns)
+            {
+                if (speedIn.TryGetValue(tid, out var inc))          // another machine's sending test
+                {
+                    inc[0] += data.Length; got = inc[0];
+                    if (inc[0] >= inc[1]) speedIn.Remove(tid);
+                }
+                else if (speedRuns.TryGetValue(tid, out var st))    // our receiving test
+                {
+                    st.Bytes += data.Length;
+                    st.Samples.Add(Tuple.Create((DateTime.UtcNow - st.T0).TotalSeconds, st.Bytes));
+                    if (st.Bytes >= st.Size) st.Done.Set();
+                    return;
+                }
+            }
+            if (got >= 0) { try { s.SendJson(new D { ["t"] = "speed_got", ["id"] = tid, ["bytes"] = got }); } catch { } return; }
             Recv r; int n;
             lock (gate)
             {
