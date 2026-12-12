@@ -650,6 +650,7 @@ final class StatusGraphView: NSView {
     }
 
     func target(at p: NSPoint) -> Target? {
+        if eyesRect.contains(p) { return nil }   // the eyes have no hover
         if networkRect.insetBy(dx: -2, dy: 0).contains(p) {
             if let row = netRowRects.first(where: { $0.rect.insetBy(dx: -3, dy: 0).contains(p) }) { return .network(row.id) }
             return .network(nil)
@@ -661,7 +662,6 @@ final class StatusGraphView: NSView {
         if thermalRect.insetBy(dx: -2, dy: 0).contains(p) { return .thermal }
         if boostRect.insetBy(dx: -2, dy: 0).contains(p) { return .boost }
         if weatherRect.insetBy(dx: -2, dy: 0).contains(p) { return .weather }
-        if let s = switchAt(p) { return s }
         if alertRect.insetBy(dx: -2, dy: 0).contains(p) { return .alerts }
         if diskRect.insetBy(dx: -2, dy: 0).contains(p) {
             // nearest LED to the pointer
