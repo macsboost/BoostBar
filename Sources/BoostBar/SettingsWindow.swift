@@ -1237,6 +1237,16 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             p.popup("Switch look", items: ["Toggle", "Decorator"], get: { LightPrefs.switchStyle }, set: { LightPrefs.switchStyle = $0; changed() })
             p.popup("Switch does", items: ["Turns the lights on and off", "Hangs the lights and takes them down"],
                     get: { LightPrefs.switchMode }, set: { LightPrefs.switchMode = $0; changed() })
+            p.header("Snow")
+            p.check("Snow", get: { LightPrefs.snowOn }, set: { LightPrefs.snowOn = $0; changed() })
+            p.popup("Amount", items: ["Light", "Medium", "Heavy", "Use the weather"],
+                    get: { max(1, min(4, LightPrefs.snow)) - 1 }, set: { LightPrefs.snow = $0 + 1; changed() })
+            p.note("Use the weather: it snows on the desktop when the weather gauge reports snow (light, medium or heavy by how fast it is falling; light for sleet), and stops when it stops. The weather gauge has to be on.")
+            p.check("Give snow its own switch", get: { LightPrefs.snowOwnSwitch }, set: { LightPrefs.snowOwnSwitch = $0; changed() })
+            p.note("Off: snow falls while the lights are on, and the light switch turns both off; untick Snow to keep the lights without it. On: the Snow tick is also a switch in the bar and the menu, and snow can fall without the lights.")
+            p.check("The weather's wind blows the snow (needs the weather gauge on)", get: { LightPrefs.snowWind }, set: { LightPrefs.snowWind = $0; changed() })
+            p.check("The pointer stirs the snow (near flakes more than far ones)", get: { LightPrefs.snowWisps }, set: { LightPrefs.snowWisps = $0; changed() })
+            p.check("Snow piles up along the bottom of the screen", get: { LightPrefs.snowPiles }, set: { LightPrefs.snowPiles = $0; changed() })
             p.header("Bulbs")
             p.popup("Bulbs", items: BulbType.allCases.map(\.title), get: { LightPrefs.type.rawValue }, set: { LightPrefs.type = BulbType(rawValue: $0) ?? .c9; changed(); p.refresh() },
                     trailing: p.makeCheck("Drip", get: { LightPrefs.drip }, set: { LightPrefs.drip = $0; changed() }, visible: { LightPrefs.type == .icicle }))
@@ -1255,7 +1265,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             p.popup("Screen edge", items: ["No lights on the screen edge", "Along the top of the screen", "Around the whole screen"],
                     get: { LightPrefs.edge }, set: { LightPrefs.edge = $0; changed(); p.refresh() },
                     trailing: p.makePopup(["Foreground", "Mid", "Background"], get: { LightPrefs.layer }, set: { LightPrefs.layer = $0; changed() }, visible: { LightPrefs.edge != 0 }))
-            p.note("Foreground hangs the screen's string over everything. Mid hangs it behind app windows. Background hangs it on the desktop, behind the desktop's icons and widgets as well.")
+            p.note("Foreground hangs the screen's string and the strings you hang yourself over everything. Mid hangs them behind app windows. Background hangs them on the desktop, behind the desktop's icons and widgets as well. Strings on app windows always hang on the window.")
             p.label { lights.layerStatus }
             p.check("Along the top of each app window too", get: { LightPrefs.onWindows }, set: { LightPrefs.onWindows = $0; changed() })
             p.label { lights.trackingStatus }
@@ -1308,15 +1318,6 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             p.text("OpenRGB address", placeholder: "127.0.0.1:6742", width: 160, get: { LightPrefs.openRGBAddress },
                    set: { let t = $0.trimmingCharacters(in: .whitespaces); LightPrefs.openRGBAddress = t.isEmpty ? "127.0.0.1:6742" : t; changed() })
             p.label { LightPrefs.openRGB ? lights.openRGB.status : "" }
-            p.header("Snow")
-            p.check("Give snow its own switch", get: { LightPrefs.snowOwnSwitch }, set: { LightPrefs.snowOwnSwitch = $0; changed(); p.refresh() })
-            p.check("Snow", indent: true, get: { LightPrefs.snowOn }, set: { LightPrefs.snowOn = $0; changed() }, visible: { LightPrefs.snowOwnSwitch })
-            p.note("Off: the snow comes and goes with the lights, and the light switch turns both off. On: snow has its own switch here and in the menu, so it can fall without the lights (or with them switched off).")
-            p.popup("Snow", items: ["Off", "Light", "Medium", "Heavy", "Use the weather"], get: { min(4, LightPrefs.snow) }, set: { LightPrefs.snow = $0; changed() })
-            p.note("Use the weather: it snows on the desktop when the weather gauge reports snow (light, medium or heavy by how fast it is falling; light for sleet), and stops when it stops. The weather gauge has to be on.")
-            p.check("The weather's wind blows the snow (needs the weather gauge on)", get: { LightPrefs.snowWind }, set: { LightPrefs.snowWind = $0; changed() })
-            p.check("The pointer stirs the snow (near flakes more than far ones)", get: { LightPrefs.snowWisps }, set: { LightPrefs.snowWisps = $0; changed() })
-            p.check("Snow piles up along the bottom of the screen", get: { LightPrefs.snowPiles }, set: { LightPrefs.snowPiles = $0; changed() })
             p.header("Windows")
             p.check("On every display", get: { LightPrefs.allDisplays }, set: { LightPrefs.allDisplays = $0; changed() })
             p.check("Leave the lights out of screenshots and screen sharing", get: { LightPrefs.hideFromCapture }, set: { LightPrefs.hideFromCapture = $0; changed() })

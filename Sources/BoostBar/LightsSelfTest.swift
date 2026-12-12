@@ -198,6 +198,12 @@ enum LightsSelfTest {
             let sc = LightScene(width: 800, height: 500, top: 0, bottom: 500, pixelScale: 1, look: lk, spans: [LightScene.Span(x0: 100, y0: 200, x1: 400, y1: 200, sag: 0, tag: 0, holes: [])])
             check("the screen's own string is told apart from the ones on windows (it can hang behind them)",
                   sc.strips.filter(\.edge).count == 4 && sc.strips.filter { !$0.edge }.count == 1)
+            // a string hung by hand shares the screen string's layer; one on a window stays in front
+            let both = LightScene(width: 800, height: 500, top: 0, bottom: 500, pixelScale: 1, look: lk,
+                                  spans: [LightScene.Span(x0: 100, y0: 300, x1: 400, y1: 300, sag: 0, tag: 7, holes: []),
+                                          LightScene.Span(x0: 100, y0: 200, x1: 400, y1: 200, sag: 0, tag: 0, holes: [])])
+            check("strings hung by hand go behind the windows with the screen's string; window strings don't",
+                  both.strips.filter(\.mine).count == 1 && both.strips.filter(\.back).count == 5 && both.strips.filter { !$0.back }.count == 1)
         }
         do {
             // one bulb let go from the side: it swings through, loses height each swing, and comes to rest
