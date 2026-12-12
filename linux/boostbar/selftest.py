@@ -352,8 +352,8 @@ def snapshot_radar(out):
     from . import render
     os.makedirs(out, exist_ok=True)
     r = radar.Radar()
-    r._work(33.70, -78.89, (33.7, -78.89))
-    print('radar: %d frames, borders %s, %s' % (len(r.frames), 'yes' if r.borders else 'no', r.problem or 'ok'))
+    r._work(33.70, -78.89, (33.7, -78.89, radar.METERS['regional']))
+    print('radar: %d frames, map %s, borders %s, %s' % (len(r.frames), 'OpenStreetMap' if r.base is not None else 'none', 'yes' if r.borders else 'no', r.problem or 'ok'))
     surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, 540, 540)
     cr = cairo.Context(surf)
     cr.scale(2, 2)
