@@ -122,6 +122,11 @@ class Prefs:
     def __getitem__(self, k):
         return self.values.get(k, DEFAULTS.get(k))
 
+    def get(self, k, default=None):
+        """Like a dict's: the value, its default, or `default` for a key with neither."""
+        v = self[k]
+        return default if v is None else v
+
     def __setitem__(self, k, v):
         if self.values.get(k) == v:
             return
