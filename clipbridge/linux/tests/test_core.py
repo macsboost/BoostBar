@@ -386,3 +386,36 @@ def test_bluetooth_role_override():
         e.set_ble_role(peer, "")
         assert e._prefers_me_central(peer) == auto and not e._role_fixed(peer)
         assert any("Bluetooth role" in l.get("note", "") for l in e.log_lines)
+
+
+def test_placeholder_text_means_picture():
+    """0.4.13: a copy whose text is only object placeholders or white space is a picture copy."""
+    import importlib.util, ast
+    src = open(os.path.join(os.path.dirname(__file__), "..", "clipbridge", "app.py")).read()
+    fn = next(n for n in ast.parse(src).body if isinstance(n, ast.FunctionDef) and n.name == "only_placeholders")
+    ns = {}
+    exec(compile(ast.Module(body=[fn], type_ignores=[]), "app.py", "exec"), ns)
+    f = ns["only_placeholders"]
+    assert f("￼") and f("\n") and f(" ￼\n￼ ") and f("")
+    assert not f("a￼") and not f("hello")
+
+
+def test_two_pcs_use_the_network_first():
+    """0.4.13: two PCs don't connect over Bluetooth while the network links them; without it only the lower id dials."""
+    class S:
+        def __init__(self, kind): self.kind, self.last_recv = kind, time.time()
+    with tempfile.TemporaryDirectory() as tmp:
+        e = Engine(Store(os.path.join(tmp, "a.json"), "a", "linux"), FakeClip(), UI())
+        lower = "0" * 32 if e.me["id"] > "0" * 32 else None
+        peer = "f" * 32 if e.me["id"] < "f" * 32 else "0" * 32
+        e.peer_os[peer] = "windows"
+        dev = "dev_P"
+        e.ble_dev[dev] = {"mid": peer, "next": 0.0, "fails": 0, "seen": 0.0, "why": None}
+        e.sessions[peer] = [S("network")]
+        assert not e.ble_may_dial(dev)
+        assert "network links us" in e.log_lines[-1]["note"]
+        e.sessions[peer] = []
+        assert e.ble_may_dial(dev) == (e.me["id"] < peer)
+        e.peer_os[peer] = "mac"                              # a Mac is not a PC pair: we connect to it
+        e.ble_dev[dev]["why"] = None
+        assert e.ble_may_dial(dev)

@@ -651,7 +651,7 @@ class Engine:
         o = self.role_override.get(mid)
         if o and (o[1] == 0 or time.time() < o[1]):
             return o[0] == self.me["id"]
-        po = self.peer_os.get(mid)
+        po = self._os_of(mid)
         if MY_OS != "mac" and po == "mac":
             return True
         if MY_OS == "mac" and po and po != "mac":
@@ -661,6 +661,23 @@ class Engine:
     def _role_fixed(self, mid):
         o = self.role_override.get(mid)
         return bool(o) and (o[1] == 0 or time.time() < o[1])
+
+    def _os_of(self, mid):
+        """A member's OS: from its hello, else from its member entry."""
+        if mid in self.peer_os:
+            return self.peer_os[mid]
+        g = self.group
+        p = ((g or {}).get("members", {}).get(mid) or {}).get("platform")
+        return p if p in ("mac", "windows", "linux") else None
+
+    def _pc_pair(self, mid):
+        """0.4.13: between two PCs Bluetooth is a fallback only (one side has to be the Windows peripheral, which
+        backs up): no Bluetooth while the network links them, and otherwise only the lower id connects."""
+        o = self._os_of(mid)
+        return MY_OS != "mac" and o is not None and o != "mac" and not self._role_fixed(mid)
+
+    def _network_up(self, mid, now):
+        return any(x.kind == "network" and now - x.last_recv < 60 for x in self.sessions.get(mid, []))
 
     YIELD_SECONDS = 20.0      # how long the side that shouldn't connect waits for the other one to
 
@@ -680,6 +697,10 @@ class Engine:
                 why, text = "unknown", "not trying an unknown device: every member is already linked"
             elif mid is None and self.ble_testing:
                 why, text = "unknown", "not trying an unknown device during a Bluetooth speed test"
+            elif mid and self._pc_pair(mid) and self._network_up(mid, now):
+                why, text = "pcnet", "not connecting: the network links us, and between two PCs Bluetooth is only a fallback"
+            elif mid and self._pc_pair(mid) and not self._prefers_me_central(mid):
+                why, text = "yield", "the other PC connects (the one with the lower id)"
             elif mid and not self._prefers_me_central(mid) and self._role_fixed(mid):
                 why, text = "yield", "the other side connects (Bluetooth role set for testing)"
             elif mid and not self._prefers_me_central(mid) and now - d["seen"] < self.YIELD_SECONDS:
@@ -863,6 +884,12 @@ class Engine:
         elif t == "hello":
             if m.get("os") in ("mac", "windows", "linux"):
                 self.peer_os[s.peer_id] = m["os"]
+            with self.lock:
+                drop = s.kind == "bluetooth" and s.initiator and self._pc_pair(s.peer_id) and self._network_up(s.peer_id, time.time())
+            if drop:                                # 0.4.13: the network already links these two PCs
+                self.log({"what": "bluetooth", "peer": s.peer_id, "note": "closing: the network already links these two PCs"})
+                s.close()
+                return
             with self.lock:                         # learn the group's copy counter (a new member starts at 0)
                 self._bump_ctr(int(m.get("ctr", 0) or 0))
             ip = getattr(s.pipe, "peer_ip", None)

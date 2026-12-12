@@ -333,6 +333,9 @@ namespace ClipBridge
             var dev = Wait(BluetoothLEDevice.FromBluetoothAddressAsync(address));
             if (dev == null) throw new Exception("device went away");
             GattDeviceService svc = null;
+            GattSession session = null;
+            QueuePipe made = null;
+            TypedEventHandler<GattSession, object> onPdu = null;
             try
             {
                 var sr = Wait(dev.GetGattServicesForUuidAsync(Guid.Parse(uuid), BluetoothCacheMode.Uncached));
@@ -343,9 +346,12 @@ namespace ClipBridge
                 if (rx == null || tx == null) throw new Exception("ClipBridge characteristics not found");
                 // Windows agrees the piece size (MTU) with the other machine just after connecting, so it is read for
                 // every frame, not once: at connect time it is still the 20-byte minimum.
-                var session = svc.Session;
+                session = svc.Session;
                 try { session.MaintainConnection = true; } catch { }
-                session.MaxPduSizeChanged += (gs, a) => Log($"piece size now {gs.MaxPduSize - 3} bytes (as central)");
+                // 0.4.13: unhooked and released in finally. Before, every old session kept MaintainConnection on and its
+                // handler attached: BIG-PC logged each piece-size change about 20 times, once per leftover session.
+                onPdu = (gs, a) => { if (made == null || !made.Closed) Log($"piece size now {gs.MaxPduSize - 3} bytes (as central)"); };
+                session.MaxPduSizeChanged += onPdu;
                 // Writes without response and notifications when the other side offers them (every 0.4.3 or later).
                 bool fast = rx.CharacteristicProperties.HasFlag(GattCharacteristicProperties.WriteWithoutResponse);
                 bool notify = tx.CharacteristicProperties.HasFlag(GattCharacteristicProperties.Notify);
@@ -432,6 +438,7 @@ namespace ClipBridge
                 var st = Wait(tx.WriteClientCharacteristicConfigurationDescriptorAsync(notify
                     ? GattClientCharacteristicConfigurationDescriptorValue.Notify : GattClientCharacteristicConfigurationDescriptorValue.Indicate));
                 if (st != GattCommunicationStatus.Success) throw new Exception("cannot subscribe: " + st);
+                made = pipe;
                 pipe.Send(new byte[] { 0x00 });      // knock: opens the pipe on the peripheral
                 var w = waiter;
                 if (w != null && w.Item1 == uuid)
@@ -448,6 +455,12 @@ namespace ClipBridge
             finally
             {
                 try { (speedReq as IDisposable)?.Dispose(); } catch { }
+                if (session != null && svc != null)           // svc is null when the joiner's pipe took over the connection
+                {
+                    try { if (onPdu != null) session.MaxPduSizeChanged -= onPdu; } catch { }
+                    try { session.MaintainConnection = false; } catch { }
+                    try { session.Dispose(); } catch { }
+                }
                 try { svc?.Dispose(); } catch { } try { dev?.Dispose(); } catch { }
             }
         }

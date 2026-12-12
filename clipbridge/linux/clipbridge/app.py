@@ -94,6 +94,11 @@ def icon_file(cache, state, step=None, direction="send"):
     return path
 
 
+
+def only_placeholders(t):
+    """True for text made only of object placeholders (U+FFFC) and white space."""
+    return all(c == "\ufffc" or c.isspace() for c in t)
+
 class Clipboard:
     """GTK clipboard watcher. A password manager's hint marks a copy as secret. Text wins over a picture when
     both are offered."""
@@ -113,6 +118,11 @@ class Clipboard:
         secret = self.cb.wait_is_target_available(Gdk.Atom.intern("x-kde-passwordManagerHint", False))
 
         def got_text(cb, text):
+            # 0.4.13: text that is only object placeholders (U+FFFC) or white space, copied with a picture, means
+            # the picture was copied: send the picture
+            if text is not None and not secret and only_placeholders(text) and self.cb.wait_is_image_available():
+                self.cb.request_image(got_image)
+                return
             if text is not None or secret:
                 threading.Thread(target=self.engine.clipboard_changed, args=(text, bool(secret), "this machine", n),
                                  daemon=True).start()

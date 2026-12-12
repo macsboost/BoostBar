@@ -117,10 +117,17 @@ final class HoverView: NSView {
             out.append(("Connections", .header))
             for m in info {
                 let os = ["mac": "Mac", "windows": "Windows", "linux": "Linux"][m.os ?? ""].map { " (\($0))" } ?? ""
-                guard !m.links.isEmpty else { out.append(("\(m.name)\(os): not connected", .line)); continue }
+                guard !m.links.isEmpty else {
+                    out.append(("\(m.name)\(os): not connected", .line))
+                    if e.waitsForBle(m.id) { out.append(("    Bluetooth: waiting for it to connect to this Mac", .dim)) }
+                    continue
+                }
                 let heard = m.links.map { Date().timeIntervalSince($0.lastRecv) }.min() ?? 0
                 out.append(("\(m.name)\(os), heard \(Int(heard)) s ago", .line))
                 for l in m.links { out.append(("    " + linkText(l, e), .dim)) }
+                if !m.links.contains(where: { $0.kind == "bluetooth" }) && e.waitsForBle(m.id) {
+                    out.append(("    Bluetooth: waiting for it to connect to this Mac", .dim))
+                }
             }
         }
 

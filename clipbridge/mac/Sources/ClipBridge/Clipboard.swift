@@ -34,6 +34,16 @@ final class ClipboardWatcher: ClipboardWriter {
         let text = secret ? "" : pb.string(forType: .string)
         var extra: [String: Any] = ["clip_counter": count, "types": types.prefix(8).joined(separator: ",")]
         let e = engine
+        // 0.4.13: a picture copied in Notes, Pages, Word and the like comes with a plain-text version that is only
+        // the object placeholder U+FFFC (or a line break). That was sent, and Word on Windows showed it as "?".
+        // When the text is only placeholders and spaces, send the picture instead.
+        if !secret, let t = text, ClipboardWatcher.onlyPlaceholders(t), let pic = placeholderPicture(types) {
+            extra["read_ms"] = Int(Date().timeIntervalSince(t0) * 1000)
+            extra["counter_after_read"] = pb.changeCount
+            extra["note"] = "picture sent in place of its text placeholder" + (pic.note.map { ", \($0)" } ?? "")
+            spawn { e?.clipboardImage(pic.data, mime: pic.mime, width: pic.w, height: pic.h, source: source, extra: extra) }
+            return
+        }
         if text != nil || secret {
             extra["read_ms"] = Int(Date().timeIntervalSince(t0) * 1000)
             extra["counter_after_read"] = pb.changeCount
@@ -71,9 +81,52 @@ final class ClipboardWatcher: ClipboardWriter {
         spawn { e?.clipboardImage(pic.data, mime: pic.mime, width: pic.w, height: pic.h, source: source, extra: extra) }
     }
 
-    private struct Picture { let data: Data; let mime: String; let w: Int; let h: Int; let note: String? }
+    fileprivate struct Picture { let data: Data; let mime: String; let w: Int; let h: Int; let note: String? }
 
-    static let photoExtensions: Set<String> = ["jpg", "jpeg", "png", "heic", "heif"]
+    static let photoExtensions: Set<String> = ["jpg", "jpeg", "png", "heic", "heif", "tiff", "tif", "gif", "bmp"]
+
+    /// True for text made only of object placeholders (U+FFFC), with spaces or line breaks around them. Pure white
+    /// space counts too, so a picture copied with a line break isn't sent as the line break.
+    static func onlyPlaceholders(_ t: String) -> Bool {
+        t.unicodeScalars.allSatisfy { $0 == "\u{FFFC}" || CharacterSet.whitespacesAndNewlines.contains($0) }
+    }
+
+    /// The picture behind a text placeholder: picture data on the clipboard, else a picture file the copy lists
+    /// (Notes lists one), else the first picture inside the rich text.
+    private func placeholderPicture(_ types: [String]) -> Picture? {
+        if let p = readPicture(types) { return p }
+        let limit = engine?.networkLimit ?? Limits.network
+        let urls = (pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? []
+        for u in urls where ClipboardWatcher.photoExtensions.contains(u.pathExtension.lowercased()) {
+            if let p = ClipboardWatcher.pictureFile(u, limit: limit, wait: 0) { return p }
+        }
+        let rtfd = pb.data(forType: .rtfd) ?? pb.data(forType: NSPasteboard.PasteboardType("com.apple.flat-rtfd"))
+        if let d = rtfd, let a = NSAttributedString(rtfd: d, documentAttributes: nil) {
+            var found: Data?
+            a.enumerateAttribute(.attachment, in: NSRange(location: 0, length: a.length)) { v, _, stop in
+                guard let att = v as? NSTextAttachment else { return }
+                if let c = att.fileWrapper?.regularFileContents, NSBitmapImageRep(data: c) != nil { found = c }
+                else if let c = att.contents, NSBitmapImageRep(data: c) != nil { found = c }
+                else if let img = att.image, let t = img.tiffRepresentation { found = t }
+                if found != nil { stop.pointee = true }
+            }
+            if let raw = found { return ClipboardWatcher.pictureData(raw, limit: limit, note: "taken from the rich text") }
+        }
+        return nil
+    }
+
+    /// Picture bytes of any kind as PNG or JPEG: kept as they are when already one of those and small enough.
+    fileprivate static func pictureData(_ raw: Data, limit: Int, note: String) -> Picture? {
+        let (w, h) = pixelSize(raw)
+        if raw.count <= limit, raw.starts(with: [0x89, 0x50, 0x4E, 0x47]) { return Picture(data: raw, mime: "image/png", w: w, h: h, note: note) }
+        if raw.count <= limit, raw.starts(with: [0xFF, 0xD8, 0xFF]) { return Picture(data: raw, mime: "image/jpeg", w: w, h: h, note: note) }
+        guard let rep = NSBitmapImageRep(data: raw) else { return nil }
+        if let p = rep.representation(using: .png, properties: [:]), p.count <= limit {
+            return Picture(data: p, mime: "image/png", w: rep.pixelsWide, h: rep.pixelsHigh, note: note)
+        }
+        guard let j = rep.representation(using: .jpeg, properties: [.compressionFactor: 0.85]) else { return nil }
+        return Picture(data: j, mime: "image/jpeg", w: rep.pixelsWide, h: rep.pixelsHigh, note: note + ", as JPEG")
+    }
 
     /// The picture file a copy from another Apple device points to, if it holds one.
     private func remotePictureFile() -> URL? {
@@ -85,9 +138,9 @@ final class ClipboardWatcher: ClipboardWriter {
     /// Reads a photo file, waiting up to 10 s for it to arrive. A JPEG or PNG that needs no turning and fits is sent as
     /// it is; anything else (HEIC, a turned photo, one too big) is drawn upright and saved as JPEG, because the other
     /// systems would show a HEIC not at all and a turned photo on its side.
-    private static func pictureFile(_ u: URL, limit: Int) -> Picture? {
+    private static func pictureFile(_ u: URL, limit: Int, wait: TimeInterval = 10) -> Picture? {
         var data: Data?
-        let deadline = Date().addingTimeInterval(10)
+        let deadline = Date().addingTimeInterval(wait)
         while true {
             if let d = try? Data(contentsOf: u), !d.isEmpty { data = d; break }
             if Date() > deadline { break }
@@ -98,6 +151,7 @@ final class ClipboardWatcher: ClipboardWriter {
         let ext = u.pathExtension.lowercased()
         let turned = intv(props[kCGImagePropertyOrientation]) > 1
         let w = intv(props[kCGImagePropertyPixelWidth]), h = intv(props[kCGImagePropertyPixelHeight])
+        if ["tiff", "tif", "gif", "bmp"].contains(ext) { return pictureData(d, limit: limit, note: "picture file, \(ext.uppercased())") }
         if !turned, d.count <= limit, ext == "jpg" || ext == "jpeg" || ext == "png" {
             return Picture(data: d, mime: ext == "png" ? "image/png" : "image/jpeg", w: w, h: h, note: "photo file from another device")
         }

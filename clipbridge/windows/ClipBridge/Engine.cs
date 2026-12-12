@@ -363,11 +363,27 @@ namespace ClipBridge
         public bool PrefersMeCentral(string mid)
         {
             lock (gate) if (RoleFixed(mid)) return roleOverride[mid].Item1 == MeId;
-            string po; lock (gate) PeerOs.TryGetValue(mid, out po);
+            string po = OsOf(mid);
             if (MyOs != "mac" && po == "mac") return true;
             if (MyOs == "mac" && po != null && po != "mac") return false;
             return string.CompareOrdinal(MeId, mid) < 0;
         }
+
+        /// A member's OS: from its hello, else from its member entry.
+        public string OsOf(string mid)
+        {
+            lock (gate) if (PeerOs.TryGetValue(mid, out var o)) return o;
+            var g = Group;
+            var p = g != null && GM(g).TryGetValue(mid, out var v) && v is D m ? m.Str("platform") : null;
+            return p == "mac" || p == "windows" || p == "linux" ? p : null;
+        }
+
+        /// 0.4.13: between two PCs Bluetooth is a fallback only. One side has to be the Windows peripheral, which
+        /// backs up; with a live network link there is no Bluetooth at all, and without one only the side with the
+        /// lower id connects (no "leaving it 20 s" and then both trying). Call with the gate held.
+        bool PcPair(string mid) { var o = OsOf(mid); return MyOs != "mac" && o != null && o != "mac" && !RoleFixed(mid); }
+        bool NetworkUp(string mid, DateTime now) =>
+            sessions.TryGetValue(mid, out var l) && l.Any(x => x.Kind == "network" && (now - x.LastRecv).TotalSeconds < 60);
 
         const double YieldSeconds = 20;   // how long the side that shouldn't connect waits for the other one to
 
@@ -408,6 +424,8 @@ namespace ClipBridge
                 else if (mid != null && sessions.TryGetValue(mid, out var l) && l.Any(x => x.Kind == "bluetooth" && (now - x.LastRecv).TotalSeconds < 20)) { why = "linked"; text = "already linked"; }
                 else if (mid == null && AllBleLinked(now)) { why = "unknown"; text = "not trying an unknown device: every member is already linked"; }
                 else if (mid == null && bleTesting > 0) { why = "unknown"; text = "not trying an unknown device during a Bluetooth speed test"; }
+                else if (mid != null && PcPair(mid) && NetworkUp(mid, now)) { why = "pcnet"; text = "not connecting: the network links us, and between two PCs Bluetooth is only a fallback"; }
+                else if (mid != null && PcPair(mid) && !PrefersMeCentral(mid)) { why = "yield"; text = "the other PC connects (the one with the lower id)"; }
                 else if (mid != null && !PrefersMeCentral(mid) && RoleFixed(mid)) { why = "yield"; text = "the other side connects (Bluetooth role set for testing)"; }
                 else if (mid != null && !PrefersMeCentral(mid) && (now - d.Seen).TotalSeconds < YieldSeconds) { why = "yield"; text = $"leaving it {YieldSeconds:0} s to connect to us first"; }
                 else { why = "dial"; text = "connecting"; }
@@ -976,6 +994,12 @@ namespace ClipBridge
                 case "ack": lock (gate) BumpCtr(m.Int("ctr")); break;    // 0.4.9: the receiver's counter, so a copy dropped as old isn't repeated
                 case "hello":
                     { var os = m.Str("os"); if (os == "mac" || os == "windows" || os == "linux") lock (gate) PeerOs[s.PeerId] = os; }
+                    {
+                        // 0.4.13: a Bluetooth link between two PCs that the network already covers is closed by the side
+                        // that made it
+                        bool drop; lock (gate) drop = s.Kind == "bluetooth" && s.Initiator && PcPair(s.PeerId) && NetworkUp(s.PeerId, DateTime.UtcNow);
+                        if (drop) { Log(new D { ["what"] = "bluetooth", ["peer"] = s.PeerId, ["note"] = "closing: the network already links these two PCs" }); s.Close(); return; }
+                    }
                     lock (gate) BumpCtr(m.Int("ctr"));      // learn the group's copy counter (a new member starts at 0)
                     if (s.Kind == "network" && s.Pipe.PeerIp != null && m.Int("port") > 0)
                         foreach (var tp in Transports.ToList()) (tp as Lan)?.PeerListening(s.Pipe.PeerIp, (int)m.Int("port"), s);

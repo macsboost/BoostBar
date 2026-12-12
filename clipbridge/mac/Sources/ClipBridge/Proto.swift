@@ -293,17 +293,34 @@ func expect(_ pipe: Pipe, _ typ: UInt8, _ length: Int? = nil, timeout: TimeInter
     return Data(f.dropFirst())
 }
 
+/// 0.4.13: a failed handshake says which step it stalled at and after how long ("refused: timeout" alone didn't).
 func sessionHandshake(_ pipe: Pipe, initiator: Bool, meId: String, sign: C.Key, groupSecret: Data,
                       lookup: (String) -> Data?) throws -> Session {
+    let t0 = Date()
+    var step = initiator ? "sending our key (frame 1)" : "waiting for its key (frame 1)"
+    do {
+        return try sessionHandshakeSteps(pipe, initiator: initiator, meId: meId, sign: sign, groupSecret: groupSecret,
+                                         lookup: lookup) { step = $0 }
+    } catch let err as ProtoError where "\(err)".contains("not a member") {
+        throw err
+    } catch {
+        throw ProtoError(String(format: "%@ at step: %@, after %.1f s", "\(error)", step, Date().timeIntervalSince(t0)))
+    }
+}
+
+private func sessionHandshakeSteps(_ pipe: Pipe, initiator: Bool, meId: String, sign: C.Key, groupSecret: Data,
+                                   lookup: (String) -> Data?, at: (String) -> Void) throws -> Session {
     let e = C.Key()
     let n = C.random(16)
     let eI: Data, nI: Data, eR: Data, nR: Data, peerE: Data
     if initiator {
         try pipe.send(Data([0x01]) + e.pub + n)
+        at("waiting for its key (frame 2)")
         let r = try expect(pipe, 0x02, 81)
         eI = e.pub; nI = n; eR = r.subdata(in: 0..<65); nR = r.subdata(in: 65..<81); peerE = eR
     } else {
         let r = try expect(pipe, 0x01, 81)
+        at("sending our key (frame 2)")
         try pipe.send(Data([0x02]) + e.pub + n)
         eI = r.subdata(in: 0..<65); nI = r.subdata(in: 65..<81); eR = e.pub; nR = n; peerE = eI
     }
@@ -315,7 +332,9 @@ func sessionHandshake(_ pipe: Pipe, initiator: Bool, meId: String, sign: C.Key, 
     let theirs = Data((initiator ? "CB1 auth R" : "CB1 auth I").utf8)
     let kSend = initiator ? kI : kR, kRecv = initiator ? kR : kI
     let auth = jsonData(["id": meId, "sig": C.b64(sign.sign(mine + th))])
+    at("sending our proof (frame 3)")
     try pipe.send(Data([0x03]) + C.seal(kSend, 0, auth))
+    at("waiting for its proof (frame 3)")
     let boxed = try expect(pipe, 0x03)
     guard let plain = try? C.open(kRecv, 0, boxed), let peer = try? jsonDict(plain),
           let sig = C.unb64(strv(peer["sig"])) else { throw ProtoError("not a member of this group") }

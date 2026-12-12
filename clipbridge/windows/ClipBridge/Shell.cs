@@ -101,6 +101,14 @@ namespace ClipBridge
                     if (secret) { text = ""; break; }
                     text = data.GetDataPresent(DataFormats.UnicodeText) ? data.GetData(DataFormats.UnicodeText) as string : null;
                     if (text == null) ReadPicture(data, out pic, out mime, out w, out h);
+                    else if (OnlyPlaceholders(text))
+                    {
+                        // 0.4.13: a picture copied in Word and the like can come with a plain-text version that is only
+                        // the object placeholder U+FFFC or a line break; send the picture, not the placeholder
+                        ReadPicture(data, out pic, out mime, out w, out h);
+                        if (pic == null) ReadPictureFile(data, out pic, out mime, out w, out h);
+                        if (pic != null) text = null;
+                    }
                     break;
                 }
                 catch { System.Threading.Thread.Sleep(30); }     // another program has the clipboard open
@@ -124,6 +132,27 @@ namespace ClipBridge
                 using (var o = new MemoryStream()) { img.Save(o, System.Drawing.Imaging.ImageFormat.Png); data = o.ToArray(); mime = "image/png"; }
             if (data == null) return;
             try { using (var ms = new MemoryStream(data)) using (var im = Image.FromStream(ms, false, false)) { w = im.Width; h = im.Height; } }
+            catch { data = null; }
+        }
+
+        /// True for text made only of object placeholders (U+FFFC) and white space.
+        public static bool OnlyPlaceholders(string t) => t.All(c => c == '\uFFFC' || char.IsWhiteSpace(c));
+
+        /// A picture file the copy lists (one file only), as PNG or JPEG.
+        static void ReadPictureFile(IDataObject d, out byte[] data, out string mime, out int w, out int h)
+        {
+            data = null; mime = null; w = h = 0;
+            if (!(d.GetDataPresent(DataFormats.FileDrop) && d.GetData(DataFormats.FileDrop) is string[] files) || files.Length != 1) return;
+            var ext = Path.GetExtension(files[0]).ToLowerInvariant();
+            if (!new[] { ".png", ".jpg", ".jpeg", ".bmp", ".gif", ".tif", ".tiff" }.Contains(ext)) return;
+            try
+            {
+                var raw = File.ReadAllBytes(files[0]);
+                if (ext == ".png" || ext == ".jpg" || ext == ".jpeg") { data = raw; mime = ext == ".png" ? "image/png" : "image/jpeg"; }
+                else using (var ms = new MemoryStream(raw)) using (var im = Image.FromStream(ms)) using (var o = new MemoryStream())
+                { im.Save(o, System.Drawing.Imaging.ImageFormat.Png); data = o.ToArray(); mime = "image/png"; }
+                using (var ms = new MemoryStream(data)) using (var im = Image.FromStream(ms, false, false)) { w = im.Width; h = im.Height; }
+            }
             catch { data = null; }
         }
 

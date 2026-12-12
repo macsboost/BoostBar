@@ -159,6 +159,7 @@ final class Engine {
     static let myOS = "mac"
     var peerOS: [String: String] = [:]          // peer id -> "mac", "windows" or "linux", from its hello
     private var bleDev: [String: BleDial] = [:] // Bluetooth device we may connect to -> dialing state
+    private var bleMemberDrop = Date.distantPast // 0.4.13: when a member's Bluetooth link last ended
     private var bleLinks: [String: [Date]] = [:] // peer id -> times a Bluetooth link to it was made
     var lastSpeedNote: String?                  // why the last speed test did not run, for the window
     private var roleOverride: [String: (central: String, until: Date?)] = [:]   // peer -> who connects (testing)
@@ -259,13 +260,31 @@ final class Engine {
     /// with the smaller id connects.
     func prefersMeCentral(_ mid: String) -> Bool {
         if roleFixed(mid), let o = roleOverride[mid] { return o.central == meId }
-        let po = peerOS[mid]
+        let po = osOf(mid)
         if Engine.myOS != "mac" && po == "mac" { return true }
         if Engine.myOS == "mac", let po = po, po != "mac" { return false }
         return meId < mid
     }
 
     static let yieldSeconds: TimeInterval = 20      // how long the side that shouldn't connect waits for the other
+
+    /// A member's OS: from its hello, else from its member entry. Call with the lock held.
+    func osOf(_ mid: String) -> String? {
+        if let o = peerOS[mid] { return o }
+        let p = strv(group.flatMap { gMembers($0)[mid] }?["platform"])
+        return ["mac", "windows", "linux"].contains(p) ? p : nil
+    }
+
+    /// 0.4.13: a Mac never connects to a Windows or Linux machine over Bluetooth (unless the role is set for
+    /// testing). Windows as the receiving side backs up its notifications, so those links always went one-way
+    /// after 15-20 s, again and again; the PC connects to the Mac instead. Call with the lock held.
+    func macLeavesBleTo(_ mid: String) -> Bool {
+        guard Engine.myOS == "mac", !roleFixed(mid), let o = osOf(mid) else { return false }
+        return o != "mac"
+    }
+
+    /// For the hover panel: a member this Mac waits for over Bluetooth.
+    func waitsForBle(_ mid: String) -> Bool { lock.lock(); defer { lock.unlock() }; return macLeavesBleTo(mid) }
 
     /// Asked by the Bluetooth transport before it connects to a machine advertising our group: whether to connect
     /// now. Spaces out attempts after short-lived links, doesn't dial a member we already have a live link to,
@@ -305,6 +324,10 @@ final class Engine {
             why = "unknown"; text = "not trying an unknown device: every member is already linked"
         } else if d.mid == nil, bleTesting > 0 {
             why = "unknown"; text = "not trying an unknown device during a Bluetooth speed test"
+        } else if d.mid == nil, now.timeIntervalSince(bleMemberDrop) < Engine.yieldSeconds {
+            why = "unknown"; text = "not trying an unknown device for \(Int(Engine.yieldSeconds)) s after a member's link ended"
+        } else if let mid = d.mid, macLeavesBleTo(mid) {
+            why = "pc"; text = "not connecting: \(osOf(mid) == "linux" ? "Linux" : "Windows") machines connect to this Mac"
         } else if let mid = d.mid, !prefersMeCentral(mid), roleFixed(mid) {
             why = "yield"; text = "the other side connects (Bluetooth role set for testing)"
         } else if let mid = d.mid, !prefersMeCentral(mid), now.timeIntervalSince(d.seen) < Engine.yieldSeconds {
@@ -757,7 +780,12 @@ final class Engine {
     func handlePipe(_ pipeIn: Pipe, initiator: Bool) -> Bool {
         var pipe = pipeIn
         if !initiator {
-            guard let first = try? pipe.recv(hsTimeout) else { pipe.close(); return false }
+            guard let first = try? pipe.recv(hsTimeout) else {
+                if pipe.kind == "bluetooth" {       // 0.4.13: say so, so a stalled connection shows in the log
+                    log(["what": "refused", "src": pipe.kind, "note": String(format: "nothing received within %.0f s of the connection", hsTimeout)])
+                }
+                pipe.close(); return false
+            }
             let replay = ReplayPipe(pipe, first: first)
             if first.first == 0x21 { handlePairingPipe(replay); return true }
             pipe = replay
@@ -837,6 +865,7 @@ final class Engine {
             l.removeAll { $0 === s }
             sessions[s.peerId] = l.isEmpty ? nil : l
         }
+        if s.kind == "bluetooth" { bleMemberDrop = Date() }
         let dead = recvs.filter { $0.value.session === s }.map { $0.key }
         lock.unlock()
         dead.forEach { failRecv($0, note: "connection lost") }
@@ -1031,6 +1060,12 @@ final class Engine {
             lock.lock(); bumpCtr(intv(m["ctr"])); lock.unlock()
         case "hello":
             if ["mac", "windows", "linux"].contains(strv(m["os"])) { lock.lock(); peerOS[s.peerId] = strv(m["os"]); lock.unlock() }
+            lock.lock(); let leave = s.kind == "bluetooth" && s.initiator && macLeavesBleTo(s.peerId); lock.unlock()
+            if leave {                              // 0.4.13: we found out who this is; let the PC connect to us instead
+                log(["what": "bluetooth", "peer": s.peerId, "note": "this Mac connected to a PC: closing so the PC connects to us"])
+                s.close()
+                return
+            }
             lock.lock(); bumpCtr(intv(m["ctr"])); lock.unlock()      // learn the group's copy counter (a new member starts at 0)
             if s.kind == "network", let ip = s.pipe.peerIP, intv(m["port"]) > 0 {
                 for t in transports { (t as? Lan)?.peerListening(ip, UInt16(intv(m["port"])), s) }
