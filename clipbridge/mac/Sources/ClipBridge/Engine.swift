@@ -439,7 +439,7 @@ final class Engine {
     func setReachable(_ on: Bool) { store.set("reachable", on); portmap?.poke() }
 
     func reachChanged(_ pm: PortMapper) {
-        let lp = listenPort.map(String.init) ?? "47866"
+        let lp = listenPort.map { String($0) } ?? "47866"
         let note: String
         switch pm.state {
         case "ok": note = "reachable from other networks at \(pm.address ?? "") (\(pm.how ?? ""))"
@@ -459,7 +459,7 @@ final class Engine {
         switch pm.state {
         case "ok": return "Yes, at \(pm.address ?? "")"
         case "trying": return "Asking the router…"
-        case "manual": return "Router won't forward: forward TCP \(listenPort.map(String.init) ?? "47866") to this Mac"
+        case "manual": return "Router won't forward: forward TCP \(listenPort.map { String($0) } ?? "47866") to this Mac"
         case "shared": return "No: the internet address is shared (provider or second router)"
         default: return "Off"
         }

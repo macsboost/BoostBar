@@ -24,7 +24,7 @@ enum PortMap {
         guard getifaddrs(&ifa) == 0, let first = ifa else { return out }
         defer { freeifaddrs(ifa) }
         for p in sequence(first: first, next: { $0.pointee.ifa_next }) {
-            let f = Int32(p.pointee.ifa_flags)
+            let f = Int32(bitPattern: p.pointee.ifa_flags)
             guard let a = p.pointee.ifa_addr, a.pointee.sa_family == UInt8(AF_INET),
                   f & IFF_UP != 0, f & IFF_LOOPBACK == 0 else { continue }
             var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
@@ -56,9 +56,9 @@ enum PortMap {
     }
 
     // MARK: NAT-PMP (RFC 6886)
-    static func natpmpMapRequest(_ internal: UInt16, _ external: UInt16, _ lease: UInt32) -> Data {
+    static func natpmpMapRequest(_ inPort: UInt16, _ outPort: UInt16, _ lease: UInt32) -> Data {
         var d = Data([0, 2, 0, 0])
-        for v in [internal, external] { d.append(UInt8(v >> 8)); d.append(UInt8(v & 0xff)) }
+        for v in [inPort, outPort] { d.append(UInt8(v >> 8)); d.append(UInt8(v & 0xff)) }
         for i in stride(from: 24, through: 0, by: -8) { d.append(UInt8((lease >> UInt32(i)) & 0xff)) }
         return d
     }
