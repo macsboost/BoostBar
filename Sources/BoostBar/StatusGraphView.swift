@@ -886,6 +886,15 @@ final class StatusGraphView: NSView {
         hoverPoll = t
     }
 
+    /// A pointer move anywhere on screen. After a long rest macOS can stop sending the bar its own "pointer entered"
+    /// events until something is clicked, so a move over the bar starts the hover from here too.
+    func pointerMovedAnywhere() {
+        guard hoverPoll == nil, press == nil, window != nil || screenToStrip != nil,
+              let p = pointerInView(), bounds.contains(p) else { return }
+        watchPointer()
+        onHover?(target(at: p))
+    }
+
     private func pollHover() {
         guard let p = pointerInView(), bounds.insetBy(dx: -6, dy: -6).contains(p) || press != nil else {
             hoverPoll?.invalidate(); hoverPoll = nil
