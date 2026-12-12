@@ -330,10 +330,11 @@ namespace BoostBar
             p.Check("Snow piles up above the taskbar", () => LightPrefs.SnowPiles, v => LightPrefs.SnowPiles = v);
             p.Header("Bulbs");
             var bulbBox = p.Popup("Bulbs", LightNames.Bulbs, () => (int)LightPrefs.Type, i => LightPrefs.Type = (BulbType)i);
-            var drip = new CheckBox { Text = "Drip", AutoSize = true, Left = bulbBox.Right + 12, Top = bulbBox.Top + 2 };
-            drip.CheckedChanged += (s, e) => { if (!loading) { LightPrefs.Drip = drip.Checked; RefreshAll(); } };
+            var drip = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 120, Left = bulbBox.Right + 12, Top = bulbBox.Top };
+            drip.Items.AddRange(new object[] { "Drip: Off", "Drip: Low", "Drip: Medium", "Drip: High" });
+            drip.SelectedIndexChanged += (s, e) => { if (!loading && drip.SelectedIndex >= 0) { LightPrefs.DripSpeed = drip.SelectedIndex; RefreshAll(); } };
             bulbBox.Parent.Controls.Add(drip);
-            p.Refreshers.Add(() => { drip.Checked = LightPrefs.Drip; drip.Visible = LightPrefs.Type == BulbType.Icicle; });
+            p.Refreshers.Add(() => { drip.SelectedIndex = LightPrefs.DripSpeed; drip.Visible = LightPrefs.Type == BulbType.Icicle; });
             p.Popup("Style", new[] { "Realistic", "8-bit retro" }, () => LightPrefs.Retro ? 1 : 0, i => LightPrefs.Retro = i == 1);
             p.Popup("Colors", LightNames.Palettes, () => (int)LightPrefs.Palette, i => LightPrefs.Palette = (LightPalette)i);
             p.Check("Warm-white bulbs (a fourth, warm white light inside each bulb makes the white)", () => LightPrefs.Rgbw, v => LightPrefs.Rgbw = v);

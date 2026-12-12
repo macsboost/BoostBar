@@ -1249,7 +1249,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             p.check("Snow piles up along the bottom of the screen", get: { LightPrefs.snowPiles }, set: { LightPrefs.snowPiles = $0; changed() })
             p.header("Bulbs")
             p.popup("Bulbs", items: BulbType.allCases.map(\.title), get: { LightPrefs.type.rawValue }, set: { LightPrefs.type = BulbType(rawValue: $0) ?? .c9; changed(); p.refresh() },
-                    trailing: p.makeCheck("Drip", get: { LightPrefs.drip }, set: { LightPrefs.drip = $0; changed() }, visible: { LightPrefs.type == .icicle }))
+                    trailing: p.makePopup(["Drip: Off", "Drip: Low", "Drip: Medium", "Drip: High"], get: { LightPrefs.dripSpeed }, set: { LightPrefs.dripSpeed = $0; changed() }, visible: { LightPrefs.type == .icicle }))
             p.popup("Style", items: ["Realistic", "8-bit retro"], get: { LightPrefs.retro ? 1 : 0 }, set: { LightPrefs.retro = $0 == 1; changed() })
             p.popup("Colors", items: LightPalette.allCases.map(\.title), get: { LightPalette.allCases.firstIndex(of: LightPrefs.palette) ?? 0 },
                     set: { LightPrefs.palette = LightPalette.allCases[$0]; changed() })

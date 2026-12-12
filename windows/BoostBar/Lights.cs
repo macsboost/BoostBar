@@ -193,6 +193,11 @@ namespace BoostBar
         public static bool Physics { get => Prefs.GetBool("lights.physics", true); set => Prefs.SetBool("lights.physics", value); }
         /// Icicle lights drip: every moving pattern runs down all the drops, instead of along the string drop by drop.
         public static bool Drip { get => Prefs.GetBool("lights.drip", true); set => Prefs.SetBool("lights.drip", value); }
+        /// How fast icicle lights drip: 0 = off, 1 = low, 2 = medium, 3 = high. (Before this there was only the Drip
+        /// tick box: ticked counts as medium, unticked as off.)
+        public static int DripSpeed { get => Math.Max(0, Math.Min(3, Prefs.GetInt("lights.dripSpeed", Drip ? 2 : 0))); set => Prefs.SetInt("lights.dripSpeed", value); }
+        /// The delay from one icicle bulb to the next, in seconds, for a drip speed (0 = no drip).
+        public static double DripDelay(int speed) => new[] { 0, 0.2, 0.12, 0.06 }[Math.Max(0, Math.Min(3, speed))];
         public static bool SnowWisps { get => Prefs.GetBool("lights.snowWisps", true); set => Prefs.SetBool("lights.snowWisps", value); }
         public static bool SnowPiles { get => Prefs.GetBool("lights.snowPiles", true); set => Prefs.SetBool("lights.snowPiles", value); }
     }

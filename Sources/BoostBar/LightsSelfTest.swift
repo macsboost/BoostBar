@@ -187,11 +187,14 @@ enum LightsSelfTest {
               LightPrefs.snowDrift(speedMS: 5, fromDeg: 270) > 50 && LightPrefs.snowDrift(speedMS: 5, fromDeg: 90) < -50
               && abs(LightPrefs.snowDrift(speedMS: 5, fromDeg: 0)) < 0.001 && LightPrefs.snowDrift(speedMS: 40, fromDeg: 270) == 120)
         do {
-            // a marquee chase on dripping icicles: the lit bulb of a drop is one lower a step later
-            func litRow(_ off: Int) -> Int? { (0..<3).first { (LightScene.dripIndex(base: 74, row: $0, dir: -1, count: 300) + off) % 3 == 0 } }
-            check("icicles drip: a chase moves down a drop, a meteor's place does too, and the string wraps",
-                  litRow(0) == 2 && litRow(1) == 0 && litRow(2) == 1
-                  && LightScene.dripIndex(base: 74, row: 2, dir: 1, count: 300) == 76 && LightScene.dripIndex(base: 1, row: 3, dir: -1, count: 10) == 8)
+            // a drop's point of the pattern lights up at t = 1: the top bulb shows it at once, each bulb below a delay later
+            var off = LightEngine.Led(); off.b = 0
+            var on = LightEngine.Led(); on.b = 1
+            let h: [(t: Double, l: LightEngine.Led)] = [(0, off), (0.5, off), (1, on), (1.1, on), (1.2, on), (1.3, on)]
+            let rows = (0..<4).map { LightScene.dripSample(h, at: 1.15 - Double($0) * 0.1).b }
+            check("icicles drip: a change starts at a drop's top bulb and runs down it, one delay a bulb", rows == [1, 1, 0, 0])
+            check("drip speeds: off has no delay, and high drips faster than medium, medium faster than low",
+                  LightPrefs.dripDelay(0) == 0 && LightPrefs.dripDelay(3) < LightPrefs.dripDelay(2) && LightPrefs.dripDelay(2) < LightPrefs.dripDelay(1))
         }
         do {
             var lk = LightLook.current; lk.type = .c9; lk.placement = 1
@@ -264,6 +267,20 @@ enum LightsSelfTest {
             let alone = windowStrip(false), under = windowStrip(true)
             check("a window's strip carries only the window's string, never the screen's bulbs that hang across it",
                   !alone.isEmpty && alone == under)
+        }
+        do {
+            // hidden wires: straight in and rigid, unless they are set to sway; then they slant and swing like wired ones
+            var fk = LightLook.current; fk.type = .c9; fk.retro = false; fk.flush = true; fk.placement = 0
+            fk.flushSways = false
+            let still = LightScene(width: 800, height: 500, top: 0, bottom: 500, pixelScale: 1, look: fk)
+            fk.flushSways = true
+            let sways = LightScene(width: 800, height: 500, top: 0, bottom: 500, pixelScale: 1, look: fk)
+            var shake = LightScene.Push(); shake.shake = 0.5
+            var moved = false
+            for _ in 0..<10 { if sways.swingStep(1.0 / 60, shake) { moved = true } }
+            check("hidden-wire bulbs slant and swing only when set to, and never turn far enough to leave their holes",
+                  still.bulbs.allSatisfy { $0.angle == 0 } && !still.swingStep(1.0 / 60, shake)
+                  && sways.bulbs.contains { $0.angle != 0 } && moved && sways.swing.allSatisfy { abs($0) <= 0.45 })
         }
         print(fails == 0 ? "lights self-test: all passed" : "lights self-test: \(fails) FAILED")
         exit(fails == 0 ? 0 : 1)

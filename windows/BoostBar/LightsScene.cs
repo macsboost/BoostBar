@@ -12,14 +12,17 @@ namespace BoostBar
         public int Placement;
         /// No wire or sockets: just the bulbs, poking in flush from the edge.
         public bool Flush;
+        /// Hidden-wire bulbs that still hang at a slant and swing, each turning about its socket just past the edge.
+        public bool FlushSways;
         public bool Perimeter { get => Placement == 1; set => Placement = value ? 1 : 0; }
         public static LightLook Default => new LightLook { Type = BulbType.C9, Glass = 0.85, Glow = 0.7, Size = 1, Spacing = 1, Swag = 14 };
         public static LightLook Current => new LightLook
         {
             Type = LightPrefs.Type, Retro = LightPrefs.Retro, Glass = LightPrefs.Glass / 100, Glow = LightPrefs.Glow / 100, Rgbw = LightPrefs.Rgbw,
             Size = LightPrefs.Size / 100, Spacing = LightPrefs.Spacing / 100, Swag = LightPrefs.Swag, Placement = LightPrefs.Placement, Flush = LightPrefs.Flush,
+            FlushSways = LightPrefs.Flush && LightPrefs.Physics,
         };
-        public string Key => $"{Type}|{Retro}|{Glass}|{Glow}|{Rgbw}|{Size}|{Spacing}|{Swag}|{Placement}|{Flush}";
+        public string Key => $"{Type}|{Retro}|{Glass}|{Glow}|{Rgbw}|{Size}|{Spacing}|{Swag}|{Placement}|{Flush}|{FlushSways}";
     }
 
     /// One display's string of lights, drawn in software into thin strips along the screen's edges: a port of the Mac's
@@ -68,14 +71,46 @@ namespace BoostBar
         List<Px[]> body = new List<Px[]>(), socket = new List<Px[]>();
         struct Part { public long Tag; public int Start, Count, Wire, Strip; }
         readonly List<Part> parts = new List<Part>();      // each extra string's pieces: its bulbs, its wire and its strip
-        /// Icicles that drip: 0 for the plain order along the string, otherwise the way the pattern travels (-1 or +1),
-        /// so that it runs down every drop. Set by whoever renders.
-        public int DripDir;
+        /// Icicles that drip: each drop follows one point of the pattern, and whatever happens there starts at the
+        /// drop's top bulb and runs down it, DripDelay seconds a bulb (0: no drip). DripClock is the time now. Set by
+        /// whoever renders.
+        public double DripDelay, DripClock;
         int[] dripBase = new int[0], dripRow = new int[0];
+        /// What each drop's point of the pattern has shown lately, oldest first.
+        List<List<(double T, Led L)>> dripHist = new List<List<(double T, Led L)>>();
         static readonly int[] IcicleDrops = { 3, 5, 2, 4, 6, 3, 4 };
-        /// Which of `count` LEDs a dripping icicle bulb shows: its drop's own place on the string, then `row` bulbs
-        /// along in the direction that makes the pattern fall.
-        public static int DripIndex(int b, int row, int dir, int count) => count > 0 ? ((b + dir * row) % count + count) % count : 0;
+        /// What a drop's history showed at time `at` (its oldest if nothing is that old).
+        public static Led DripSample(IList<(double T, Led L)> h, double at)
+        {
+            var pick = h.Count > 0 ? h[0].L : new Led();
+            foreach (var s in h) if (s.T <= at + 1e-9) pick = s.L;
+            return pick;
+        }
+
+        /// The LEDs as the bulbs show them with the drip on: each icicle bulb shows its drop's point of the pattern as
+        /// it was `row` bulbs' delay ago, so every change runs from the top of the drop to its tip. null without the drip.
+        Led[] DripLeds(Led[] leds, int n)
+        {
+            if (DripDelay <= 0 || leds.Length == 0 || Look.Type != BulbType.Icicle || liftCount <= 0 || dropOf.Length != liftCount || dripRow.Length != liftCount)
+            {
+                dripHist.Clear(); return null;
+            }
+            var drops = dropOf[dropOf.Length - 1] + 1;
+            if (dripHist.Count != drops) { dripHist.Clear(); for (var d = 0; d < drops; d++) dripHist.Add(new List<(double T, Led L)>()); }
+            var deepest = IcicleDrops.Max();
+            for (var d = 0; d < drops; d++)
+            {
+                var now = leds[(int)((long)d * leds.Length / drops) % leds.Length];
+                var h = dripHist[d];
+                if (h.Count > 0 && DripClock - h[h.Count - 1].T < 0.004) h[h.Count - 1] = (h[h.Count - 1].T, now); else h.Add((DripClock, now));
+                // keep only what the lowest bulb can still be showing
+                while (h.Count > 2 && h[1].T <= DripClock - DripDelay * deepest - 0.05) h.RemoveAt(0);
+            }
+            var o = new Led[n];
+            for (var i = 0; i < n; i++) o[i] = leds[i % leds.Length];
+            for (var i = 0; i < liftCount; i++) o[i] = DripSample(dripHist[dropOf[i]], DripClock - dripRow[i] * DripDelay);
+            return o;
+        }
         int[] sprite, runStart, runLen; int liftCount, liftWires;      // bulbs with the same tilt share a sprite; a string is reeled in on its own
         byte[] kernel = new byte[0]; int kr;
         List<double> glowX = new List<double>(), glowY = new List<double>();
@@ -125,7 +160,8 @@ namespace BoostBar
         Dictionary<int, int> known = new Dictionary<int, int>();
         int[] cur = new int[0];
         /// Rigid looks don't swing: the 8-bit style, the LED tape and bulbs set flush in the screen's edge.
-        public bool CanSwing => !Look.Retro && Look.Type != BulbType.Strip && !Look.Flush;
+        /// (Hidden-wire bulbs swing only when they are set to: see LightLook.FlushSways.)
+        public bool CanSwing => !Look.Retro && Look.Type != BulbType.Strip && (!Look.Flush || Look.FlushSways);
 
         /// What pushes the bulbs this step: the pointer (this screen's points from its top-left corner, and its speed
         /// in points a second), and a window being dragged, whose strings are carried along (points/s²). Lean and
@@ -169,6 +205,8 @@ namespace BoostBar
                     if (k + 1 < part.Count) swingLink[i] = 1;
                 }
             }
+            // hidden wires: no wire to see carry a swing along, so neighbours give each other only a weak tug
+            if (Look.Flush) for (var q = 0; q < swingLink.Length; q++) swingLink[q] *= 0.3;
         }
 
         /// Moves the bulbs on by `dt` seconds. Returns false once every bulb hangs still.
@@ -208,7 +246,9 @@ namespace BoostBar
                 for (var i = 0; i < n; i++)
                 {
                     SwingAdvance(ref Swing[i], ref swingV[i], swingPace[i], 0.085, e.Lean * Math.Cos(swingBase[i]), drive[i], h);
-                    if (Swing[i] > 1) { Swing[i] = 1; swingV[i] *= -0.3; } else if (Swing[i] < -1) { Swing[i] = -1; swingV[i] *= -0.3; }
+                    // a hidden-wire bulb turns only so far, so the base of its glass never pulls out of its hole
+                    var most = Look.Flush ? 0.45 : 1;
+                    if (Swing[i] > most) { Swing[i] = most; swingV[i] *= -0.3; } else if (Swing[i] < -most) { Swing[i] = -most; swingV[i] *= -0.3; }
                 }
             }
             var active = false;
@@ -273,7 +313,7 @@ namespace BoostBar
             var bulbs = new List<Bulb>();
             double Tilt(int k)
             {
-                if (look.Retro || look.Type == BulbType.Strip || look.Flush) return 0;
+                if (look.Retro || look.Type == BulbType.Strip || (look.Flush && !look.FlushSways)) return 0;
                 var h = Math.Sin(k * 12.9898) * 43758.5453;
                 return Math.Round((h - Math.Floor(h) - 0.5) * 4, MidpointRounding.AwayFromZero) * 0.11;
             }
@@ -363,7 +403,7 @@ namespace BoostBar
                 {
                     var t = (double)k / n;
                     double x = sp.X0 + (sp.X1 - sp.X0) * t, y = sp.Y0 + (sp.Y1 - sp.Y0) * t + (look.Flush || look.Type == BulbType.Strip ? 0 : sp.Sag * 4 * t * (1 - t)), tilt = 0;
-                    if (!look.Retro && look.Type != BulbType.Strip && !look.Flush)
+                    if (!look.Retro && look.Type != BulbType.Strip && (!look.Flush || look.FlushSways))
                     {
                         var h = Math.Sin((k + si * 37) * 12.9898) * 43758.5453;
                         tilt = Math.Round((h - Math.Floor(h) - 0.5) * 4, MidpointRounding.AwayFromZero) * 0.11;
@@ -656,6 +696,7 @@ namespace BoostBar
             var n = Bulbs.Length;
             if (n == 0) return false;
             var px = new double[n]; var py = new double[n]; var show = new bool[n]; var col = new LRGB[n]; var br = new double[n];
+            var dripped = DripLeds(leds, n);
             var moving = hang < 0.9999;
             var gone = 1 - Math.Max(0, Math.Min(1, hang));
             for (var i = 0; i < n; i++)
@@ -679,7 +720,7 @@ namespace BoostBar
                 }
                 if (leds.Length > 0)
                 {
-                    var l = leds[DripDir != 0 && i < dripBase.Length ? DripIndex(dripBase[i], dripRow[i], DripDir, leds.Length) : i % leds.Length];
+                    var l = dripped != null ? dripped[i] : leds[i % leds.Length];
                     col[i] = Look.Rgbw ? l.C.Rgbw : l.C;
                     if (i < lit * n) br[i] = Math.Max(0, Math.Min(1, l.B)) * (scaleBrightness ? 0.35 + 0.65 * inten : 1);
                 }

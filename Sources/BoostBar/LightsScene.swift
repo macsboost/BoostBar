@@ -17,12 +17,14 @@ struct LightLook: Equatable {
     var placement = 0
     /// No wire or sockets: just the bulbs, poking in flush from the edge.
     var flush = false
+    /// Hidden-wire bulbs that still hang at a slant and swing, each turning about its socket just past the edge.
+    var flushSways = false
     var perimeter: Bool { get { placement == 1 } set { placement = newValue ? 1 : 0 } }
 
     static var current: LightLook {
         LightLook(type: LightPrefs.type, retro: LightPrefs.retro, glass: LightPrefs.glass / 100, glow: LightPrefs.glow / 100,
                   rgbw: LightPrefs.rgbw, size: LightPrefs.size / 100, spacing: LightPrefs.spacing / 100, swag: LightPrefs.swag,
-                  placement: LightPrefs.placement, flush: LightPrefs.flush)
+                  placement: LightPrefs.placement, flush: LightPrefs.flush, flushSways: LightPrefs.flush && LightPrefs.flushSways)
     }
 }
 
@@ -80,15 +82,41 @@ final class LightScene {
     private var runStart: [Int] = []
     private var runLen: [Int] = []
     private var liftCount = 0
-    /// Icicles that drip: 0 for the plain order along the string, otherwise the way the pattern travels (-1 or +1), so
-    /// that it runs down every drop. Set by whoever renders.
-    var dripDir = 0
+    /// Icicles that drip: each drop follows one point of the pattern, and whatever happens there starts at the drop's
+    /// top bulb and runs down it, `dripDelay` seconds a bulb (0: no drip). `dripClock` is the time now. Set by whoever
+    /// renders.
+    var dripDelay = 0.0, dripClock = 0.0
     private var dripBase: [Int] = [], dripRow: [Int] = []
+    /// What each drop's point of the pattern has shown lately, oldest first.
+    private var dripHist: [[(t: Double, l: LightEngine.Led)]] = []
     static let icicleDrops = [3, 5, 2, 4, 6, 3, 4]
-    /// Which of `count` LEDs a dripping icicle bulb shows: its drop's own place on the string, then `row` bulbs along
-    /// in the direction that makes the pattern fall.
-    static func dripIndex(base: Int, row: Int, dir: Int, count: Int) -> Int {
-        count > 0 ? ((base + dir * row) % count + count) % count : 0
+    /// What a drop's history showed at time `at` (its oldest if nothing is that old).
+    static func dripSample(_ h: [(t: Double, l: LightEngine.Led)], at: Double) -> LightEngine.Led {
+        var pick = h.first?.l ?? LightEngine.Led()
+        for s in h where s.t <= at + 1e-9 { pick = s.l }
+        return pick
+    }
+
+    /// The LEDs as the bulbs show them with the drip on: each icicle bulb shows its drop's point of the pattern as it
+    /// was `row` bulbs' delay ago, so every change runs from the top of the drop to its tip. nil without the drip.
+    private func dripLeds(_ leds: [LightEngine.Led], n: Int) -> [LightEngine.Led]? {
+        guard dripDelay > 0, !leds.isEmpty, look.type == .icicle, liftCount > 0, dropOf.count == liftCount, dripRow.count == liftCount else {
+            dripHist = []; return nil
+        }
+        let drops = (dropOf.last ?? 0) + 1
+        if dripHist.count != drops { dripHist = Array(repeating: [], count: drops) }
+        let deepest = Double(Self.icicleDrops.max() ?? 6)
+        for d in 0..<drops {
+            let now = leds[(d * leds.count / drops) % leds.count]
+            var h = dripHist[d]
+            if let last = h.last, dripClock - last.t < 0.004 { h[h.count - 1].l = now } else { h.append((dripClock, now)) }
+            // keep only what the lowest bulb can still be showing
+            while h.count > 2, h[1].t <= dripClock - dripDelay * deepest - 0.05 { h.removeFirst() }
+            dripHist[d] = h
+        }
+        var out = (0..<n).map { leds[$0 % leds.count] }
+        for i in 0..<liftCount { out[i] = Self.dripSample(dripHist[dropOf[i]], at: dripClock - Double(dripRow[i]) * dripDelay) }
+        return out
     }
     private var liftWires = 0
     /// The screen's own string and the ones hung by hand come first: this many bulbs and wires. A strip draws only its
@@ -137,7 +165,8 @@ final class LightScene {
     /// The sprite each bulb is drawn with this frame (its resting one unless it has swung).
     private var cur: [Int] = []
     /// Rigid looks don't swing: the 8-bit style, the LED tape and bulbs set flush in the screen's edge.
-    var canSwing: Bool { !look.retro && look.type != .strip && !look.flush }
+    /// (Hidden-wire bulbs swing only when they are set to: see `LightLook.flushSways`.)
+    var canSwing: Bool { !look.retro && look.type != .strip && (!look.flush || look.flushSways) }
 
     /// What pushes the bulbs this step.
     struct Push {
@@ -170,6 +199,8 @@ final class LightScene {
         case .icicle: pace = 8.5      // a whole drop swings, not one small bulb
         default: pace = 12
         }
+        // hidden wires: no wire to see carry a swing along, so neighbours give each other only a weak tug
+        defer { if look.flush { for i in swingLink.indices { swingLink[i] *= 0.3 } } }
         swingBase = bulbs.map(\.angle)
         if look.type == .icicle { for i in 0..<min(edge, n) { swingBase[i] = 0 } }
         swingPace = (0..<n).map { i in let h = sin(Double(i) * 78.233) * 43758.5453; return pace * (0.88 + 0.24 * (h - floor(h))) }
@@ -220,7 +251,9 @@ final class LightScene {
             }
             for i in 0..<n {
                 Self.swingAdvance(theta: &swing[i], omega: &swingV[i], pace: swingPace[i], damping: 0.085, rest: e.lean * cos(swingBase[i]), drive: drive[i], dt: h)
-                if swing[i] > 1 { swing[i] = 1; swingV[i] *= -0.3 } else if swing[i] < -1 { swing[i] = -1; swingV[i] *= -0.3 }
+                // a hidden-wire bulb turns only so far, so the base of its glass never pulls out of its hole
+                let most = look.flush ? 0.45 : 1
+                if swing[i] > most { swing[i] = most; swingV[i] *= -0.3 } else if swing[i] < -most { swing[i] = -most; swingV[i] *= -0.3 }
             }
         }
         var active = false
@@ -289,7 +322,7 @@ final class LightScene {
         let topN = max(4, Int((w - 2 * m) / gap)), per = 7
         var bulbs: [Bulb] = [], wires: [[(x: Double, y: Double)]] = []
         func tilt(_ k: Int) -> Double {
-            guard !look.retro, look.type != .strip, !look.flush else { return 0 }
+            guard !look.retro, look.type != .strip, !look.flush || look.flushSways else { return 0 }
             let h = sin(Double(k) * 12.9898) * 43758.5453
             return ((h - floor(h) - 0.5) * 4).rounded() * 0.11
         }
@@ -368,7 +401,7 @@ final class LightScene {
                 let t = Double(k) / Double(n)
                 let x = sp.x0 + (sp.x1 - sp.x0) * t, y = sp.y0 + (sp.y1 - sp.y0) * t + (look.flush || look.type == .strip ? 0 : sp.sag * 4 * t * (1 - t))
                 var tilt = 0.0
-                if !look.retro, look.type != .strip, !look.flush {
+                if !look.retro, look.type != .strip, !look.flush || look.flushSways {
                     let h = sin(Double(k + si * 37) * 12.9898) * 43758.5453
                     tilt = ((h - floor(h) - 0.5) * 4).rounded() * 0.11
                 }
@@ -652,6 +685,7 @@ final class LightScene {
         // where each bulb is, what colour and how bright
         var pos = [(x: Double, y: Double, show: Bool)](repeating: (0, 0, true), count: n)
         var col = [LRGB](repeating: LRGB(0, 0, 0), count: n), br = [Double](repeating: 0, count: n)
+        let dripped = dripLeds(leds, n: n), src = dripped ?? leds
         let moving = hang < 0.9999
         let gone = 1 - max(0, min(1, hang))
         for i in 0..<n {
@@ -669,12 +703,12 @@ final class LightScene {
                     pos[i] = (bulbs[j].x + (nb.x - bulbs[j].x) * f, bulbs[j].y + (nb.y - bulbs[j].y) * f + droop, true)
                 }
             }
-            let li = leds.isEmpty ? 0 : (dripDir != 0 && i < dripBase.count ? Self.dripIndex(base: dripBase[i], row: dripRow[i], dir: dripDir, count: leds.count) : i % leds.count)
+            let li = leds.isEmpty ? 0 : (dripped != nil ? i : i % leds.count)
             if !leds.isEmpty, Double(i) < lit * Double(n) {
-                let l = leds[li]
+                let l = src[li]
                 col[i] = look.rgbw ? l.c.rgbw : l.c
                 br[i] = max(0, min(1, l.b)) * (scaleBrightness ? 0.35 + 0.65 * inten : 1)
-            } else if !leds.isEmpty { col[i] = look.rgbw ? leds[li].c.rgbw : leds[li].c }
+            } else if !leds.isEmpty { col[i] = look.rgbw ? src[li].c.rgbw : src[li].c }
         }
         // a bulb that has swung is drawn with the sprite for where it points now
         var swung = false
