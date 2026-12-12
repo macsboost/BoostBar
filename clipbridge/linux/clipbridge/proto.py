@@ -133,6 +133,14 @@ def frame(b: bytes) -> bytes:
     return struct.pack(">I", len(b)) + b
 
 
+def describe_plain(plain):
+    """A short label for a frame in the Bluetooth trace: the message type, or the piece size."""
+    if plain[:1] == b"J":
+        i = plain.find(b'"t":"')
+        return "msg " + (plain[i + 5:plain.find(b'"', i + 5)].decode("ascii", "replace") if i >= 0 else "?")
+    return f"data {len(plain) - 9} B"
+
+
 class Session:
     """An authenticated, encrypted connection to one member."""
 
@@ -143,6 +151,7 @@ class Session:
         self._wl = threading.Lock()
         self.sent_bytes = self.recv_bytes = 0
         self.last_recv = self.last_ping = time.time()
+        self.tracer = None            # set while a Bluetooth trace runs: tracer(where, detail)
 
     @property
     def kind(self):
@@ -162,18 +171,24 @@ class Session:
             n = self._ns
             self._ns += 1
             f = b"\x10" + C.seal(self._ks, n, plain)
+            t0 = time.time()
             try:
                 self.pipe.send(f)
             except Exception:
                 # Part of the frame may be on the wire: the stream can't be trusted any more, so the connection
                 # ends (and is made again) instead of jamming silently.
+                if self.tracer:
+                    self.tracer("frame out", f"#{n} {describe_plain(plain)} {len(f)} B FAILED after {(time.time() - t0) * 1000:.0f} ms")
                 self.pipe.close()
                 raise
             self.sent_bytes += len(f)
+            if self.tracer:
+                self.tracer("frame out", f"#{n} {describe_plain(plain)} {len(f)} B sent in {(time.time() - t0) * 1000:.1f} ms")
 
     def recv(self, timeout=None):
         """Returns ('J', dict) or ('C', (tid, data))."""
         f = self.pipe.recv(timeout)
+        gap = time.time() - self.last_recv
         self.last_recv = time.time()
         self.recv_bytes += len(f)
         if not f or f[0] != 0x10:
@@ -183,6 +198,8 @@ class Session:
         except Exception:
             raise ProtoError("bad seal")
         self._nr += 1
+        if self.tracer:
+            self.tracer("frame in", f"#{self._nr - 1} {describe_plain(plain)} {len(f)} B, {gap * 1000:.0f} ms after the last")
         if plain[:1] == b"J":
             return "J", json.loads(plain[1:])
         if plain[:1] == b"C" and len(plain) >= 9:

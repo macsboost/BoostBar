@@ -3,6 +3,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Net.Sockets;
+using System.Text;
 using System.Threading;
 
 namespace ClipBridge
@@ -167,6 +168,21 @@ namespace ClipBridge
         public Tuple<string, DateTime, int> Probe;
         public long SentBytes, RecvBytes;
         public DateTime LastRecv = DateTime.UtcNow, LastPing = DateTime.UtcNow;
+        public Action<string, string> Tracer;      // set while a Bluetooth trace runs: Tracer(where, detail)
+
+        /// A short label for a frame in the Bluetooth trace: the message type, or the piece size.
+        public static string Describe(byte[] plain)
+        {
+            if (plain.Length > 0 && plain[0] == (byte)'J')
+            {
+                var s = Encoding.UTF8.GetString(plain, 1, plain.Length - 1);
+                int i = s.IndexOf("\"t\":\"", StringComparison.Ordinal);
+                if (i >= 0) { int e = s.IndexOf('"', i + 5); if (e > i) return "msg " + s.Substring(i + 5, e - i - 5); }
+                return "msg ?";
+            }
+            return $"data {Math.Max(0, plain.Length - 9)} B";
+        }
+
         public string Counters() => $"in {RecvBytes} B, out {SentBytes} B, last heard {(DateTime.UtcNow - LastRecv).TotalSeconds:0} s ago";
         public Session(Pipe pipe, string peerId, byte[] kSend, byte[] kRecv, bool initiator) { Pipe = pipe; PeerId = peerId; ks = kSend; kr = kRecv; Initiator = initiator; }
         public string Kind => Pipe.Kind;
@@ -178,10 +194,13 @@ namespace ClipBridge
             {
                 var n = ns++;
                 var f = C.Cat(new byte[] { 0x10 }, C.Seal(ks, n, plain));
+                var t0 = DateTime.UtcNow;
                 // Part of the frame may be on the wire if this fails: the stream can't be trusted any more, so the
                 // connection ends (and is made again) instead of jamming silently.
-                try { Pipe.Send(f); } catch { Pipe.Close(); throw; }
+                try { Pipe.Send(f); }
+                catch { Tracer?.Invoke("frame out", $"#{n} {Describe(plain)} {f.Length} B FAILED after {(DateTime.UtcNow - t0).TotalMilliseconds:0} ms"); Pipe.Close(); throw; }
                 SentBytes += f.Length;
+                Tracer?.Invoke("frame out", $"#{n} {Describe(plain)} {f.Length} B sent in {(DateTime.UtcNow - t0).TotalMilliseconds:0.0} ms");
             }
         }
 
@@ -189,11 +208,13 @@ namespace ClipBridge
         public object Recv(double timeout)
         {
             var f = Pipe.Recv(timeout);
+            var gap = (DateTime.UtcNow - LastRecv).TotalMilliseconds;
             LastRecv = DateTime.UtcNow; RecvBytes += f.Length;
             if (f.Length < 1 || f[0] != 0x10) throw new ProtoError("unexpected frame");
             byte[] plain;
             try { plain = C.Open(kr, nr, C.Sub(f, 1)); } catch { throw new ProtoError("bad seal"); }
             nr++;
+            Tracer?.Invoke("frame in", $"#{nr - 1} {Describe(plain)} {f.Length} B, {gap:0} ms after the last");
             if (plain.Length >= 1 && plain[0] == (byte)'J') return J.Parse(C.Sub(plain, 1));
             if (plain.Length >= 9 && plain[0] == (byte)'C') return Tuple.Create(C.Sub(plain, 1, 8), C.Sub(plain, 9));
             throw new ProtoError("bad payload");

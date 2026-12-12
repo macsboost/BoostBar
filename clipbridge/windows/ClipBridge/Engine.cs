@@ -173,7 +173,22 @@ namespace ClipBridge
             progress = progress ?? ((a, b, c, d, e, f) => { });
             cancelled = cancelled ?? (() => false);
             var s = SessionFor(mid, kind);
-            if (s == null || !Limits.SpeedPlans.TryGetValue(kind, out var plan)) return null;
+            if (s == null || !Limits.SpeedPlans.ContainsKey(kind)) return null;
+            if (kind != "bluetooth") return RunSpeedTest(s, mid, kind, progress, cancelled);
+            // trace this machine and the other one while the test runs
+            SetTrace(300, "Bluetooth speed test with " + NameOf(mid));
+            try { s.SendJson(new D { ["t"] = "trace", ["secs"] = 300 }); } catch { }
+            try { return RunSpeedTest(s, mid, kind, progress, cancelled); }
+            finally
+            {
+                try { s.SendJson(new D { ["t"] = "trace", ["secs"] = 0 }); } catch { }
+                SetTrace(0, "speed test finished");
+            }
+        }
+
+        SpeedResult RunSpeedTest(Session s, string mid, string kind, Action<string, int, int, double, double, string> progress, Func<bool> cancelled)
+        {
+            var plan = Limits.SpeedPlans[kind];
             var res = new SpeedResult();
             progress("ping", 0, 0, 0, 0, "measuring the round trip");
             res.PingMs = Ping(s);
@@ -218,6 +233,7 @@ namespace ClipBridge
                     lock (speedRuns) { done = st.Bytes; old = st.Samples.LastOrDefault(x => el - x.Item1 >= 1.0) ?? st.Samples[0]; }
                     double rate = el > old.Item1 ? (done - old.Item2) / (el - old.Item1) : 0;
                     progress(direction, done, size, rate, el, "");
+                    if (s.Kind == "bluetooth") Trace("speed", $"{direction} {done} of {size} B at {el:0.0} s, {rate / 1024:0.0} KB/s over the last second");
                     if (finished) { result = el > 0 ? size / el : 0; return result; }
                     if (cancelled() || !IsLive(s)) return 0;
                     if (mayFallBack && el > Limits.SpeedCheckAfter && done > 0 && el * size / done > limit)
@@ -264,6 +280,31 @@ namespace ClipBridge
         {
             Store = store; Clip = clip; UI = ui; Me = store.Me;
             T.Spawn(() => { while (true) { Thread.Sleep(5000); Keepalive(); } });
+        }
+
+        // ---- Bluetooth trace (runs on both machines during a Bluetooth speed test) ----------------------------
+        DateTime traceUntil = DateTime.MinValue;
+        int traceCount;
+        const int TraceMax = 6000;
+        public bool Tracing => DateTime.UtcNow < traceUntil && traceCount < TraceMax;
+
+        /// One line of the Bluetooth trace, written only while a trace runs.
+        public void Trace(string where, string detail)
+        {
+            if (!Tracing) return;
+            Interlocked.Increment(ref traceCount);
+            Log(new D { ["what"] = "ble trace", ["src"] = where, ["note"] = detail });
+        }
+
+        public void SetTrace(double secs, string why)
+        {
+            bool on = secs > 0;
+            traceUntil = on ? DateTime.UtcNow.AddSeconds(secs) : DateTime.MinValue;
+            if (on) traceCount = 0;
+            List<Session> ble;
+            lock (gate) ble = sessions.Values.SelectMany(x => x).Where(x => x.Kind == "bluetooth").ToList();
+            foreach (var s in ble) s.Tracer = on ? (Action<string, string>)Trace : null;
+            Log(new D { ["what"] = "ble trace", ["src"] = "trace", ["note"] = (on ? "on: " : "off: ") + why + string.Concat(ble.Select(s => $"; link to {NameOf(s.PeerId)} {s.Counters()}")) });
         }
 
         const double KeepaliveAfter = 15, DeadAfter = 40;   // seconds of silence on a Bluetooth link: ping, then reconnect
@@ -546,7 +587,7 @@ namespace ClipBridge
                 s.SendJson(Bundle());
                 long c; string o; lock (gate) { c = appliedCtr; o = appliedOrigin; }
                 s.SendJson(new D { ["t"] = "hello", ["ctr"] = c, ["origin"] = o, ["port"] = ListenPort });
-                if (s.Kind == "bluetooth" && s.Initiator) Probe(s);
+                if (s.Kind == "bluetooth") { if (Tracing) s.Tracer = Trace; if (s.Initiator) Probe(s); }
                 while (true)
                 {
                     var m = s.Recv(0);
@@ -626,6 +667,12 @@ namespace ClipBridge
                         if (sid.Length != 16) break;
                         if (m.Str("dir") == "up") lock (speedRuns) speedIn[sid] = new[] { 0, ssize };
                         else T.Spawn(() => SpeedServe(s, sid, ssize, spiece));
+                        break;
+                    }
+                case "trace":
+                    {
+                        var secs = Math.Max(0, Math.Min(m.Num("secs"), 300));
+                        SetTrace(secs, secs > 0 ? "asked by " + NameOf(s.PeerId) : NameOf(s.PeerId) + " finished its test");
                         break;
                     }
                 case "speed_got":

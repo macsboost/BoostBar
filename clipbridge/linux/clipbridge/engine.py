@@ -143,6 +143,8 @@ class Engine:
         self.listen_port = None       # set by the network transport; told to members so they don't dial back
         self.show_content = False
         self.watch_only = False
+        self.trace_until = 0.0        # Bluetooth trace runs until this time (set by a Bluetooth speed test)
+        self._trace_n = 0
         threading.Thread(target=self._keepalive, daemon=True).start()
 
     def keep_seconds(self):
@@ -434,8 +436,11 @@ class Engine:
         try:
             s.send_json(self._bundle())
             s.send_json({"t": "hello", "ctr": self.applied[0], "origin": self.applied[1], "port": self.listen_port})
-            if s.kind == "bluetooth" and s.initiator:
-                self.probe(s)
+            if s.kind == "bluetooth":
+                if self.tracing():
+                    s.tracer = self.trace
+                if s.initiator:
+                    self.probe(s)
             while True:
                 typ, val = s.recv(None)
                 if typ == "J":
@@ -457,6 +462,30 @@ class Engine:
             self._log(what="disconnected", src=s.kind, peer=s.peer_id,
                       note=reason + (f" ({s.counters()})" if s.kind == "bluetooth" else ""))
             self.ui.state_changed()
+
+    TRACE_MAX = 6000          # lines per trace, so a stuck test can't fill the disk
+
+    def tracing(self):
+        return time.time() < self.trace_until and self._trace_n < self.TRACE_MAX
+
+    def trace(self, where, detail):
+        """One line of the Bluetooth trace, written only while a trace runs."""
+        if not self.tracing():
+            return
+        self._trace_n += 1
+        self._log(what="ble trace", src=where, note=detail)
+
+    def set_trace(self, secs, why):
+        on = secs > 0
+        self.trace_until = time.time() + secs if on else 0.0
+        if on:
+            self._trace_n = 0
+        with self.lock:
+            ble = [x for ss in self.sessions.values() for x in ss if x.kind == "bluetooth"]
+        for s in ble:
+            s.tracer = self.trace if on else None
+        self._log(what="ble trace", src="trace", note=("on: " if on else "off: ") + why
+                  + "".join(f"; link to {self.name_of(s.peer_id)} {s.counters()}" for s in ble))
 
     KEEPALIVE_AFTER = 15.0    # seconds of silence on a Bluetooth link before sending a ping
     DEAD_AFTER = 40.0         # seconds of silence before the link is dropped and made again
@@ -569,6 +598,9 @@ class Engine:
                 self._speed_in[h] = [0, size]
             else:
                 threading.Thread(target=self._speed_serve, args=(s, h, size, piece), daemon=True).start()
+        elif t == "trace":
+            secs = max(0, min(float(m.get("secs", 0) or 0), 300))
+            self.set_trace(secs, f"asked by {self.name_of(s.peer_id)}" if secs else f"{self.name_of(s.peer_id)} finished its test")
         elif t == "speed_got":
             st = self._speed.get(m.get("id"))
             if st:
@@ -934,6 +966,17 @@ class Engine:
         s = self.session_for(mid, kind)
         if s is None:
             return None
+        if kind == "bluetooth":                     # trace this machine and the other one while the test runs
+            self.set_trace(300, f"Bluetooth speed test with {self.name_of(mid)}")
+            self._send_quiet(s, {"t": "trace", "secs": 300})
+            try:
+                return self._speed_test(s, mid, kind, progress, cancelled)
+            finally:
+                self._send_quiet(s, {"t": "trace", "secs": 0})
+                self.set_trace(0, "speed test finished")
+        return self._speed_test(s, mid, kind, progress, cancelled)
+
+    def _speed_test(self, s, mid, kind, progress, cancelled):
         big, small, limit, piece = SPEED_PLANS[kind]
         progress(phase="ping", done=0, total=0, rate=0, elapsed=0, note="measuring the round trip")
         res = {"kind": kind, "ping_ms": self.ping(s), "fallback": False}
@@ -987,6 +1030,8 @@ class Engine:
                 old = next((x for x in reversed(smp) if el - x[0] >= 1.0), smp[0])
                 rate = (done - old[1]) / (el - old[0]) if el > old[0] else 0.0
                 progress(phase=direction, done=done, total=size, rate=rate, elapsed=el, note="")
+                if s.kind == "bluetooth":
+                    self.trace("speed", f"{direction} {done} of {size} B at {el:.1f} s, {rate / 1024:.1f} KB/s over the last second")
                 if finished:
                     result = size / el if el > 0 else None
                     return result

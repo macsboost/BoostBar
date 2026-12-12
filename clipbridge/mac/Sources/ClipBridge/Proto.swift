@@ -206,6 +206,15 @@ enum Incoming {
     case chunk(Data, Data)
 }
 
+/// A short label for a frame in the Bluetooth trace: the message type, or the piece size.
+func describePlain(_ plain: Data) -> String {
+    if plain.first == UInt8(ascii: "J"), let s = String(data: plain.dropFirst(), encoding: .utf8),
+       let r = s.range(of: "\"t\":\""), let e = s[r.upperBound...].firstIndex(of: "\"") {
+        return "msg " + String(s[r.upperBound..<e])
+    }
+    return plain.first == UInt8(ascii: "J") ? "msg ?" : "data \(max(0, plain.count - 9)) B"
+}
+
 /// An authenticated, encrypted connection to one member.
 final class Session {
     let pipe: Pipe
@@ -216,6 +225,7 @@ final class Session {
     private let wl = NSLock()
     var probe: (String, Date, Int)?
     private(set) var sentBytes = 0, recvBytes = 0
+    var tracer: ((String, String) -> Void)?      // set while a Bluetooth trace runs: tracer(where, detail)
     private(set) var lastRecv = Date()
     var lastPing = Date()
 
@@ -237,24 +247,29 @@ final class Session {
         let n = ns
         ns += 1
         let f = Data([0x10]) + (try C.seal(ks, n, plain))
+        let t0 = Date()
         do {
             try pipe.send(f)
         } catch {
+            tracer?("frame out", String(format: "#%llu %@ %d B FAILED after %.0f ms", n, describePlain(plain), f.count, Date().timeIntervalSince(t0) * 1000))
             // Part of the frame may be on the wire: the stream can't be trusted any more, so the connection ends
             // (and is made again) instead of jamming silently.
             pipe.close()
             throw error
         }
         sentBytes += f.count
+        tracer?("frame out", String(format: "#%llu %@ %d B sent in %.1f ms", n, describePlain(plain), f.count, Date().timeIntervalSince(t0) * 1000))
     }
 
     func recv(_ timeout: TimeInterval?) throws -> Incoming {
         let f = try pipe.recv(timeout)
+        let gap = Date().timeIntervalSince(lastRecv)
         lastRecv = Date()
         recvBytes += f.count
         guard f.first == 0x10 else { throw ProtoError("unexpected frame") }
         let plain = Data(try C.open(kr, nr, Data(f.dropFirst())))
         nr += 1
+        tracer?("frame in", String(format: "#%llu %@ %d B, %.0f ms after the last", nr - 1, describePlain(plain), f.count, gap * 1000))
         if plain.first == UInt8(ascii: "J") { return .json(try jsonDict(Data(plain.dropFirst()))) }
         if plain.first == UInt8(ascii: "C"), plain.count >= 9 {
             return .chunk(plain.subdata(in: 1..<9), plain.subdata(in: 9..<plain.count))

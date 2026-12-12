@@ -197,6 +197,30 @@ final class Engine {
         spawn { [weak self] in while let s = self { s.keepalive(); Thread.sleep(forTimeInterval: 5) } }
     }
 
+    // MARK: Bluetooth trace (runs on both machines during a Bluetooth speed test)
+    private var traceUntil = Date.distantPast
+    private var traceCount = 0
+    static let traceMax = 6000
+
+    var tracing: Bool { Date() < traceUntil && traceCount < Engine.traceMax }
+
+    /// One line of the Bluetooth trace, written only while a trace runs.
+    func trace(_ where_: String, _ detail: String) {
+        guard tracing else { return }
+        traceCount += 1
+        log(["what": "ble trace", "src": where_, "note": detail])
+    }
+
+    func setTrace(_ secs: Double, _ why: String) {
+        let on = secs > 0
+        traceUntil = on ? Date().addingTimeInterval(secs) : .distantPast
+        if on { traceCount = 0 }
+        lock.lock(); let ble = sessions.values.flatMap { $0 }.filter { $0.kind == "bluetooth" }; lock.unlock()
+        for s in ble { s.tracer = on ? { [weak self] w, d in self?.trace(w, d) } : nil }
+        log(["what": "ble trace", "src": "trace", "note": (on ? "on: " : "off: ") + why
+             + ble.map { "; link to \(nameOf($0.peerId)) \($0.counters())" }.joined()])
+    }
+
     static let keepaliveAfter: TimeInterval = 15   // seconds of silence on a Bluetooth link before sending a ping
     static let deadAfter: TimeInterval = 40        // seconds of silence before the link is dropped and made again
 
@@ -490,7 +514,10 @@ final class Engine {
             var hello: [String: Any] = ["t": "hello", "ctr": applied.0, "origin": applied.1]
             if let p = listenPort { hello["port"] = p }
             try s.sendJSON(hello)
-            if s.kind == "bluetooth" && s.initiator { probe(s) }
+            if s.kind == "bluetooth" {
+                if tracing { s.tracer = { [weak self] w, d in self?.trace(w, d) } }
+                if s.initiator { probe(s) }
+            }
             while true {
                 switch try s.recv(nil) {
                 case .json(let m): onJSON(s, m)
@@ -566,7 +593,23 @@ final class Engine {
     func speedTest(_ mid: String, kind: String,
                    progress: @escaping (String, Int, Int, Double, Double, String) -> Void = { _, _, _, _, _, _ in },
                    cancelled: @escaping () -> Bool = { false }) -> SpeedResult? {
-        guard let s = sessionFor(mid, kind), let plan = Limits.speedPlans[kind] else { return nil }
+        guard let s = sessionFor(mid, kind), Limits.speedPlans[kind] != nil else { return nil }
+        if kind == "bluetooth" {                    // trace this machine and the other one while the test runs
+            setTrace(300, "Bluetooth speed test with \(nameOf(mid))")
+            try? s.sendJSON(["t": "trace", "secs": 300])
+            defer {
+                try? s.sendJSON(["t": "trace", "secs": 0])
+                setTrace(0, "speed test finished")
+            }
+            return runSpeedTest(s, mid, kind, progress, cancelled)
+        }
+        return runSpeedTest(s, mid, kind, progress, cancelled)
+    }
+
+    private func runSpeedTest(_ s: Session, _ mid: String, _ kind: String,
+                              _ progress: @escaping (String, Int, Int, Double, Double, String) -> Void,
+                              _ cancelled: @escaping () -> Bool) -> SpeedResult {
+        let plan = Limits.speedPlans[kind]!
         var res = SpeedResult()
         progress("ping", 0, 0, 0, 0, "measuring the round trip")
         res.pingMs = ping(s)
@@ -626,6 +669,9 @@ final class Engine {
             let old = smp.last { el - $0.0 >= 1.0 } ?? smp[0]
             let rate = el > old.0 ? Double(done - old.1) / (el - old.0) : 0
             progress(direction, done, size, rate, el, "")
+            if s.kind == "bluetooth" {
+                trace("speed", String(format: "%@ %d of %d B at %.1f s, %.1f KB/s over the last second", direction, done, size, el, rate / 1024))
+            }
             if finished { result = el > 0 ? Double(size) / el : 0; return result }
             if cancelled() || !isLive(s) { return 0 }
             if mayFallBack && el > Limits.speedCheckAfter && done > 0 && el * Double(size) / Double(done) > limit {
@@ -696,6 +742,9 @@ final class Engine {
             } else {
                 spawn { self.speedServe(s, h, size, piece) }
             }
+        case "trace":
+            let secs = max(0, min((m["secs"] as? NSNumber)?.doubleValue ?? 0, 300))
+            setTrace(secs, secs > 0 ? "asked by \(nameOf(s.peerId))" : "\(nameOf(s.peerId)) finished its test")
         case "speed_got":
             lock.lock()
             if let st = speedRuns[strv(m["id"])] {

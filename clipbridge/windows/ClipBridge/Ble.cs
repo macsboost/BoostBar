@@ -146,7 +146,9 @@ namespace ClipBridge
                         for (int i = 0; i < all.Length;)
                         {
                             int step = Math.Max(20, Math.Min(500, client.Session.MaxPduSize - 3));
-                            var r = Wait(tx.NotifyValueAsync(C.Sub(all, i, Math.Min(step, all.Length - i)).AsBuffer(), client));
+                            var t0 = DateTime.UtcNow; int len = Math.Min(step, all.Length - i);
+                            var r = Wait(tx.NotifyValueAsync(C.Sub(all, i, len).AsBuffer(), client));
+                            e.Trace("ble indicate", $"{len} B {r.Status} in {(DateTime.UtcNow - t0).TotalMilliseconds:0.0} ms");
                             if (r.Status != GattCommunicationStatus.Success) throw new PipeClosed("bluetooth send failed: " + r.Status);
                             i += step;
                         }
@@ -164,6 +166,7 @@ namespace ClipBridge
                 else T.Spawn(() => e.HandlePipe(p, false));
             }
             if (knock) return;
+            e.Trace("ble piece in", $"{data.Length} B written to us");
             try
             {
                 foreach (var f in inc.De.Push(data))
@@ -220,13 +223,15 @@ namespace ClipBridge
                     for (int i = 0; i < all.Length;)
                     {
                         int step = Math.Max(20, Math.Min(500, session.MaxPduSize - 3));
-                        var r = Wait(rx.WriteValueWithResultAsync(C.Sub(all, i, Math.Min(step, all.Length - i)).AsBuffer(), GattWriteOption.WriteWithResponse));
+                        var t0 = DateTime.UtcNow; int len = Math.Min(step, all.Length - i);
+                        var r = Wait(rx.WriteValueWithResultAsync(C.Sub(all, i, len).AsBuffer(), GattWriteOption.WriteWithResponse));
+                        e.Trace("ble write", $"{len} B {r.Status} in {(DateTime.UtcNow - t0).TotalMilliseconds:0.0} ms (piece size now {session.MaxPduSize - 3})");
                         i += step;
                         if (r.Status != GattCommunicationStatus.Success) throw new PipeClosed("bluetooth write failed: " + r.Status);
                     }
                 });
                 var de = new Deframer();
-                tx.ValueChanged += (c, a) => { try { foreach (var f in de.Push(a.CharacteristicValue.ToArray())) pipe.Feed(f); } catch { pipe.Close(); } };
+                tx.ValueChanged += (c, a) => { e.Trace("ble piece in", $"{a.CharacteristicValue.Length} B indicated to us"); try { foreach (var f in de.Push(a.CharacteristicValue.ToArray())) pipe.Feed(f); } catch { pipe.Close(); } };
                 dev.ConnectionStatusChanged += (d, a) => { if (d.ConnectionStatus == BluetoothConnectionStatus.Disconnected) pipe.Close(); };
                 var st = Wait(tx.WriteClientCharacteristicConfigurationDescriptorAsync(GattClientCharacteristicConfigurationDescriptorValue.Indicate));
                 if (st != GattCommunicationStatus.Success) throw new Exception("cannot subscribe: " + st);

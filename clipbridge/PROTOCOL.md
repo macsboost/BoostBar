@@ -98,6 +98,7 @@ member with the smaller id and close the other.
 | `speed` | `id` (16 hex), `dir` ("up" or "down"), `size` (at most 16 MB), `piece` | Speed test. "up": the tester then sends `size` bytes as pieces (`C` payloads with this `id` as the transfer id), and the receiver answers each piece with `speed_got`. "down": the receiver sends `size` bytes as pieces of `piece` bytes and the tester counts them. Speed-test pieces are never treated as copies. |
 | `speed_got` | `id`, `bytes` | Bytes of an "up" test received so far. |
 | `speed_stop` | `id` | The tester gave up (stopped, or falling back to a smaller size): stop sending and forget the test. |
+| `trace` | `secs` (0 to 300) | Turn the receiver's Bluetooth trace on for `secs` seconds, or off with 0. A Bluetooth speed test turns it on at both ends for the length of the test. |
 
 ### Copy rules
 - Only the member where the copy happened sends it, to every member it can reach. Receivers never forward (the

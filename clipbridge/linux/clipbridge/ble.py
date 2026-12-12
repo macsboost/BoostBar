@@ -207,6 +207,7 @@ class Ble:
                     threading.Thread(target=self.e.handle_pipe, args=(s["pipe"], False), daemon=True).start()
             if knock:
                 return inv.return_value(None)
+            self.e.trace("ble piece in", f"{len(data)} B written to us")
             try:
                 for f in s["deframer"].push(data):
                     if not s["knocked"]:
@@ -233,11 +234,13 @@ class Ble:
         data = P.frame(frame)
         step = max(20, min(mtu - 3, 500))
         for i in range(0, len(data), step):
+            t0 = time.time()
             s["confirm"].clear()
             self.bus.emit_signal(None, s["path"] + "/tx", "org.freedesktop.DBus.Properties", "PropertiesChanged",
                                  GLib.Variant("(sa{sv}as)", ("org.bluez.GattCharacteristic1",
                                                              {"Value": GLib.Variant("ay", data[i:i + step])}, [])))
-            s["confirm"].wait(1.0)
+            ok = s["confirm"].wait(1.0)
+            self.e.trace("ble indicate", f"{min(step, len(data) - i)} B " + (f"confirmed in {(time.time() - t0) * 1000:.1f} ms" if ok else "NOT confirmed within 1 s"))
 
     # ---- central -----------------------------------------------------------------------------------------
     def _sync_scan(self):
@@ -326,16 +329,20 @@ class Ble:
                 i = 0
                 while i < len(data):
                     step = piece()
+                    t0 = time.time()
                     try:
                         self._call(rxp, "org.bluez.GattCharacteristic1", "WriteValue", GLib.Variant(
                             "(aya{sv})", (data[i:i + step], {"type": GLib.Variant("s", "request")})))
                     except Exception as ex:
+                        self.e.trace("ble write", f"{min(step, len(data) - i)} B FAILED after {(time.time() - t0) * 1000:.0f} ms: {ex}")
                         raise P.PipeClosed(str(ex))
+                    self.e.trace("ble write", f"{min(step, len(data) - i)} B acknowledged in {(time.time() - t0) * 1000:.1f} ms")
                     i += step
             pipe = P.QueuePipe(out, "bluetooth")
             de = P.Deframer()
 
             def got(data):
+                self.e.trace("ble piece in", f"{len(data)} B indicated to us")
                 try:
                     for f in de.push(data):
                         pipe.feed(f)

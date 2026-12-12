@@ -125,15 +125,21 @@ final class Ble: NSObject, Transport, CBCentralManagerDelegate, CBPeripheralDele
                         let piece = all.subdata(in: i..<min(all.count, i + step))
                         // Wait for room by time, not by count: "ready" signals pile up while nobody waits, so a
                         // count of retries could run out in milliseconds and leave half a frame on the wire.
-                        var sent = false
-                        let deadline = Date().addingTimeInterval(20)
+                        var sent = false, refused = 0
+                        let t0 = Date(), deadline = Date().addingTimeInterval(20)
                         while !sent {
                             sent = self.q.sync { self.periph.updateValue(piece, for: tx, onSubscribedCentrals: [cen]) }
                             if !sent {
-                                if Date() > deadline { throw PipeClosed("bluetooth send stalled for 20 s") }
+                                refused += 1
+                                if Date() > deadline {
+                                    self.engine.trace("ble indicate", "\(piece.count) B GAVE UP: queue full for 20 s (\(refused) tries)")
+                                    throw PipeClosed("bluetooth send stalled for 20 s")
+                                }
                                 _ = self.ready.wait(timeout: .now() + 0.05)
                             }
                         }
+                        self.engine.trace("ble indicate", String(format: "%d B queued after %.1f ms", piece.count, Date().timeIntervalSince(t0) * 1000)
+                                          + (refused > 0 ? " (queue full \(refused) times first)" : ""))
                         i += step
                     }
                 }
@@ -146,6 +152,7 @@ final class Ble: NSObject, Transport, CBCentralManagerDelegate, CBPeripheralDele
                 }
             }
             if knock { continue }
+            engine.trace("ble piece in", "\(data.count) B written to us")
             if var e = inPipes[key] {
                 if let frames = try? e.de.push(data) {
                     for f in frames {
@@ -161,7 +168,10 @@ final class Ble: NSObject, Transport, CBCentralManagerDelegate, CBPeripheralDele
         if let first = requests.first { p.respond(to: first, withResult: .success) }
     }
 
-    func peripheralManagerIsReady(toUpdateSubscribers p: CBPeripheralManager) { ready.signal() }
+    func peripheralManagerIsReady(toUpdateSubscribers p: CBPeripheralManager) {
+        engine.trace("ble ready", "room in the send queue again")
+        ready.signal()
+    }
 
     func peripheralManager(_ p: CBPeripheralManager, central: CBCentral, didUnsubscribeFrom ch: CBCharacteristic) {
         guard let svc = ch.service?.uuid.uuidString.lowercased() else { return }
@@ -245,8 +255,13 @@ final class Ble: NSObject, Transport, CBCentralManagerDelegate, CBPeripheralDele
             var i = 0
             while i < all.count {
                 let piece = all.subdata(in: i..<min(all.count, i + step))
+                let t0 = Date()
                 self.q.async { p.writeValue(piece, for: rx, type: .withResponse) }
-                if l.wrote.wait(timeout: .now() + 10) != .success || l.failed { throw PipeClosed("bluetooth write failed") }
+                if l.wrote.wait(timeout: .now() + 10) != .success || l.failed {
+                    self.engine.trace("ble write", String(format: "%d B FAILED after %.0f ms", piece.count, Date().timeIntervalSince(t0) * 1000))
+                    throw PipeClosed("bluetooth write failed")
+                }
+                self.engine.trace("ble write", String(format: "%d B acknowledged in %.1f ms", piece.count, Date().timeIntervalSince(t0) * 1000))
                 i += step
             }
         }
@@ -275,6 +290,7 @@ final class Ble: NSObject, Transport, CBCentralManagerDelegate, CBPeripheralDele
 
     func peripheral(_ p: CBPeripheral, didUpdateValueFor ch: CBCharacteristic, error: Error?) {
         guard let l = links[p.identifier], let d = ch.value, let pipe = l.pipe else { return }
+        engine.trace("ble piece in", "\(d.count) B indicated to us")
         if let frames = try? l.de.push(d) { frames.forEach { pipe.feed($0) } } else { pipe.close() }
     }
 
