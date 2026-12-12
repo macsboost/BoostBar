@@ -280,7 +280,11 @@ class SettingsWindow(Gtk.Window):
                      'timing and your station\'s readings.')
         self.header(b, 'Units')
         self.check(b, 'Fahrenheit and mph (off: Celsius and km/h)', 'fahrenheit')
-        GLib.idle_add(lambda: show_station_fields() and False)
+        for row in (host.get_parent(), tid.get_parent(), tok_row):
+            row.set_no_show_all(True)               # shown only for the station kinds that use them
+            for child in row.get_children():
+                child.show()
+        show_station_fields()
         sc = Gtk.ScrolledWindow()
         sc.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         sc.add(b)
