@@ -35,6 +35,16 @@ def selftest():
         expect(updater.is_newer(a_, b_) == want, 'is_newer(%s, %s)' % (a_, b_))
     expect(updater.plain_notes("## What's Changed\n* Fix in https://x/y\n\n**Full Changelog**: https://x") == 'Fix in', 'plain_notes')
     expect(updater.plain_notes('A **hat** on the [eyes](https://x).') == 'A hat on the eyes.', 'plain_notes links')
+    import tempfile
+    with tempfile.TemporaryDirectory() as d_:
+        lst = os.path.join(d_, 'boostbar.list')
+        with open(lst, 'w') as f_:
+            f_.write('deb [signed-by=/etc/apt/keyrings/boostbar.gpg] https://macsboost.github.io/BoostBar/apt stable main\n')
+        st = updater.apt_channel(lst)
+        with open(lst, 'w') as f_:
+            f_.write('deb [signed-by=/etc/apt/keyrings/boostbar.gpg] https://macsboost.github.io/BoostBar/apt beta main\n')
+        expect(st == 'stable' and updater.apt_channel(lst) == 'beta' and updater.deb_newer('1.3.166', '1.3.166~beta3'),
+               'apt channel from the sources line, and a release outranks its betas')
     assets = [{'name': 'BoostBar.zip', 'browser_download_url': 'z'}, {'name': 'other_1.3.150_amd64.deb', 'browser_download_url': 'x'},
               {'name': 'boostbar_1.3.149_amd64.deb', 'browser_download_url': 'old'},
               {'name': 'boostbar_1.3.150_amd64.deb.sha256', 'browser_download_url': 's'},

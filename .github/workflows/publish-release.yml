@@ -5,6 +5,8 @@ name: Publish Release
 # starts it by hand with the version (Actions > Publish Release > Run workflow).
 #
 # It never creates, deletes or re-uploads a release or a file, and never touches any version but the one given.
+# After publishing, the Linux package for the same version goes on the apt repository's stable channel
+# (linux-apt.yml, signed with the APT_SIGNING_KEY secret).
 # "Checks only" runs every check and stops before publishing.
 on:
   workflow_dispatch:
@@ -90,3 +92,16 @@ jobs:
           URL="$(gh api -X PATCH "repos/$R/releases/$ID" -F draft=false -f make_latest=true --jq '.html_url')"
           echo "Published $TAG: $URL"
           { echo "### Published $TAG"; echo; echo "$URL"; echo; echo "$LIST"; } >> "$GITHUB_STEP_SUMMARY"
+
+  # apt users get the release too: the Linux package goes on the apt repository's stable channel (and so on beta)
+  apt:
+    needs: publish
+    if: ${{ !inputs.checks_only }}
+    permissions:
+      contents: write
+    uses: ./.github/workflows/linux-apt.yml
+    with:
+      version: ${{ inputs.version }}
+    secrets:
+      APT_SIGNING_KEY: ${{ secrets.APT_SIGNING_KEY }}
+      APT_SIGNING_PASSPHRASE: ${{ secrets.APT_SIGNING_PASSPHRASE }}
