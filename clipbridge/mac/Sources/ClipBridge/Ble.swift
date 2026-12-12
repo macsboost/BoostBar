@@ -41,6 +41,8 @@ final class Ble: NSObject, Transport, CBCentralManagerDelegate, CBPeripheralDele
     private var links: [UUID: Link] = [:]
     private var scanning: Set<String> = []
     private var seen: [UUID: (p: CBPeripheral, uuid: String)] = [:]   // advertisers of our group, to dial when allowed
+    private var subscribers: [UUID: CBCentral] = [:]                  // centrals subscribed to our notifications
+    private var wasTracing = false
     private var waiter: (uuid: String, sem: DispatchSemaphore, set: (Pipe) -> Bool)?
 
     final class Link {
@@ -71,7 +73,13 @@ final class Ble: NSObject, Transport, CBCentralManagerDelegate, CBPeripheralDele
             while true {
                 Thread.sleep(forTimeInterval: 2); n += 1
                 if n % 8 == 0 { self.sync() }
-                self.q.async { self.redial() }      // machines we held back from may be ready to dial now
+                self.q.async {
+                    self.redial()                   // machines we held back from may be ready to dial now
+                    // A speed test or trace starting: ask again for low latency, as the system may have moved it.
+                    let tr = self.engine.tracing
+                    if tr && !self.wasTracing { self.subscribers.values.forEach { self.askLowLatency($0, why: "trace started") } }
+                    self.wasTracing = tr
+                }
             }
         }
     }
@@ -210,10 +218,21 @@ final class Ble: NSObject, Transport, CBCentralManagerDelegate, CBPeripheralDele
 
     func peripheralManager(_ p: CBPeripheralManager, central: CBCentral, didSubscribeTo ch: CBCharacteristic) {
         log("central \(central.identifier.uuidString.prefix(8)) subscribed, piece size \(central.maximumUpdateValueLength) bytes")
+        subscribers[central.identifier] = central
+        askLowLatency(central, why: "subscribed")
+    }
+
+    /// As the peripheral, macOS otherwise uses its default (medium) latency and renegotiates the link to about 60 ms,
+    /// overriding the Windows central's request for a fast link: 0.4.5 logged 60 ms throughout, 12-15 KB/s, against
+    /// 70 KB/s at about 15 ms. Must run on the manager's queue.
+    private func askLowLatency(_ c: CBCentral, why: String) {
+        periph.setDesiredConnectionLatency(.low, for: c)
+        log("asked macOS for low connection latency with central \(c.identifier.uuidString.prefix(8)) (\(why))")
     }
 
     func peripheralManager(_ p: CBPeripheralManager, central: CBCentral, didUnsubscribeFrom ch: CBCharacteristic) {
         log("central \(central.identifier.uuidString.prefix(8)) unsubscribed")
+        subscribers.removeValue(forKey: central.identifier)
         guard let svc = ch.service?.uuid.uuidString.lowercased() else { return }
         let key = central.identifier.uuidString + "|" + svc
         inPipes.removeValue(forKey: key)?.pipe.close()

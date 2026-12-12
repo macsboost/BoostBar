@@ -76,7 +76,8 @@ group id the transport asks the core before each connection, and the core holds 
   Linux machine connect to it (only Windows can ask for a faster connection), otherwise the member with the
   smaller id connects. The member's system comes from `os` in `hello`.
 A Windows central asks Windows 11 for its throughput-optimized connection parameters and logs the connection
-interval it gets.
+interval and PHY it gets. A Mac peripheral asks macOS for low connection latency for each central that subscribes,
+and again when a trace starts (0.4.6; macOS otherwise renegotiates the link to about 60 ms).
 
 ## 4. Pipes and frames
 

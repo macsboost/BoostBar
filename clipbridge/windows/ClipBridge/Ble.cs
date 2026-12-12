@@ -271,6 +271,25 @@ namespace ClipBridge
             return req;
         }
 
+        /// ", PHY send 2M / receive 1M" from GetConnectionPhy (Windows 11), or "" where it isn't reported.
+        static string Phy(BluetoothLEDevice dev)
+        {
+            try
+            {
+                var p = dev.GetType().GetMethod("GetConnectionPhy")?.Invoke(dev, null);
+                if (p == null) return "";
+                string One(string side)
+                {
+                    var i = p.GetType().GetProperty(side)?.GetValue(p);
+                    if (i == null) return "?";
+                    bool Is(string n) => (bool?)i.GetType().GetProperty(n)?.GetValue(i) == true;
+                    return Is("IsUncoded2MPhy") ? "2M" : Is("IsUncoded1MPhy") ? "1M" : Is("IsCodedPhy") ? "coded" : "?";
+                }
+                return $", PHY send {One("TransmitInfo")} / receive {One("ReceiveInfo")}";
+            }
+            catch { return ""; }
+        }
+
         /// The link's connection interval in ms, or -1 where this Windows doesn't report it.
         static double IntervalMs(BluetoothLEDevice dev)
         {
@@ -290,7 +309,7 @@ namespace ClipBridge
                 if (p == null) return "connection interval not reported by this Windows";
                 var iv = Convert.ToDouble(p.GetType().GetProperty("ConnectionInterval").GetValue(p)) * 1.25;
                 var lat = p.GetType().GetProperty("ConnectionLatency")?.GetValue(p);
-                return $"connection interval {iv:0.##} ms, latency {lat}";
+                return $"connection interval {iv:0.##} ms, latency {lat}{Phy(dev)}";
             }
             catch (Exception ex) { return "connection interval unknown: " + (ex.InnerException ?? ex).Message; }
         }
@@ -345,11 +364,12 @@ namespace ClipBridge
                     }
                 });
                 // Windows grants the fast connection at connect, but the link was seen back at 60 ms during a test.
-                // Once a second: while a trace runs, log the interval; when a trace starts, or the interval is above
-                // 20 ms and we last asked over 30 s ago, ask again for the throughput-optimized settings.
+                // Once a second: while a trace runs, log the interval; ask again for the throughput-optimized settings
+                // when a trace starts, or when the interval is above 20 ms, at most 3 times 30 s apart (0.4.5 asked every
+                // 30 s with no effect: the Mac, as peripheral, was setting the interval).
                 T.Spawn(() =>
                 {
-                    var lastAsk = DateTime.UtcNow; bool wasTracing = false;
+                    var lastAsk = DateTime.UtcNow; bool wasTracing = false; int slowAsks = 0;
                     while (!pipe.Closed)
                     {
                         Thread.Sleep(1000);
@@ -357,8 +377,10 @@ namespace ClipBridge
                         {
                             bool tr = e.Tracing; double iv = IntervalMs(dev);
                             if (tr) e.Trace("ble link", Interval(dev));
-                            if ((tr && !wasTracing) || (iv > 20 && (DateTime.UtcNow - lastAsk).TotalSeconds > 30))
+                            bool slow = iv > 20 && slowAsks < 3 && (DateTime.UtcNow - lastAsk).TotalSeconds > 30;
+                            if ((tr && !wasTracing) || slow)
                             {
+                                if (slow) slowAsks++;
                                 var old = speedReq;
                                 speedReq = AskForSpeed(dev);
                                 try { (old as IDisposable)?.Dispose(); } catch { }
