@@ -328,7 +328,7 @@ def render(lat, lon, width_m, size, scale=2):
             break
         ext = cr.text_extents(name)
         r = (px + 3, py - 6, px + 3 + ext.x_advance, py + 5)
-        if r[0] < 2 or r[2] > size - 2 or r[1] < 2 or r[3] > size - 18:
+        if r[0] < 2 or r[2] > size - 2 or r[1] < 16 or r[3] > size - 18:      # clear of the credit and the captions
             continue
         if any(not (r[2] < a[0] - 4 or r[0] > a[2] + 4 or r[3] < a[1] - 2 or r[1] > a[3] + 2) for a in taken):
             continue

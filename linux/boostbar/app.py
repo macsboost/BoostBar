@@ -25,9 +25,13 @@ from . import radar_window  # noqa: E402
 def radar_width(span, w):
     """Metres across for the radar: the setting, and for Automatic what the weather is doing (raining now, or a
     50% chance of rain today)."""
-    wet = w.kind() in ('rain', 'snow', 'storm') or bool(w.alerts)
+    n = getattr(w, 'now', None) or {}
+    wet = w.kind in ('rain', 'snow', 'storm') or (n.get('rainRateMMH') or 0) > 0.05 or bool(w.alerts)
     pop = w.days[0][4] if w.days and len(w.days[0]) > 4 else None
-    return width_for(span, 'raining' if wet else 'rain_forecast' if (pop or 0) >= 50 else 'clear')
+    soon = getattr(w, 'minutes_to_rain', None)
+    hour = getattr(w, 'next_hour_pop', None)
+    likely = (soon is not None and soon <= 120) or (hour or 0) >= 50 or (pop or 0) >= 50
+    return width_for(span, 'raining' if wet else 'rain_forecast' if likely else 'clear')
 from . import weather as weather_mod  # noqa: E402
 from .weather import Weather  # noqa: E402
 
@@ -181,7 +185,7 @@ class BarWindow(Gtk.Window):
             piece = self.app.strip.piece_at(ev.x / self.scale)
             if piece == 'lights':
                 self.app.prefs['lights_on'] = not self.app.prefs['lights_on']   # the switch flips the lights
-            elif piece == 'weather' and radar_window.open_window(self.app.prefs):
+            elif piece == 'weather' and radar_window.open_window(self.app.prefs, self.app.state.weather):
                 pass                                                            # the radar window
             else:
                 self.app.popup_menu(ev)
@@ -225,12 +229,16 @@ class Popup(Gtk.Window):
         w = self.app.state.weather
         return (w.days if w.configured else []), bool(w.configured and self.app.prefs['weather_radar'])
 
+    def draw_hours(self, cr, x, y, w, h, hours):
+        _hours_chart(cr, x, y, w, h, hours, self.app.prefs['fahrenheit'])
+
     def size_for(self, piece):
         if piece != 'weather':
             return 270, 158
         days, radar = self.weather_extra()
         n = len(self.content()[1])
-        return 270, 46 + n * 15 + (64 if days else 0) + (246 + 10 if radar else 0)
+        hours = len(self.app.state.weather.hours) >= 6 if self.app.state.weather.configured else False
+        return 270, 46 + n * 15 + (64 if days else 0) + (52 if hours else 0) + (246 + 10 if radar else 0)
 
     def _radar_tick(self):
         if not self.get_visible() or self.piece != 'weather':
@@ -251,7 +259,8 @@ class Popup(Gtk.Window):
         if piece == 'weather' and self.weather_extra()[1]:
             s = self.app.state
             self.radar.want(s.prefs['weather_lat'], s.prefs['weather_lon'],
-                            radar_width(s.prefs.get('weather_radar_span', 'auto'), s.weather))
+                            radar_width(s.prefs.get('weather_radar_span', 'auto'), s.weather),
+                            s.prefs.get('weather_radar_style', 'rainviewer'))
             if not self.radar_timer:                      # the loop: two frames a second while the hover is up
                 self.radar_timer = GLib.timeout_add(500, self._radar_tick)
         bx, by = bar.get_position()
@@ -320,9 +329,11 @@ class Popup(Gtk.Window):
             w = s.weather
             if not w.configured:
                 return ('Weather', ['Type a city or US ZIP code in', 'Settings > Weather.'], (), (), None)
-            lines = ['⚠ ' + a for a in w.alerts[:3]]
-            lines += [w.words] + (['Wind %d %s' % (round(w.wind), 'mph' if s.prefs['fahrenheit'] else 'km/h')] if w.wind is not None else [])
-            lines.append(s.prefs['weather_place'])
+            tile = w.tile()
+            # why the tile shows what it shows, and everything else going on, most urgent first
+            lines = [('⚠ ' if r in ('warning', 'advisory') else '• ') + why for r, why in tile.active[:4]]
+            lines += [x for x in [w.words] + w.readings() if x]
+            lines.append(s.prefs['weather_place'] + ('  ·  ' + w.source_name if w.source_name else ''))
             if w.problem:
                 lines.append(w.problem[:60])
             return ('Weather  ' + w.text, lines, (), (), None)
@@ -371,6 +382,10 @@ class Popup(Gtk.Window):
                     if pop is not None and pop >= 30:
                         render.text(cr, '%d%%' % pop, cx, y + 57, 8, color=(0.45, 0.75, 1.0, 1), w=col, align='center')
                 y += 64
+            hours = self.app.state.weather.hours[:24] if self.app.state.weather.configured else []
+            if len(hours) >= 6:              # the next 24 hours: temperature as a line, chance of rain as bars
+                self.draw_hours(cr, 12, y, self.W - 24, 42, hours)
+                y += 52
             if radar:
                 self.radar.draw(cr, 12, y, self.W - 24, self.radar_frame, miles=self.app.prefs['fahrenheit'])
         if series and any(series):
@@ -379,6 +394,29 @@ class Popup(Gtk.Window):
             render.history_chart(cr, self.W - 24, self.H - max(y, 72) - 12, series, colors, peak)
             cr.restore()
         return True
+
+
+def _hours_chart(cr, x, y, w, h, hours, us):
+    temps = [tc for _, tc, _ in hours]
+    lo, hi = min(temps), max(temps)
+    span = max(hi - lo, 1.0)
+    step = w / float(max(1, len(hours) - 1))
+    for i, (_, _, pop) in enumerate(hours):
+        if pop:
+            cr.set_source_rgba(0.45, 0.75, 1.0, 0.25 + 0.5 * pop / 100.0)
+            bh = (h - 12) * pop / 100.0
+            cr.rectangle(x + i * step - step * 0.35, y + h - bh, step * 0.7, bh)
+            cr.fill()
+    cr.set_source_rgba(1.0, 0.75, 0.3, 0.95)
+    cr.set_line_width(1.5)
+    for i, tc in enumerate(temps):
+        py = y + 10 + (h - 22) * (1 - (tc - lo) / span)
+        (cr.line_to if i else cr.move_to)(x + i * step, py)
+    cr.stroke()
+    deg = (lambda c: c * 9 / 5 + 32) if us else (lambda c: c)
+    render.text(cr, '%d°' % round(deg(hi)), x, y + 8, 8, color=(1, 1, 1, 0.6))
+    render.text(cr, '%d°' % round(deg(lo)), x, y + h + 2, 8, color=(1, 1, 1, 0.6))
+    render.text(cr, 'next 24 hours', x, y + 8, 8, color=(1, 1, 1, 0.45), w=w, align='right')
 
 
 class App(Gtk.Application):
@@ -399,7 +437,7 @@ class App(Gtk.Application):
         self.hold()
         self.prefs = prefs_mod.Prefs()
         self.state = State(self.prefs)
-        self.state.weather.on_change = lambda: GLib.idle_add(self.redraw)
+        self.state.weather.on_change = lambda: GLib.idle_add(self._weather_changed)
         self.strip = render.Strip(self.state)
         self.state.keep_awake = power.KeepAwake(self)
         self.state.keep_awake.display = bool(self.prefs['keep_display_awake'])
@@ -535,10 +573,20 @@ class App(Gtk.Application):
             self.sync_menu()
         if key == 'show_desktop_bar':
             self.apply_bar()
-        if key in ('weather_lat', 'fahrenheit'):
+        if key in ('weather_lat', 'weather_source'):
             self.state.weather.updated = 0
             self.state.weather.refresh_if_due()
+        if key.startswith('weather_station') or key in ('weather_tempest_id', 'weather_lat'):
+            self.state.weather.sync_station()
+        if key.startswith('weather_') or key == 'fahrenheit':
+            self.state.weather.ladder.reset()          # thresholds or units changed: the tile decides afresh
+            radar_window.update(self.state.weather)
         self.redraw()
+
+    def _weather_changed(self):
+        radar_window.update(self.state.weather)
+        self.redraw()
+        return False
 
     def top_bar_active(self):
         """The GNOME Shell extension is showing BoostBar in the top bar (it says Hello every 10 s)."""

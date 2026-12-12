@@ -494,8 +494,23 @@ class Strip:
         if not wx.configured:
             text(cr, 'Set place', x, y + h / 2 + 3, 8, color=DIM, w=w, align='center')
             return
-        weather_icon(cr, x + 9, y + h / 2, 8, wx.kind, wx.is_day)
-        text(cr, wx.text, x + 19, y + h / 2 + 4, 11, bold=True)
+        tile = wx.tile() if hasattr(wx, 'tile') else None
+        kind, label, tint, dim, dot = wx.kind, wx.text, None, False, False
+        if tile is not None:
+            kind, label, tint, dim, dot = tile.kind, tile.text, tile.tint, tile.dim, tile.dot
+            # alternate an urgent reading with the temperature, four seconds each
+            if tile.rung != 'baseline' and self.s.prefs.get('weather_cycle') and int(time.time() / 4) % 2:
+                kind, label, tint, dot = tile.base_kind, tile.base_text, None, True
+        cr.push_group()
+        weather_icon(cr, x + 9, y + h / 2, 8, kind, wx.is_day)
+        color = {'red': (1.0, 0.36, 0.33), 'yellow': (1.0, 0.85, 0.25), 'amber': (1.0, 0.62, 0.2), 'blue': (0.5, 0.78, 1.0)}.get(tint)
+        text(cr, label, x + 19, y + h / 2 + 4, 11, bold=True, **({'color': color} if color else {}))
+        if dot:                     # more is going on than the tile shows: the hover lists it
+            cr.set_source_rgb(1.0, 0.62, 0.2)
+            cr.arc(x + 16, y + h / 2 - 6, 1.8, 0, 2 * math.pi)
+            cr.fill()
+        cr.pop_group_to_source()
+        cr.paint_with_alpha(0.55 if dim else 1.0)
 
 
 def weather_icon(cr, cx, cy, r, kind, day=True):
@@ -527,6 +542,52 @@ def weather_icon(cr, cx, cy, r, kind, day=True):
         cr.rectangle(x - rr * 0.45, y + rr * 0.1, rr * 1.0, rr * 0.5)
         cr.fill()
 
+    if kind == 'warning':           # a red triangle with a bang
+        cr.set_source_rgb(1.0, 0.27, 0.23)
+        cr.move_to(cx, cy - r * 0.9)
+        cr.line_to(cx + r * 0.95, cy + r * 0.75)
+        cr.line_to(cx - r * 0.95, cy + r * 0.75)
+        cr.close_path()
+        cr.fill()
+        cr.set_source_rgb(1, 1, 1)
+        cr.rectangle(cx - 0.7, cy - r * 0.35, 1.4, r * 0.6)
+        cr.rectangle(cx - 0.7, cy + r * 0.4, 1.4, 1.4)
+        cr.fill()
+        return
+    if kind == 'bolt':
+        cr.set_source_rgb(1.0, 0.85, 0.2)
+        for px, py in ((0.25, -1), (-0.45, 0.1), (0.0, 0.1), (-0.25, 1), (0.45, -0.15), (0.0, -0.15)):
+            cr.line_to(cx + px * r, cy + py * r)
+        cr.close_path()
+        cr.fill()
+        return
+    if kind == 'umbrella':
+        cr.set_source_rgb(0.45, 0.75, 1.0)
+        cr.arc(cx, cy, r * 0.85, math.pi, 2 * math.pi)
+        cr.close_path()
+        cr.fill()
+        cr.set_line_width(1.2)
+        cr.move_to(cx, cy)
+        cr.line_to(cx, cy + r * 0.7)
+        cr.arc_negative(cx - r * 0.2, cy + r * 0.7, r * 0.2, 0, math.pi)
+        cr.stroke()
+        return
+    if kind == 'wind':
+        cr.set_source_rgb(0.85, 0.9, 0.95)
+        cr.set_line_width(1.3)
+        for dy, ln in ((-0.45, 0.9), (0.0, 1.2), (0.45, 0.7)):
+            cr.move_to(cx - r * 0.9, cy + dy * r)
+            cr.line_to(cx - r * 0.9 + ln * r, cy + dy * r)
+        cr.stroke()
+        return
+    if kind in ('hot', 'cold'):     # a thermometer, warm or cold
+        cr.set_source_rgb(*((1.0, 0.55, 0.2) if kind == 'hot' else (0.5, 0.78, 1.0)))
+        cr.set_line_width(1.2)
+        cr.rectangle(cx - r * 0.18, cy - r * 0.9, r * 0.36, r * 1.2)
+        cr.stroke()
+        cr.arc(cx, cy + r * 0.55, r * 0.35, 0, 2 * math.pi)
+        cr.fill()
+        return
     if kind == 'clear':
         sun(cx, cy, r)
     elif kind == 'partly':

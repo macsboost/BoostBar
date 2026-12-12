@@ -62,6 +62,18 @@ DEFAULTS = {
     'santa_hat': 'december',      # december, always, never
     'weather_radar': True,
     'weather_radar_span': 'auto',  # see radar.SPANS
+    'weather_radar_style': 'rainviewer',  # rainviewer, nexrad (see radar.STYLES)
+    'weather_source': 'auto',     # auto (the Weather Service in the US, Open-Meteo elsewhere), nws, open-meteo
+    'weather_station': 'none',    # none, tempest, tempest_online, ecowitt, davis (see stations.KINDS)
+    'weather_station_host': '',   # the Ecowitt gateway's or WeatherLink Live's address on the network
+    'weather_tempest_id': '',     # Tempest online: the station ID (the access token is in the desktop's keyring)
+    'weather_station_rev': 0,     # bumped when the token changes, so the station restarts with it
+    'weather_temp_only': False,   # pin the tile to the temperature
+    'weather_rungs_off': [],      # wxmodel.RUNGS that may not take over the tile
+    'weather_gust_mph': 30,
+    'weather_lightning_mi': 10,
+    'weather_pop': 60,            # chance of rain in the coming hour, %
+    'weather_cycle': False,       # alternate an urgent reading with the temperature
     # the GNOME Shell extension has shown BoostBar in the top bar at least once
     'top_bar_seen': False,
 }
@@ -109,6 +121,11 @@ class Prefs:
 
     def __getitem__(self, k):
         return self.values.get(k, DEFAULTS.get(k))
+
+    def get(self, k, default=None):
+        """Like a dict's: the value, its default, or `default` for a key with neither."""
+        v = self[k]
+        return default if v is None else v
 
     def __setitem__(self, k, v):
         if self.values.get(k) == v:

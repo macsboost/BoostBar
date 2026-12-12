@@ -3,8 +3,46 @@ controls the hover leaves out, plus warnings and rain timing. The page is radar_
 Windows show). It opens in a WebKitGTK window when gir1.2-webkit2-4.1 (or 4.0) is installed, else in the browser."""
 import json
 import os
+import time
 
 _window = [None]
+_view = [None]
+_weather = [None]
+
+
+def live(weather):
+    """The readings the page shows: now (SI) and the station while it talks (else null)."""
+    out = {}
+    if weather is None:
+        return out
+    n = weather.now
+    if n:
+        out['now'] = {k: v for k, v in n.items() if isinstance(v, (int, float)) and not isinstance(v, bool)}
+    st = weather.station if weather.station_live else None
+    if st is None:
+        out['station'] = None
+    else:
+        out['station'] = {'name': st.name, 'reading': dict(st.reading),
+                          'strikes': [{'km': km} for ts, km in st.strikes if time.time() - ts < 3600],
+                          'heardSecondsAgo': time.time() - st.last_heard}
+    return out
+
+
+def update(weather=None):
+    """Fresh readings for an open window (called when the weather changes)."""
+    if weather is not None:
+        _weather[0] = weather
+    v = _view[0]
+    if v is None:
+        return
+    js = 'window.bbUpdate && window.bbUpdate(%s)' % json.dumps(live(_weather[0])).replace('</', '<\\/')
+    try:
+        if hasattr(v, 'evaluate_javascript'):
+            v.evaluate_javascript(js, -1, None, None, None, None, None)
+        else:
+            v.run_javascript(js, None, None, None)
+    except Exception:
+        pass
 
 
 def _webkit():
@@ -20,8 +58,8 @@ def _webkit():
 
 
 def _config(prefs):
-    return {'lat': prefs.get('weather_lat'), 'lon': prefs.get('weather_lon'), 'place': prefs.get('weather_place') or '',
-            'fahrenheit': bool(prefs.get('fahrenheit', True)), 'miles': bool(prefs.get('fahrenheit', True)), 'zoom': 7}
+    return dict(live(_weather[0]), **{'lat': prefs.get('weather_lat'), 'lon': prefs.get('weather_lon'), 'place': prefs.get('weather_place') or '',
+            'fahrenheit': bool(prefs.get('fahrenheit', True)), 'miles': bool(prefs.get('fahrenheit', True)), 'zoom': 7})
 
 
 def _page():
@@ -34,7 +72,9 @@ def boot_script(cfg):
     return 'window.boostbar = %s;' % json.dumps(cfg).replace('</', '<\\/')
 
 
-def open_window(prefs):
+def open_window(prefs, weather=None):
+    if weather is not None:
+        _weather[0] = weather
     cfg = _config(prefs)
     if cfg['lat'] is None or cfg['lon'] is None:
         return False
@@ -68,6 +108,7 @@ def open_window(prefs):
                 return True
         return False
     view.connect('decide-policy', policy)
+    view.connect('load-changed', lambda v, ev: ev == WebKit2.LoadEvent.FINISHED and update())
     # a made-up https name, so the page's remembered choices stick between openings
     view.load_html(_page(), 'https://radar.boostbar.invalid/')
     win = Gtk.Window(title='Radar' + (' · ' + cfg['place'] if cfg['place'] else ''))
@@ -75,8 +116,8 @@ def open_window(prefs):
     win.add(view)
 
     def closed(*_):
-        _window[0] = None
+        _window[0] = _view[0] = None
     win.connect('destroy', closed)
     win.show_all()
-    _window[0] = win
+    _window[0], _view[0] = win, view
     return True
