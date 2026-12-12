@@ -223,26 +223,6 @@ final class ClipboardWatcher: ClipboardWriter {
         }
     }
 
-    /// 0.4.15: text with its formatting, for apps that paste formatted.
-    func writeRich(_ r: RichText) {
-        DispatchQueue.main.async {
-            if self.pb.changeCount != self.last { return }   // the user copied something we haven't read yet: theirs wins
-            let item = NSPasteboardItem()
-            item.setString(r.text, forType: .string)
-            if var h = r.html, !h.isEmpty {
-                // HTML from Windows often names no character set; without one, Mac apps guess wrong for accents
-                if String(decoding: h.prefix(2048), as: UTF8.self).range(of: "charset", options: .caseInsensitive) == nil {
-                    h = Data("<meta charset=\"utf-8\">".utf8) + h
-                }
-                item.setData(h, forType: .html)
-            }
-            if let x = r.rtf, !x.isEmpty { item.setData(x, forType: .rtf) }
-            self.pb.clearContents()
-            self.pb.writeObjects([item])
-            self.last = self.pb.changeCount
-        }
-    }
-
     private var promise: OfferPromise?              // the offer now on the clipboard, kept alive while it is
 
     /// 0.4.15: files another machine sends when pasted. They go on the clipboard as a promise: nothing is fetched

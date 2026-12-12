@@ -146,6 +146,7 @@ namespace ClipBridge
     {
         void WriteText(string s); void WriteImage(byte[] data, string mime); void WriteFiles(byte[] bundle);
         void WriteRich(RichText r);                     // 0.4.15: text with its formatting
+        void WillWrite(D meta, string from);            // 0.4.18: whose copy the next write is, for the paste notice
         void WriteOffer(D meta, byte[] manifest);       // 0.4.15: files to fetch when the user pastes
     }
 
@@ -1284,6 +1285,7 @@ namespace ClipBridge
 
         void Write(D meta, byte[] data)
         {
+            Clip?.WillWrite(meta, NameOf(meta.Str("origin")));
             var k = meta.Str("kind");
             if (k == "text") Clip?.WriteText(Encoding.UTF8.GetString(data));
             else if (k == "files") Clip?.WriteFiles(data);
@@ -1339,6 +1341,9 @@ namespace ClipBridge
         }
 
         public bool PlainOnly => Store.Bool("plain_only");
+
+        /// 0.4.18: the paste notice: "every" paste (the default), only "slow" ones (a transfer still running after 1 s), or "off".
+        public string PasteNotice { get { var v = Store.Str("paste_notice"); return v == "slow" || v == "off" ? v : "every"; } }
 
         /// 0.4.15: a text copy that also has formatting. Formatting that is too big, or switched off, is left out and
         /// the copy goes as plain text.

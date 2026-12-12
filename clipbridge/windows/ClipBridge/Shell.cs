@@ -74,6 +74,7 @@ namespace ClipBridge
         public readonly List<string> Tops;
         public int State;           // 0 not asked for yet, 1 fetching, 2 fetched, 3 failed or over (under lock on this)
         public List<string> Got;    // what the fetch put in Dir: exact names, or a .zip for a name Windows refused
+        internal PasteInfo Info;
         public uint Seq;
         const string Effect = "Preferred DropEffect";
 
@@ -283,6 +284,54 @@ namespace ClipBridge
             T.Spawn(() => { System.Threading.Thread.Sleep(TimeSpan.FromSeconds(keep)); Expire(dir, seqAtWrite(), keep); });
         }
 
+        // ---- 0.4.18: the paste notice ----
+        string from = "another machine";
+        LiveClip live;                                     // the copy now on the clipboard, kept alive while it is
+        public Action<PasteInfo> OnPaste;                  // set by the shell: shows the notice
+
+        string From => from;
+        public void WillWrite(D meta, string fromName) { from = string.IsNullOrEmpty(fromName) ? "another machine" : fromName; }
+
+        void Notify(PasteInfo i) { try { BeginInvoke((Action)(() => OnPaste?.Invoke(i))); } catch { } }
+
+        PasteInfo TextInfo(string kind, string text)
+        {
+            string detail = null;
+            if (Engine?.ShowContent == true)               // the first line, only when the log may show content too
+            {
+                var line = (text ?? "").Split('\n').Select(l => l.Trim()).FirstOrDefault(l => l.Length > 0) ?? "";
+                if (line.Length > 0) detail = line.Length > 80 ? line.Substring(0, 79) + "\u2026" : line;
+            }
+            int n = (text ?? "").Length;
+            return new PasteInfo { From = From, Title = $"{kind}, {n:N0} {(n == 1 ? "character" : "characters")}", Detail = detail };
+        }
+
+        static string FilesTitle(List<string> tops, int files, long size, HashSet<string> folders)
+        {
+            if (tops.Count == 0) return $"{files} files, {Art.Human(size)}";
+            var t = tops[0];
+            if (tops.Count > 1) t += $" + {tops.Count - 1} more";
+            else if (folders.Contains(tops[0])) t += $" (folder, {files} {(files == 1 ? "file" : "files")})";
+            return t + ", " + Art.Human(size);
+        }
+
+        /// Puts a live copy on the clipboard: Windows asks it for the data on each paste. False if Windows won't take it.
+        bool PutLive(LiveClip c)
+        {
+            c.OnPaste = Notify;
+            if (LiveClip.OleSetClipboard(c) != 0) return false;
+            c.SetAt = DateTime.UtcNow;
+            ignore = seen = GetClipboardSequenceNumber();
+            live = c;
+            return true;
+        }
+
+        /// On quit, the copy now on the clipboard is handed over whole, so it can still be pasted.
+        public void FlushOnExit()
+        {
+            try { if (live != null && LiveClip.OleIsCurrentClipboard(live) == 0) { live.Flushing = true; LiveClip.OleFlushClipboard(); } } catch { }
+        }
+
         /// Keeps received files and folders ready under their exact names (a .zip for any Windows refuses) and puts them
         /// on the clipboard as files, so they paste wherever the user pastes in File Explorer. A single picture file goes
         /// on as a picture too, so Word and the like can paste it.
@@ -307,6 +356,12 @@ namespace ClipBridge
                 try
                 {
                     if (GetClipboardSequenceNumber() != seen) return;   // the user copied something we haven't read yet: theirs wins
+                    var list = paths.Cast<string>().ToList();
+                    var live = new LiveClip().Add(LiveClip.CfHdrop, () => LiveClip.Drop(list)).Add(LiveClip.Cf("Preferred DropEffect"), () => BitConverter.GetBytes(1));
+                    Image thumb = null;
+                    if (picData != null) { live.Add(LiveClip.CfDib, () => LiveClip.Dib(picData)); try { using (var ms = new MemoryStream(picData)) using (var im = Image.FromStream(ms)) thumb = new Bitmap(im, 56, Math.Max(1, 56 * im.Height / Math.Max(1, im.Width))); } catch { } }
+                    live.Info = new PasteInfo { From = From, Title = FilesTitle(list.Select(Path.GetFileName).ToList(), files.Count, files.Sum(f => (long)f.Data.Length), new HashSet<string>(dirs.Where(d => d.IndexOf('/') < 0))), Thumb = thumb };
+                    if (PutLive(live)) { wrote = seen; return; }
                     var obj = new DataObject();
                     obj.SetFileDropList(paths);
                     obj.SetData("Preferred DropEffect", new MemoryStream(BitConverter.GetBytes(1)));   // copy, not move
@@ -330,6 +385,11 @@ namespace ClipBridge
                 try
                 {
                     if (GetClipboardSequenceNumber() != seen) return;   // the user copied something we haven't read yet: theirs wins
+                    var live = new LiveClip().Add(LiveClip.CfUnicodeText, () => LiveClip.Text(r.Text));
+                    if (r.Html != null && r.Html.Length > 0) live.Add(LiveClip.Cf(DataFormats.Html), () => CfHtml.Build(r.Html));
+                    if (r.Rtf != null && r.Rtf.Length > 0) live.Add(LiveClip.Cf(DataFormats.Rtf), () => r.Rtf.Concat(new byte[] { 0 }).ToArray());
+                    live.Info = TextInfo("Formatted text", r.Text);
+                    if (PutLive(live)) return;
                     var obj = new DataObject();
                     obj.SetData(DataFormats.UnicodeText, true, r.Text);
                     if (r.Html != null && r.Html.Length > 0) obj.SetData(DataFormats.Html, false, new MemoryStream(CfHtml.Build(r.Html)));
@@ -362,6 +422,8 @@ namespace ClipBridge
                 {
                     if (GetClipboardSequenceNumber() != seen) { T.Spawn(() => Expire(dir, 0, keep)); return; }
                     var vf = new VirtualFiles(Engine, meta, manifest, dir);
+                    var oinfo = new PasteInfo { From = From, Title = FilesTitle(FileBundle.TopLevel(man), man.Files.Count, man.Files.Sum(f => f.Size), new HashSet<string>(man.Dirs.Where(d => d.IndexOf('/') < 0))) };
+                    vf.Started = tr => Notify(new PasteInfo { From = oinfo.From, Title = oinfo.Title, Transfer = tr });
                     if (VirtualFiles.OleSetClipboard(vf) == 0)
                     {
                         ignore = seen = GetClipboardSequenceNumber();
@@ -371,6 +433,7 @@ namespace ClipBridge
                     }
                     Engine?.Log(new D { ["what"] = "note", ["note"] = "Windows would not take the files as virtual files: using a plain file list" });
                     var o = new OfferData(this, meta, manifest, dir, keep, FileBundle.TopLevel(man));
+                    o.Info = oinfo;
                     for (int i = 0; i < 5; i++)
                     {
                         // copy: false, so Windows asks this object for the files when they are pasted instead of now
@@ -414,7 +477,7 @@ namespace ClipBridge
                 T.Spawn(() =>
                 {
                     List<string> got = null;
-                    try { got = Engine?.FetchOffer(o.Meta, o.Manifest, o.Dir, out _); } catch { }
+                    try { got = Engine?.FetchOffer(o.Meta, o.Manifest, o.Dir, out _, true, j => Notify(new PasteInfo { From = o.Info?.From, Title = o.Info?.Title, Transfer = j.Tr })); } catch { }
                     lock (o) { o.Got = got; o.State = got != null ? 2 : 3; }
                     ExpireLater(o.Dir, () => o.Seq, Limits.OfferWindow);
                 });
@@ -463,6 +526,12 @@ namespace ClipBridge
                 try
                 {
                     if (GetClipboardSequenceNumber() != seen) return;   // the user copied something we haven't read yet: theirs wins
+                    var fmtName = mime == "image/png" ? "PNG" : mime == "image/gif" ? "GIF" : "JFIF";
+                    int pw = 0, ph = 0; Image thumb = null;
+                    try { using (var ms = new MemoryStream(data)) using (var im = Image.FromStream(ms)) { pw = im.Width; ph = im.Height; thumb = new Bitmap(im, 56, Math.Max(1, 56 * ph / Math.Max(1, pw))); } } catch { }
+                    var live = new LiveClip().Add(LiveClip.CfDib, () => LiveClip.Dib(data)).Add(LiveClip.Cf(fmtName), () => data);
+                    live.Info = new PasteInfo { From = From, Title = $"{(fmtName == "JFIF" ? "JPEG" : fmtName)}, {pw} × {ph}, {Art.Human(data.Length)}", Thumb = thumb };
+                    if (PutLive(live)) return;
                     var obj = new DataObject();
                     using (var ms = new MemoryStream(data))
                     using (var img = Image.FromStream(ms))
@@ -483,6 +552,9 @@ namespace ClipBridge
             BeginInvoke((Action)(() =>
             {
                 if (GetClipboardSequenceNumber() != seen) return;   // the user copied something we haven't read yet: theirs wins
+                var live = new LiveClip().Add(LiveClip.CfUnicodeText, () => LiveClip.Text(s));
+                live.Info = TextInfo("Text", s);
+                if (PutLive(live)) return;
                 for (int i = 0; i < 5; i++)
                 {
                     try { Clipboard.SetDataObject(s, true, 3, 50); ignore = seen = GetClipboardSequenceNumber(); return; }
@@ -550,6 +622,7 @@ namespace ClipBridge
     {
         public readonly Engine Engine;
         readonly ClipboardWatcher clip = new ClipboardWatcher();
+        NoticeForm notice;
         readonly Lan lan; readonly Ble ble; readonly PortMapper portmap;
         readonly NotifyIcon icon = new NotifyIcon();
         readonly HoverForm hover = new HoverForm();
@@ -566,6 +639,9 @@ namespace ClipBridge
             ui = clip;
             Engine = new Engine(store, clip, this) { LogPath = Path.Combine(dir, "log.jsonl"), EchoSeconds = 15 };
             clip.Engine = Engine;
+            notice = new NoticeForm(Engine);
+            clip.OnPaste = i => notice.Show(i);
+            Application.ApplicationExit += (s3, a3) => clip.FlushOnExit();
             lan = new Lan(Engine);
             ble = new Ble(Engine);
             portmap = new PortMapper(Engine, Engine.ListenPort);
@@ -716,6 +792,9 @@ namespace ClipBridge
             m.Items.Add(new ToolStripSeparator());
             Add(m.Items, "Reachable from other networks", () => { Engine.SetReachable(!Engine.ReachableEnabled); dirty = true; }, Engine.ReachableEnabled);
             Add(m.Items, "Send formatting with text", () => Engine.Store.Set("plain_only", !Engine.PlainOnly), !Engine.PlainOnly);
+            var pn = Add(m.Items, "Paste notice", () => { });
+            foreach (var kv in new[] { Tuple.Create("every", "Every paste"), Tuple.Create("slow", "Only transfers over 1 second"), Tuple.Create("off", "Off") })
+            { var key = kv.Item1; Add(pn.DropDownItems, kv.Item2, () => Engine.Store.Set("paste_notice", key), Engine.PasteNotice == key); }
             var d = Add(m.Items, "Show in tray", () => { });
             for (int i = 0; i < Levels.Length; i++) { int lv = i + 1; Add(d.DropDownItems, Levels[i], () => { Engine.Store.Set("display_level", lv); dirty = true; }, Engine.Store.Int("display_level") == lv); }
             var rt = Add(m.Items, "Send by", () => { });
