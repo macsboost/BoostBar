@@ -287,7 +287,7 @@ namespace ClipBridge
         {
             double keep = Engine?.KeepSeconds ?? Limits.KeepDefault;
             List<FileEntry> files = null; List<string> dirs = null;
-            var dir = Bundle.UnpackBundle(bundle, out files, out dirs) ? ReceiveFolder(keep) : null;
+            var dir = FileBundle.UnpackBundle(bundle, out files, out dirs) ? ReceiveFolder(keep) : null;
             if (dir == null) { Engine?.Log(new D { ["what"] = "failed", ["kind"] = "files", ["note"] = "could not save the received files for pasting" }); return; }
             Func<string, string> place = rel => Path.Combine(new[] { dir }.Concat(rel.Split('/')).ToArray());
             foreach (var d in dirs) try { Directory.CreateDirectory(place(d)); } catch { }
@@ -304,7 +304,7 @@ namespace ClipBridge
             }
             var man = new Manifest { Files = files.Select(f => new ManifestFile { Name = f.Name }).ToList(), Dirs = dirs };
             var paths = new System.Collections.Specialized.StringCollection();
-            foreach (var t in Bundle.TopLevel(man)) { var p = Path.Combine(dir, t); if (File.Exists(p) || Directory.Exists(p)) paths.Add(p); }
+            foreach (var t in FileBundle.TopLevel(man)) { var p = Path.Combine(dir, t); if (File.Exists(p) || Directory.Exists(p)) paths.Add(p); }
             uint wrote = 0;
             ExpireLater(dir, () => wrote, keep);
             if (paths.Count == 0) return;
@@ -359,10 +359,10 @@ namespace ClipBridge
         public void WriteOffer(D meta, byte[] manifest)
         {
             double keep = Engine?.KeepSeconds ?? Limits.KeepDefault;
-            var man = Bundle.ParseManifest(manifest);
+            var man = FileBundle.ParseManifest(manifest);
             var dir = man == null ? null : ReceiveFolder(keep);
             if (dir == null) { Engine?.Log(new D { ["what"] = "failed", ["kind"] = "offer", ["note"] = "could not get ready for the offered files" }); return; }
-            var o = new OfferData(this, meta, manifest, dir, keep, Bundle.TopLevel(man));
+            var o = new OfferData(this, meta, manifest, dir, keep, FileBundle.TopLevel(man));
             BeginInvoke((Action)(() =>
             {
                 try

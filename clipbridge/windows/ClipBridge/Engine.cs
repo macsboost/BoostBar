@@ -61,10 +61,10 @@ namespace ClipBridge
             if (kind == "image") keys.Add(ImageKey(meta.Int("width"), meta.Int("height")));
             var tk = TextKey(meta); if (tk != null) keys.Add(tk);
             Manifest man = null;
-            if (kind == "offer") man = Bundle.ParseManifest(data);
-            else if (kind == "files" && Bundle.UnpackBundle(data, out var fs, out var ds))
+            if (kind == "offer") man = FileBundle.ParseManifest(data);
+            else if (kind == "files" && FileBundle.UnpackBundle(data, out var fs, out var ds))
                 man = new Manifest { Files = fs.Select(f => new ManifestFile { Name = f.Name }).ToList(), Dirs = ds };
-            if (man != null) foreach (var t in Bundle.TopLevel(man)) keys.Add("fname:" + t);
+            if (man != null) foreach (var t in FileBundle.TopLevel(man)) keys.Add("fname:" + t);
             return keys;
         }
 
@@ -1297,7 +1297,7 @@ namespace ClipBridge
             var k = meta.Str("kind");
             if (k == "text") Clip?.WriteText(Encoding.UTF8.GetString(data));
             else if (k == "files") Clip?.WriteFiles(data);
-            else if (k == "rich") { var u = Bundle.UnpackRich(data); if (u != null) Clip?.WriteRich(u); }
+            else if (k == "rich") { var u = FileBundle.UnpackRich(data); if (u != null) Clip?.WriteRich(u); }
             else if (k == "offer")
             {
                 if (SessionFor(meta.Str("origin"), "network") == null)
@@ -1357,14 +1357,14 @@ namespace ClipBridge
             long more = (html?.Length ?? 0) + (rtf?.Length ?? 0);
             if (more == 0 || more > Limits.RichMax || PlainOnly) { ClipboardChanged(text, false, source, extra); return; }
             var summary = new D(C.TextSummary(text)) { ["tsha"] = C.Hex(C.Sha256(Encoding.UTF8.GetBytes(text))) };
-            Offer("rich", Bundle.PackRich(new RichText { Text = text, Html = html, Rtf = rtf }), summary, false, source, extra, ShowContent ? text : null);
+            Offer("rich", FileBundle.PackRich(new RichText { Text = text, Html = html, Rtf = rtf }), summary, false, source, extra, ShowContent ? text : null);
         }
 
         /// 0.4.15: called by the shell's clipboard watcher for a copy of files and folders on disk. A small copy is sent
         /// at once; a bigger one is offered, and sent to a machine when it is pasted there.
         public void ClipboardPaths(IEnumerable<string> paths, string source = "this machine", D extra = null)
         {
-            var w = Bundle.WalkPaths(paths);
+            var w = FileBundle.WalkPaths(paths);
             long total = w.Files.Sum(f => f.Size);
             var x = extra != null ? new D(extra) : new D();
             if (w.Note != null) x["note"] = w.Note;
@@ -1379,7 +1379,7 @@ namespace ClipBridge
                 var loaded = new List<FileEntry>();
                 foreach (var f in w.Files)
                     try { loaded.Add(new FileEntry { Name = f.Name, Data = File.ReadAllBytes(f.Path), Mtime = f.Mtime }); } catch { }
-                Offer("files", Bundle.PackFiles(loaded, w.Dirs), new D { ["count"] = loaded.Count, ["lines"] = loaded.Count }, false, source, x, null);
+                Offer("files", FileBundle.PackFiles(loaded, w.Dirs), new D { ["count"] = loaded.Count, ["lines"] = loaded.Count }, false, source, x, null);
                 return;
             }
             if (total > Limits.OfferMax || w.Files.Count > Limits.OfferFileCount)
@@ -1387,7 +1387,7 @@ namespace ClipBridge
                 x["note"] = $"too much to copy: {w.Files.Count} files, {Art.Human(total)}";
                 ClipboardChanged(null, false, source, x); return;
             }
-            var man = Bundle.MakeManifest(w.Files.Select(f => new ManifestFile { Name = f.Name, Size = f.Size, Mtime = f.Mtime }), w.Dirs);
+            var man = FileBundle.MakeManifest(w.Files.Select(f => new ManifestFile { Name = f.Name, Size = f.Size, Mtime = f.Mtime }), w.Dirs);
             var off = new OfferEntry { Files = w.Files, Total = total };
             Offer("offer", man, new D { ["count"] = w.Files.Count, ["lines"] = w.Files.Count, ["total"] = total }, false, source, x, null, meta =>
             {
@@ -1454,7 +1454,7 @@ namespace ClipBridge
             if (kind == "offer") return false;
             if (kind == "rich" && data.Length > Limits.RichBluetooth)
             {
-                var u = Bundle.UnpackRich(data);
+                var u = FileBundle.UnpackRich(data);
                 if (u == null) return false;
                 d = Encoding.UTF8.GetBytes(u.Text);
                 m = new D(meta) { ["kind"] = "text", ["size"] = d.Length, ["sha256"] = C.Hex(C.Sha256(d)) };
@@ -1624,7 +1624,7 @@ namespace ClipBridge
         public List<string> FetchOffer(D meta, byte[] manifest, string dest, out string note)
         {
             note = null;
-            var man = Bundle.ParseManifest(manifest);
+            var man = FileBundle.ParseManifest(manifest);
             if (man == null) { note = "the list of files could not be read"; return null; }
             var origin = meta.Str("origin") ?? "";
             long total = man.Files.Sum(f => f.Size);
@@ -1671,7 +1671,7 @@ namespace ClipBridge
             Log(line);
             if (!ok) { if (note == null) note = "failed"; return null; }
             SetLastCopy(new D { ["kind"] = "files", ["size"] = total, ["lines"] = man.Files.Count }, "received", new List<string> { origin }, new List<string> { s.Kind }, tr);
-            return Bundle.TopLevel(man).Select(t => Path.Combine(dest, t)).ToList();
+            return FileBundle.TopLevel(man).Select(t => Path.Combine(dest, t)).ToList();
         }
 
         public void CancelTransfer(string tid)

@@ -18,7 +18,7 @@ namespace ClipBridge
     sealed class RichText { public string Text; public byte[] Html, Rtf; }
     sealed class Walk { public List<DiskFile> Files = new List<DiskFile>(); public List<string> Dirs = new List<string>(); public string Note; }
 
-    static class Bundle
+    static class FileBundle
     {
         static readonly string[] Reserved = { "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "LPT1", "LPT2" };
 
