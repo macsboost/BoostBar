@@ -291,6 +291,13 @@ namespace ClipBridge
             catch { }
         }
 
+        /// Empties the clipboard if it still holds this copy of ours (nothing left to paste: the glow goes off).
+        void ClearIfOurs(uint seq)
+        {
+            if (seq == 0) return;
+            try { BeginInvoke((Action)(() => { try { if (GetClipboardSequenceNumber() == seq) { Clipboard.Clear(); ignore = seen = GetClipboardSequenceNumber(); ours = 0; } } catch { } })); } catch { }
+        }
+
         void ExpireLater(string dir, Func<uint> seqAtWrite, double keep)
         {
             T.Spawn(() => { System.Threading.Thread.Sleep(TimeSpan.FromSeconds(keep)); Expire(dir, seqAtWrite(), keep); });
@@ -475,6 +482,7 @@ namespace ClipBridge
                 System.Threading.Thread.Sleep(1000);
                 var j = vf.CurrentJob;
                 if (!vf.Started && (DateTime.UtcNow - t0).TotalSeconds >= Limits.OfferWindow) break;
+                if (j != null && j.Ended && !j.Ok) break;      // 0.4.20: the fetch failed: nothing to paste, so no glow
                 if (j != null && j.Ended) { System.Threading.Thread.Sleep(TimeSpan.FromSeconds(Limits.OfferWindow)); break; }
             }
             vf.Over = true;
@@ -495,6 +503,7 @@ namespace ClipBridge
                     List<string> got = null;
                     try { got = Engine?.FetchOffer(o.Meta, o.Manifest, o.Dir, out _, true, j => Notify(new PasteInfo { From = o.Info?.From, Title = o.Info?.Title, Transfer = j.Tr })); } catch { }
                     lock (o) { o.Got = got; o.State = got != null ? 2 : 3; }
+                    if (got == null) ClearIfOurs(o.Seq);           // 0.4.20: nothing to paste, so no glow
                     ExpireLater(o.Dir, () => o.Seq, Limits.OfferWindow);
                 });
             }

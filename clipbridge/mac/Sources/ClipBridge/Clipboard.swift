@@ -267,7 +267,7 @@ final class ClipboardWatcher: ClipboardWriter {
     /// Called when a promise's fetch has ended. The files (or, after a failure, the part that arrived, which is used
     /// again if the same files are copied again) are kept for 15 minutes.
     fileprivate func offerFetched(_ p: OfferPromise, ok: Bool) {
-        if ok { settleOffer(p) }
+        if ok { settleOffer(p) } else { clearIfOurs(p) }
         DispatchQueue.global().asyncAfter(deadline: .now() + Limits.offerWindow) { self.expire(p.dir, change: p.change, keep: Limits.offerWindow) }
     }
 
@@ -460,6 +460,18 @@ final class ClipboardWatcher: ClipboardWriter {
 
     /// 0.4.20: offered files have been fetched. If the clipboard still holds the offer, it is put back with the
     /// files themselves, so every later paste (and any app that asked too early and gave up) gets them at once.
+    /// 0.4.20: the fetch failed, so there is nothing to paste: the clipboard is emptied (and the glow goes off) once
+    /// any paste waiting on it has been answered.
+    fileprivate func clearIfOurs(_ p: OfferPromise) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+            if p.waiting > 0 { self.clearIfOurs(p); return }
+            guard self.pb.changeCount == p.change else { return }
+            self.pb.clearContents()
+            self.last = self.pb.changeCount
+            self.ours = -1
+        }
+    }
+
     fileprivate func settleOffer(_ p: OfferPromise) {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
             if p.waiting > 0 { self.settleOffer(p); return }     // a paste is still being handed the files: after it
