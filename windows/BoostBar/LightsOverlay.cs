@@ -165,6 +165,8 @@ namespace BoostBar
         public int Level; bool retro, piles;
         readonly double[] wind = new double[GW * GH * 2]; bool windAlive;
         readonly double[] heights; readonly int[] drawn;
+        // the drifts' surface, one screen pixel column at a time (a smooth line instead of 4-point steps)
+        int[] drawnPx = new int[0]; double[] smooth = new double[0];
         const double Col = 4;
         Point? lastMouse;
         /// The weather's wind: a steady sideways drift (points a second) and how much stronger the gusts are than usual.
@@ -200,12 +202,14 @@ namespace BoostBar
             e.Graphics.Clear(BackColor);
             for (var i = 0; i < flakes.Length; i++) flakes[i].Ls = 0;
             Array.Clear(drawn, 0, drawn.Length);
+            Array.Clear(drawnPx, 0, drawnPx.Length);
         }
 
         public void Configure(int level, bool retro, bool piles)
         {
             this.piles = piles;
             if (level == Level && retro == this.retro) return;
+            if (retro != this.retro && IsHandleCreated) Invalidate();   // the drifts switch between steps and a smooth line
             Level = level; this.retro = retro;
             var want = level == 0 ? 0 : Math.Min(900, (int)(w * h / 9000 * new[] { 0, 1, 2.2, 4.5 }[Math.Min(3, level)]));
             var old = flakes.Length;
@@ -356,6 +360,7 @@ namespace BoostBar
                     }
                 }
                 int gpx = (int)(ground * scale), colPx = Math.Max(1, (int)Math.Round(Col * scale));
+                if (!retro) { DrawSmoothDrifts(dc, gpx, colPx); return Level > 0 || heights.Max() > 0.3; }
                 for (var i = 0; i < heights.Length; i++)
                 {
                     var hp = (int)(heights[i] * scale);
@@ -368,6 +373,34 @@ namespace BoostBar
             }
             finally { Native.ReleaseDC(Handle, dc); }
             return Level > 0 || heights.Max() > 0.3;
+        }
+
+        /// The drifts as a smooth surface: the column heights eased (a light 1-2-1 blur) and joined by straight runs,
+        /// filled one pixel column at a time. Only the pixel columns whose height changed are touched.
+        void DrawSmoothDrifts(IntPtr dc, int gpx, int colPx)
+        {
+            int n = heights.Length, px = n * colPx;
+            if (drawnPx.Length != px) { drawnPx = new int[px]; smooth = new double[n]; }
+            for (var i = 0; i < n; i++)
+            {
+                double l = heights[Math.Max(0, i - 1)], r = heights[Math.Min(n - 1, i + 1)];
+                smooth[i] = (l + 2 * heights[i] + r) * 0.25;
+            }
+            var unitCol = 1.0 / colPx;
+            for (var x = 0; x < px; x++)
+            {
+                var u = (x + 0.5) * unitCol - 0.5;          // column centres sit at whole numbers
+                int i0 = (int)Math.Floor(u); double f = u - i0;
+                if (i0 < 0) { i0 = 0; f = 0; } else if (i0 >= n - 1) { i0 = n - 1; f = 0; }
+                var hv = i0 + 1 < n ? smooth[i0] + (smooth[i0 + 1] - smooth[i0]) * f : smooth[i0];
+                var hp = hv < 0.25 ? 0 : (int)Math.Round(hv * scale);
+                var was = drawnPx[x];
+                if (hp == was) continue;
+                var r = new Native.RECT { Left = x, Right = x + 1, Top = gpx - Math.Max(hp, was), Bottom = gpx - Math.Min(hp, was) };
+                LightsNative.FillRect(dc, ref r, hp > was ? pileBrush : keyBrush);
+                drawnPx[x] = hp;
+            }
+            Array.Clear(drawn, 0, drawn.Length);           // the stepped drawing is not on screen now
         }
 
         protected override void Dispose(bool disposing)
@@ -831,7 +864,7 @@ namespace BoostBar
         void Rebuild()
         {
             var look = LightLook.Current; var list = Screens(); var scale = DpiScale();
-            var key = look.Key + "|" + LightPrefs.Layer + "|" + LightPrefs.HideFromCapture + "|" + scale + "|" + string.Join(";", list.Select(s => s.Bounds + "" + s.WorkingArea));
+            var key = look.Key + "|" + LightPrefs.Layer + "|" + LightStringEditor.IsOpen + "|" + LightPrefs.HideFromCapture + "|" + scale + "|" + string.Join(";", list.Select(s => s.Bounds + "" + s.WorkingArea));
             if (key != layoutKey)
             {
                 layoutKey = key;
@@ -888,7 +921,9 @@ namespace BoostBar
             // the screen's own string either stays on top with the rest or drops to the bottom of the window stack
             for (var i = 0; i < d.Windows.Count; i++)
             {
-                var low = d.Scene.Strips[i].Edge && LightPrefs.Layer != 0;
+                // the strings hung by hand go with it, except while they're being edited (then they stay in front to grab)
+                var st = d.Scene.Strips[i];
+                var low = (st.Edge || (st.Mine && !LightStringEditor.IsOpen)) && LightPrefs.Layer != 0;
                 if (d.Windows[i].Low != low || !d.Windows[i].Placed)
                 {
                     d.Windows[i].Low = low; d.Windows[i].Placed = true;
@@ -1157,14 +1192,17 @@ namespace BoostBar
         static readonly List<LightStringEditor> open = new List<LightStringEditor>();
         readonly int display; int grab = -1, grabEnd;
 
+        public static bool IsOpen => open.Count > 0;
+
         public static void Open()
         {
             if (open.Count > 0) return;
             var screens = Screen.AllScreens;
             for (var i = 0; i < screens.Length; i++) { var f = new LightStringEditor(screens[i], i); open.Add(f); f.Show(); }
             if (open.Count > 0) open[0].Activate();
+            LightsController.Shared.Apply();      // the strings hung by hand come to the front while they're edited
         }
-        static void CloseAll() { foreach (var f in open.ToArray()) f.Close(); open.Clear(); }
+        static void CloseAll() { foreach (var f in open.ToArray()) f.Close(); open.Clear(); LightsController.Shared.Apply(); }
 
         LightStringEditor(Screen s, int index)
         {
@@ -1397,6 +1435,9 @@ namespace BoostBar
                 var before = (byte[])tagged.Strips[0].Buf.Clone(); double sx = tagged.Strips[0].X, ox = tagged.Strips[1].X, bx = tagged.Bulbs[0].X;
                 var slid = tagged.Translate(7, 40, -15); var redrawn = tagged.Render(e2.Leds, 1, 1, 0.7, true);
                 Check("a dragged window's string slides without being redrawn, and the others stay put", slid && !redrawn && tagged.Strips[0].Buf.SequenceEqual(before) && tagged.Strips[0].X == sx + 40 && tagged.Strips[1].X == ox && tagged.Bulbs[0].X == bx + 40 && !tagged.Translate(3, 1, 1));
+                var mixed = new LightScene(800, 500, 24, 480, 2, wl, new[] { new LightScene.Span { X0 = 100, Y0 = 300, X1 = 500, Y1 = 300, Sag = 4, Tag = 7 }, new LightScene.Span { X0 = 100, Y0 = 200, X1 = 500, Y1 = 200, Sag = 4 } });
+                Check("strings hung by hand go behind the windows with the screen's string; window strings don't",
+                      mixed.Strips.Count(s => s.Mine) == 1 && mixed.Strips.Count(s => !s.Back) == 1 && mixed.Strips[0].Mine);
                 var off = new LightScene(800, 500, 24, 480, 2, wl, new[] { new LightScene.Span { X0 = -200, Y0 = 100, X1 = 300, Y1 = 100, Sag = 4, Tag = 5 } });
                 Check("a window hanging off the screen keeps its whole strip", off.Strips.Count == 1 && off.Strips[0].X < -200);
                 Check("with no strings and no screen edge there is nothing to draw", new LightScene(800, 500, 24, 480, 2, wl).Bulbs.Length == 0);

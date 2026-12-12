@@ -55,6 +55,10 @@ final class LightScene {
         var holes: [[Double]] = []
         /// Part of the string round the screen's edge (not one on a window or one hung by hand).
         var edge = false
+        /// A string hung by hand: it goes on the same layer as the screen's own string.
+        var mine = false
+        /// On the back layer when the lights hang behind the windows: the screen's string and the ones hung by hand.
+        var back: Bool { edge || mine }
         init(x: Double, y: Double, w: Double, h: Double, scale: Double) {
             self.x = x; self.y = y; self.w = w; self.h = h
             pw = max(1, Int((w * scale).rounded(.up))); ph = max(1, Int((h * scale).rounded(.up)))
@@ -89,8 +93,8 @@ final class LightScene {
         count > 0 ? ((base + dir * row) % count + count) % count : 0
     }
     private var liftWires = 0
-    /// The screen's own string comes first: this many bulbs and wires. A strip draws only its own kind (the screen's
-    /// string, or the strings on windows and the ones hung by hand), because the two can sit on different layers.
+    /// The screen's own string and the ones hung by hand come first: this many bulbs and wires. A strip draws only its
+    /// own kind (those, or the strings on windows), because the two can sit on different layers.
     private var edgeBulbs = 0, edgeWires = 0
 
     // Swinging: each bulb is a little pendulum about its socket, with its own weight (so its own pace). `swing` is how
@@ -359,6 +363,9 @@ final class LightScene {
         var gap = sh.gap * look.spacing * max(0.6, look.size)
         if look.retro { gap = max(gap, (look.type == .strip ? 4 : (look.type == .mini || look.type == .icicle || look.type == .led ? 6 : 10)) * Self.retroPx) }
         let drop = look.retro ? 0 : sh.sh * look.size
+        // the strings hung by hand first, so they count with the screen's own string (they share its layer)
+        let spans = spans.filter { $0.tag == 0 } + spans.filter { $0.tag != 0 }
+        var backBulbs = l.bulbs.count, backWires = l.wires.count
         for (si, sp) in spans.enumerated() {
             let len = ((sp.x1 - sp.x0) * (sp.x1 - sp.x0) + (sp.y1 - sp.y0) * (sp.y1 - sp.y0)).squareRoot()
             guard len > gap * 0.8 else { continue }
@@ -383,7 +390,11 @@ final class LightScene {
             let y0 = free ? min(sp.y0, sp.y1) - 4 : max(0, min(sp.y0, sp.y1) - 4)
             let y1 = (free ? max(sp.y0, sp.y1) : min(height, max(sp.y0, sp.y1))) + (look.flush ? 0 : sp.sag) + reach + 6
             var stripAt: Int?
-            if x1 - x0 > 2, y1 - y0 > 2 { strips.append(Strip(x: x0, y: y0, w: x1 - x0, h: y1 - y0, scale: scale)); stripAt = strips.count - 1; strips[strips.count - 1].holes = sp.holes }
+            if x1 - x0 > 2, y1 - y0 > 2 {
+                strips.append(Strip(x: x0, y: y0, w: x1 - x0, h: y1 - y0, scale: scale)); stripAt = strips.count - 1
+                strips[strips.count - 1].holes = sp.holes; strips[strips.count - 1].mine = sp.tag == 0
+            }
+            if sp.tag == 0 { backBulbs = bulbs.count; backWires = wires.count }
             parts.append((sp.tag, start, n + 1, wires.count - 1, stripAt))
         }
         if look.perimeter {
@@ -395,7 +406,7 @@ final class LightScene {
             for s in strips.suffix(3) { s.edge = true }
         }
         setUpSwing(edge: l.bulbs.count)
-        edgeBulbs = l.bulbs.count; edgeWires = l.wires.count
+        edgeBulbs = backBulbs; edgeWires = backWires
         if !look.retro {
             buildSprites(sh)
             kr = max(1, Int((glowR * scale).rounded(.up)))
@@ -706,7 +717,7 @@ final class LightScene {
 
         for st in strips {
             let count = st.buf.count
-            let eb = edgeBulbs, ew = edgeWires, isEdge = st.edge
+            let eb = edgeBulbs, ew = edgeWires, isEdge = st.back
             func mine(_ i: Int) -> Bool { (i < eb) == isEdge }
             func myWire(_ i: Int) -> Bool { (i < ew) == isEdge }
             if !moving, swung {

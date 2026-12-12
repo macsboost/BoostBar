@@ -312,7 +312,9 @@ final class LightsController {
     }
 
     /// The screen-edge string hangs behind the app windows (mid or background), so it follows them.
-    private var edgeBehind: Bool { LightPrefs.layer != 0 && LightPrefs.edge != 0 }
+    private var edgeBehind: Bool { LightPrefs.layer != 0 && (LightPrefs.edge != 0 || !LightPrefs.strings.isEmpty) }
+    /// While the string editor is open the strings hung by hand come to the front, so they can be seen and grabbed.
+    private var mineInFront: Bool { LightStringEditor.shared.isOpen }
     private var tracksWindows: Bool { LightPrefs.onWindows || edgeBehind }
 
     /// Every app window on a screen as [left, top, right, bottom] in that screen's points from its top-left corner.
@@ -356,19 +358,19 @@ final class LightsController {
     private func hideEdgeBehindWindows(_ d: Display) {
         var holes: [[Double]] = []
         if edgeBehind {
-            let edges = d.scene.strips.filter(\.edge)
+            let edges = d.scene.strips.filter(\.back)
             holes = Self.windowRects(on: d.screen).filter { r in edges.contains { r[2] > $0.x && r[0] < $0.x + $0.w && r[3] > $0.y && r[1] < $0.y + $0.h } }
         }
         guard holes != d.edgeHoles else { return }
         d.edgeHoles = holes
-        for st in d.scene.strips where st.edge { st.holes = holes }
+        for st in d.scene.strips where st.back { st.holes = mineInFront && !st.edge ? [] : holes }
         d.scene.invalidate()
     }
 
     private func rebuildIfNeeded() {
         let look = LightLook.current
         let list = screens()
-        let key = "\(look)|\(LightPrefs.layer)|\(LightPrefs.hideFromCapture)|\(LightPrefs.overFullScreen)|" + list.map { "\($0.frame)\($0.visibleFrame)\($0.backingScaleFactor)" }.joined()
+        let key = "\(look)|\(LightPrefs.layer)|\(mineInFront)|\(LightPrefs.hideFromCapture)|\(LightPrefs.overFullScreen)|" + list.map { "\($0.frame)\($0.visibleFrame)\($0.backingScaleFactor)" }.joined()
         if key != layoutKey {
             layoutKey = key
             for d in displays { d.host?.orderOut(nil); d.back?.orderOut(nil) }
@@ -451,7 +453,8 @@ final class LightsController {
         while d.layers.count > strips.count { d.layers.removeLast().removeFromSuperlayer() }
         while d.layers.count < strips.count { let l = CALayer(); l.contentsGravity = .resize; root.addSublayer(l); d.layers.append(l) }
         for (i, st) in strips.enumerated() {
-            let l = d.layers[i], home = st.edge ? backRoot ?? root : root
+            let behind = st.edge || (st.mine && !mineInFront)
+            let l = d.layers[i], home = behind ? backRoot ?? root : root
             // a layer keeps its picture until the new one is drawn, unless it now shows a different strip
             let same = l.superlayer === home && abs(Double(l.bounds.width) - st.w) < 0.5 && abs(Double(l.bounds.height) - st.h) < 0.5
             if l.superlayer !== home { l.removeFromSuperlayer(); home.addSublayer(l) }
@@ -1144,11 +1147,13 @@ final class LightStringEditor {
             windows.append(w)
         }
         NSApp.activate(ignoringOtherApps: true)
+        LightsController.shared.apply()      // the strings hung by hand come to the front while they're edited
     }
 
     func close() {
         for w in windows { w.orderOut(nil) }
         windows = []
+        LightsController.shared.apply()      // and go back to their layer
     }
 
     final class SheetView: NSView {

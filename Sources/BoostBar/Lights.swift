@@ -152,7 +152,7 @@ enum LightPrefs {
     static var snowOn: Bool { get { b("lights.snowOn", true) } set { d.set(newValue, forKey: "lights.snowOn") } }
     /// Whether snow may fall: with its own switch, that switch alone (lights or not); otherwise the lights have to be
     /// up and switched on, so the light switch turns the snow off too.
-    static var snowActive: Bool { snowOwnSwitch ? snowOn : (enabled && on) }
+    static var snowActive: Bool { snowOn && (snowOwnSwitch || (enabled && on)) }
 
     /// Once per install: strings along the top of each app window became the default in 1.3.163, so they come on once
     /// for everyone (even where they had been turned off). After that the user's choice stands.
@@ -168,6 +168,14 @@ enum LightPrefs {
         if !d.bool(forKey: "lights.snowPilesDefaulted") {
             d.set(true, forKey: "lights.snowPiles")
             d.set(true, forKey: "lights.snowPilesDefaulted")
+        }
+        // 1.3.165: the Snow tick is snow's off, so the amount list has no Off; an amount of Off becomes Snow unticked
+        if !d.bool(forKey: "lights.snowOffMoved") {
+            if let n = d.object(forKey: "lights.snow") as? Int, n == 0 {
+                d.set(false, forKey: "lights.snowOn")
+                d.set(1, forKey: "lights.snow")
+            }
+            d.set(true, forKey: "lights.snowOffMoved")
         }
         if !d.bool(forKey: "lights.decemberSnowSet"), Calendar.current.component(.month, from: Date()) == 12 {
             d.set(1, forKey: "lights.snow")

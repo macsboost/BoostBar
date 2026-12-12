@@ -690,17 +690,17 @@ namespace BoostBar
                 lines.Add("Snow has its own switch, so it falls whether the lights are on, off or put away.");
                 if (LightPrefs.SnowOn)
                 {
-                    if (LightPrefs.Snow == 0) lines.Add("The amount is set to Off, so none falls.");
-                    else if (LightPrefs.Snow >= 4) lines.Add(level > 0 ? "Following the weather: it is snowing." : "Following the weather: it snows when the weather gauge reports snow.");
+                    if (LightPrefs.Snow >= 4) lines.Add(level > 0 ? "Following the weather: it is snowing." : "Following the weather: it snows when the weather gauge reports snow.");
                 }
                 lines.Add(settings);
-                var state = !LightPrefs.SnowOn ? "off" : level > 0 ? "on, falling" : "on, waiting for snow";
+                var amount = new[] { "Light", "Medium", "Heavy", "Use the weather" }[Math.Max(1, Math.Min(4, LightPrefs.Snow)) - 1];
+                var state = !LightPrefs.SnowOn ? "off (" + amount + " when on)" : level > 0 ? "on, falling (" + amount + ")" : "on, waiting for snow (" + amount + ")";
                 return Tuple.Create("Snow: " + state, lines.ToArray());
             }
             var takes = LightPrefs.SwitchMode == 1;
             lines.Add(LightPrefs.On ? (takes ? "Click to switch the lights off and take them down." : "Click to switch the lights off.")
                                     : (takes ? "Click to hang the lights and switch them on." : "Click to switch the lights on."));
-            if (!LightPrefs.SnowOwnSwitch && LightPrefs.Snow != 0) lines.Add(LightPrefs.On ? "The snow goes off with them." : "The snow comes back with them.");
+            if (!LightPrefs.SnowOwnSwitch) lines.Add(!LightPrefs.SnowOn ? "Snow is off in Settings." : LightPrefs.On ? "The snow goes off with them." : "The snow comes back with them.");
             lines.Add(settings);
             return Tuple.Create("Holiday lights: " + (LightPrefs.On ? "on" : "off"), lines.ToArray());
         }
