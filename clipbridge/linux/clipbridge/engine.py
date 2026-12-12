@@ -143,6 +143,7 @@ class Engine:
         self.listen_port = None       # set by the network transport; told to members so they don't dial back
         self.show_content = False
         self.watch_only = False
+        threading.Thread(target=self._keepalive, daemon=True).start()
 
     def keep_seconds(self):
         try:
@@ -453,8 +454,37 @@ class Engine:
             for tid in dead:
                 self._fail_recv(tid, "connection lost")
             s.close()
-            self._log(what="disconnected", src=s.kind, peer=s.peer_id, note=reason)
+            self._log(what="disconnected", src=s.kind, peer=s.peer_id,
+                      note=reason + (f" ({s.counters()})" if s.kind == "bluetooth" else ""))
             self.ui.state_changed()
+
+    KEEPALIVE_AFTER = 15.0    # seconds of silence on a Bluetooth link before sending a ping
+    DEAD_AFTER = 40.0         # seconds of silence before the link is dropped and made again
+
+    def _keepalive(self):
+        """Bluetooth can stop carrying data without either side being told. A quiet link gets a ping; a link
+        that stays silent is closed, so it is reconnected and the status shown is true."""
+        while True:
+            time.sleep(5)
+            now = time.time()
+            with self.lock:
+                ble = [x for ss in self.sessions.values() for x in ss if x.kind == "bluetooth"]
+            for s in ble:
+                quiet = now - s.last_recv
+                if quiet > self.DEAD_AFTER:
+                    self._log(what="bluetooth", peer=s.peer_id, note=f"no answer for {quiet:.0f} s, reconnecting ({s.counters()})")
+                    s.close()
+                elif quiet > self.KEEPALIVE_AFTER and now - s.last_ping > self.KEEPALIVE_AFTER:
+                    s.last_ping = now
+                    threading.Thread(target=self._send_quiet, args=(s, {"t": "probe", "n": "keepalive", "want": 0}),
+                                     daemon=True).start()
+
+    @staticmethod
+    def _send_quiet(s, msg):
+        try:
+            s.send_json(msg)
+        except Exception:
+            pass
 
     def is_live(self, s):
         return s in self.sessions.get(s.peer_id, [])
@@ -962,7 +992,7 @@ class Engine:
                     return result
                 if cancelled() or not self.is_live(s):
                     return None
-                if may_fall_back and el > SPEED_CHECK_AFTER and (done == 0 or el * size / done > limit):
+                if may_fall_back and el > SPEED_CHECK_AFTER and done > 0 and el * size / done > limit:
                     progress(phase=direction, done=done, total=size, rate=rate, elapsed=el, note="slow link: trying a smaller test")
                     return "slow"
                 if (done == 0 and el > 15) or el > max(limit * 3, 30):

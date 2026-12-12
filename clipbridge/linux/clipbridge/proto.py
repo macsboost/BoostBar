@@ -6,6 +6,7 @@ import queue
 import socket
 import struct
 import threading
+import time
 
 from . import crypto as C
 
@@ -140,10 +141,15 @@ class Session:
         self._ks, self._kr = k_send, k_recv
         self._ns, self._nr = 1, 1
         self._wl = threading.Lock()
+        self.sent_bytes = self.recv_bytes = 0
+        self.last_recv = self.last_ping = time.time()
 
     @property
     def kind(self):
         return self.pipe.kind
+
+    def counters(self):
+        return f"in {self.recv_bytes} B, out {self.sent_bytes} B, last heard {time.time() - self.last_recv:.0f} s ago"
 
     def send_json(self, obj: dict):
         self._send(b"J" + json.dumps(obj, separators=(",", ":")).encode())
@@ -155,11 +161,21 @@ class Session:
         with self._wl:
             n = self._ns
             self._ns += 1
-            self.pipe.send(b"\x10" + C.seal(self._ks, n, plain))
+            f = b"\x10" + C.seal(self._ks, n, plain)
+            try:
+                self.pipe.send(f)
+            except Exception:
+                # Part of the frame may be on the wire: the stream can't be trusted any more, so the connection
+                # ends (and is made again) instead of jamming silently.
+                self.pipe.close()
+                raise
+            self.sent_bytes += len(f)
 
     def recv(self, timeout=None):
         """Returns ('J', dict) or ('C', (tid, data))."""
         f = self.pipe.recv(timeout)
+        self.last_recv = time.time()
+        self.recv_bytes += len(f)
         if not f or f[0] != 0x10:
             raise ProtoError("unexpected frame")
         try:

@@ -123,13 +123,15 @@ final class Ble: NSObject, Transport, CBCentralManagerDelegate, CBPeripheralDele
                     var i = 0
                     while i < all.count {
                         let piece = all.subdata(in: i..<min(all.count, i + step))
-                        var sent = false, tries = 0
+                        // Wait for room by time, not by count: "ready" signals pile up while nobody waits, so a
+                        // count of retries could run out in milliseconds and leave half a frame on the wire.
+                        var sent = false
+                        let deadline = Date().addingTimeInterval(20)
                         while !sent {
                             sent = self.q.sync { self.periph.updateValue(piece, for: tx, onSubscribedCentrals: [cen]) }
                             if !sent {
-                                tries += 1
-                                if tries > 200 { throw PipeClosed("bluetooth send stalled") }
-                                _ = self.ready.wait(timeout: .now() + 0.25)
+                                if Date() > deadline { throw PipeClosed("bluetooth send stalled for 20 s") }
+                                _ = self.ready.wait(timeout: .now() + 0.05)
                             }
                         }
                         i += step

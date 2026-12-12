@@ -194,6 +194,26 @@ final class Engine {
     init(store: Store, clip: ClipboardWriter?, ui: EngineUI?) {
         self.store = store; self.clip = clip; self.ui = ui
         me = store.me
+        spawn { [weak self] in while let s = self { s.keepalive(); Thread.sleep(forTimeInterval: 5) } }
+    }
+
+    static let keepaliveAfter: TimeInterval = 15   // seconds of silence on a Bluetooth link before sending a ping
+    static let deadAfter: TimeInterval = 40        // seconds of silence before the link is dropped and made again
+
+    /// Bluetooth can stop carrying data without either side being told. A quiet link gets a ping; a link that
+    /// stays silent is closed, so it is reconnected and the status shown is true.
+    private func keepalive() {
+        lock.lock(); let ble = sessions.values.flatMap { $0 }.filter { $0.kind == "bluetooth" }; lock.unlock()
+        for s in ble {
+            let quiet = Date().timeIntervalSince(s.lastRecv)
+            if quiet > Engine.deadAfter {
+                log(["what": "bluetooth", "peer": s.peerId, "note": String(format: "no answer for %.0f s, reconnecting (%@)", quiet, s.counters())])
+                s.close()
+            } else if quiet > Engine.keepaliveAfter && Date().timeIntervalSince(s.lastPing) > Engine.keepaliveAfter {
+                s.lastPing = Date()
+                spawn { try? s.sendJSON(["t": "probe", "n": "keepalive", "want": 0]) }
+            }
+        }
     }
 
     var keepSeconds: TimeInterval {
@@ -489,7 +509,7 @@ final class Engine {
         lock.unlock()
         dead.forEach { failRecv($0, note: "connection lost") }
         s.close()
-        log(["what": "disconnected", "src": s.kind, "peer": s.peerId, "note": reason])
+        log(["what": "disconnected", "src": s.kind, "peer": s.peerId, "note": reason + (s.kind == "bluetooth" ? " (\(s.counters()))" : "")])
         ui?.stateChanged()
     }
 
@@ -608,7 +628,7 @@ final class Engine {
             progress(direction, done, size, rate, el, "")
             if finished { result = el > 0 ? Double(size) / el : 0; return result }
             if cancelled() || !isLive(s) { return 0 }
-            if mayFallBack && el > Limits.speedCheckAfter && (done == 0 || el * Double(size) / Double(done) > limit) {
+            if mayFallBack && el > Limits.speedCheckAfter && done > 0 && el * Double(size) / Double(done) > limit {
                 progress(direction, done, size, rate, el, "slow link: trying a smaller test")
                 result = -1
                 return -1

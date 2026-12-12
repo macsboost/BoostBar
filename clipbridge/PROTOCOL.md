@@ -117,6 +117,10 @@ member with the smaller id and close the other.
   local clipboard change is still being read; if one is, the write waits, and is made only if that change turns
   out not to be a new copy (an echo, a password, or nothing readable). A machine also skips the write when the
   clipboard changed since it last looked.
+- A frame that fails part-way through being sent ends the connection: the receiver could never find the next
+  frame boundary, so continuing would jam the link silently. The connection is then made again.
+- Bluetooth keepalive: a Bluetooth link that has been silent for 15 s is sent a `probe`; one silent for 40 s is
+  closed and made again, and the log records the bytes it carried each way.
 - A member that accepts a connection does not dial back the same member while that connection lives (the `port`
   in `hello`), so a pair of members keeps one connection per path instead of replacing it every few seconds.
 - Kinds: `text` (UTF-8) and `image` with `mime` `image/png` or `image/jpeg`, the bytes as copied. A receiver

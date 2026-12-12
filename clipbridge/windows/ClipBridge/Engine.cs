@@ -220,7 +220,7 @@ namespace ClipBridge
                     progress(direction, done, size, rate, el, "");
                     if (finished) { result = el > 0 ? size / el : 0; return result; }
                     if (cancelled() || !IsLive(s)) return 0;
-                    if (mayFallBack && el > Limits.SpeedCheckAfter && (done == 0 || el * size / done > limit))
+                    if (mayFallBack && el > Limits.SpeedCheckAfter && done > 0 && el * size / done > limit)
                     { progress(direction, done, size, rate, el, "slow link: trying a smaller test"); return -1; }
                     if ((done == 0 && el > 15) || el > Math.Max(limit * 3, 30)) return 0;
                 }
@@ -260,7 +260,36 @@ namespace ClipBridge
         /// Longer on Windows, where the cloud clipboard can hand the same text back a few seconds later.
         public double EchoSeconds = 1.5;
 
-        public Engine(Store store, IClipboardWriter clip, IEngineUI ui) { Store = store; Clip = clip; UI = ui; Me = store.Me; }
+        public Engine(Store store, IClipboardWriter clip, IEngineUI ui)
+        {
+            Store = store; Clip = clip; UI = ui; Me = store.Me;
+            T.Spawn(() => { while (true) { Thread.Sleep(5000); Keepalive(); } });
+        }
+
+        const double KeepaliveAfter = 15, DeadAfter = 40;   // seconds of silence on a Bluetooth link: ping, then reconnect
+
+        /// Bluetooth can stop carrying data without either side being told. A quiet link gets a ping; a link that
+        /// stays silent is closed, so it is reconnected and the status shown is true.
+        void Keepalive()
+        {
+            List<Session> ble;
+            lock (gate) ble = sessions.Values.SelectMany(x => x).Where(x => x.Kind == "bluetooth").ToList();
+            foreach (var s in ble)
+            {
+                var quiet = (DateTime.UtcNow - s.LastRecv).TotalSeconds;
+                if (quiet > DeadAfter)
+                {
+                    Log(new D { ["what"] = "bluetooth", ["peer"] = s.PeerId, ["note"] = $"no answer for {quiet:0} s, reconnecting ({s.Counters()})" });
+                    s.Close();
+                }
+                else if (quiet > KeepaliveAfter && (DateTime.UtcNow - s.LastPing).TotalSeconds > KeepaliveAfter)
+                {
+                    s.LastPing = DateTime.UtcNow;
+                    var ss = s;
+                    T.Spawn(() => ss.SendJson(new D { ["t"] = "probe", ["n"] = "keepalive", ["want"] = 0 }));
+                }
+            }
+        }
 
         public double KeepSeconds { get { var v = Store.Int("keep_seconds"); return Math.Max(30, Math.Min(Limits.KeepDefault, v == 0 ? Limits.KeepDefault : v)); } }
 
@@ -534,7 +563,7 @@ namespace ClipBridge
             }
             foreach (var tid in dead) FailRecv(tid, "connection lost");
             s.Close();
-            Log(new D { ["what"] = "disconnected", ["src"] = s.Kind, ["peer"] = s.PeerId, ["note"] = reason });
+            Log(new D { ["what"] = "disconnected", ["src"] = s.Kind, ["peer"] = s.PeerId, ["note"] = reason + (s.Kind == "bluetooth" ? $" ({s.Counters()})" : "") });
             UI?.StateChanged();
         }
 

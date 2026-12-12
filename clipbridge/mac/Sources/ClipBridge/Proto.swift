@@ -215,6 +215,13 @@ final class Session {
     private var ns: UInt64 = 1, nr: UInt64 = 1
     private let wl = NSLock()
     var probe: (String, Date, Int)?
+    private(set) var sentBytes = 0, recvBytes = 0
+    private(set) var lastRecv = Date()
+    var lastPing = Date()
+
+    func counters() -> String {
+        String(format: "in %d B, out %d B, last heard %.0f s ago", recvBytes, sentBytes, Date().timeIntervalSince(lastRecv))
+    }
 
     init(pipe: Pipe, peerId: String, kSend: Data, kRecv: Data, initiator: Bool) {
         self.pipe = pipe; self.peerId = peerId; ks = kSend; kr = kRecv; self.initiator = initiator
@@ -229,11 +236,22 @@ final class Session {
         wl.lock(); defer { wl.unlock() }
         let n = ns
         ns += 1
-        try pipe.send(Data([0x10]) + C.seal(ks, n, plain))
+        let f = Data([0x10]) + (try C.seal(ks, n, plain))
+        do {
+            try pipe.send(f)
+        } catch {
+            // Part of the frame may be on the wire: the stream can't be trusted any more, so the connection ends
+            // (and is made again) instead of jamming silently.
+            pipe.close()
+            throw error
+        }
+        sentBytes += f.count
     }
 
     func recv(_ timeout: TimeInterval?) throws -> Incoming {
         let f = try pipe.recv(timeout)
+        lastRecv = Date()
+        recvBytes += f.count
         guard f.first == 0x10 else { throw ProtoError("unexpected frame") }
         let plain = Data(try C.open(kr, nr, Data(f.dropFirst())))
         nr += 1

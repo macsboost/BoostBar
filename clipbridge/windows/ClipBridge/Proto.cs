@@ -165,16 +165,31 @@ namespace ClipBridge
         readonly byte[] ks, kr; ulong ns = 1, nr = 1;
         readonly object wl = new object();
         public Tuple<string, DateTime, int> Probe;
+        public long SentBytes, RecvBytes;
+        public DateTime LastRecv = DateTime.UtcNow, LastPing = DateTime.UtcNow;
+        public string Counters() => $"in {RecvBytes} B, out {SentBytes} B, last heard {(DateTime.UtcNow - LastRecv).TotalSeconds:0} s ago";
         public Session(Pipe pipe, string peerId, byte[] kSend, byte[] kRecv, bool initiator) { Pipe = pipe; PeerId = peerId; ks = kSend; kr = kRecv; Initiator = initiator; }
         public string Kind => Pipe.Kind;
         public void SendJson(Dictionary<string, object> obj) => SendPlain(C.Cat(C.U("J"), J.Bytes(obj)));
         public void SendChunk(byte[] tid, byte[] data) => SendPlain(C.Cat(C.U("C"), tid, data));
-        void SendPlain(byte[] plain) { lock (wl) { var n = ns++; Pipe.Send(C.Cat(new byte[] { 0x10 }, C.Seal(ks, n, plain))); } }
+        void SendPlain(byte[] plain)
+        {
+            lock (wl)
+            {
+                var n = ns++;
+                var f = C.Cat(new byte[] { 0x10 }, C.Seal(ks, n, plain));
+                // Part of the frame may be on the wire if this fails: the stream can't be trusted any more, so the
+                // connection ends (and is made again) instead of jamming silently.
+                try { Pipe.Send(f); } catch { Pipe.Close(); throw; }
+                SentBytes += f.Length;
+            }
+        }
 
         /// Returns a dictionary (a control message) or a Tuple of transfer id and data (a piece of a copy).
         public object Recv(double timeout)
         {
             var f = Pipe.Recv(timeout);
+            LastRecv = DateTime.UtcNow; RecvBytes += f.Length;
             if (f.Length < 1 || f[0] != 0x10) throw new ProtoError("unexpected frame");
             byte[] plain;
             try { plain = C.Open(kr, nr, C.Sub(f, 1)); } catch { throw new ProtoError("bad seal"); }
