@@ -621,7 +621,10 @@ final class SpeedWindow: NSObject {
     private let win: NSWindow
     private let who = NSPopUpButton()
     private let net = NSButton(title: "Test Network (10 MB)", target: nil, action: nil)
-    private let ble = NSButton(title: "Test Bluetooth (64 KB)", target: nil, action: nil)
+    private let ble = NSButton(title: "Test Bluetooth (256 KB)", target: nil, action: nil)
+    private let both = NSButton(title: "Test Both Roles", target: nil, action: nil)
+    private let role = NSPopUpButton()
+    private let roleKeys = ["auto", "me", "other"]
     private let halt = NSButton(title: "Stop", target: nil, action: nil)
     private let links = NSTextField(labelWithString: "")
     private let status = NSTextField(labelWithString: "")
@@ -639,10 +642,14 @@ final class SpeedWindow: NSObject {
         super.init()
         win.title = "ClipBridge Speed Test"
         win.isReleasedWhenClosed = false
-        for (b, sel) in [(net, #selector(testNet)), (ble, #selector(testBle)), (halt, #selector(doStop))] {
+        for (b, sel) in [(net, #selector(testNet)), (ble, #selector(testBle)), (both, #selector(testBoth)), (halt, #selector(doStop))] {
             b.target = self; b.action = sel; b.bezelStyle = .rounded
         }
         who.target = self; who.action = #selector(refresh)
+        both.toolTip = "Bluetooth test with the current side connecting, then with the other side connecting"
+        role.addItems(withTitles: ["Automatic", "This Mac connects", "The other machine connects"])
+        role.selectItem(at: roleKeys.firstIndex(of: engine.bleRoleSetting) ?? 0)
+        role.target = self; role.action = #selector(setRole)
         live.font = .monospacedDigitSystemFont(ofSize: 22, weight: .semibold)
         bar.isIndeterminate = false; bar.minValue = 0; bar.maxValue = 1; bar.style = .bar
         results.isEditable = false
@@ -651,9 +658,10 @@ final class SpeedWindow: NSObject {
         scroll.documentView = results
         scroll.hasVerticalScroller = true
         results.autoresizingMask = [.width]
-        let buttons = NSStackView(views: [net, ble, halt])
+        let buttons = NSStackView(views: [net, ble, both, halt])
         let top = NSStackView(views: [NSTextField(labelWithString: "Machine"), who])
-        let stack = NSStackView(views: [top, buttons, links, status, bar, live, scroll])
+        let roleRow = NSStackView(views: [NSTextField(labelWithString: "Bluetooth role (testing)"), role])
+        let stack = NSStackView(views: [top, buttons, roleRow, links, status, bar, live, scroll])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 8
@@ -692,14 +700,52 @@ final class SpeedWindow: NSObject {
     @objc private func refresh() {
         guard let m = mid else {
             links.stringValue = "No other machine in the group yet."
-            net.isEnabled = false; ble.isEnabled = false; halt.isEnabled = false
+            net.isEnabled = false; ble.isEnabled = false; both.isEnabled = false; halt.isEnabled = false
             return
         }
         let n = engine.hasSession(m, kind: "network"), b = engine.hasSession(m, kind: "bluetooth")
         links.stringValue = "Network: \(n ? "connected" : "not connected")     Bluetooth: \(b ? "connected" : "not connected")     Copies go by: \((engine.route(m) ?? "nothing").capitalized)"
         net.isEnabled = n && !running
         ble.isEnabled = b && !running
+        both.isEnabled = b && !running
         halt.isEnabled = running
+    }
+
+    @objc private func setRole() {
+        let v = roleKeys[max(0, role.indexOfSelectedItem)]
+        spawn { self.engine.setBleRoleSetting(v) }
+    }
+
+    @objc private func testBoth() {
+        guard let m = mid, !running else { return }
+        running = true; stop = false
+        refresh()
+        let name = engine.nameOf(m)
+        spawn {
+            let out = self.engine.speedTestBothRoles(m, progress: { phase, done, total, rate, _, note in
+                DispatchQueue.main.async {
+                    self.status.stringValue = "Bluetooth: \(phase) \(done / 1024) of \(total / 1024) KB" + (note.isEmpty ? "" : "  (\(note))")
+                    self.bar.doubleValue = total > 0 ? Double(done) / Double(total) : 0
+                    self.live.stringValue = rateText(rate)
+                }
+            }, cancelled: { self.stop })
+            let f = DateFormatter(); f.dateFormat = "HH:mm:ss"
+            var lines = ["\(f.string(from: Date()))  Bluetooth, both roles:"]
+            for o in out {
+                if let r = o.result, let p = r.pingMs {
+                    lines.append("    \(o.who): ping \(Int(p)) ms, to \(name) \(rateText(r.up)), from \(name) \(rateText(r.down))")
+                } else {
+                    lines.append("    \(o.who): " + (self.engine.lastSpeedNote ?? "not tested"))
+                }
+            }
+            DispatchQueue.main.async {
+                self.results.textStorage?.append(NSAttributedString(string: lines.joined(separator: "\n") + "\n",
+                    attributes: [.font: NSFont.systemFont(ofSize: 12), .foregroundColor: NSColor.labelColor]))
+                self.status.stringValue = self.stop ? "Stopped." : "Done."
+                self.running = false
+                self.refresh()
+            }
+        }
     }
 
     @objc private func testNet() { start("network") }

@@ -253,3 +253,21 @@ def test_bluetooth_dial_rules():
         finally:
             E.MY_OS = "linux"
         assert "device" in " ".join(l.get("note", "") for l in e.log_lines)
+
+
+def test_bluetooth_role_override():
+    """A testing role set by either member decides who connects, and clearing it goes back to automatic."""
+    with tempfile.TemporaryDirectory() as tmp:
+        e = Engine(Store(os.path.join(tmp, "a.json"), "a", "linux"), FakeClip(), UI())
+        peer = "f" * 32 if e.me["id"] < "f" * 32 else "0" * 32
+        auto = e._prefers_me_central(peer)
+        e.set_ble_role(peer, peer, 180)
+        assert not e._prefers_me_central(peer) and e._role_fixed(peer)
+        dev = "dev_X"
+        e.ble_dev[dev] = {"mid": peer, "next": 0.0, "fails": 0, "seen": 0.0, "why": None}
+        assert not e.ble_may_dial(dev)                        # the other side connects, however long we wait
+        e.set_ble_role(peer, e.me["id"], 180)
+        assert e._prefers_me_central(peer) and e.ble_may_dial(dev)
+        e.set_ble_role(peer, "")
+        assert e._prefers_me_central(peer) == auto and not e._role_fixed(peer)
+        assert any("Bluetooth role" in l.get("note", "") for l in e.log_lines)

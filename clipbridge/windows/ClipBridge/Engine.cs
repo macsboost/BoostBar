@@ -152,6 +152,7 @@ namespace ClipBridge
         readonly Dictionary<string, BleDial> bleDev = new Dictionary<string, BleDial>();          // Bluetooth device -> dialing state
         readonly Dictionary<string, List<DateTime>> bleLinks = new Dictionary<string, List<DateTime>>();   // peer id -> link times
         public string LastSpeedNote;          // why the last speed test did not run, for the window
+        readonly Dictionary<string, Tuple<string, DateTime?>> roleOverride = new Dictionary<string, Tuple<string, DateTime?>>();   // peer -> who connects (testing)
         readonly Dictionary<string, ManualResetEventSlim> probes = new Dictionary<string, ManualResetEventSlim>();
         sealed class SpeedRun { public int Size, Bytes; public DateTime T0 = DateTime.UtcNow; public List<Tuple<double, int>> Samples = new List<Tuple<double, int>> { Tuple.Create(0.0, 0) }; public volatile bool Stop; public ManualResetEventSlim Done = new ManualResetEventSlim(); }
         readonly Dictionary<string, SpeedRun> speedRuns = new Dictionary<string, SpeedRun>();     // speed tests this machine runs
@@ -174,7 +175,7 @@ namespace ClipBridge
         /// Tests this member's connection of the given kind: ping, then sending, then receiving. Blocks.
         /// `progress(phase, done, total, rate, elapsed, note)` is called about five times a second; phase is "ping",
         /// "up" or "down" and rate is bytes per second over the last second. Null with no such connection.
-        public SpeedResult SpeedTest(string mid, string kind, Action<string, int, int, double, double, string> progress = null, Func<bool> cancelled = null)
+        public SpeedResult SpeedTest(string mid, string kind, Action<string, int, int, double, double, string> progress = null, Func<bool> cancelled = null, bool checkStable = true)
         {
             progress = progress ?? ((a, b, c, d, e, f) => { });
             cancelled = cancelled ?? (() => false);
@@ -184,7 +185,7 @@ namespace ClipBridge
             if (kind != "bluetooth") return RunSpeedTest(s, mid, kind, progress, cancelled);
             int n;
             lock (gate) n = bleLinks.TryGetValue(mid, out var bl) ? bl.Count(t => (DateTime.UtcNow - t).TotalSeconds < 60) : 0;
-            if (n >= 3)
+            if (n >= 3 && checkStable)
             {
                 LastSpeedNote = $"not tested: the Bluetooth link to {NameOf(mid)} reconnected {n} times in the last minute. Try again when it has settled.";
                 Log(new D { ["what"] = "speed test", ["src"] = kind, ["peer"] = mid, ["note"] = LastSpeedNote });
@@ -362,6 +363,7 @@ namespace ClipBridge
         /// with the smaller id connects.
         public bool PrefersMeCentral(string mid)
         {
+            lock (gate) if (RoleFixed(mid)) return roleOverride[mid].Item1 == MeId;
             string po; lock (gate) PeerOs.TryGetValue(mid, out po);
             if (MyOs != "mac" && po == "mac") return true;
             if (MyOs == "mac" && po != null && po != "mac") return false;
@@ -385,6 +387,7 @@ namespace ClipBridge
                 else if (mid != null && sessions.TryGetValue(mid, out var l) && l.Any(x => x.Kind == "bluetooth" && (now - x.LastRecv).TotalSeconds < 20)) { why = "linked"; text = "already linked"; }
                 else if (mid == null && Members().Count > 0 && Members().All(m => sessions.TryGetValue(m.Str("id"), out var ml) && ml.Any(x => x.Kind == "bluetooth" && (now - x.LastRecv).TotalSeconds < 20)))
                 { why = "unknown"; text = "not trying an unknown device: every member is already linked"; }
+                else if (mid != null && !PrefersMeCentral(mid) && RoleFixed(mid)) { why = "yield"; text = "the other side connects (Bluetooth role set for testing)"; }
                 else if (mid != null && !PrefersMeCentral(mid) && (now - d.Seen).TotalSeconds < YieldSeconds) { why = "yield"; text = $"leaving it {YieldSeconds:0} s to connect to us first"; }
                 else { why = "dial"; text = "connecting"; }
                 changed = why != d.Why;
@@ -412,6 +415,94 @@ namespace ClipBridge
                 d.Next = now.AddSeconds(wait); d.Seen = now; d.Why = null;
             }
             Log(new D { ["what"] = "bluetooth", ["peer"] = mid, ["note"] = $"device {Tail(dev)}: {(mid == null ? "no link made" : "link ended")} after {lasted:0.0} s, next try in {wait} s" });
+        }
+
+        // ---- Bluetooth roles, for testing (PROTOCOL.md: ble_role) ----------------------------------------------
+        bool RoleFixed(string mid)
+        {
+            lock (gate) return roleOverride.TryGetValue(mid, out var o) && (!o.Item2.HasValue || DateTime.UtcNow < o.Item2.Value);
+        }
+
+        /// Which member connects over Bluetooth to `mid`: a member id, or "" for automatic; secs 0 = until changed.
+        /// Both machines are told, the link in the wrong role is closed, and the side that should connect dials at once.
+        public void SetBleRole(string mid, string central, double secs = 0)
+        {
+            Session s;
+            lock (gate)
+            {
+                var l = sessions.TryGetValue(mid, out var ll) ? ll : new List<Session>();
+                s = l.FirstOrDefault(x => x.Kind == "network") ?? l.FirstOrDefault(x => x.Kind == "bluetooth");
+            }
+            if (s != null) try { s.SendJson(new D { ["t"] = "ble_role", ["central"] = central, ["secs"] = secs }); } catch { }
+            ApplyRole(mid, central, secs, "set here");
+        }
+
+        void ApplyRole(string mid, string central, double secs, string why)
+        {
+            List<Session> wrong;
+            lock (gate)
+            {
+                if (string.IsNullOrEmpty(central)) roleOverride.Remove(mid);
+                else roleOverride[mid] = Tuple.Create(central, secs > 0 ? DateTime.UtcNow.AddSeconds(secs) : (DateTime?)null);
+                foreach (var d in bleDev.Values) { d.Next = DateTime.MinValue; d.Fails = 0; d.Seen = DateTime.UtcNow; d.Why = null; }
+                wrong = string.IsNullOrEmpty(central) || !sessions.TryGetValue(mid, out var l) ? new List<Session>()
+                    : l.Where(x => x.Kind == "bluetooth" && x.Initiator != (central == MeId)).ToList();
+            }
+            var who = string.IsNullOrEmpty(central) ? "automatic" : central == MeId ? "this machine connects" : NameOf(mid) + " connects";
+            Log(new D { ["what"] = "bluetooth", ["peer"] = mid, ["note"] = $"Bluetooth role: {who}" + (!string.IsNullOrEmpty(central) && secs > 0 ? $" for {secs:0} s" : "") + $" ({why})" });
+            foreach (var x in wrong)
+            {
+                Log(new D { ["what"] = "bluetooth", ["peer"] = mid, ["note"] = "closing the Bluetooth link to swap roles" });
+                x.Close();
+            }
+        }
+
+        public string BleRoleSetting { get { var v = Store.Str("ble_role"); return v == "me" || v == "other" ? v : "auto"; } }
+
+        /// The testing menu's Bluetooth role, for every member: "auto", "me" (this machine connects) or "other".
+        public void SetBleRoleSetting(string v)
+        {
+            Store.Set("ble_role", v);
+            foreach (var m in Members()) { var id = m.Str("id"); SetBleRole(id, v == "auto" ? "" : v == "me" ? MeId : id); }
+        }
+
+        /// Bluetooth speed test with the current roles, then with the other member connecting, then automatic again.
+        public List<Tuple<string, SpeedResult>> SpeedTestBothRoles(string mid, Action<string, int, int, double, double, string> progress = null, Func<bool> cancelled = null)
+        {
+            progress = progress ?? ((a, b, c, d, e2, f) => { });
+            cancelled = cancelled ?? (() => false);
+            var outp = new List<Tuple<string, SpeedResult>>();
+            var s = SessionFor(mid, "bluetooth");
+            if (s == null) return outp;
+            bool firstMe = s.Initiator;
+            var order = new[] { firstMe, !firstMe };
+            for (int i = 0; i < 2; i++)
+            {
+                bool meConnects = order[i];
+                var who = (meConnects ? Me.Str("name") : NameOf(mid)) + " connects";
+                if (i == 1)
+                {
+                    if (cancelled()) break;
+                    progress("ping", 0, 0, 0, 0, "swapping roles: " + who);
+                    SetBleRole(mid, meConnects ? MeId : mid, 180);
+                    var t0 = DateTime.UtcNow; bool up = false;
+                    while ((DateTime.UtcNow - t0).TotalSeconds < 30 && !cancelled())
+                    {
+                        var x = SessionFor(mid, "bluetooth");
+                        if (x != null && x.Initiator == meConnects) { up = true; break; }
+                        Thread.Sleep(500);
+                    }
+                    if (!up) { outp.Add(Tuple.Create(who, (SpeedResult)null)); LastSpeedNote = who.Replace(" connects", "") + " couldn't connect within 30 s"; break; }
+                    Thread.Sleep(2000);
+                }
+                outp.Add(Tuple.Create(who, SpeedTest(mid, "bluetooth", progress, cancelled, false)));
+            }
+            if (outp.Count > 1 || (outp.Count == 1 && outp[0].Item2 == null)) SetBleRole(mid, "");
+            if (BleRoleSetting != "auto") SetBleRoleSetting(BleRoleSetting);
+            string F(double? v) => v.HasValue && v.Value > 0 ? $"{v.Value / 1024:0.0} KB/s" : "failed";
+            Log(new D { ["what"] = "speed test", ["src"] = "bluetooth", ["peer"] = mid, ["note"] = "both roles: " + string.Join(" · ", outp.Select(o =>
+                o.Item2 == null ? o.Item1 + ": not tested" : $"{o.Item1}: {Me.Str("name")} sends {F(o.Item2.Up)}, receives {F(o.Item2.Down)}")) });
+            return outp;
         }
 
         /// The menu's Bluetooth trace item: five minutes of trace on this machine, or off.
@@ -684,6 +775,11 @@ namespace ClipBridge
             if (loser == s) { s.Close(); return; }
             loser?.Close();
             Log(new D { ["what"] = "connected", ["src"] = s.Kind, ["peer"] = s.PeerId, ["note"] = s.Kind == "bluetooth" ? (s.Initiator ? "we connected to it" : "it connected to us") : null });
+            if (s.Kind == "network" && BleRoleSetting != "auto")     // a fixed testing role survives restarts
+            {
+                var v = BleRoleSetting; var pid = s.PeerId;
+                T.Spawn(() => SetBleRole(pid, v == "me" ? MeId : pid));
+            }
             UI?.StateChanged();
             string reason = "";
             try
@@ -780,6 +876,13 @@ namespace ClipBridge
                         else T.Spawn(() => SpeedServe(s, sid, ssize, spiece));
                         break;
                     }
+                case "ble_role":
+                    {
+                        var c = m.Str("central") ?? "";
+                        if (c == "" || c == MeId || c == s.PeerId)
+                            ApplyRole(s.PeerId, c, Math.Max(0, Math.Min(m.Num("secs"), 3600)), "asked by " + NameOf(s.PeerId));
+                    }
+                    break;
                 case "trace":
                     {
                         var secs = Math.Max(0, Math.Min(m.Num("secs"), 300));

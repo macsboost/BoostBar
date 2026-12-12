@@ -548,12 +548,25 @@ class SpeedWindow:
         box.pack_start(row, False, False, 0)
         self.net = Gtk.Button(label="Test network (10 MB)")
         self.net.connect("clicked", lambda *_: self._start("network"))
-        self.ble = Gtk.Button(label="Test Bluetooth (64 KB)")
+        self.ble = Gtk.Button(label="Test Bluetooth (256 KB)")
         self.ble.connect("clicked", lambda *_: self._start("bluetooth"))
+        self.both = Gtk.Button(label="Test both roles")
+        self.both.set_tooltip_text("Bluetooth test with the current side connecting, then with the other side connecting")
+        self.both.connect("clicked", lambda *_: self._both())
         self.halt = Gtk.Button(label="Stop")
         self.halt.connect("clicked", lambda *_: setattr(self, "stop", True))
-        for x in (self.net, self.ble, self.halt):
+        for x in (self.net, self.ble, self.both, self.halt):
             row.pack_start(x, False, False, 0)
+        row = Gtk.Box(spacing=6)
+        box.pack_start(row, False, False, 0)
+        row.pack_start(Gtk.Label(label="Bluetooth role (testing)"), False, False, 0)
+        self.role = Gtk.ComboBoxText()
+        for k, v in (("auto", "Automatic"), ("me", "This machine connects"), ("other", "The other machine connects")):
+            self.role.append(k, v)
+        self.role.set_active_id(self.e.ble_role_setting())
+        self.role.connect("changed", lambda c: threading.Thread(
+            target=self.e.set_ble_role_setting, args=(c.get_active_id(),), daemon=True).start())
+        row.pack_start(self.role, False, False, 0)
         self.links = Gtk.Label(xalign=0)
         self.status = Gtk.Label(xalign=0)
         self.bar = Gtk.ProgressBar()
@@ -578,6 +591,7 @@ class SpeedWindow:
             self.links.set_text("No other machine in the group yet.")
             self.net.set_sensitive(False)
             self.ble.set_sensitive(False)
+            self.both.set_sensitive(False)
             return
         net, ble = self.e.has_session(mid, "network"), self.e.has_session(mid, "bluetooth")
         self.links.set_text(f"Network: {'connected' if net else 'not connected'}     "
@@ -585,6 +599,7 @@ class SpeedWindow:
                             f"Copies go by: {(self.e.route(mid) or 'nothing').capitalize()}")
         self.net.set_sensitive(net and not self.running)
         self.ble.set_sensitive(ble and not self.running)
+        self.both.set_sensitive(ble and not self.running)
         self.halt.set_sensitive(self.running)
 
     def _tick(self):
@@ -593,6 +608,38 @@ class SpeedWindow:
         if not self.running:
             self._links()
         return True
+
+    def _both(self):
+        mid = self._mid()
+        if not mid or self.running:
+            return
+        self.running, self.stop = True, False
+        self._links()
+
+        def progress(phase, done, total, rate, elapsed, note):
+            GLib.idle_add(lambda: (self.status.set_text(f"Bluetooth: {phase} {done // 1024} of {total // 1024} KB"
+                                                        + (f"  ({note})" if note else "")),
+                                   self.bar.set_fraction(done / total if total else 0),
+                                   self.live.set_markup(f"<big><b>{rate_text(rate)}</b></big>"), False)[-1])
+
+        def run():
+            out = self.e.speed_test_both_roles(mid, progress, lambda: self.stop)
+            name = self.e.name_of(mid)
+            lines = [f"{time.strftime('%H:%M:%S')}  Bluetooth, both roles:"]
+            for who, r in out:
+                lines.append(f"    {who}: " + (f"ping {r['ping_ms']:.0f} ms, to {name} {rate_text(r.get('up'))}, "
+                                                f"from {name} {rate_text(r.get('down'))}" if r and r.get("ping_ms")
+                                                else (self.e.last_speed_note or "not tested")))
+
+            def done():
+                buf = self.results.get_buffer()
+                buf.insert(buf.get_end_iter(), "\n".join(lines) + "\n")
+                self.status.set_text("Stopped." if self.stop else "Done.")
+                self.running = False
+                self._links()
+                return False
+            GLib.idle_add(done)
+        threading.Thread(target=run, daemon=True).start()
 
     def _start(self, kind):
         mid = self._mid()

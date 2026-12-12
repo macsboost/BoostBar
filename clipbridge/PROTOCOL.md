@@ -119,6 +119,7 @@ same way the older one stays.
 | `speed` | `id` (16 hex), `dir` ("up" or "down"), `size` (at most 16 MB), `piece` | Speed test. "up": the tester then sends `size` bytes as pieces (`C` payloads with this `id` as the transfer id), and the receiver answers each piece with `speed_got`. "down": the receiver sends `size` bytes as pieces of `piece` bytes and the tester counts them. Speed-test pieces are never treated as copies. |
 | `speed_got` | `id`, `bytes` | Bytes of an "up" test received so far. |
 | `speed_stop` | `id` | The tester gave up (stopped, or falling back to a smaller size): stop sending and forget the test. |
+| `ble_role` | `central`, `secs` | For testing (0.4.7): which member connects over Bluetooth on this pair, a member id of either side, or `""` for automatic; `secs` 0 means until changed, at most 3600. Both sides apply it at once: the link in the wrong role is closed, the side that should connect dials without backoff, and the other side does not dial while it lasts. The speed window's "Test both roles" uses it for 180 s. |
 | `trace` | `secs` (0 to 300) | Turn the receiver's Bluetooth trace on for `secs` seconds, or off with 0. A Bluetooth speed test turns it on at both ends for the length of the test. |
 
 ### Copy rules

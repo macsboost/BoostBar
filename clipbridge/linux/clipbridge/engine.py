@@ -150,6 +150,7 @@ class Engine:
         self.ble_dev = {}             # Bluetooth device we may connect to -> dialing state (see ble_may_dial)
         self.ble_links = {}           # peer_id -> times a Bluetooth link to it was made, for the stability check
         self.last_speed_note = None   # why the last speed test did not run, for the window
+        self.role_override = {}       # peer_id -> (id of the member that connects over Bluetooth, until or 0 = until changed)
         threading.Thread(target=self._keepalive, daemon=True).start()
 
     def keep_seconds(self):
@@ -452,6 +453,10 @@ class Engine:
                 self.ble_links[s.peer_id] = [t for t in self.ble_links[s.peer_id] if time.time() - t < 300]
         self._log(what="connected", src=s.kind, peer=s.peer_id,
                   note=("we connected to it" if s.initiator else "it connected to us") if s.kind == "bluetooth" else None)
+        if s.kind == "network" and self.ble_role_setting() != "auto":   # a fixed testing role survives restarts
+            v = self.ble_role_setting()
+            threading.Thread(target=self.set_ble_role, args=(s.peer_id, self.me["id"] if v == "me" else s.peer_id),
+                             daemon=True).start()
         self.ui.state_changed()
         try:
             s.send_json(self._bundle())
@@ -549,12 +554,19 @@ class Engine:
         """Which side of a Bluetooth link to this member should do the connecting. A Mac can't ask for a faster
         connection and Windows can, so a Mac lets a Windows or Linux machine connect to it; otherwise the
         member with the smaller id connects."""
+        o = self.role_override.get(mid)
+        if o and (o[1] == 0 or time.time() < o[1]):
+            return o[0] == self.me["id"]
         po = self.peer_os.get(mid)
         if MY_OS != "mac" and po == "mac":
             return True
         if MY_OS == "mac" and po and po != "mac":
             return False
         return self.me["id"] < mid
+
+    def _role_fixed(self, mid):
+        o = self.role_override.get(mid)
+        return bool(o) and (o[1] == 0 or time.time() < o[1])
 
     YIELD_SECONDS = 20.0      # how long the side that shouldn't connect waits for the other one to
 
@@ -574,6 +586,8 @@ class Engine:
                     any(x.kind == "bluetooth" and now - x.last_recv < 20 for x in self.sessions.get(m["id"], []))
                     for m in self.members()):
                 why, text = "unknown", "not trying an unknown device: every member is already linked"
+            elif mid and not self._prefers_me_central(mid) and self._role_fixed(mid):
+                why, text = "yield", "the other side connects (Bluetooth role set for testing)"
             elif mid and not self._prefers_me_central(mid) and now - d["seen"] < self.YIELD_SECONDS:
                 why, text = "yield", f"leaving it {self.YIELD_SECONDS:.0f} s to connect to us first"
             else:
@@ -601,6 +615,85 @@ class Engine:
             d["next"], d["seen"], d["why"] = now + wait, now, None
         self._log(what="bluetooth", peer=mid, note=f"device {dev[-8:]}: " + ("link ended" if mid else "no link made")
                   + f" after {lasted:.1f} s, next try in {wait} s")
+
+    # ---- Bluetooth roles, for testing (PROTOCOL.md: ble_role) ------------------------------------------------
+    def set_ble_role(self, mid, central, secs=0):
+        """Which member connects over Bluetooth to `mid`: `central` is a member id, or "" for automatic. `secs` 0
+        means until changed. Both machines are told, the link in the wrong role is closed, and the side that should
+        now connect dials at once."""
+        with self.lock:
+            ss = [x for x in self.sessions.get(mid, []) if x.kind == "network"] + \
+                 [x for x in self.sessions.get(mid, []) if x.kind == "bluetooth"]
+        for s in ss[:1]:
+            self._send_quiet(s, {"t": "ble_role", "central": central, "secs": secs})
+        self._apply_role(mid, central, secs, "set here")
+
+    def _apply_role(self, mid, central, secs, why):
+        with self.lock:
+            if central:
+                self.role_override[mid] = (central, time.time() + secs if secs else 0)
+            else:
+                self.role_override.pop(mid, None)
+            for d in self.ble_dev.values():         # dial now: no backoff, no waiting for the other side
+                d.update(next=0.0, fails=0, seen=time.time(), why=None)
+            wrong = [x for x in self.sessions.get(mid, []) if x.kind == "bluetooth"
+                     and central and x.initiator != (central == self.me["id"])]
+        who = "automatic" if not central else ("this machine connects" if central == self.me["id"] else
+                                              f"{self.name_of(mid)} connects")
+        self._log(what="bluetooth", peer=mid, note=f"Bluetooth role: {who}" + (f" for {secs:.0f} s" if central and secs else "")
+                  + f" ({why})")
+        for x in wrong:
+            self._log(what="bluetooth", peer=mid, note="closing the Bluetooth link to swap roles")
+            x.close()
+
+    def ble_role_setting(self):
+        v = self.store.get("ble_role") or "auto"
+        return v if v in ("auto", "me", "other") else "auto"
+
+    def set_ble_role_setting(self, v):
+        """The testing menu's Bluetooth role, for every member: "auto", "me" (this machine connects) or "other"."""
+        self.store.set("ble_role", v)
+        for m in self.members():
+            self.set_ble_role(m["id"], "" if v == "auto" else (self.me["id"] if v == "me" else m["id"]))
+
+    def speed_test_both_roles(self, mid, progress=None, cancelled=None):
+        """Bluetooth speed test with the current roles, then with the other member connecting, then automatic again.
+        Returns [(who connected, result dict or None), ...] and logs a summary."""
+        cancelled = cancelled or (lambda: False)
+        out = []
+        s = self.session_for(mid, "bluetooth")
+        if s is None:
+            return out
+        first_me = s.initiator
+        for i, me_connects in enumerate((first_me, not first_me)):
+            who = (self.me["name"] if me_connects else self.name_of(mid)) + " connects"
+            if i == 1:
+                if cancelled():
+                    break
+                if progress:
+                    progress(phase="ping", done=0, total=0, rate=0, elapsed=0, note=f"swapping roles: {who}")
+                self.set_ble_role(mid, self.me["id"] if me_connects else mid, 180)
+                t0 = time.time()
+                while time.time() - t0 < 30 and not cancelled():
+                    x = self.session_for(mid, "bluetooth")
+                    if x is not None and x.initiator == me_connects:
+                        break
+                    time.sleep(0.5)
+                else:
+                    out.append((who, None))
+                    self.last_speed_note = f"{who.replace(' connects', '')} couldn't connect within 30 s"
+                    break
+                time.sleep(2)
+            out.append((who, self.speed_test(mid, "bluetooth", progress, cancelled, check_stable=False)))
+        if len(out) > 1 or (out and out[0][1] is None):
+            self.set_ble_role(mid, "")
+        if self.ble_role_setting() != "auto":
+            self.set_ble_role_setting(self.ble_role_setting())
+        fmt = lambda v: f"{v / 1024:.1f} KB/s" if v else "failed"
+        self._log(what="speed test", src="bluetooth", peer=mid, note="both roles: " + " · ".join(
+            f"{who}: {self.me['name']} sends {fmt(r.get('up'))}, receives {fmt(r.get('down'))}" if r else f"{who}: not tested"
+            for who, r in out))
+        return out
 
     def trace_toggle(self):
         """The menu's Bluetooth trace item: five minutes of trace on this machine, or off."""
@@ -708,6 +801,11 @@ class Engine:
                 self._speed_in[h] = [0, size]
             else:
                 threading.Thread(target=self._speed_serve, args=(s, h, size, piece), daemon=True).start()
+        elif t == "ble_role":
+            c = str(m.get("central", ""))
+            if c in ("", self.me["id"], s.peer_id):
+                self._apply_role(s.peer_id, c, max(0.0, min(float(m.get("secs", 0) or 0), 3600)),
+                                 f"asked by {self.name_of(s.peer_id)}")
         elif t == "trace":
             secs = max(0, min(float(m.get("secs", 0) or 0), 300))
             self.set_trace(secs, f"asked by {self.name_of(s.peer_id)}" if secs else f"{self.name_of(s.peer_id)} finished its test")
@@ -1067,7 +1165,7 @@ class Engine:
             self._probes.pop(n, None)
         return (time.time() - t0) * 1000 if ok else None
 
-    def speed_test(self, mid, kind="network", progress=None, cancelled=None):
+    def speed_test(self, mid, kind="network", progress=None, cancelled=None, check_stable=True):
         """Tests this member's connection of the given kind: ping, then sending, then receiving. Blocks.
         `progress(**info)` is called about five times a second with phase ("ping", "up", "down"), done, total,
         rate (bytes/s over the last second), elapsed and note. Returns a dict, or None with no such connection."""
@@ -1077,7 +1175,7 @@ class Engine:
         self.last_speed_note = None
         if s is None:
             return None
-        if kind == "bluetooth":
+        if kind == "bluetooth" and check_stable:
             with self.lock:
                 n = len([t for t in self.ble_links.get(mid, []) if time.time() - t < 60])
             if n >= 3:

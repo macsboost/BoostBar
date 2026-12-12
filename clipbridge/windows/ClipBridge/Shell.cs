@@ -550,7 +550,10 @@ namespace ClipBridge
         readonly Engine e;
         readonly ComboBox who = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 340 };
         readonly Button net = new Button { Text = "Test network (10 MB)", AutoSize = true };
-        readonly Button ble = new Button { Text = "Test Bluetooth (64 KB)", AutoSize = true };
+        readonly Button ble = new Button { Text = "Test Bluetooth (256 KB)", AutoSize = true };
+        readonly Button both = new Button { Text = "Test both roles", AutoSize = true };
+        readonly ComboBox role = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 220 };
+        static readonly string[] RoleKeys = { "auto", "me", "other" };
         readonly Button halt = new Button { Text = "Stop", AutoSize = true };
         readonly Label links = new Label { AutoSize = true }, status = new Label { AutoSize = true };
         readonly Label live = new Label { AutoSize = true, Font = new Font("Segoe UI", 16f, FontStyle.Bold) };
@@ -569,11 +572,18 @@ namespace ClipBridge
             var top = new FlowLayoutPanel { AutoSize = true };
             top.Controls.Add(new Label { Text = "Machine", AutoSize = true, Padding = new Padding(0, 6, 0, 0) }); top.Controls.Add(who);
             var btns = new FlowLayoutPanel { AutoSize = true };
-            btns.Controls.AddRange(new Control[] { net, ble, halt });
-            flow.Controls.AddRange(new Control[] { top, btns, links, status, bar, live, results });
+            btns.Controls.AddRange(new Control[] { net, ble, both, halt });
+            var roleRow = new FlowLayoutPanel { AutoSize = true };
+            roleRow.Controls.Add(new Label { Text = "Bluetooth role (testing)", AutoSize = true, Padding = new Padding(0, 6, 0, 0) });
+            role.Items.AddRange(new object[] { "Automatic", "This PC connects", "The other machine connects" });
+            role.SelectedIndex = Math.Max(0, Array.IndexOf(RoleKeys, e.BleRoleSetting));
+            role.SelectedIndexChanged += (s, a) => { var v = RoleKeys[Math.Max(0, role.SelectedIndex)]; T.Spawn(() => e.SetBleRoleSetting(v)); };
+            roleRow.Controls.Add(role);
+            flow.Controls.AddRange(new Control[] { top, btns, roleRow, links, status, bar, live, results });
             Controls.Add(flow);
             net.Click += (s, a) => Start("network");
             ble.Click += (s, a) => Start("bluetooth");
+            both.Click += (s, a) => StartBoth();
             halt.Click += (s, a) => stop = true;
             who.SelectedIndexChanged += (s, a) => Refresh2();
             timer.Tick += (s, a) => { if (!running) Refresh2(); };
@@ -595,11 +605,39 @@ namespace ClipBridge
         void Refresh2()
         {
             var m = Mid;
-            if (m == null) { links.Text = "No other machine in the group yet."; net.Enabled = ble.Enabled = halt.Enabled = false; return; }
+            if (m == null) { links.Text = "No other machine in the group yet."; net.Enabled = ble.Enabled = both.Enabled = halt.Enabled = false; return; }
             bool n = e.HasSession(m, "network"), b = e.HasSession(m, "bluetooth");
             var r = e.Route(m);
             links.Text = $"Network: {(n ? "connected" : "not connected")}     Bluetooth: {(b ? "connected" : "not connected")}     Copies go by: {(r == null ? "Nothing" : char.ToUpper(r[0]) + r.Substring(1))}";
-            net.Enabled = n && !running; ble.Enabled = b && !running; halt.Enabled = running;
+            net.Enabled = n && !running; ble.Enabled = b && !running; both.Enabled = b && !running; halt.Enabled = running;
+        }
+
+        void StartBoth()
+        {
+            var m = Mid;
+            if (m == null || running) return;
+            running = true; stop = false; Refresh2();
+            var name = e.NameOf(m);
+            T.Spawn(() =>
+            {
+                var outp = e.SpeedTestBothRoles(m, (phase, done, total, rate, el, note) => BeginInvoke((Action)(() =>
+                {
+                    status.Text = $"Bluetooth: {phase} {done / 1024} of {total / 1024} KB" + (note.Length > 0 ? $"  ({note})" : "");
+                    bar.Value = total > 0 ? (int)Math.Min(1000, 1000.0 * done / total) : 0;
+                    live.Text = Rate(rate);
+                })), () => stop);
+                var lines = new List<string> { $"{DateTime.Now:HH:mm:ss}  Bluetooth, both roles:" };
+                foreach (var o in outp)
+                    lines.Add("    " + o.Item1 + ": " + (o.Item2 != null && o.Item2.PingMs.HasValue
+                        ? $"ping {o.Item2.PingMs.Value:0} ms, to {name} {Rate(o.Item2.Up)}, from {name} {Rate(o.Item2.Down)}"
+                        : (e.LastSpeedNote ?? "not tested")));
+                BeginInvoke((Action)(() =>
+                {
+                    results.AppendText(string.Join("\r\n", lines) + "\r\n");
+                    status.Text = stop ? "Stopped." : "Done.";
+                    running = false; Refresh2();
+                }));
+            });
         }
 
         static string Rate(double? v) => !v.HasValue || v.Value <= 0 ? "-" : v.Value >= 1048576 ? $"{v.Value / 1048576:0.00} MB/s" : $"{v.Value / 1024:0.0} KB/s";

@@ -165,6 +165,7 @@ final class Engine {
     private var bleDev: [String: BleDial] = [:] // Bluetooth device we may connect to -> dialing state
     private var bleLinks: [String: [Date]] = [:] // peer id -> times a Bluetooth link to it was made
     var lastSpeedNote: String?                  // why the last speed test did not run, for the window
+    private var roleOverride: [String: (central: String, until: Date?)] = [:]   // peer -> who connects (testing)
     struct BleDial { var mid: String?; var next = Date.distantPast; var fails = 0; var seen = Date(); var why: String? }
     private var probes: [String: DispatchSemaphore] = [:]
     private var speedRuns: [String: SpeedRun] = [:]      // speed tests this machine runs
@@ -259,6 +260,7 @@ final class Engine {
     /// connection and Windows can, so a Mac lets a Windows or Linux machine connect to it; otherwise the member
     /// with the smaller id connects.
     func prefersMeCentral(_ mid: String) -> Bool {
+        if roleFixed(mid), let o = roleOverride[mid] { return o.central == meId }
         let po = peerOS[mid]
         if Engine.myOS != "mac" && po == "mac" { return true }
         if Engine.myOS == "mac", let po = po, po != "mac" { return false }
@@ -282,6 +284,8 @@ final class Engine {
         } else if d.mid == nil, !members().isEmpty, members().allSatisfy({ m in
                     (sessions[strv(m["id"])] ?? []).contains { $0.kind == "bluetooth" && now.timeIntervalSince($0.lastRecv) < 20 } }) {
             why = "unknown"; text = "not trying an unknown device: every member is already linked"
+        } else if let mid = d.mid, !prefersMeCentral(mid), roleFixed(mid) {
+            why = "yield"; text = "the other side connects (Bluetooth role set for testing)"
         } else if let mid = d.mid, !prefersMeCentral(mid), now.timeIntervalSince(d.seen) < Engine.yieldSeconds {
             why = "yield"; text = "leaving it \(Int(Engine.yieldSeconds)) s to connect to us first"
         } else {
@@ -317,6 +321,90 @@ final class Engine {
         var l: [String: Any] = ["what": "bluetooth", "note": String(format: "device %@: %@ after %.1f s, next try in %d s", String(dev.suffix(8)), mid == nil ? "no link made" : "link ended", lasted, wait)]
         if let m = mid { l["peer"] = m }
         log(l)
+    }
+
+    // MARK: Bluetooth roles, for testing (PROTOCOL.md: ble_role)
+    func roleFixed(_ mid: String) -> Bool {
+        guard let o = roleOverride[mid] else { return false }
+        return o.until.map { Date() < $0 } ?? true
+    }
+
+    /// Which member connects over Bluetooth to `mid`: a member id, or "" for automatic; secs 0 = until changed.
+    /// Both machines are told, the link in the wrong role is closed, and the side that should connect dials at once.
+    func setBleRole(_ mid: String, central: String, secs: Double = 0) {
+        lock.lock()
+        let all = sessions[mid] ?? []
+        lock.unlock()
+        if let s = all.first(where: { $0.kind == "network" }) ?? all.first(where: { $0.kind == "bluetooth" }) {
+            try? s.sendJSON(["t": "ble_role", "central": central, "secs": secs])
+        }
+        applyRole(mid, central: central, secs: secs, why: "set here")
+    }
+
+    private func applyRole(_ mid: String, central: String, secs: Double, why: String) {
+        lock.lock()
+        if central.isEmpty { roleOverride.removeValue(forKey: mid) }
+        else { roleOverride[mid] = (central, secs > 0 ? Date().addingTimeInterval(secs) : nil) }
+        for k in bleDev.keys { bleDev[k]?.next = .distantPast; bleDev[k]?.fails = 0; bleDev[k]?.seen = Date(); bleDev[k]?.why = nil }
+        let wrong = central.isEmpty ? [] : (sessions[mid] ?? []).filter { $0.kind == "bluetooth" && $0.initiator != (central == meId) }
+        lock.unlock()
+        let who = central.isEmpty ? "automatic" : (central == meId ? "this machine connects" : "\(nameOf(mid)) connects")
+        log(["what": "bluetooth", "peer": mid, "note": "Bluetooth role: \(who)" + (!central.isEmpty && secs > 0 ? " for \(Int(secs)) s" : "") + " (\(why))"])
+        for x in wrong {
+            log(["what": "bluetooth", "peer": mid, "note": "closing the Bluetooth link to swap roles"])
+            x.close()
+        }
+    }
+
+    var bleRoleSetting: String {
+        let v = strv(store.get("ble_role"))
+        return ["auto", "me", "other"].contains(v) ? v : "auto"
+    }
+
+    /// The testing menu's Bluetooth role, for every member: "auto", "me" (this machine connects) or "other".
+    func setBleRoleSetting(_ v: String) {
+        store.set("ble_role", v)
+        for m in members() {
+            let id = strv(m["id"])
+            setBleRole(id, central: v == "auto" ? "" : (v == "me" ? meId : id))
+        }
+    }
+
+    /// Bluetooth speed test with the current roles, then with the other member connecting, then automatic again.
+    func speedTestBothRoles(_ mid: String,
+                            progress: @escaping (String, Int, Int, Double, Double, String) -> Void = { _, _, _, _, _, _ in },
+                            cancelled: @escaping () -> Bool = { false }) -> [(who: String, result: SpeedResult?)] {
+        var out: [(who: String, result: SpeedResult?)] = []
+        guard let s = sessionFor(mid, "bluetooth") else { return out }
+        let firstMe = s.initiator
+        for (i, meConnects) in [firstMe, !firstMe].enumerated() {
+            let who = (meConnects ? strv(me["name"]) : nameOf(mid)) + " connects"
+            if i == 1 {
+                if cancelled() { break }
+                progress("ping", 0, 0, 0, 0, "swapping roles: \(who)")
+                setBleRole(mid, central: meConnects ? meId : mid, secs: 180)
+                let t0 = Date()
+                var up = false
+                while Date().timeIntervalSince(t0) < 30 && !cancelled() {
+                    if let x = sessionFor(mid, "bluetooth"), x.initiator == meConnects { up = true; break }
+                    Thread.sleep(forTimeInterval: 0.5)
+                }
+                if !up {
+                    out.append((who, nil))
+                    lastSpeedNote = "\(who.replacingOccurrences(of: " connects", with: "")) couldn't connect within 30 s"
+                    break
+                }
+                Thread.sleep(forTimeInterval: 2)
+            }
+            out.append((who, speedTest(mid, kind: "bluetooth", progress: progress, cancelled: cancelled, checkStable: false)))
+        }
+        if out.count > 1 || out.first?.result == nil { setBleRole(mid, central: "") }
+        if bleRoleSetting != "auto" { setBleRoleSetting(bleRoleSetting) }
+        let fmt = { (v: Double?) in v.map { String(format: "%.1f KB/s", $0 / 1024) } ?? "failed" }
+        log(["what": "speed test", "src": "bluetooth", "peer": mid, "note": "both roles: " + out.map { o in
+            o.result.map { "\(o.who): \(strv(me["name"])) sends \(fmt($0.up)), receives \(fmt($0.down))" } ?? "\(o.who): not tested"
+        }.joined(separator: " · ")])
+        return out
     }
 
     /// The menu's Bluetooth trace item: five minutes of trace on this machine, or off.
@@ -605,6 +693,10 @@ final class Engine {
         var cl: [String: Any] = ["what": "connected", "src": s.kind, "peer": s.peerId]
         if s.kind == "bluetooth" { cl["note"] = s.initiator ? "we connected to it" : "it connected to us" }
         log(cl)
+        if s.kind == "network" && bleRoleSetting != "auto" {      // a fixed testing role survives restarts
+            let v = bleRoleSetting, pid = s.peerId
+            spawn { self.setBleRole(pid, central: v == "me" ? self.meId : pid) }
+        }
         ui?.stateChanged()
         var reason = ""
         do {
@@ -696,10 +788,10 @@ final class Engine {
     /// "ping", "up" or "down" and rate is bytes per second over the last second. Nil with no such connection.
     func speedTest(_ mid: String, kind: String,
                    progress: @escaping (String, Int, Int, Double, Double, String) -> Void = { _, _, _, _, _, _ in },
-                   cancelled: @escaping () -> Bool = { false }) -> SpeedResult? {
+                   cancelled: @escaping () -> Bool = { false }, checkStable: Bool = true) -> SpeedResult? {
         lastSpeedNote = nil
         guard let s = sessionFor(mid, kind), Limits.speedPlans[kind] != nil else { return nil }
-        if kind == "bluetooth" {
+        if kind == "bluetooth" && checkStable {
             lock.lock(); let n = (bleLinks[mid] ?? []).filter { Date().timeIntervalSince($0) < 60 }.count; lock.unlock()
             if n >= 3 {
                 let note = "not tested: the Bluetooth link to \(nameOf(mid)) reconnected \(n) times in the last minute. Try again when it has settled."
@@ -856,6 +948,12 @@ final class Engine {
                 lock.lock(); speedIn[h] = (0, size); lock.unlock()
             } else {
                 spawn { self.speedServe(s, h, size, piece) }
+            }
+        case "ble_role":
+            let c = strv(m["central"])
+            if c.isEmpty || c == meId || c == s.peerId {
+                applyRole(s.peerId, central: c, secs: max(0, min((m["secs"] as? NSNumber)?.doubleValue ?? 0, 3600)),
+                          why: "asked by \(nameOf(s.peerId))")
             }
         case "trace":
             let secs = max(0, min((m["secs"] as? NSNumber)?.doubleValue ?? 0, 300))
