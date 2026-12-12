@@ -178,16 +178,19 @@ final class ZipWriter {
     }
 
     private func put(_ d: Data) throws { try fh.write(contentsOf: d); at += UInt64(d.count) }
-    private func le16(_ v: Int) -> Data { Data([UInt8(v & 0xff), UInt8((v >> 8) & 0xff)]) }
-    private func le32(_ v: UInt64) -> Data { Data((0..<4).map { UInt8((v >> (8 * UInt64($0))) & 0xff) }) }
-    private func le64(_ v: UInt64) -> Data { Data((0..<8).map { UInt8((v >> (8 * UInt64($0))) & 0xff) }) }
+    private func le16(_ v: Int) -> Data { Data([UInt8(truncatingIfNeeded: v), UInt8(truncatingIfNeeded: v >> 8)]) }
+    private func le32(_ v: UInt64) -> Data { var d = Data(); for k in 0..<4 { d.append(UInt8(truncatingIfNeeded: v >> UInt64(8 * k))) }; return d }
+    private func le64(_ v: UInt64) -> Data { var d = Data(); for k in 0..<8 { d.append(UInt8(truncatingIfNeeded: v >> UInt64(8 * k))) }; return d }
 
     private static func dos(_ mtimeMs: Int) -> (UInt16, UInt16) {
         let secs = mtimeMs > 0 ? max(315532800, Double(mtimeMs) / 1000) : Date().timeIntervalSince1970
         let c = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute, .second], from: Date(timeIntervalSince1970: secs))
-        let y = min(max(c.year ?? 1980, 1980), 2107)
-        return (UInt16(((c.hour ?? 0) << 11) | ((c.minute ?? 0) << 5) | ((c.second ?? 0) / 2)),
-                UInt16(((y - 1980) << 9) | ((c.month ?? 1) << 5) | (c.day ?? 1)))
+        let y: Int = min(max(c.year ?? 1980, 1980), 2107)
+        let hh: Int = c.hour ?? 0, mm: Int = c.minute ?? 0, ss: Int = c.second ?? 0
+        let mo: Int = c.month ?? 1, dd: Int = c.day ?? 1
+        let tm: Int = (hh << 11) | (mm << 5) | (ss / 2)
+        let dt: Int = ((y - 1980) << 9) | (mo << 5) | dd
+        return (UInt16(tm), UInt16(dt))
     }
 
     private func entry(_ name: String, crc: UInt32, size: UInt64, mtime: Int, dir: Bool) throws {

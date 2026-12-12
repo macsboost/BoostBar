@@ -21,7 +21,8 @@ namespace ClipBridge
         public const int ManifestMax = 16 * 1024 * 1024;
         public const int RichMax = 2 * 1024 * 1024;        // formatting (HTML and RTF together) beyond this is left out
         public const int RichBluetooth = 32 * 1024;        // formatted text bigger than this goes as plain text over Bluetooth
-        public const double FetchStall = 30;               // a fetch with nothing arriving for this long has failed
+        public const double FetchStall = 30;               // a fetch attempt with nothing arriving for this long is tried again
+        public const double OfferWindow = 900;             // 0.4.16: an offer can be started, and a fetch can resume, for 15 min
         public const int FetchChunk = 256 * 1024;
         public const int NetworkMax = 1024 * 1024 * 1024, SpeedTestBytes = 64 * 1024;
         public static readonly int[] NetworkChoicesMB = { 128, 256, 512, 1024 };
@@ -179,15 +180,12 @@ namespace ClipBridge
         sealed class Recv { public D Meta; public MemoryStream Buf = new MemoryStream(); public Session Session; public Transfer Tr; }
         readonly Dictionary<string, Recv> recvs = new Dictionary<string, Recv>();
         // 0.4.15: files sent when pasted
-        sealed class OfferEntry { public List<DiskFile> Files; public long Total; public double At = T.Now(); }
-        sealed class Fetch
+        sealed class OfferEntry
         {
-            public Session Session; public Transfer Tr; public FileSink Sink;
-            public readonly ManualResetEventSlim Ev = new ManualResetEventSlim(false);
-            public bool? Ok; public string Note; public double Last = T.Now();
+            public List<DiskFile> Files; public long Total; public double At = T.Now(), LastUse;
+            public bool Alive => T.Now() - Math.Max(At, LastUse) <= Limits.OfferWindow;
         }
         readonly Dictionary<string, OfferEntry> offers = new Dictionary<string, OfferEntry>();   // copy id -> files offered here
-        readonly Dictionary<string, Fetch> fetches = new Dictionary<string, Fetch>();            // fetch id -> a fetch running here
         readonly Dictionary<string, Transfer> serving = new Dictionary<string, Transfer>();      // fetch id -> a fetch we are answering
         Transfer outCurrent;
         D latestMeta; byte[] latestData; double latestAt;
@@ -996,6 +994,8 @@ namespace ClipBridge
                 long c; string o; lock (gate) { c = appliedCtr; o = appliedOrigin; }
                 s.SendJson(new D { ["t"] = "hello", ["ctr"] = c, ["origin"] = o, ["port"] = ListenPort, ["os"] = MyOs });
                 s.SendJson(MyWhere());
+                var pairs = PairsJson();
+                if (pairs.Count > 0) s.SendJson(new D { ["t"] = "apple_pairs", ["pairs"] = pairs });
                 if (s.Kind == "bluetooth") { if (Tracing) s.Tracer = Trace; if (s.Initiator) Probe(s); }
                 while (true)
                 {
@@ -1082,27 +1082,22 @@ namespace ClipBridge
                     UI?.TransferChanged(tr);
                     break;
                 case "end": FinishRecv(id); break;
-                case "fetch":                               // 0.4.15: a member pasted files we offered
-                    { var oid = m.Str("id") ?? ""; var fid = m.Str("fid") ?? ""; T.Spawn(() => ServeFetch(s, oid, fid)); }
+                case "fetch":                               // a member pasted files we offered (0.4.16: resumable)
+                    { var fm = m; T.Spawn(() => ServeFetch(s, fm)); }
                     break;
-                case "fstart": break;
-                case "fend":
-                    {
-                        Fetch f; lock (gate) fetches.TryGetValue(m.Str("fid") ?? "", out f);
-                        if (f != null && f.Session == s)
-                        {
-                            bool ok = f.Sink.Complete && f.Sink.ShaHex() == m.Str("sha256");
-                            EndFetch(f, ok, ok ? null : "the files did not arrive whole");
-                        }
-                    }
+                case "fstart": case "ffile": case "fdone": case "fsame": case "fskip": case "fend":
+                    FetchMsg(s, m.Str("t"), m);
                     break;
                 case "fcancel":
                     {
-                        var fid = m.Str("fid") ?? ""; Fetch f; Transfer st;
-                        lock (gate) { fetches.TryGetValue(fid, out f); serving.TryGetValue(fid, out st); }
-                        if (f != null && f.Session == s) EndFetch(f, false, string.IsNullOrEmpty(m.Str("note")) ? "cancelled on the other machine" : m.Str("note"));
+                        FetchMsg(s, "fcancel", m);
+                        Transfer st; lock (gate) serving.TryGetValue(m.Str("fid") ?? "", out st);
                         if (st != null) st.Cancelled = true;
                     }
+                    break;
+                case "apple_pairs": MergePairs(m.Dict("pairs")); break;          // 0.4.16
+                case "expect_ok":
+                    lock (gate) { if (!appleOk.TryGetValue(m.Str("id") ?? "", out var set)) appleOk[m.Str("id") ?? ""] = set = new HashSet<string>(); set.Add(s.PeerId); }
                     break;
                 case "cancel":
                     bool has; Transfer t2;
@@ -1188,15 +1183,10 @@ namespace ClipBridge
                 }
             }
             if (got >= 0) { try { s.SendJson(new D { ["t"] = "speed_got", ["id"] = tid, ["bytes"] = got }); } catch { } return; }
-            Fetch fe; bool live = false;
-            lock (gate) { if (fetches.TryGetValue(tid, out fe)) { live = fe.Session == s && fe.Ok == null; if (live) fe.Last = T.Now(); } }
-            if (fe != null)                                 // 0.4.15: files being fetched for a paste, written as they arrive
+            Attempt fa; lock (gate) attempts.TryGetValue(tid, out fa);
+            if (fa != null)                                 // files being fetched for a paste, written as they arrive
             {
-                if (!live) return;
-                if (!fe.Sink.Write(data)) { EndFetch(fe, false, "the files could not be written, or more arrived than was offered"); return; }
-                lock (fe.Tr.Peers) if (fe.Tr.Peers.TryGetValue(s.PeerId, out var fp)) fp.Done = fe.Sink.Done;
-                fe.Tr.Sample();
-                UI?.TransferChanged(fe.Tr);
+                if (fa.Session == s && fa.End == null) FetchChunk(fa, data);
                 return;
             }
             Recv r; int n;
@@ -1392,9 +1382,9 @@ namespace ClipBridge
             Offer("offer", man, new D { ["count"] = w.Files.Count, ["lines"] = w.Files.Count, ["total"] = total }, false, source, x, null, meta =>
             {
                 // called with the gate held
+                LoadSide();
                 offers[meta.Str("id")] = off;
-                double keep = KeepSeconds + 15, now = T.Now();
-                foreach (var k in offers.Where(kv => now - kv.Value.At > keep).Select(kv => kv.Key).ToList()) offers.Remove(k);
+                PruneOffers();
             });
         }
 
@@ -1467,16 +1457,23 @@ namespace ClipBridge
         {
             var tr = new Transfer(meta.Str("id"), "send", meta);
             var plan = new List<Tuple<D, string, D, byte[]>>();
+            var expected = ApplePlan(meta);         // Macs that Apple's clipboard should reach: mid -> the Mac it comes from
+            foreach (var kv in expected) SendExpect(kv.Key, kv.Value, meta, data);
             foreach (var m in Members())
             {
                 var mid = m.Str("id"); var path = Route(mid);
-                if (path == null) continue;
+                if (path == null || expected.ContainsKey(mid)) continue;
                 if (!ForPath(meta, data, path, out var pm, out var pd) || (path == "network" && data.Length > LimitFor(mid, path)))
                 { Log(new D { ["what"] = "too big for " + path, ["peer"] = mid, ["src"] = b0.Str("src"), ["size"] = data.Length }); continue; }
                 tr.Peers[mid] = new PeerState(path, pd.Length);
                 plan.Add(Tuple.Create(m, path, pm, pd));
             }
-            if (plan.Count == 0) { var l0 = new D(b0) { ["what"] = "no one reachable" }; Log(l0); SetLastCopy(meta, "not sent", new List<string>(), new List<string>(), tr); return; }
+            if (expected.Count > 0) T.Spawn(() => AwaitApple(meta, data, b0, expected, tr));
+            if (plan.Count == 0)
+            {
+                if (expected.Count == 0) { var l0 = new D(b0) { ["what"] = "no one reachable" }; Log(l0); SetLastCopy(meta, "not sent", new List<string>(), new List<string>(), tr); }
+                return;
+            }
             lock (gate)
             {
                 transfers[tr.Id] = tr; outCurrent = tr;
@@ -1544,140 +1541,540 @@ namespace ClipBridge
             catch { if (peer != null) peer.State = "failed"; }
         }
 
-        // ---- 0.4.15: files sent when pasted ----
-        void EndFetch(Fetch f, bool ok, string note)
+        // ---- 0.4.16: Macs that share Apple's clipboard get one copy between them ----
+        sealed class ApplePair { public double Seen, Delay = 2, At; public int Misses; }
+        readonly Dictionary<string, ApplePair> applePairs = new Dictionary<string, ApplePair>();
+        readonly Dictionary<string, HashSet<string>> appleOk = new Dictionary<string, HashSet<string>>();
+        static readonly HashSet<string> AppleKinds = new HashSet<string> { "text", "rich", "image", "files" };
+
+        static string PairKey(string a, string b) => string.CompareOrdinal(a, b) < 0 ? a + "|" + b : b + "|" + a;
+
+        D PairsJson()
         {
-            bool first;
-            lock (gate) { first = f.Ok == null; if (first) { f.Ok = ok; f.Note = note; } }
-            if (first) f.Ev.Set();
+            lock (gate)
+            {
+                var o = new D();
+                foreach (var kv in applePairs) o[kv.Key] = new D { ["seen"] = kv.Value.Seen, ["delay"] = kv.Value.Delay, ["misses"] = kv.Value.Misses, ["at"] = kv.Value.At };
+                return o;
+            }
         }
 
-        /// A member pasted files this machine offered: read them from disk and send them, in manifest order.
-        void ServeFetch(Session s, string oid, string fid)
+        void MergePairs(D pairs)
         {
+            if (pairs == null) return;
+            lock (gate)
+                foreach (var kv in pairs)
+                {
+                    if (!(kv.Value is D v) || kv.Key.Split('|').Length != 2) continue;
+                    double at = v.Num("at");
+                    applePairs.TryGetValue(kv.Key, out var cur);
+                    if (cur == null || at > cur.At)
+                        applePairs[kv.Key] = new ApplePair { Seen = Math.Max(v.Num("seen"), cur?.Seen ?? 0), Delay = v.Num("delay", 2), Misses = (int)v.Int("misses"), At = at };
+                }
+        }
+
+        void PairMiss(string a, string b)
+        {
+            var k = PairKey(a, b); ApplePair p; List<Session> ss;
+            lock (gate)
+            {
+                if (!applePairs.TryGetValue(k, out p)) applePairs[k] = p = new ApplePair();
+                p.Misses++; p.At = T.Now();
+                ss = sessions.Values.Select(l => l.FirstOrDefault()).Where(x => x != null).ToList();
+            }
+            var msg = new D { ["t"] = "apple_pairs", ["pairs"] = new D { [k] = new D { ["seen"] = p.Seen, ["delay"] = p.Delay, ["misses"] = p.Misses, ["at"] = p.At } } };
+            foreach (var x in ss) try { x.SendJson(msg); } catch { }
+        }
+
+        bool PairActive(string k) => applePairs.TryGetValue(k, out var p) && T.Now() - p.Seen <= 3600 && p.Misses < 2;
+
+        /// Which Macs get this copy from Apple's clipboard instead: mid -> the Mac it comes from. Macs Apple has been seen
+        /// linking lately form a set; the one with the best connection gets the copy, the rest a short note to expect it.
+        Dictionary<string, string> ApplePlan(D meta)
+        {
+            var o = new Dictionary<string, string>();
+            if (!AppleKinds.Contains(meta.Str("kind") ?? "")) return o;
+            var macs = Members().Select(m => m.Str("id")).Where(x => OsOf(x) == "mac" && Route(x) != null).ToList();
+            var parent = macs.ToDictionary(x => x, x => x);
+            Func<string, string> find = null;
+            find = x => parent[x] == x ? x : (parent[x] = find(parent[x]));
+            lock (gate)
+                foreach (var k in applePairs.Keys.ToList())
+                {
+                    var p = k.Split('|');
+                    if (PairActive(k) && parent.ContainsKey(p[0]) && parent.ContainsKey(p[1])) parent[find(p[0])] = find(p[1]);
+                }
+            foreach (var g in macs.GroupBy(x => find(x)))
+            {
+                var list = g.ToList();
+                if (list.Count < 2) continue;
+                var relay = list.OrderBy(x => Limits.Order(Route(x))).First();
+                foreach (var x in list) if (x != relay) o[x] = relay;
+            }
+            return o;
+        }
+
+        void SendExpect(string mid, string via, D meta, byte[] data)
+        {
+            var path = Route(mid); var s = path == null ? null : SessionFor(mid, path);
+            if (s == null) return;
+            var keys = new[] { meta.Str("sha256") }.Concat(Kinds.EchoKeys(meta, data)).Distinct().OrderBy(x => x, StringComparer.Ordinal).Cast<object>().ToList();
+            try { s.SendJson(new D { ["t"] = "expect", ["id"] = meta.Str("id"), ["ctr"] = meta.Int("ctr"), ["origin"] = meta.Str("origin"), ["kind"] = meta.Str("kind"), ["keys"] = keys, ["via"] = via }); } catch { }
+        }
+
+        /// Waits for each Mac to say Apple's clipboard brought the copy; any that hasn't gets it directly.
+        void AwaitApple(D meta, byte[] data, D b0, Dictionary<string, string> expected, Transfer tr)
+        {
+            var cid = meta.Str("id"); var t0 = T.Now();
+            Func<string, string> state = x => { lock (tr.Peers) return tr.Peers.TryGetValue(x, out var ps) ? ps.State : null; };
+            while (expected.Values.Distinct().Any(v => state(v) == "active") && T.Now() - t0 < 60) Thread.Sleep(100);
+            var start = T.Now(); var waits = new Dictionary<string, double>();
+            lock (gate)
+                foreach (var kv in expected)
+                {
+                    double d = applePairs.TryGetValue(PairKey(kv.Key, kv.Value), out var p) ? p.Delay : 2;
+                    waits[kv.Key] = state(kv.Value) == "done" ? Math.Min(8, Math.Max(2, 2 * d + 0.5)) : 0;
+                }
+            var pending = new Dictionary<string, string>(expected);
+            while (pending.Count > 0)
+            {
+                HashSet<string> got; lock (gate) got = appleOk.TryGetValue(cid, out var g) ? new HashSet<string>(g) : new HashSet<string>();
+                foreach (var mid in pending.Keys.Where(got.Contains).ToList())
+                {
+                    pending.Remove(mid);
+                    Log(new D(b0) { ["what"] = "sent", ["peer"] = mid, ["note"] = "delivered by Apple from " + NameOf(expected[mid]) });
+                }
+                foreach (var kv in pending.Where(kv => T.Now() - start >= waits[kv.Key]).ToList())
+                {
+                    pending.Remove(kv.Key);
+                    string why;
+                    if (state(kv.Value) != "done") why = NameOf(kv.Value) + " didn't get it";
+                    else { why = "Apple's clipboard missed it"; PairMiss(kv.Key, kv.Value); }
+                    bool ok = false;
+                    var path = Route(kv.Key); var s = path == null ? null : SessionFor(kv.Key, path);
+                    if (s != null && ForPath(meta, data, path, out var pm, out var pd))
+                    {
+                        lock (tr.Peers) tr.Peers[kv.Key] = new PeerState(path, pd.Length);
+                        SendToSession(s, pm, pd, tr);
+                        ok = state(kv.Key) == "done";
+                    }
+                    Log(new D(b0) { ["what"] = ok ? "sent" : "failed", ["peer"] = kv.Key, ["note"] = why + ": sent directly" });
+                }
+                if (pending.Count > 0) Thread.Sleep(100);
+            }
+            lock (gate) appleOk.Remove(cid);
+        }
+
+        // ---- 0.4.15/0.4.16: files sent when pasted, resumable ----
+        [System.Runtime.InteropServices.DllImport("kernel32.dll")] static extern uint SetThreadExecutionState(uint flags);
+        const uint EsContinuous = 0x80000000, EsSystemRequired = 0x00000001;
+
+        /// A fetch of offered files running here, over all its attempts. Read by the clipboard's file streams too.
+        public sealed class FetchJob
+        {
+            public List<ManifestFile> Files; public List<string> Dirs; public Placer Pl; public string StagingDir; public Transfer Tr; public string Origin;
+            public long[] Have; public string[] State; public string[] Notes; public int[] Tries, Gen;
+            public double Last = T.Now();
+            public volatile bool Ended; public bool Ok;
+            public readonly object Lock = new object();
+            public string Staging(int i) => FileBundle.Long(Path.Combine(StagingDir, i + ".part"));
+            public bool Todo { get { lock (Lock) return State.Contains("todo"); } }
+        }
+
+        sealed class Attempt
+        {
+            public Session Session; public FetchJob Job;
+            public readonly ManualResetEventSlim Ev = new ManualResetEventSlim(false);
+            public volatile string End; public int CurI = -1; public FileStream CurF; public double Last = T.Now();
+        }
+
+        readonly Dictionary<string, Attempt> attempts = new Dictionary<string, Attempt>();   // fetch attempt id -> an attempt running here
+        readonly Dictionary<string, FetchJob> jobs = new Dictionary<string, FetchJob>();      // transfer id -> a fetch running here
+        List<D> recent = new List<D>();                                                       // files received lately, for reuse
+        bool sideLoaded;
+
+        string SidePath(string name) => Path.Combine(Store.Dir, name);
+
+        /// Offers made here, and files received lately, survive a restart for their 15 minutes. Call with the gate held.
+        void LoadSide()
+        {
+            if (sideLoaded) return;
+            sideLoaded = true;
+            try
+            {
+                foreach (var kv in J.Parse(File.ReadAllText(SidePath("offers.json"))))
+                    if (kv.Value is D d)
+                    {
+                        var files = new List<DiskFile>();
+                        if (d.TryGetValue("files", out var fv) && fv is System.Collections.IEnumerable fe)
+                            foreach (var x in fe)
+                                if (x is object[] a && a.Length == 4) files.Add(new DiskFile { Name = a[0] as string, Path = a[1] as string, Size = Convert.ToInt64(a[2]), Mtime = Convert.ToInt64(a[3]) });
+                                else if (x is System.Collections.ArrayList al && al.Count == 4) files.Add(new DiskFile { Name = al[0] as string, Path = al[1] as string, Size = Convert.ToInt64(al[2]), Mtime = Convert.ToInt64(al[3]) });
+                        offers[kv.Key] = new OfferEntry { Files = files, Total = files.Sum(f => f.Size), At = d.Num("at"), LastUse = d.Num("last") };
+                    }
+            }
+            catch { }
+            try { recent = J.Parse(File.ReadAllText(SidePath("recent.json"))).List("recent"); } catch { recent = new List<D>(); }
+            PruneOffers();
+        }
+
+        /// Call with the gate held.
+        void PruneOffers()
+        {
+            foreach (var k in offers.Where(kv => !kv.Value.Alive).Select(kv => kv.Key).ToList()) offers.Remove(k);
+            recent = recent.Where(e => T.Now() - e.Num("at") <= Limits.OfferWindow && File.Exists(FileBundle.Long(e.Str("path")))).ToList();
+            SaveSide();
+        }
+
+        /// Call with the gate held.
+        void SaveSide()
+        {
+            try
+            {
+                var o = new D();
+                foreach (var kv in offers)
+                    o[kv.Key] = new D { ["files"] = kv.Value.Files.Select(f => (object)new object[] { f.Name, f.Path, f.Size, f.Mtime }).ToList(), ["at"] = kv.Value.At, ["last"] = kv.Value.LastUse };
+                File.WriteAllText(SidePath("offers.json.tmp"), J.Write(o));
+                File.Copy(SidePath("offers.json.tmp"), SidePath("offers.json"), true);
+                File.WriteAllText(SidePath("recent.json.tmp"), J.Write(new D { ["recent"] = recent }));
+                File.Copy(SidePath("recent.json.tmp"), SidePath("recent.json"), true);
+            }
+            catch { }
+        }
+
+        /// A member pasted files this machine offered: send what it still needs, from where it stopped. Each file is
+        /// checked against what was copied; a changed one is skipped, the rest still go.
+        void ServeFetch(Session s, D m)
+        {
+            var oid = m.Str("id") ?? ""; var fid = m.Str("fid") ?? "";
             if (fid.Length != 16) return;
             Action<string> refuse = n =>
             {
                 try { s.SendJson(new D { ["t"] = "fcancel", ["fid"] = fid, ["note"] = n }); } catch { }
                 Log(new D { ["what"] = "fetch refused", ["src"] = s.Kind, ["peer"] = s.PeerId, ["note"] = n });
             };
-            OfferEntry o; lock (gate) offers.TryGetValue(oid, out o);
+            OfferEntry o; lock (gate) { LoadSide(); offers.TryGetValue(oid, out o); }
             if (s.Kind != "network") { refuse("files are only sent over the network"); return; }
-            if (o == null || T.Now() - o.At > KeepSeconds + 15) { refuse("that copy is no longer available"); return; }
-            var tr = new Transfer(fid, "send", new D { ["kind"] = "files", ["size"] = o.Total, ["lines"] = o.Files.Count, ["count"] = o.Files.Count });
+            if (o == null || !o.Alive) { refuse("that copy is no longer available"); return; }
+            var need = new List<Tuple<int, long, string>>();
+            if (m.TryGetValue("need", out var nv) && nv is System.Collections.IEnumerable ne && !(nv is string))
+            {
+                foreach (var x in ne)
+                {
+                    var a = (x as System.Collections.IEnumerable)?.Cast<object>().ToList();
+                    if (a == null || a.Count < 2) continue;
+                    need.Add(Tuple.Create(Convert.ToInt32(a[0]), Convert.ToInt64(a[1]), a.Count > 2 ? a[2] as string : null));
+                }
+            }
+            else need = Enumerable.Range(0, o.Files.Count).Select(i => Tuple.Create(i, 0L, (string)null)).ToList();
+            need = need.Where(n => n.Item1 >= 0 && n.Item1 < o.Files.Count).ToList();
+            lock (gate) { o.LastUse = T.Now(); SaveSide(); }
+            long left = need.Sum(n => Math.Max(0, o.Files[n.Item1].Size - n.Item2));
+            var tr = new Transfer(fid, "send", new D { ["kind"] = "files", ["size"] = left, ["lines"] = need.Count, ["count"] = need.Count });
             var peer = new PeerState(s.Kind);
             lock (tr.Peers) tr.Peers[s.PeerId] = peer;
             lock (gate) { transfers[fid] = tr; serving[fid] = tr; }
             UI?.TransferChanged(tr);
-            string note = null;
-            using (var sha = System.Security.Cryptography.SHA256.Create())
+            SetThreadExecutionState(EsContinuous | EsSystemRequired);
+            string note = null; int skipped = 0; double lastSave = T.Now();
+            try
             {
-                try
+                s.SendJson(new D { ["t"] = "fstart", ["fid"] = fid });
+                var tid = C.Unhex(fid); var buf = new byte[Limits.FetchChunk];
+                foreach (var n in need)
                 {
-                    s.SendJson(new D { ["t"] = "fstart", ["fid"] = fid, ["size"] = o.Total });
-                    var tid = C.Unhex(fid); var buf = new byte[Limits.FetchChunk];
-                    foreach (var f in o.Files)
+                    if (tr.Cancelled) { note = "cancelled"; break; }
+                    var f = o.Files[n.Item1]; long off = n.Item2;
+                    Action<string> skip = why => { skipped++; s.SendJson(new D { ["t"] = "fskip", ["fid"] = fid, ["i"] = n.Item1, ["note"] = f.Name + " " + why }); };
+                    FileInfo fi;
+                    try { fi = new FileInfo(FileBundle.Long(f.Path)); } catch { skip("could not be read"); continue; }
+                    if (!fi.Exists || fi.Length != f.Size || new DateTimeOffset(fi.LastWriteTimeUtc).ToUnixTimeMilliseconds() != f.Mtime || off < 0 || off > f.Size)
+                    { skip("changed after it was copied"); continue; }
+                    FileStream r;
+                    try { r = new FileStream(FileBundle.Long(f.Path), FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1 << 16); }
+                    catch { skip("could not be read"); continue; }
+                    using (r)
+                    using (var sha = System.Security.Cryptography.SHA256.Create())
                     {
-                        if (new FileInfo(f.Path).Length != f.Size) { note = f.Name + " changed after it was copied"; break; }
-                        using (var fs = new FileStream(f.Path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1 << 16))
+                        long got = 0; int k;
+                        while (got < off && (k = r.Read(buf, 0, (int)Math.Min(buf.Length, off - got))) > 0) { sha.TransformBlock(buf, 0, k, null, 0); got += k; }
+                        if (off > 0)
                         {
-                            long left = f.Size;
-                            while (left > 0 && note == null)
-                            {
-                                if (tr.Cancelled) { note = "cancelled"; break; }
-                                int n = fs.Read(buf, 0, (int)Math.Min(buf.Length, left));
-                                if (n <= 0) { note = f.Name + " changed after it was copied"; break; }
-                                var piece = n == buf.Length ? buf : C.Sub(buf, 0, n);
-                                s.SendChunk(tid, piece);
-                                sha.TransformBlock(piece, 0, n, null, 0);
-                                left -= n; peer.Done += n;
-                                tr.Sample();
-                                UI?.TransferChanged(tr);
-                            }
+                            var copy = System.Security.Cryptography.SHA256.Create();
+                            // the hash of the first `off` bytes, to check against the other machine's
+                            r.Position = 0; long g2 = 0;
+                            while (g2 < off && (k = r.Read(buf, 0, (int)Math.Min(buf.Length, off - g2))) > 0) { copy.TransformBlock(buf, 0, k, null, 0); g2 += k; }
+                            copy.TransformFinalBlock(new byte[0], 0, 0);
+                            bool same = got == off && C.Hex(copy.Hash) == n.Item3;
+                            copy.Dispose();
+                            if (!same) { skip("changed after it was copied"); continue; }
+                            r.Position = off;
                         }
-                        if (note != null) break;
-                    }
-                    if (note != null) s.SendJson(new D { ["t"] = "fcancel", ["fid"] = fid, ["note"] = note });
-                    else
-                    {
+                        if (off == f.Size && f.Size > 0) { s.SendJson(new D { ["t"] = "fsame", ["fid"] = fid, ["i"] = n.Item1 }); continue; }
+                        s.SendJson(new D { ["t"] = "ffile", ["fid"] = fid, ["i"] = n.Item1, ["off"] = off });
+                        long at = off; bool shortRead = false;
+                        while (at < f.Size && !tr.Cancelled)
+                        {
+                            k = r.Read(buf, 0, (int)Math.Min(buf.Length, f.Size - at));
+                            if (k <= 0) { shortRead = true; break; }
+                            var piece = k == buf.Length ? buf : C.Sub(buf, 0, k);
+                            s.SendChunk(tid, piece);
+                            sha.TransformBlock(piece, 0, k, null, 0);
+                            at += k; peer.Done += k;
+                            tr.Sample(); UI?.TransferChanged(tr);
+                            if (T.Now() - lastSave > 60) { lastSave = T.Now(); lock (gate) { o.LastUse = lastSave; SaveSide(); } }
+                        }
+                        if (tr.Cancelled) { note = "cancelled"; break; }
+                        if (shortRead) { skip("changed after it was copied"); continue; }
                         sha.TransformFinalBlock(new byte[0], 0, 0);
-                        s.SendJson(new D { ["t"] = "fend", ["fid"] = fid, ["sha256"] = C.Hex(sha.Hash) });
+                        s.SendJson(new D { ["t"] = "fdone", ["fid"] = fid, ["i"] = n.Item1, ["sha256"] = C.Hex(sha.Hash) });
                     }
                 }
-                catch (Exception ex) { if (note == null) note = "could not send: " + ex.Message; }
+                if (note != null) s.SendJson(new D { ["t"] = "fcancel", ["fid"] = fid, ["note"] = note });
+                else s.SendJson(new D { ["t"] = "fend", ["fid"] = fid });
             }
-            lock (gate) serving.Remove(fid);
+            catch (Exception ex) { if (note == null) note = "could not send: " + ex.Message; }
+            SetThreadExecutionState(EsContinuous);
+            lock (gate) { o.LastUse = T.Now(); SaveSide(); serving.Remove(fid); }
             tr.Finished = T.Now();
             tr.State = tr.Cancelled ? "cancelled" : note != null ? "failed" : "done";
             peer.State = tr.State;
-            tr.Sample();
-            UI?.TransferChanged(tr);
+            tr.Sample(); UI?.TransferChanged(tr);
             double dur = tr.Finished.Value - tr.Started;
-            var line = new D { ["what"] = note == null ? "files sent" : "files not sent", ["src"] = s.Kind, ["peer"] = s.PeerId, ["size"] = peer.Done, ["files"] = o.Files.Count, ["secs"] = Math.Round(dur, 3), ["rate"] = dur > 0 ? (long)(peer.Done / dur) : 0 };
+            var line = new D { ["what"] = note == null ? "files sent" : "files not sent", ["src"] = s.Kind, ["peer"] = s.PeerId, ["size"] = peer.Done, ["files"] = need.Count, ["secs"] = Math.Round(dur, 3), ["rate"] = dur > 0 ? (long)(peer.Done / dur) : 0 };
+            if (skipped > 0) line["skipped"] = skipped;
             if (note != null) line["note"] = note;
             Log(line);
-            if (note == null) SetLastCopy(new D { ["kind"] = "files", ["size"] = o.Total, ["lines"] = o.Files.Count }, "sent", new List<string> { s.PeerId }, new List<string> { s.Kind }, tr);
+            if (note == null) SetLastCopy(new D { ["kind"] = "files", ["size"] = peer.Done, ["lines"] = need.Count }, "sent", new List<string> { s.PeerId }, new List<string> { s.Kind }, tr);
         }
 
-        /// Fetches offered files from the machine that copied them into the folder `dest`. Blocks until done.
-        /// Returns the top-level files and folders, or null with why not in `note`.
-        public List<string> FetchOffer(D meta, byte[] manifest, string dest, out string note)
+        Tuple<string, long> Reuse(ManifestFile f)
+        {
+            lock (gate)
+            {
+                LoadSide();
+                for (int k = recent.Count - 1; k >= 0; k--)
+                {
+                    var e = recent[k];
+                    if (e.Str("rel") == f.Name && e.Int("size") == f.Size && e.Int("mtime") == f.Mtime)
+                        try { var fi = new FileInfo(FileBundle.Long(e.Str("path"))); if (fi.Exists) return Tuple.Create(fi.FullName, Math.Min(fi.Length, f.Size)); } catch { }
+                }
+            }
+            return null;
+        }
+
+        void Remember(ManifestFile f, string path)
+        {
+            lock (gate)
+            {
+                recent.RemoveAll(e => e.Str("path") == path);
+                recent.Add(new D { ["rel"] = f.Name, ["size"] = f.Size, ["mtime"] = f.Mtime, ["path"] = path, ["at"] = T.Now() });
+                if (recent.Count > 5000) recent.RemoveRange(0, recent.Count - 5000);
+            }
+        }
+
+        /// Fetches offered files from the machine that copied them into the folder `dest` (empty). With `place`, they
+        /// are put under their exact names, and anything Windows refuses goes into a .zip in its place; without, they
+        /// stay as numbered parts for the clipboard's file streams (see VirtualFiles). Interruptions are retried,
+        /// resuming where they stopped, for up to 15 minutes without progress. Blocks until done. Returns the top-level
+        /// files and folders (with `place`), or null with why not in `note`.
+        public List<string> FetchOffer(D meta, byte[] manifest, string dest, out string note, bool place = true, Action<FetchJob> started = null)
         {
             note = null;
             var man = FileBundle.ParseManifest(manifest);
             if (man == null) { note = "the list of files could not be read"; return null; }
             var origin = meta.Str("origin") ?? "";
             long total = man.Files.Sum(f => f.Size);
-            var s = SessionFor(origin, "network");
-            if (s == null) { note = "no network link to " + NameOf(origin); return null; }
+            var xid = C.Hex(C.Random(8));
+            var tr = new Transfer(xid, "recv", new D { ["kind"] = "files", ["size"] = total, ["lines"] = man.Files.Count, ["count"] = man.Files.Count });
+            var peer = new PeerState("network");
+            lock (tr.Peers) tr.Peers[origin] = peer;
+            int nf = man.Files.Count;
+            var job = new FetchJob
+            {
+                Files = man.Files, Dirs = man.Dirs, Tr = tr, Origin = origin, Have = new long[nf], State = Enumerable.Repeat("todo", nf).ToArray(),
+                Notes = new string[nf], Tries = new int[nf], Gen = new int[nf], StagingDir = Path.Combine(dest, Placer.StagingName),
+            };
             try
             {
-                var free = new DriveInfo(Path.GetPathRoot(Path.GetFullPath(dest))).AvailableFreeSpace;
-                if (free < total + 64L * 1024 * 1024) { note = "not enough room on this disk for " + Art.Human(total); return null; }
+                if (place) { job.Pl = new Placer(dest); foreach (var d in man.Dirs) job.Pl.AddDir(d); }
+                else Directory.CreateDirectory(FileBundle.Long(job.StagingDir));
             }
-            catch { }
-            var fid = C.Hex(C.Random(8));
-            var tr = new Transfer(fid, "recv", new D { ["kind"] = "files", ["size"] = total, ["lines"] = man.Files.Count, ["count"] = man.Files.Count });
-            lock (tr.Peers) tr.Peers[origin] = new PeerState(s.Kind);
-            FileSink sink;
-            try { sink = new FileSink(dest, man); } catch (Exception ex) { note = "could not write the files: " + ex.Message; return null; }
-            var f = new Fetch { Session = s, Tr = tr, Sink = sink };
-            lock (gate) { fetches[fid] = f; transfers[fid] = tr; }
-            UI?.TransferChanged(tr);
-            try
+            catch (Exception ex) { note = "could not write the files: " + ex.Message; return null; }
+            long reused = 0;
+            for (int i = 0; i < nf; i++)
             {
-                s.SendJson(new D { ["t"] = "fetch", ["id"] = meta.Str("id"), ["fid"] = fid });
-                while (!f.Ev.Wait(500))
+                var got = Reuse(man.Files[i]);
+                if (got == null) continue;
+                try { File.Copy(FileBundle.Long(got.Item1), job.Staging(i), true); job.Have[i] = got.Item2; reused += got.Item2; } catch { }
+            }
+            peer.Done = job.Have.Sum();
+            lock (gate) { jobs[xid] = job; transfers[xid] = tr; }
+            UI?.TransferChanged(tr);
+            started?.Invoke(job);
+            SetThreadExecutionState(EsContinuous | EsSystemRequired);
+            int tries = 0;
+            while (job.Todo)
+            {
+                if (tr.Cancelled) { note = "cancelled here"; break; }
+                if (T.Now() - job.Last > Limits.OfferWindow) { note = $"nothing arrived for {Limits.OfferWindow / 60:0} minutes"; break; }
+                var s = SessionFor(origin, "network");
+                if (s == null) { peer.Note = "waiting for a network link to " + NameOf(origin); UI?.TransferChanged(tr); Thread.Sleep(1000); continue; }
+                long needed; lock (job.Lock) needed = Enumerable.Range(0, nf).Where(i => job.State[i] == "todo").Sum(i => job.Files[i].Size - job.Have[i]);
+                try
                 {
-                    bool alive; double quiet;
-                    lock (gate) { alive = sessions.TryGetValue(origin, out var l) && l.Contains(s); quiet = T.Now() - f.Last; }
-                    if (tr.Cancelled) { try { s.SendJson(new D { ["t"] = "fcancel", ["fid"] = fid }); } catch { } EndFetch(f, false, "cancelled here"); }
-                    else if (!alive) EndFetch(f, false, "connection lost");
-                    else if (quiet > Limits.FetchStall) { try { s.SendJson(new D { ["t"] = "fcancel", ["fid"] = fid }); } catch { } EndFetch(f, false, $"nothing arrived for {Limits.FetchStall:0} s"); }
+                    var free = new DriveInfo(Path.GetPathRoot(Path.GetFullPath(dest))).AvailableFreeSpace;
+                    if (free < needed + 64L * 1024 * 1024) { peer.Note = "paused: not enough room on this disk for " + Art.Human(needed); UI?.TransferChanged(tr); Thread.Sleep(5000); continue; }
+                }
+                catch { }
+                tries++;
+                peer.Note = tries > 1 ? "reconnected, resuming" : null;
+                var fid = C.Hex(C.Random(8));
+                var needList = new List<object>();
+                for (int i = 0; i < nf; i++)
+                {
+                    if (job.State[i] != "todo") continue;
+                    string h = null;
+                    if (job.Have[i] > 0) { h = FileBundle.PrefixSha(job.Staging(i), job.Have[i]); if (h == null) job.Have[i] = 0; }
+                    needList.Add(new object[] { i, job.Have[i], h });
+                }
+                var a = new Attempt { Session = s, Job = job };
+                lock (gate) attempts[fid] = a;
+                try
+                {
+                    s.SendJson(new D { ["t"] = "fetch", ["id"] = meta.Str("id"), ["fid"] = fid, ["need"] = needList });
+                    while (!a.Ev.Wait(500))
+                    {
+                        bool alive; lock (gate) alive = sessions.TryGetValue(origin, out var l) && l.Contains(s);
+                        if (tr.Cancelled) { try { s.SendJson(new D { ["t"] = "fcancel", ["fid"] = fid }); } catch { } break; }
+                        if (!alive) { a.End = "connection lost"; break; }
+                        if (T.Now() - a.Last > Limits.FetchStall) { try { s.SendJson(new D { ["t"] = "fcancel", ["fid"] = fid }); } catch { } a.End = $"nothing arrived for {Limits.FetchStall:0} s"; break; }
+                    }
+                }
+                catch (Exception ex) { a.End = ex.Message; }
+                lock (gate) attempts.Remove(fid);
+                lock (job.Lock) { a.CurF?.Dispose(); a.CurF = null; a.CurI = -1; }
+                var end = a.End;
+                if (end != null && end != "ok" && job.Todo)
+                {
+                    if (end.Contains("no longer available") || end.Contains("only sent over the network")) { note = end; break; }
+                    peer.Note = $"interrupted ({end}), reconnecting";
+                    UI?.TransferChanged(tr);
+                    Log(new D { ["what"] = "fetch interrupted", ["peer"] = origin, ["note"] = end, ["done"] = job.Have.Sum(), ["size"] = total });
+                    Thread.Sleep(1000);
                 }
             }
-            catch (Exception ex) { EndFetch(f, false, ex.Message); }
-            bool ok;
-            lock (gate) { fetches.Remove(fid); ok = f.Ok == true; note = f.Note; }
-            sink.Abort();
+            SetThreadExecutionState(EsContinuous);
+            lock (gate) jobs.Remove(xid);
+            var tops = job.Pl?.Close();
+            var done = Enumerable.Range(0, nf).Where(i => job.State[i] == "done").ToList();
+            var skipped = Enumerable.Range(0, nf).Where(i => job.State[i] == "skip").Select(i => job.Files[i].Name + ": " + (job.Notes[i] ?? "skipped")).ToList();
+            for (int i = 0; i < nf; i++)                 // what is here now can be used again if the same files come again
+            {
+                var f = job.Files[i];
+                string p = job.State[i] == "todo" || job.Pl == null ? job.Staging(i)
+                    : job.Pl.Created.Contains(f.Name) ? FileBundle.Long(Path.Combine(new[] { dest }.Concat(f.Name.Split('/')).ToArray())) : null;
+                if (p != null && File.Exists(p) && (job.State[i] == "done" || job.Have[i] > 0)) Remember(f, p);
+            }
+            lock (gate) PruneOffers();
+            bool ok = note == null && (done.Count > 0 || nf == 0);
+            lock (job.Lock) { job.Ok = ok; job.Ended = true; }
             tr.Finished = T.Now();
             tr.State = ok ? "done" : tr.Cancelled ? "cancelled" : "failed";
-            lock (tr.Peers) tr.Peers[origin].State = tr.State;
-            tr.Sample();
-            UI?.TransferChanged(tr);
+            peer.State = tr.State; peer.Note = null;
+            tr.Sample(); UI?.TransferChanged(tr);
+            long gotBytes = done.Sum(i => job.Files[i].Size);
             double dur = tr.Finished.Value - tr.Started;
-            var line = new D { ["what"] = ok ? "files fetched" : "fetch failed", ["src"] = s.Kind, ["peer"] = origin, ["size"] = sink.Done, ["files"] = man.Files.Count, ["secs"] = Math.Round(dur, 3), ["rate"] = dur > 0 ? (long)(sink.Done / dur) : 0 };
+            var line = new D { ["what"] = ok ? "files fetched" : "fetch failed", ["src"] = "network", ["peer"] = origin, ["size"] = gotBytes, ["files"] = done.Count, ["secs"] = Math.Round(dur, 3), ["rate"] = dur > 0 ? (long)(gotBytes / dur) : 0 };
             if (note != null) line["note"] = note;
+            if (reused > 0) line["reused"] = reused;
+            if (tries > 1) line["attempts"] = tries;
+            if (skipped.Count > 0) line["skipped"] = string.Join("; ", skipped);
+            if (job.Pl != null && job.Pl.Zipped.Count > 0) line["zipped"] = string.Join("; ", job.Pl.Zipped.Select(z => z.Item1 + " -> " + Path.GetFileName(z.Item2)));
             Log(line);
-            if (!ok) { if (note == null) note = "failed"; return null; }
-            SetLastCopy(new D { ["kind"] = "files", ["size"] = total, ["lines"] = man.Files.Count }, "received", new List<string> { origin }, new List<string> { s.Kind }, tr);
-            return FileBundle.TopLevel(man).Select(t => Path.Combine(dest, t)).ToList();
+            if (!ok) { if (note == null) note = "nothing arrived"; return null; }
+            SetLastCopy(new D { ["kind"] = "files", ["size"] = gotBytes, ["lines"] = done.Count }, "received", new List<string> { origin }, new List<string> { "network" }, tr);
+            return tops ?? new List<string>();
+        }
+
+        /// Messages of a fetch attempt running here.
+        void FetchMsg(Session s, string t, D m)
+        {
+            Attempt a; lock (gate) attempts.TryGetValue(m.Str("fid") ?? "", out a);
+            if (a == null || a.Session != s) return;
+            var job = a.Job;
+            a.Last = T.Now();
+            if (t == "fend") { a.End = "ok"; a.Ev.Set(); return; }
+            if (t == "fcancel") { a.End = string.IsNullOrEmpty(m.Str("note")) ? "cancelled on the other machine" : m.Str("note"); a.Ev.Set(); return; }
+            if (t == "fstart") return;
+            int i = (int)m.Int("i"); bool endNow = false;
+            lock (job.Lock)
+            {
+                if (i < 0 || i >= job.Files.Count || job.State[i] != "todo") return;
+                var f = job.Files[i];
+                a.CurF?.Dispose(); a.CurF = null; a.CurI = -1;
+                switch (t)
+                {
+                    case "ffile":
+                        long off = m.Int("off");
+                        if (off != job.Have[i]) { if (off != 0) { endNow = true; break; } job.Have[i] = 0; job.Gen[i]++; }
+                        try
+                        {
+                            a.CurF = new FileStream(job.Staging(i), off == 0 ? FileMode.Create : FileMode.OpenOrCreate, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete, 1 << 16);
+                            a.CurF.SetLength(off); a.CurF.Position = off; a.CurI = i;
+                        }
+                        catch { endNow = true; }
+                        break;
+                    case "fdone":
+                    case "fsame":
+                        bool ok = job.Have[i] == f.Size;
+                        if (ok && f.Size == 0) try { using (new FileStream(job.Staging(i), FileMode.OpenOrCreate, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete)) { } } catch { }
+                        if (ok && t == "fdone") ok = FileBundle.PrefixSha(job.Staging(i), f.Size) == m.Str("sha256");
+                        if (ok)
+                        {
+                            job.State[i] = "done";
+                            if (job.Pl != null) try { job.Pl.AddFile(f.Name, job.Staging(i), f.Mtime); } catch (Exception ex) { job.State[i] = "skip"; job.Notes[i] = "could not be written: " + ex.Message; }
+                        }
+                        else
+                        {
+                            job.Tries[i]++; job.Have[i] = 0; job.Gen[i]++;
+                            if (job.Tries[i] >= 2) { job.State[i] = "skip"; job.Notes[i] = "did not arrive whole"; }
+                        }
+                        break;
+                    case "fskip":
+                        job.State[i] = "skip"; job.Notes[i] = string.IsNullOrEmpty(m.Str("note")) ? "skipped" : m.Str("note");
+                        job.Have[i] = 0; job.Gen[i]++;
+                        try { File.Delete(job.Staging(i)); } catch { }
+                        break;
+                }
+                job.Last = T.Now();
+            }
+            if (endNow) { a.End = "out of step"; a.Ev.Set(); return; }
+            var tr = job.Tr; lock (tr.Peers) if (tr.Peers.TryGetValue(job.Origin, out var ps)) ps.Done = job.Have.Sum();
+            UI?.TransferChanged(tr);
+        }
+
+        void FetchChunk(Attempt a, byte[] data)
+        {
+            var job = a.Job;
+            lock (job.Lock)
+            {
+                if (a.CurF == null || a.CurI < 0) return;
+                int i = a.CurI;
+                if (job.Have[i] + data.Length > job.Files[i].Size) { a.End = "more arrived than was offered"; a.Ev.Set(); return; }
+                try { a.CurF.Write(data, 0, data.Length); a.CurF.Flush(); }
+                catch (Exception ex) { a.End = "could not write: " + ex.Message; a.Ev.Set(); return; }
+                job.Have[i] += data.Length;
+                a.Last = job.Last = T.Now();
+            }
+            var tr = job.Tr; lock (tr.Peers) if (tr.Peers.TryGetValue(job.Origin, out var ps)) ps.Done = job.Have.Sum();
+            tr.Sample(); UI?.TransferChanged(tr);
         }
 
         public void CancelTransfer(string tid)
         {
             Transfer tr; Recv r; bool streaming;
-            lock (gate) { transfers.TryGetValue(tid, out tr); recvs.TryGetValue(tid, out r); streaming = fetches.ContainsKey(tid) || serving.ContainsKey(tid); }
+            lock (gate) { transfers.TryGetValue(tid, out tr); recvs.TryGetValue(tid, out r); streaming = jobs.ContainsKey(tid) || serving.ContainsKey(tid); }
             if (tr == null || tr.State != "active") return;
             if (streaming) { tr.Cancelled = true; return; }
             if (tr.Direction == "send") tr.Cancelled = true;

@@ -9,6 +9,7 @@ namespace ClipBridge
     sealed class Store
     {
         readonly string path;
+        public string Dir => Path.GetDirectoryName(path);
         readonly object gate = new object();
         Dictionary<string, object> d = new Dictionary<string, object>();
         public readonly Key Sign, Agree;

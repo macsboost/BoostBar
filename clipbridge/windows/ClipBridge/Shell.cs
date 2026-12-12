@@ -73,6 +73,7 @@ namespace ClipBridge
         public readonly D Meta; public readonly byte[] Manifest; public readonly string Dir; public readonly double Keep;
         public readonly List<string> Tops;
         public int State;           // 0 not asked for yet, 1 fetching, 2 fetched, 3 failed or over (under lock on this)
+        public List<string> Got;    // what the fetch put in Dir: exact names, or a .zip for a name Windows refused
         public uint Seq;
         const string Effect = "Preferred DropEffect";
 
@@ -222,7 +223,8 @@ namespace ClipBridge
             catch { data = null; }
         }
 
-        static string ReceiveRoot => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ClipBridge", "Received");
+        // 0.4.16: kept short, to leave room for long names inside
+        static string ReceiveRoot => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ClipBridge", "R");
         static readonly HashSet<string> busy = new HashSet<string>();     // receive folders still in use: each is removed by its own timer
 
         /// Removes received files left behind (at start: everything from before).
@@ -234,8 +236,8 @@ namespace ClipBridge
                 foreach (var d in Directory.GetDirectories(ReceiveRoot))
                 {
                     bool inUse; lock (busy) inUse = busy.Contains(d);
-                    if (!inUse && Path.GetFileName(d).StartsWith("20") && (DateTime.Now - Directory.GetCreationTime(d)).TotalSeconds >= olderThan)
-                        try { Directory.Delete(d, true); } catch { }
+                    if (!inUse && (DateTime.Now - Directory.GetCreationTime(d)).TotalSeconds >= olderThan)
+                        try { Directory.Delete(FileBundle.Long(d), true); } catch { }
                 }
             }
             catch { }
@@ -249,7 +251,7 @@ namespace ClipBridge
             try
             {
                 CleanReceived(keep);
-                var stamp = DateTime.Now.ToString("yyyy-MM-dd HH.mm.ss");
+                var stamp = DateTime.Now.ToString("HHmmss");
                 var dir = Path.Combine(root, stamp);
                 for (int n = 2; Directory.Exists(dir); n++) dir = Path.Combine(root, stamp + " " + n);
                 Directory.CreateDirectory(dir);
@@ -262,7 +264,7 @@ namespace ClipBridge
         /// The keep time ran out for received files: they are removed and, if the clipboard still holds them, emptied.
         void Expire(string dir, uint seqAtWrite, double keep)
         {
-            try { Directory.Delete(dir, true); } catch { }
+            try { Directory.Delete(FileBundle.Long(dir), true); } catch { }
             lock (busy) busy.Remove(dir);
             Engine?.Log(new D { ["what"] = "files removed", ["note"] = $"received files no longer kept (after {keep:0} s)" });
             if (seqAtWrite == 0) return;
@@ -281,34 +283,24 @@ namespace ClipBridge
             T.Spawn(() => { System.Threading.Thread.Sleep(TimeSpan.FromSeconds(keep)); Expire(dir, seqAtWrite(), keep); });
         }
 
-        /// Keeps received files and folders ready and puts them on the clipboard as files, so they paste wherever the
-        /// user pastes in File Explorer. A single picture file goes on as a picture too, so Word and the like can paste it.
+        /// Keeps received files and folders ready under their exact names (a .zip for any Windows refuses) and puts them
+        /// on the clipboard as files, so they paste wherever the user pastes in File Explorer. A single picture file goes
+        /// on as a picture too, so Word and the like can paste it.
         public void WriteFiles(byte[] bundle)
         {
             double keep = Engine?.KeepSeconds ?? Limits.KeepDefault;
             List<FileEntry> files = null; List<string> dirs = null;
             var dir = FileBundle.UnpackBundle(bundle, out files, out dirs) ? ReceiveFolder(keep) : null;
             if (dir == null) { Engine?.Log(new D { ["what"] = "failed", ["kind"] = "files", ["note"] = "could not save the received files for pasting" }); return; }
-            Func<string, string> place = rel => Path.Combine(new[] { dir }.Concat(rel.Split('/')).ToArray());
-            foreach (var d in dirs) try { Directory.CreateDirectory(place(d)); } catch { }
-            foreach (var f in files)
-            {
-                try
-                {
-                    var path = place(f.Name);
-                    Directory.CreateDirectory(Path.GetDirectoryName(path));
-                    File.WriteAllBytes(path, f.Data);
-                    if (f.Mtime > 0) File.SetLastWriteTimeUtc(path, DateTimeOffset.FromUnixTimeMilliseconds(f.Mtime).UtcDateTime);
-                }
-                catch { }
-            }
-            var man = new Manifest { Files = files.Select(f => new ManifestFile { Name = f.Name }).ToList(), Dirs = dirs };
+            var pl = Placer.PlaceBundle(dir, files, dirs);
+            if (pl.Zipped.Count > 0)
+                Engine?.Log(new D { ["what"] = "note", ["note"] = "kept in a .zip (Windows refused the name): " + string.Join("; ", pl.Zipped.Select(z => z.Item1 + " -> " + Path.GetFileName(z.Item2))) });
             var paths = new System.Collections.Specialized.StringCollection();
-            foreach (var t in FileBundle.TopLevel(man)) { var p = Path.Combine(dir, t); if (File.Exists(p) || Directory.Exists(p)) paths.Add(p); }
+            foreach (var t in pl.Tops) paths.Add(t);
             uint wrote = 0;
             ExpireLater(dir, () => wrote, keep);
             if (paths.Count == 0) return;
-            var ext = files.Count == 1 && dirs.Count == 0 ? Path.GetExtension(paths[0]).ToLowerInvariant() : "";
+            var ext = files.Count == 1 && dirs.Count == 0 && pl.Zipped.Count == 0 ? Path.GetExtension(paths[0]).ToLowerInvariant() : "";
             byte[] picData = ext == ".png" || ext == ".jpg" || ext == ".jpeg" ? files[0].Data : null;
             BeginInvoke((Action)(() =>
             {
@@ -352,22 +344,33 @@ namespace ClipBridge
             }));
         }
 
-        OfferData offer;        // the offer now on the clipboard, kept alive while it is
+        object offer;           // the offer now on the clipboard, kept alive while it is
 
-        /// 0.4.15: files another machine sends when pasted. They go on the clipboard without their data: nothing is
-        /// fetched until something asks for them (a paste in File Explorer), and then they are fetched and handed over.
+        /// 0.4.16: files another machine sends when pasted, for 15 minutes. They go on the clipboard as Explorer's own
+        /// virtual files: Explorer shows the list at once and copies them in its own copy window when they are pasted,
+        /// while ClipBridge fetches them (resuming after any interruption). If Windows won't take that, they go on as a
+        /// plain file list that is fetched when first asked for.
         public void WriteOffer(D meta, byte[] manifest)
         {
-            double keep = Engine?.KeepSeconds ?? Limits.KeepDefault;
+            double keep = Limits.OfferWindow;
             var man = FileBundle.ParseManifest(manifest);
             var dir = man == null ? null : ReceiveFolder(keep);
             if (dir == null) { Engine?.Log(new D { ["what"] = "failed", ["kind"] = "offer", ["note"] = "could not get ready for the offered files" }); return; }
-            var o = new OfferData(this, meta, manifest, dir, keep, FileBundle.TopLevel(man));
             BeginInvoke((Action)(() =>
             {
                 try
                 {
                     if (GetClipboardSequenceNumber() != seen) { T.Spawn(() => Expire(dir, 0, keep)); return; }
+                    var vf = new VirtualFiles(Engine, meta, manifest, dir);
+                    if (VirtualFiles.OleSetClipboard(vf) == 0)
+                    {
+                        ignore = seen = GetClipboardSequenceNumber();
+                        offer = vf;
+                        T.Spawn(() => WatchVirtual(vf, dir));
+                        return;
+                    }
+                    Engine?.Log(new D { ["what"] = "note", ["note"] = "Windows would not take the files as virtual files: using a plain file list" });
+                    var o = new OfferData(this, meta, manifest, dir, keep, FileBundle.TopLevel(man));
                     for (int i = 0; i < 5; i++)
                     {
                         // copy: false, so Windows asks this object for the files when they are pasted instead of now
@@ -385,9 +388,24 @@ namespace ClipBridge
             }));
         }
 
-        /// Asked by Windows for an offer's files (on the clipboard's thread, in the middle of another program's paste):
-        /// fetches them the first time, and waits here until they are in. Messages keep being handled meanwhile, so
-        /// the tray shows the transfer.
+        /// Ends a virtual-file offer: after 15 minutes if nobody pasted, else 15 minutes after its fetch ended.
+        void WatchVirtual(VirtualFiles vf, string dir)
+        {
+            var t0 = DateTime.UtcNow;
+            while (true)
+            {
+                System.Threading.Thread.Sleep(1000);
+                var j = vf.CurrentJob;
+                if (!vf.Started && (DateTime.UtcNow - t0).TotalSeconds >= Limits.OfferWindow) break;
+                if (j != null && j.Ended) { System.Threading.Thread.Sleep(TimeSpan.FromSeconds(Limits.OfferWindow)); break; }
+            }
+            vf.Over = true;
+            try { BeginInvoke((Action)(() => { try { if (VirtualFiles.OleIsCurrentClipboard(vf) == 0) { Clipboard.Clear(); ignore = seen = GetClipboardSequenceNumber(); } } catch { } })); } catch { }
+            Expire(dir, 0, Limits.OfferWindow);
+        }
+
+        /// Asked by Windows for a plain-list offer's files (on the clipboard's thread, in the middle of another program's
+        /// paste): fetches them the first time, and waits here until they are in.
         internal string[] ResolveOffer(OfferData o)
         {
             bool start; lock (o) { start = o.State == 0; if (start) o.State = 1; }
@@ -395,10 +413,10 @@ namespace ClipBridge
             {
                 T.Spawn(() =>
                 {
-                    string note = null; List<string> got = null;
-                    try { got = Engine?.FetchOffer(o.Meta, o.Manifest, o.Dir, out note); } catch { }
-                    lock (o) o.State = got != null ? 2 : 3;
-                    if (got != null) ExpireLater(o.Dir, () => o.Seq, o.Keep); else Expire(o.Dir, o.Seq, o.Keep);
+                    List<string> got = null;
+                    try { got = Engine?.FetchOffer(o.Meta, o.Manifest, o.Dir, out _); } catch { }
+                    lock (o) { o.Got = got; o.State = got != null ? 2 : 3; }
+                    ExpireLater(o.Dir, () => o.Seq, Limits.OfferWindow);
                 });
             }
             while (true)
@@ -408,8 +426,7 @@ namespace ClipBridge
                 try { Application.DoEvents(); } catch { }
                 System.Threading.Thread.Sleep(15);
             }
-            lock (o) if (o.State != 2) return null;
-            return o.Tops.Select(t => Path.Combine(o.Dir, t)).Where(p => File.Exists(p) || Directory.Exists(p)).ToArray();
+            lock (o) return o.State == 2 && o.Got != null ? o.Got.ToArray() : null;
         }
 
         /// True for text made only of object placeholders (U+FFFC) and white space.
