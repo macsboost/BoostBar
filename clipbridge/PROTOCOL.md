@@ -56,9 +56,9 @@ frame's seal, which closes the link.
 
 Since 0.4.4 every piece starts with a 1-byte piece number, counting from 0 in each direction of each pipe and
 wrapping at 255; the rest of the piece is the stream. A receiver that sees a number other than the next one closes
-the link at once and logs which piece was missing. Every 8th piece a central writes is a write with response:
+the link at once and logs which piece was missing. Every 32nd piece (8th before 0.4.5) a central writes is a write with response:
 writes are handled in order, so its reply means the peripheral has taken everything before it, and the central
-never runs more than 8 pieces ahead (Windows reports a write without response as done when it is only queued). (0.4.2 and earlier wrote with response and indicated: one piece per round
+never runs more than 32 pieces (about 16 KB) ahead (Windows reports a write without response as done when it is only queued). (0.4.2 and earlier wrote with response and indicated: one piece per round
 trip, about 1.4 KB/s between a Mac and a PC.) Each direction is a byte stream of frames
 (section 4), cut into pieces of at most MTU - 3 bytes. The central first sends the one-byte frame `00` (a knock,
 discarded by the peripheral) to open the pipe. The knock is written on its own, as the 5 bytes

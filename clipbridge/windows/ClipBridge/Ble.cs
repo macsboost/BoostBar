@@ -45,7 +45,7 @@ namespace ClipBridge
                 return C.Sub(d, 1, d.Length - 1);
             }
         }
-        const int Barrier = 8;    // every 8th piece a central writes asks for a reply (PROTOCOL.md)
+        const int Barrier = 32;   // every 32nd piece a central writes asks for a reply (PROTOCOL.md)
         readonly Dictionary<string, Served> services = new Dictionary<string, Served>();
         readonly Dictionary<string, Incoming> inPipes = new Dictionary<string, Incoming>();     // "device|service"
         BluetoothLEAdvertisementWatcher watcher;
@@ -271,6 +271,17 @@ namespace ClipBridge
             return req;
         }
 
+        /// The link's connection interval in ms, or -1 where this Windows doesn't report it.
+        static double IntervalMs(BluetoothLEDevice dev)
+        {
+            try
+            {
+                var p = dev.GetType().GetMethod("GetConnectionParameters")?.Invoke(dev, null);
+                return p == null ? -1 : Convert.ToDouble(p.GetType().GetProperty("ConnectionInterval").GetValue(p)) * 1.25;
+            }
+            catch { return -1; }
+        }
+
         static string Interval(BluetoothLEDevice dev)
         {
             try
@@ -326,9 +337,36 @@ namespace ClipBridge
                         // handled in order, so the reply means the other side has taken everything before it.
                         var o = ++sentPieces % Barrier == 0 ? GattWriteOption.WriteWithResponse : opt;
                         var r = Wait(rx.WriteValueWithResultAsync(seq.Tag(C.Sub(all, i, len)).AsBuffer(), o));
+                        if (o == GattWriteOption.WriteWithResponse && fast)
+                            e.Trace("ble barrier", $"reply after {(DateTime.UtcNow - t0).TotalMilliseconds:0.0} ms ({sentPieces} pieces sent)");
                         e.Trace("ble write", $"{len} B {r.Status} in {(DateTime.UtcNow - t0).TotalMilliseconds:0.0} ms (piece size now {session.MaxPduSize - 3})");
                         i += step;
                         if (r.Status != GattCommunicationStatus.Success) throw new PipeClosed("bluetooth write failed: " + r.Status);
+                    }
+                });
+                // Windows grants the fast connection at connect, but the link was seen back at 60 ms during a test.
+                // Once a second: while a trace runs, log the interval; when a trace starts, or the interval is above
+                // 20 ms and we last asked over 30 s ago, ask again for the throughput-optimized settings.
+                T.Spawn(() =>
+                {
+                    var lastAsk = DateTime.UtcNow; bool wasTracing = false;
+                    while (!pipe.Closed)
+                    {
+                        Thread.Sleep(1000);
+                        try
+                        {
+                            bool tr = e.Tracing; double iv = IntervalMs(dev);
+                            if (tr) e.Trace("ble link", Interval(dev));
+                            if ((tr && !wasTracing) || (iv > 20 && (DateTime.UtcNow - lastAsk).TotalSeconds > 30))
+                            {
+                                var old = speedReq;
+                                speedReq = AskForSpeed(dev);
+                                try { (old as IDisposable)?.Dispose(); } catch { }
+                                lastAsk = DateTime.UtcNow;
+                            }
+                            wasTracing = tr;
+                        }
+                        catch { }
                     }
                 });
                 var de = new Deframer();

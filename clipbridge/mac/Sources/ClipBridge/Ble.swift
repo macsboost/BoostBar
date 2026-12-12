@@ -21,7 +21,7 @@ final class PieceSeq {
 }
 
 let bleKnock = Data([0, 0, 0, 0, 1, 0])    // piece number 0, then the frame 00: opens a pipe
-let bleBarrier = 8                           // every 8th piece a central writes asks for a reply (PROTOCOL.md)
+let bleBarrier = 32                          // every 32nd piece a central writes asks for a reply (PROTOCOL.md)
 
 final class Ble: NSObject, Transport, CBCentralManagerDelegate, CBPeripheralDelegate, CBPeripheralManagerDelegate {
     static let rxUUID = CBUUID(string: "c1b0b001-7a3c-4c1b-9b1d-626f6f737462")
@@ -356,7 +356,7 @@ final class Ble: NSObject, Transport, CBCentralManagerDelegate, CBPeripheralDele
                         self.engine.trace("ble write", String(format: "%d B FAILED after %.0f ms", piece.count, Date().timeIntervalSince(t0) * 1000))
                         throw PipeClosed("bluetooth write failed")
                     }
-                    self.engine.trace("ble write", String(format: "%d B acknowledged in %.1f ms", piece.count, Date().timeIntervalSince(t0) * 1000))
+                    self.engine.trace(fast ? "ble barrier" : "ble write", String(format: "%d B acknowledged in %.1f ms", piece.count, Date().timeIntervalSince(t0) * 1000))
                 }
                 i += step
             }

@@ -14,7 +14,7 @@ from . import proto as P
 RX = "c1b0b001-7a3c-4c1b-9b1d-626f6f737462"
 TX = "c1b0b002-7a3c-4c1b-9b1d-626f6f737462"
 KNOCK = b"\0\0\0\0\x01\0"    # piece number 0, then the frame 00: opens a pipe
-BARRIER = 8                      # every 8th piece a central writes asks for a reply (see PROTOCOL.md)
+BARRIER = 32                     # every 32nd piece a central writes asks for a reply (see PROTOCOL.md)
 
 
 class Seq:
@@ -393,7 +393,8 @@ class Ble:
                     except Exception as ex:
                         self.e.trace("ble write", f"{min(step, len(data) - i)} B FAILED after {(time.time() - t0) * 1000:.0f} ms: {ex}")
                         raise P.PipeClosed(str(ex))
-                    self.e.trace("ble write", f"{min(step, len(data) - i)} B " + ("sent" if fast else "acknowledged")
+                    self.e.trace("ble barrier" if fast and wtype == "request" else "ble write",
+                                 f"{min(step, len(data) - i)} B " + ("sent" if wtype == "command" else "acknowledged")
                                  + f" in {(time.time() - t0) * 1000:.1f} ms")
                     i += step
             pipe = P.QueuePipe(out, "bluetooth")
