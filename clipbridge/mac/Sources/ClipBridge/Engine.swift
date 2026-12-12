@@ -1096,6 +1096,9 @@ final class Engine {
         case "probe_ack":
             lock.lock(); let sem = probes[strv(m["n"])]; lock.unlock()
             sem?.signal()
+            if strv(m["n"]) == "keepalive" && s.pingDone != .distantPast {
+                s.rttMs = Date().timeIntervalSince(s.pingDone) * 1000
+            }
             if let p = s.probe, p.0 == strv(m["n"]) {
                 let dt = Date().timeIntervalSince(p.1)
                 if dt > 0 { bleRate[s.peerId] = Double(p.2) / dt }
@@ -1453,6 +1456,16 @@ final class Engine {
     func activeTransfer() -> Transfer? {
         lock.lock(); defer { lock.unlock() }
         return transfers.values.filter { $0.state == "active" }.max { $0.started < $1.started }
+    }
+
+    /// Each member and its live links, for the hover panel.
+    func linkInfo() -> [(id: String, name: String, os: String?, links: [Session])] {
+        let ms = members()
+        lock.lock(); defer { lock.unlock() }
+        return ms.map { m in
+            let id = strv(m["id"])
+            return (id, strv(m["name"]), peerOS[id], (sessions[id] ?? []).sorted { Limits.order($0.kind) < Limits.order($1.kind) })
+        }
     }
 
     func recentTransfers() -> [Transfer] { lock.lock(); defer { lock.unlock() }; return Array(transfers.values) }

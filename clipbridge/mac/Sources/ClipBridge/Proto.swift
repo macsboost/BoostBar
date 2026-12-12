@@ -232,6 +232,7 @@ final class Session {
     private(set) var lastRecv = Date()
     var lastPing = Date()
     var pingDone = Date.distantPast    // when the last keepalive ping actually went out
+    var rttMs: Double?                 // round trip of the last keepalive ping, for the hover panel
 
     func counters() -> String {
         String(format: "in %d B, out %d B, last heard %.0f s ago", recvBytes, sentBytes, Date().timeIntervalSince(lastRecv))

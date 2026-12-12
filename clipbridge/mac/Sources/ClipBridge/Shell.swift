@@ -19,15 +19,13 @@ func ago(_ t: TimeInterval) -> String {
 }
 
 enum Art {
-    /// The paperclip, in a 24-point box at `origin`.
+    /// The paperclip, standing upright, in an 18-point box at `origin` (drawn on a 24-point grid).
     static func paperclip(at origin: NSPoint, color: NSColor, slashed: Bool) {
         let ctx = NSGraphicsContext.current!.cgContext
         ctx.saveGState()
         ctx.translateBy(x: origin.x, y: origin.y)
         ctx.scaleBy(x: 18.0 / 24.0, y: 18.0 / 24.0)
-        ctx.translateBy(x: 12, y: 12.5)
-        ctx.rotate(by: -35 * .pi / 180)
-        ctx.translateBy(x: -12, y: -12)
+        ctx.translateBy(x: 0, y: -0.9)                // the clip spans y 4.5 to 21.25: centre it in the box
         let p = CGMutablePath()                       // drawn with y up: the long outer loop, then the inner one
         p.move(to: CGPoint(x: 8, y: 17))
         p.addLine(to: CGPoint(x: 8, y: 8.5))
@@ -81,58 +79,105 @@ enum Art {
     }
 }
 
-/// The hover panel's content: a chart and progress during a transfer, a short status otherwise.
+/// The hover panel: a chart and progress during a transfer; otherwise each member's connection in depth and the last
+/// transfer. Shown on hover, and kept open by a left click on the paperclip.
 final class HoverView: NSView {
     weak var shell: Shell?
+    var pinned = false
     override var isFlipped: Bool { true }
 
-    func lines() -> [String] {
+    enum Style { case title, header, line, dim }
+
+    /// The text rows, in order.
+    func rows() -> [(String, Style)] {
         guard let sh = shell else { return [] }
         let e = sh.engine
-        var out: [String] = []
+        var out: [(String, Style)] = []
         if let tr = e.activeTransfer() {
-            let who = tr.peers.map { "\(e.nameOf($0.key)) by \($0.value.path)" }.sorted().joined(separator: ", ")
-            out.append("\(tr.direction == "send" ? "Sending to" : "Receiving from") \(who)")
-            var l = String(format: "%.0f%%  %@ of %@", tr.fraction * 100, human(Double(tr.doneBytes)), human(Double(tr.totalBytes)))
-            l += String(format: "   %@/s now, %@/s average", human(tr.rate()), human(tr.avgRate()))
-            out.append(l)
-            out.append(String(format: "%.0f s elapsed", now() - tr.started) + (tr.secondsLeft().map { String(format: ", %.0f s left", $0) } ?? ""))
-            out.append(describe(kind: tr.kind, size: tr.size, mime: tr.mime, s: tr.summary))
+            let who = tr.peers.map { "\(e.nameOf($0.key)) by \(pathName($0.value.path))" }.sorted().joined(separator: ", ")
+            out.append(("\(tr.direction == "send" ? "Sending to" : "Receiving from") \(who)", .title))
+            out.append((String(format: "%.0f%%  %@ of %@", tr.fraction * 100, human(Double(tr.doneBytes)), human(Double(tr.totalBytes)))
+                        + "   \(human(tr.rate()))/s now, \(human(tr.avgRate()))/s average", .line))
+            out.append((String(format: "%.0f s elapsed", now() - tr.started) + (tr.secondsLeft().map { String(format: ", %.0f s left", $0) } ?? ""), .line))
+            out.append((describe(kind: tr.kind, size: tr.size, mime: tr.mime, s: tr.summary), .dim))
             return out
         }
+        let info = e.linkInfo()
+        let up = info.filter { !$0.links.isEmpty }.count
         switch e.status() {
-        case "off": out.append("ClipBridge is off (no group yet)")
-        case "paused": out.append("Paused")
-        case "alone": out.append("On. No other machine is reachable.")
-        default: out.append("ClipBridge is on")
+        case "off": out.append(("ClipBridge is off: no group yet", .title))
+        case "paused": out.append(("ClipBridge is paused", .title))
+        default: out.append(("ClipBridge is on: \(up) of \(info.count) \(info.count == 1 ? "machine" : "machines") connected", .title))
         }
         if let inv = e.inviteOpen() {
-            out.append("Invite code: \(inv.code.prefix(4)) \(inv.code.suffix(4))  (\(Int(inv.until - now())) s left)")
+            out.append(("Invite code \(inv.code.prefix(4)) \(inv.code.suffix(4)), \(Int(inv.until - now())) s left", .line))
         }
+
+        if !info.isEmpty {
+            out.append(("Connections", .header))
+            for m in info {
+                let os = ["mac": "Mac", "windows": "Windows", "linux": "Linux"][m.os ?? ""].map { " (\($0))" } ?? ""
+                guard !m.links.isEmpty else { out.append(("\(m.name)\(os): not connected", .line)); continue }
+                let heard = m.links.map { Date().timeIntervalSince($0.lastRecv) }.min() ?? 0
+                out.append(("\(m.name)\(os), heard \(Int(heard)) s ago", .line))
+                for l in m.links { out.append(("    " + linkText(l, e), .dim)) }
+            }
+        }
+
+        out.append(("Last transfer", .header))
         if let lc = e.lastCopy {
             let who = lc.peers.map { e.nameOf($0) }.joined(separator: ", ")
-            out.append("Last copy: \(ago(lc.at)), \(lc.direction) \(lc.direction == "received" ? "from" : "to") \(who.isEmpty ? "nobody" : who)"
-                       + (lc.paths.isEmpty ? "" : " by \(lc.paths.joined(separator: ", "))"))
-            out.append(describe(kind: lc.kind, size: lc.size, mime: lc.mime, s: lc.summary))
-            if lc.secs > 0 { out.append(String(format: "Took %.2f s at %@/s", lc.secs, human(lc.rate))) }
+            let verb = lc.direction == "received" ? "Received from" : "Sent to"
+            out.append(("\(verb) \(who.isEmpty ? "nobody" : who)" + (lc.paths.isEmpty ? "" : " by \(lc.paths.map(pathName).joined(separator: ", "))")
+                        + ", \(ago(lc.at))", .line))
+            out.append((describe(kind: lc.kind, size: lc.size, mime: lc.mime, s: lc.summary), .dim))
+            if lc.secs > 0 { out.append((String(format: "Took %.2f s, %@/s", lc.secs, human(lc.rate)), .dim)) }
+            if let t = e.recentTransfers().filter({ $0.finished != nil }).max(by: { ($0.finished ?? 0) < ($1.finished ?? 0) }) {
+                let results = t.peers.map { "\(e.nameOf($0.key)): \($0.value.state == "done" ? "delivered" : $0.value.state)"
+                    + ($0.value.note.map { " (\($0))" } ?? "") }.sorted()
+                if !results.isEmpty { out.append((results.joined(separator: ", "), .dim)) }
+            }
         } else {
-            out.append("No copies yet")
+            out.append(("None yet", .dim))
         }
-        for m in e.members() {
-            out.append("\(strv(m["name"])): \((e.route(strv(m["id"])) ?? "not reachable").capitalized)")
-        }
-        if e.routeMode != "auto" {
-            out.append("Sending by \(["network": "network", "bluetooth": "Bluetooth"][e.routeMode] ?? e.routeMode) only")
-        }
-        if e.reachableEnabled { out.append("Reachable from other networks: \(e.reachText)") }
-        if sh.ble.note != "on" { out.append(sh.ble.note) }
-        if e.watchOnly { out.append("Watch only: logging, sending nothing") }
+
+        out.append(("This Mac", .header))
+        out.append(("Sending by " + (e.routeMode == "auto" ? "the fastest connection" : "\(pathName(e.routeMode)) only")
+                    + ", copies kept \(Int(e.keepSeconds / 60)) min", .line))
+        out.append(("Reachable from other networks: \(e.reachText)", .line))
+        out.append(("Bluetooth: \(sh.ble.note)", .line))
+        if e.watchOnly { out.append(("Watch only: logging, sending nothing", .line)) }
         return out
     }
 
+    /// Plain lines, for the menu's status rows and the accessibility text.
+    func lines() -> [String] { rows().map { $0.0 } }
+
+    private func pathName(_ p: String) -> String { ["network": "network", "bluetooth": "Bluetooth"][p] ?? p }
+
+    /// One live link in depth: path, address, who connected, the last ping's round trip, traffic.
+    private func linkText(_ l: Session, _ e: Engine) -> String {
+        var t: String
+        if l.kind == "network" {
+            t = "Network" + (l.pipe.peerIP.map { " to \($0)" } ?? (l.remoteListen.map { " to \($0)" } ?? ""))
+        } else {
+            t = "Bluetooth, " + (l.initiator ? "this Mac connected" : "it connected to this Mac")
+        }
+        if let r = l.rttMs {
+            t += String(format: ", ping %.0f ms", r)
+            if l.kind == "bluetooth" { t += " (\(bleGrade(r)))" }
+        }
+        t += ", \(human(Double(l.recvBytes))) in, \(human(Double(l.sentBytes))) out"
+        return t
+    }
+
+    /// The same grades the speed test uses.
+    private func bleGrade(_ ms: Double) -> String { ms < 30 ? "fast" : ms <= 50 ? "ok" : "slow" }
+
     var wantedSize: NSSize {
         let chart: CGFloat = shell?.engine.activeTransfer() == nil ? 0 : 84
-        return NSSize(width: 380, height: CGFloat(lines().count) * 17 + 20 + chart)
+        let h = rows().reduce(CGFloat(0)) { $0 + ($1.1 == .header ? 22 : 17) }
+        return NSSize(width: 420, height: h + 20 + chart + (pinned ? 14 : 0))
     }
 
     override func draw(_ dirty: NSRect) {
@@ -172,10 +217,21 @@ final class HoverView: NSView {
             NSBezierPath(roundedRect: NSRect(x: bar.minX, y: bar.minY, width: bar.width * CGFloat(tr.fraction), height: 8), xRadius: 3, yRadius: 3).fill()
             y += 18
         }
-        for (i, l) in lines().enumerated() {
-            (l as NSString).draw(at: NSPoint(x: 12, y: y), withAttributes: [
-                .font: NSFont.systemFont(ofSize: 12, weight: i == 0 ? .semibold : .regular), .foregroundColor: NSColor.labelColor])
+        for (l, st) in rows() {
+            if st == .header { y += 5 }
+            let a: [NSAttributedString.Key: Any]
+            switch st {
+            case .title: a = [.font: NSFont.systemFont(ofSize: 12, weight: .semibold), .foregroundColor: NSColor.labelColor]
+            case .header: a = [.font: NSFont.systemFont(ofSize: 10, weight: .semibold), .foregroundColor: NSColor.secondaryLabelColor]
+            case .line: a = [.font: NSFont.systemFont(ofSize: 12), .foregroundColor: NSColor.labelColor]
+            case .dim: a = [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.secondaryLabelColor]
+            }
+            ((st == .header ? l.uppercased() : l) as NSString).draw(at: NSPoint(x: 12, y: y), withAttributes: a)
             y += 17
+        }
+        if pinned {
+            ("Click the paperclip again to close" as NSString).draw(at: NSPoint(x: 12, y: y + 2), withAttributes: [
+                .font: NSFont.systemFont(ofSize: 10), .foregroundColor: NSColor.tertiaryLabelColor])
         }
     }
 }
@@ -190,6 +246,7 @@ final class Shell: NSObject, EngineUI, NSMenuDelegate {
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let panel = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
     private let hover = HoverView()
+    private let menu = NSMenu()
     private var dirty = true
     private var hovering = false
     private var autoShown = false
@@ -213,11 +270,12 @@ final class Shell: NSObject, EngineUI, NSMenuDelegate {
         }
         clip.start()
 
-        let menu = NSMenu()
         menu.delegate = self
-        item.menu = menu
-        if let b = item.button {
+        if let b = item.button {               // as in BoostBar: a right click opens the menu, a left click keeps the panel open
             b.addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
+            b.target = self
+            b.action = #selector(buttonDown(_:))
+            b.sendAction(on: [.leftMouseDown, .rightMouseDown])
         }
         hover.shell = self
         panel.contentView = hover
@@ -267,7 +325,7 @@ final class Shell: NSObject, EngineUI, NSMenuDelegate {
 
     private func tick() {
         let active = engine.activeTransfer()
-        if active == nil && !dirty && !hovering { return }
+        if active == nil && !dirty && !hovering && !hover.pinned { return }
         dirty = false
         let st = engine.status()
         let level = intv(engine.store.get("display_level"))
@@ -281,7 +339,7 @@ final class Shell: NSObject, EngineUI, NSMenuDelegate {
         item.button?.image = Art.statusImage(state: state, bar: show.map { ($0.fraction, $0.direction, $0.state) }, time: time)
         item.button?.setAccessibilityLabel(accessibility(show))
         // hover panel
-        let wantPanel = hovering || (level >= 4 && active != nil && now() - (active?.started ?? 0) > 0.3)
+        let wantPanel = hovering || hover.pinned || (level >= 4 && active != nil && now() - (active?.started ?? 0) > 0.3)
         if wantPanel { autoShown = !hovering; showPanel() } else if panel.isVisible { panel.orderOut(nil) }
         if let inv = engine.inviteOpen() {
             note("Invite code\n\(inv.code.prefix(4)) \(inv.code.suffix(4))\n\(Int(inv.until - now())) s left. Type it on the other machine.", key: "invite")
@@ -311,94 +369,113 @@ final class Shell: NSObject, EngineUI, NSMenuDelegate {
     @objc func mouseEntered(with event: NSEvent) { hovering = true; dirty = true }
     @objc func mouseExited(with event: NSEvent) { hovering = false; dirty = true }
 
-    // MARK: menu
+    // MARK: clicks and menu
+    @objc private func buttonDown(_ sender: Any?) {
+        let e = NSApp.currentEvent
+        if e?.type == .rightMouseDown || e?.modifierFlags.contains(.control) == true { openMenu(); return }
+        hover.pinned.toggle()
+        dirty = true
+    }
+
+    private func openMenu() {
+        hover.pinned = false
+        item.button?.action = nil              // the menu takes this click, not buttonDown
+        item.menu = menu
+        item.button?.performClick(nil)
+    }
+
+    func menuDidClose(_ menu: NSMenu) {
+        item.menu = nil
+        item.button?.action = #selector(buttonDown(_:))
+    }
+
+    private func header(_ t: String) -> NSMenuItem {           // BoostBar's section header
+        let i = NSMenuItem(title: t.uppercased(), action: nil, keyEquivalent: "")
+        i.attributedTitle = NSAttributedString(string: t.uppercased(), attributes: [
+            .font: NSFont.systemFont(ofSize: 10, weight: .semibold), .foregroundColor: NSColor.secondaryLabelColor])
+        i.isEnabled = false
+        return i
+    }
+
+    private func mi(_ title: String, _ sel: Selector?, on: Bool = false, indent: Int = 0, rep: Any? = nil, tag: Int = 0) -> NSMenuItem {
+        let it = NSMenuItem(title: title, action: sel, keyEquivalent: "")
+        it.target = self
+        it.state = on ? .on : .off
+        it.indentationLevel = indent
+        it.representedObject = rep
+        it.tag = tag
+        if sel == nil { it.isEnabled = false }
+        return it
+    }
+
+    private func sub(_ title: String, _ items: [NSMenuItem], indent: Int = 0) -> NSMenuItem {
+        let it = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        it.indentationLevel = indent
+        let m = NSMenu()
+        items.forEach { m.addItem($0) }
+        it.submenu = m
+        return it
+    }
+
+    /// The ClipBridge block, laid out as a section of BoostBar's right-click menu: a header, one line per member,
+    /// the everyday switches, and everything else under "ClipBridge Settings". At integration BoostBar adds these
+    /// same items to its own menu; the standalone beta adds only Quit below them.
+    func clipBridgeMenuItems() -> [NSMenuItem] {
+        let e = engine
+        var out: [NSMenuItem] = [header("ClipBridge")]
+        let info = e.linkInfo()
+        switch e.status() {
+        case "off": out.append(mi("Off: no group yet", nil, indent: 1))
+        case "paused": out.append(mi("Paused", nil, indent: 1))
+        default:
+            if info.isEmpty { out.append(mi("On: no other machines yet", nil, indent: 1)) }
+            for m in info.prefix(6) {
+                let how = m.links.isEmpty ? "not connected" : m.links.map { $0.kind == "network" ? "network" : "Bluetooth" }.joined(separator: " + ")
+                out.append(mi("\(m.name): \(how)", nil, indent: 1))
+            }
+        }
+        if let lc = e.lastCopy {
+            let who = lc.peers.map { e.nameOf($0) }.joined(separator: ", ")
+            out.append(mi("Last: \(lc.direction == "received" ? "from" : "to") \(who.isEmpty ? "nobody" : who), \(ago(lc.at))", nil, indent: 1))
+        }
+        if let t = e.activeTransfer() { out.append(mi("Cancel Transfer", #selector(cancelTransfer), rep: t.id)) }
+        out.append(mi("Pause ClipBridge", #selector(togglePause), on: e.store.bool("paused")))
+        out.append(mi("Add a Machine…", #selector(addMachine)))
+        out.append(sub("Send By", [("auto", "Fastest Connection"), ("network", "Network Only"), ("bluetooth", "Bluetooth Only")].map {
+            mi($0.1, #selector(setRoute(_:)), on: e.routeMode == $0.0, rep: $0.0) }))
+
+        var set: [NSMenuItem] = []
+        set.append(mi("Join a Group…", #selector(joinGroup)))
+        if e.group != nil {
+            set.append(sub("Machines in the Group", e.members().map { mi("Remove \(strv($0["name"]))…", #selector(removeMember(_:)), rep: strv($0["id"])) }
+                           + [.separator(), mi("Leave Group…", #selector(leaveGroup))]))
+        }
+        set.append(.separator())
+        set.append(mi("Reachable from Other Networks", #selector(toggleReachable), on: e.reachableEnabled))
+        set.append(sub("Keep Copies Available For", [(120, "2 Minutes (like Apple's own sync)"), (300, "5 Minutes"), (900, "15 Minutes")].map {
+            mi($0.1, #selector(setKeep(_:)), on: Int(e.keepSeconds) == $0.0, tag: $0.0) }))
+        set.append(sub("Largest Copy on the Network", Limits.networkChoicesMB.map {
+            mi($0 == 1024 ? "1 GB" : "\($0) MB", #selector(setNetLimit(_:)), on: e.networkLimit == $0 * 1024 * 1024, tag: $0) }))
+        set.append(sub("Show in Menu Bar", ["Nothing", "Paperclip and Bar", "Paperclip, Bar and Time Left", "Also Open the Chart by Itself"].enumerated().map {
+            mi($0.element, #selector(setLevel(_:)), on: intv(e.store.get("display_level")) == $0.offset + 1, tag: $0.offset + 1) }))
+        set.append(.separator())
+        set.append(mi("Speed Test…", #selector(speedTest)))
+        set.append(mi("Show Log…", #selector(showLog)))
+        set.append(mi("Export Log…", #selector(exportLog)))
+        set.append(mi("Show Content in Log", #selector(toggleContent), on: e.showContent))
+        set.append(mi("Watch Only (log, send nothing)", #selector(toggleWatch), on: e.watchOnly))
+        set.append(mi("Bluetooth Trace (5 min)", #selector(toggleTrace), on: e.tracing))
+        out.append(sub("ClipBridge Settings", set))
+        return out
+    }
+
     func menuNeedsUpdate(_ menu: NSMenu) {
         hovering = false
         panel.orderOut(nil)
         menu.removeAllItems()
-        func add(_ title: String, _ sel: Selector?, on: Bool = false, enabled: Bool = true, rep: Any? = nil) {
-            let it = NSMenuItem(title: title, action: enabled ? sel : nil, keyEquivalent: "")
-            it.target = self
-            it.state = on ? .on : .off
-            it.representedObject = rep
-            menu.addItem(it)
-        }
-        for l in hover.lines().prefix(4) { add(l, nil) }
+        clipBridgeMenuItems().forEach { menu.addItem($0) }
         menu.addItem(.separator())
-        add("Add a Machine…", #selector(addMachine))
-        add("Join a Group…", #selector(joinGroup))
-        if engine.group != nil {
-            let sub = NSMenu()
-            for m in engine.members() {
-                let it = NSMenuItem(title: "Remove \(strv(m["name"]))…", action: #selector(removeMember(_:)), keyEquivalent: "")
-                it.target = self
-                it.representedObject = strv(m["id"])
-                sub.addItem(it)
-            }
-            let leave = NSMenuItem(title: "Leave Group…", action: #selector(leaveGroup), keyEquivalent: "")
-            leave.target = self
-            sub.addItem(leave)
-            let it = NSMenuItem(title: "Group", action: nil, keyEquivalent: "")
-            it.submenu = sub
-            menu.addItem(it)
-        }
-        add("Pause", #selector(togglePause), on: engine.store.bool("paused"))
-        if let t = engine.activeTransfer() { add("Cancel Transfer", #selector(cancelTransfer), rep: t.id) }
-        menu.addItem(.separator())
-        add("Reachable from Other Networks", #selector(toggleReachable), on: engine.reachableEnabled)
-        let disp = NSMenu()
-        for (i, name) in ["Nothing in the bar", "Paperclip and bar", "Paperclip, bar and time left", "Also open the chart by itself"].enumerated() {
-            let it = NSMenuItem(title: name, action: #selector(setLevel(_:)), keyEquivalent: "")
-            it.target = self
-            it.tag = i + 1
-            it.state = intv(engine.store.get("display_level")) == i + 1 ? .on : .off
-            disp.addItem(it)
-        }
-        let di = NSMenuItem(title: "Show in Menu Bar", action: nil, keyEquivalent: "")
-        di.submenu = disp
-        menu.addItem(di)
-        let keep = NSMenu()
-        for (secs, name) in [(120, "2 minutes (like Apple's own clipboard sync)"), (300, "5 minutes"), (900, "15 minutes")] {
-            let it = NSMenuItem(title: name, action: #selector(setKeep(_:)), keyEquivalent: "")
-            it.target = self
-            it.tag = secs
-            it.state = Int(engine.keepSeconds) == secs ? .on : .off
-            keep.addItem(it)
-        }
-        let ki = NSMenuItem(title: "Keep Copies Available For", action: nil, keyEquivalent: "")
-        ki.submenu = keep
-        menu.addItem(ki)
-        let route = NSMenu()
-        for (key, name) in [("auto", "Automatic (fastest connected)"), ("network", "Network Only"), ("bluetooth", "Bluetooth Only")] {
-            let it = NSMenuItem(title: name, action: #selector(setRoute(_:)), keyEquivalent: "")
-            it.target = self
-            it.representedObject = key
-            it.state = engine.routeMode == key ? .on : .off
-            route.addItem(it)
-        }
-        let ri = NSMenuItem(title: "Send By", action: nil, keyEquivalent: "")
-        ri.submenu = route
-        menu.addItem(ri)
-        let lim = NSMenu()
-        for mb in Limits.networkChoicesMB {
-            let it = NSMenuItem(title: mb == 1024 ? "1 GB" : "\(mb) MB", action: #selector(setNetLimit(_:)), keyEquivalent: "")
-            it.target = self
-            it.tag = mb
-            it.state = engine.networkLimit == mb * 1024 * 1024 ? .on : .off
-            lim.addItem(it)
-        }
-        let li = NSMenuItem(title: "Largest Copy on the Network", action: nil, keyEquivalent: "")
-        li.submenu = lim
-        menu.addItem(li)
-        add("Speed Test…", #selector(speedTest))
-        menu.addItem(.separator())
-        add("Watch Only (log, send nothing)", #selector(toggleWatch), on: engine.watchOnly)
-        add("Show Content in Log", #selector(toggleContent), on: engine.showContent)
-        add("Show Log…", #selector(showLog))
-        add("Export Log…", #selector(exportLog))
-        add("Bluetooth Trace (5 min)", #selector(toggleTrace), on: engine.tracing)
-        menu.addItem(.separator())
-        add("Quit ClipBridge Beta", #selector(quit))
+        menu.addItem(mi("Quit ClipBridge Beta", #selector(quit)))
     }
 
     @objc private func togglePause() { engine.store.set("paused", !engine.store.bool("paused")); dirty = true }
