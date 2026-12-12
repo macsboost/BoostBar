@@ -383,6 +383,8 @@ namespace ClipBridge
                 mid = d.Mid;
                 if (now < d.Next) { why = "wait"; text = $"waiting {(d.Next - now).TotalSeconds:0} s before connecting again"; }
                 else if (mid != null && sessions.TryGetValue(mid, out var l) && l.Any(x => x.Kind == "bluetooth" && (now - x.LastRecv).TotalSeconds < 20)) { why = "linked"; text = "already linked"; }
+                else if (mid == null && Members().Count > 0 && Members().All(m => sessions.TryGetValue(m.Str("id"), out var ml) && ml.Any(x => x.Kind == "bluetooth" && (now - x.LastRecv).TotalSeconds < 20)))
+                { why = "unknown"; text = "not trying an unknown device: every member is already linked"; }
                 else if (mid != null && !PrefersMeCentral(mid) && (now - d.Seen).TotalSeconds < YieldSeconds) { why = "yield"; text = $"leaving it {YieldSeconds:0} s to connect to us first"; }
                 else { why = "dial"; text = "connecting"; }
                 changed = why != d.Why;
@@ -405,10 +407,10 @@ namespace ClipBridge
             {
                 if (!bleDev.TryGetValue(dev, out var d)) bleDev[dev] = d = new BleDial();
                 if (mid != null) d.Mid = mid;
-                if (lasted >= 10) { d.Fails = 0; wait = 1; } else { d.Fails++; wait = Math.Min(30, 1 << Math.Min(d.Fails, 5)); }
+                if (mid != null && lasted >= 10) { d.Fails = 0; wait = 1; }      // a slow failure counts as a failure else { d.Fails++; wait = Math.Min(30, 1 << Math.Min(d.Fails, 5)); }
                 d.Next = now.AddSeconds(wait); d.Seen = now; d.Why = null;
             }
-            Log(new D { ["what"] = "bluetooth", ["peer"] = mid, ["note"] = $"device {Tail(dev)}: link ended after {lasted:0.0} s, next try in {wait} s" });
+            Log(new D { ["what"] = "bluetooth", ["peer"] = mid, ["note"] = $"device {Tail(dev)}: {(mid == null ? "no link made" : "link ended")} after {lasted:0.0} s, next try in {wait} s" });
         }
 
         /// The menu's Bluetooth trace item: five minutes of trace on this machine, or off.

@@ -233,6 +233,8 @@ def test_bluetooth_dial_rules():
         assert not e.ble_may_dial(dev)
         e.ble_dial_done(dev, Pipe(), time.time() - 1)               # again: wait 4 s
         assert e.ble_dev[dev]["next"] - time.time() > 3
+        e.ble_dial_done(dev, None, time.time() - 15)                # a slow failed connect still backs off
+        assert e.ble_dev[dev]["fails"] == 3
         e.ble_dial_done(dev, Pipe(), time.time() - 60)              # a long link resets the wait to 1 s
         assert e.ble_dev[dev]["fails"] == 0
         e.ble_dev[dev]["next"] = 0

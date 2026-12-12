@@ -24,8 +24,28 @@ namespace ClipBridge
         bool ok;
         readonly object gate = new object();
 
-        sealed class Served { public GattServiceProvider Provider; public GattLocalCharacteristic TxChar; }
-        sealed class Incoming { public QueuePipe Pipe; public Deframer De = new Deframer(); public bool Knocked; }
+        // Every Windows Bluetooth object with an event handler on it is kept here or in a local that stays in use: a
+        // .NET wrapper that is only referenced by its own event gets garbage-collected, and its events stop silently.
+        // (0.4.3 and earlier lost the RX characteristic and the central's TX characteristic this way: the link went
+        // one-way a few seconds in.)
+        sealed class Served { public GattServiceProvider Provider; public GattLocalCharacteristic TxChar, RxChar; }
+        sealed class Incoming { public QueuePipe Pipe; public Deframer De = new Deframer(); public bool Knocked; public PieceSeq Seq; }
+
+        /// The 1-byte piece numbers on a Bluetooth link, so a missing piece is caught at once instead of stalling.
+        internal sealed class PieceSeq
+        {
+            byte outN; int? exp; public long Got;
+            public PieceSeq(int? expect) { exp = expect; }
+            public byte[] Tag(byte[] chunk) { var b = new byte[chunk.Length + 1]; b[0] = outN++; Buffer.BlockCopy(chunk, 0, b, 1, chunk.Length); return b; }
+            public byte[] Strip(byte[] d)
+            {
+                if (d.Length == 0) throw new PipeClosed("empty Bluetooth piece");
+                if (exp.HasValue && d[0] != exp.Value) throw new PipeClosed($"Bluetooth piece {exp.Value} missing (got {d[0]} after {Got} B)");
+                exp = (d[0] + 1) & 255; Got += d.Length - 1;
+                return C.Sub(d, 1, d.Length - 1);
+            }
+        }
+        const int Barrier = 8;    // every 8th piece a central writes asks for a reply (PROTOCOL.md)
         readonly Dictionary<string, Served> services = new Dictionary<string, Served>();
         readonly Dictionary<string, Incoming> inPipes = new Dictionary<string, Incoming>();     // "device|service"
         BluetoothLEAdvertisementWatcher watcher;
@@ -132,11 +152,11 @@ namespace ClipBridge
                     lock (inPipes) foreach (var k in inPipes.Keys.Where(k => k.EndsWith("|" + uuid) && !live.Contains(k)).ToList()) { inPipes[k].Pipe.Close(); inPipes.Remove(k); }
                 };
                 sp.StartAdvertising(new GattServiceProviderAdvertisingParameters { IsConnectable = true, IsDiscoverable = true });
-                services[u] = new Served { Provider = sp, TxChar = tx };
+                services[u] = new Served { Provider = sp, TxChar = tx, RxChar = rx };
             }
         }
 
-        static readonly byte[] Knock = { 0, 0, 0, 1, 0 };
+        static readonly byte[] Knock = { 0, 0, 0, 0, 1, 0 };    // piece number 0, then the frame 00: opens a pipe
 
         void OnWrite(string uuid, string device, GattLocalCharacteristic tx, byte[] data)
         {
@@ -150,6 +170,7 @@ namespace ClipBridge
                 if (knock && inPipes.TryGetValue(key, out var old)) { old.Pipe.Close(); inPipes.Remove(key); }
                 if (!inPipes.TryGetValue(key, out inc) || inc.Pipe.Closed)
                 {
+                    var seq = new PieceSeq(knock ? 1 : (int?)null);
                     var pipe = new QueuePipe("bluetooth", frame =>
                     {
                         var client = tx.SubscribedClients.FirstOrDefault(c => c.Session.DeviceId.Id == device);
@@ -157,15 +178,15 @@ namespace ClipBridge
                         var all = Pipe.Frame(frame);
                         for (int i = 0; i < all.Length;)
                         {
-                            int step = Math.Max(20, Math.Min(500, client.Session.MaxPduSize - 3));
+                            int step = Math.Max(20, Math.Min(500, client.Session.MaxPduSize - 3)) - 1;   // one byte is its number
                             var t0 = DateTime.UtcNow; int len = Math.Min(step, all.Length - i);
-                            var r = Wait(tx.NotifyValueAsync(C.Sub(all, i, len).AsBuffer(), client));
+                            var r = Wait(tx.NotifyValueAsync(seq.Tag(C.Sub(all, i, len)).AsBuffer(), client));
                             e.Trace("ble notify", $"{len} B {r.Status} in {(DateTime.UtcNow - t0).TotalMilliseconds:0.0} ms");
                             if (r.Status != GattCommunicationStatus.Success) throw new PipeClosed("bluetooth send failed: " + r.Status);
                             i += step;
                         }
                     });
-                    inPipes[key] = inc = new Incoming { Pipe = pipe, Knocked = knock };
+                    inPipes[key] = inc = new Incoming { Pipe = pipe, Knocked = knock, Seq = seq };
                     created = true;
                     var cl = tx.SubscribedClients.FirstOrDefault(c => c.Session.DeviceId.Id == device);
                     Log($"connected as peripheral to {Short(device)}, piece size {(cl == null ? 0 : cl.Session.MaxPduSize - 3)} bytes, fast mode (notifications)" + (knock ? "" : ", no knock first"));
@@ -181,13 +202,13 @@ namespace ClipBridge
             e.Trace("ble piece in", $"{data.Length} B written to us");
             try
             {
-                foreach (var f in inc.De.Push(data))
+                foreach (var f in inc.De.Push(inc.Seq.Strip(data)))
                 {
                     if (!inc.Knocked) { inc.Knocked = true; if (f.Length == 1 && f[0] == 0) continue; }
                     inc.Pipe.Feed(f);
                 }
             }
-            catch { inc.Pipe.Close(); }
+            catch (Exception ex) { Log("closing the link: " + ex.Message); inc.Pipe.Close(); }
         }
 
         // ---- central -------------------------------------------------------------------------------------
@@ -291,21 +312,32 @@ namespace ClipBridge
                     + (fast ? "fast mode (writes without response" : "slow mode (acknowledged writes")
                     + (notify ? ", notifications)" : ", indications: older ClipBridge)"));
                 QueuePipe pipe = null;
+                var seq = new PieceSeq(0);
+                int sentPieces = 0;
                 pipe = new QueuePipe("bluetooth", frame =>
                 {
                     var all = Pipe.Frame(frame);
                     for (int i = 0; i < all.Length;)
                     {
-                        int step = Math.Max(20, Math.Min(500, session.MaxPduSize - 3));
+                        int step = Math.Max(20, Math.Min(500, session.MaxPduSize - 3)) - 1;     // one byte is its number
                         var t0 = DateTime.UtcNow; int len = Math.Min(step, all.Length - i);
-                        var r = Wait(rx.WriteValueWithResultAsync(C.Sub(all, i, len).AsBuffer(), opt));
+                        // Every 8th piece asks for a reply. Windows reports a write without response as done as soon as
+                        // it is queued (0.4.3 queued 262 KB in a second, which took the Mac 14 s to receive); writes are
+                        // handled in order, so the reply means the other side has taken everything before it.
+                        var o = ++sentPieces % Barrier == 0 ? GattWriteOption.WriteWithResponse : opt;
+                        var r = Wait(rx.WriteValueWithResultAsync(seq.Tag(C.Sub(all, i, len)).AsBuffer(), o));
                         e.Trace("ble write", $"{len} B {r.Status} in {(DateTime.UtcNow - t0).TotalMilliseconds:0.0} ms (piece size now {session.MaxPduSize - 3})");
                         i += step;
                         if (r.Status != GattCommunicationStatus.Success) throw new PipeClosed("bluetooth write failed: " + r.Status);
                     }
                 });
                 var de = new Deframer();
-                tx.ValueChanged += (c, a) => { e.Trace("ble piece in", $"{a.CharacteristicValue.Length} B notified to us"); try { foreach (var f in de.Push(a.CharacteristicValue.ToArray())) pipe.Feed(f); } catch { pipe.Close(); } };
+                tx.ValueChanged += (c, a) =>
+                {
+                    e.Trace("ble piece in", $"{a.CharacteristicValue.Length} B notified to us");
+                    try { foreach (var f in de.Push(seq.Strip(a.CharacteristicValue.ToArray()))) pipe.Feed(f); }
+                    catch (Exception ex) { Log("closing the link: " + ex.Message); pipe.Close(); }
+                };
                 dev.ConnectionStatusChanged += (d, a) =>
                 {
                     if (d.ConnectionStatus != BluetoothConnectionStatus.Disconnected) return;
@@ -319,11 +351,12 @@ namespace ClipBridge
                 var w = waiter;
                 if (w != null && w.Item1 == uuid)
                 {
-                    if (w.Item3(new OwningPipe(pipe, svc, dev))) { w.Item2.Set(); svc = null; dev = null; }      // we are the joiner; the pipe now owns the connection
+                    if (w.Item3(new OwningPipe(pipe, svc, dev, tx, rx))) { w.Item2.Set(); svc = null; dev = null; }      // we are the joiner; the pipe now owns the connection
                     return pipe;
                 }
                 // Connecting to our own open invitation means the joiner is advertising: it speaks first.
                 e.HandlePipe(pipe, uuid != MyInviteUuid());
+                GC.KeepAlive(tx); GC.KeepAlive(rx); GC.KeepAlive(session);    // see Served: their events must outlive the session
                 Log($"session with {address:X12} over, disconnecting; {Interval(dev)}");
                 return pipe;
             }
@@ -338,7 +371,8 @@ namespace ClipBridge
         sealed class OwningPipe : Pipe
         {
             readonly QueuePipe p; readonly IDisposable a, b;
-            public OwningPipe(QueuePipe p, IDisposable a, IDisposable b) { this.p = p; this.a = a; this.b = b; }
+            internal readonly object[] Keep;      // Bluetooth objects whose events this connection needs (see Served)
+            public OwningPipe(QueuePipe p, IDisposable a, IDisposable b, params object[] keep) { this.p = p; this.a = a; this.b = b; Keep = keep; }
             public override string Kind => p.Kind;
             public override void Send(byte[] x) => p.Send(x);
             public override byte[] Recv(double timeout) => p.Recv(timeout);

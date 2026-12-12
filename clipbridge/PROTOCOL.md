@@ -52,11 +52,17 @@ while an invitation is open) and advertises those ids. Each service has two char
 Since 0.4.3 data goes without a reply per piece: the central writes without response and the peripheral notifies,
 each waiting only for room in its system's send queue, so several pieces travel in each connection event. The
 radio's link layer still acknowledges and resends every packet, and a missing or damaged piece breaks the next
-frame's seal, which closes the link. (0.4.2 and earlier wrote with response and indicated: one piece per round
+frame's seal, which closes the link.
+
+Since 0.4.4 every piece starts with a 1-byte piece number, counting from 0 in each direction of each pipe and
+wrapping at 255; the rest of the piece is the stream. A receiver that sees a number other than the next one closes
+the link at once and logs which piece was missing. Every 8th piece a central writes is a write with response:
+writes are handled in order, so its reply means the peripheral has taken everything before it, and the central
+never runs more than 8 pieces ahead (Windows reports a write without response as done when it is only queued). (0.4.2 and earlier wrote with response and indicated: one piece per round
 trip, about 1.4 KB/s between a Mac and a PC.) Each direction is a byte stream of frames
 (section 4), cut into pieces of at most MTU - 3 bytes. The central first sends the one-byte frame `00` (a knock,
 discarded by the peripheral) to open the pipe. The knock is written on its own, as the 5 bytes
-`00 00 00 01 00`; a peripheral that receives exactly those bytes closes any pipe it still holds for that central and
+`00 00 00 00 01 00` (piece number 0, then the frame; `00 00 00 01 00` before 0.4.4); a peripheral that receives exactly those bytes closes any pipe it still holds for that central and
 service and starts a fresh one, so leftovers from an earlier connection can never swallow the new one's frames. For a group id the central is the initiator. For an invite id the
 joiner always speaks first, whichever end is the central: a joiner both scans for the invite id and advertises
 it, so an inviter that cannot advertise can connect to the joiner instead. A new subscription to the

@@ -570,6 +570,10 @@ class Engine:
                 why, text = "wait", f"waiting {d['next'] - now:.0f} s before connecting again"
             elif mid and any(x.kind == "bluetooth" and now - x.last_recv < 20 for x in self.sessions.get(mid, [])):
                 why, text = "linked", "already linked"
+            elif mid is None and self.members() and all(
+                    any(x.kind == "bluetooth" and now - x.last_recv < 20 for x in self.sessions.get(m["id"], []))
+                    for m in self.members()):
+                why, text = "unknown", "not trying an unknown device: every member is already linked"
             elif mid and not self._prefers_me_central(mid) and now - d["seen"] < self.YIELD_SECONDS:
                 why, text = "yield", f"leaving it {self.YIELD_SECONDS:.0f} s to connect to us first"
             else:
@@ -589,13 +593,14 @@ class Engine:
             d = self.ble_dev.setdefault(dev, {"mid": None, "next": 0.0, "fails": 0, "seen": now, "why": None})
             if mid:
                 d["mid"] = mid
-            if lasted >= 10:
+            if mid and lasted >= 10:              # a link that got going and lasted; a slow failure counts as a failure
                 d["fails"], wait = 0, 1
             else:
                 d["fails"] += 1
                 wait = min(30, 2 ** d["fails"])
             d["next"], d["seen"], d["why"] = now + wait, now, None
-        self._log(what="bluetooth", peer=mid, note=f"device {dev[-8:]}: link ended after {lasted:.1f} s, next try in {wait} s")
+        self._log(what="bluetooth", peer=mid, note=f"device {dev[-8:]}: " + ("link ended" if mid else "no link made")
+                  + f" after {lasted:.1f} s, next try in {wait} s")
 
     def trace_toggle(self):
         """The menu's Bluetooth trace item: five minutes of trace on this machine, or off."""

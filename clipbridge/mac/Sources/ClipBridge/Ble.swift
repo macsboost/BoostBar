@@ -4,6 +4,25 @@
 import CoreBluetooth
 import Foundation
 
+/// The 1-byte piece numbers on a Bluetooth link, so a missing piece is caught at once instead of stalling.
+final class PieceSeq {
+    private var out: UInt8 = 0
+    private var exp: UInt8?
+    private(set) var got = 0
+    init(expect: UInt8?) { exp = expect }
+    func tag(_ chunk: Data) -> Data { var d = Data([out]); d.append(chunk); out &+= 1; return d }
+    func strip(_ data: Data) throws -> Data {
+        guard let n = data.first else { throw PipeClosed("empty Bluetooth piece") }
+        if let e = exp, n != e { throw PipeClosed("Bluetooth piece \(e) missing (got \(n) after \(got) B)") }
+        exp = n &+ 1
+        got += data.count - 1
+        return Data(data.dropFirst())       // a fresh Data, indexed from 0
+    }
+}
+
+let bleKnock = Data([0, 0, 0, 0, 1, 0])    // piece number 0, then the frame 00: opens a pipe
+let bleBarrier = 8                           // every 8th piece a central writes asks for a reply (PROTOCOL.md)
+
 final class Ble: NSObject, Transport, CBCentralManagerDelegate, CBPeripheralDelegate, CBPeripheralManagerDelegate {
     static let rxUUID = CBUUID(string: "c1b0b001-7a3c-4c1b-9b1d-626f6f737462")
     static let txUUID = CBUUID(string: "c1b0b002-7a3c-4c1b-9b1d-626f6f737462")
@@ -16,7 +35,7 @@ final class Ble: NSObject, Transport, CBCentralManagerDelegate, CBPeripheralDele
 
     // peripheral side
     private var services: [String: CBMutableService] = [:]            // uuid string -> service
-    private var inPipes: [String: (pipe: QueuePipe, de: Deframer, knocked: Bool)] = [:]   // "central|service"
+    private var inPipes: [String: (pipe: QueuePipe, de: Deframer, knocked: Bool, seq: PieceSeq)] = [:]   // "central|service"
     private let ready = DispatchSemaphore(value: 0)
     // central side
     private var links: [UUID: Link] = [:]
@@ -31,6 +50,8 @@ final class Ble: NSObject, Transport, CBCentralManagerDelegate, CBPeripheralDele
         var tx: CBCharacteristic?
         var pipe: QueuePipe?
         let de = Deframer()
+        let seq = PieceSeq(expect: 0)
+        var sentPieces = 0
         let wrote = DispatchSemaphore(value: 0)
         let room = DispatchSemaphore(value: 0)
         var failed = false
@@ -123,18 +144,19 @@ final class Ble: NSObject, Transport, CBCentralManagerDelegate, CBPeripheralDele
             let key = r.central.identifier.uuidString + "|" + svc
             // The knock opens a new pipe: whatever was left from an earlier connection by the same machine is
             // dropped, so its leftovers can't swallow the new connection's first frames.
-            let knock = data == Data([0, 0, 0, 1, 0])
+            let knock = data == bleKnock
             if knock, let old = inPipes.removeValue(forKey: key) { old.pipe.close() }
             if inPipes[key] == nil || inPipes[key]!.pipe.closed {
                 guard let tx = services[svc]?.characteristics?.first(where: { $0.uuid == Ble.txUUID }) as? CBMutableCharacteristic else { continue }
                 let cen = r.central
+                let seq = PieceSeq(expect: knock ? 1 : nil)
                 let pipe = QueuePipe(kind: "bluetooth") { [weak self] frame in
                     guard let self = self else { throw PipeClosed("closed") }
                     let all = ClipBridge.frame(frame)
-                    let step = max(20, cen.maximumUpdateValueLength)
+                    let step = max(20, cen.maximumUpdateValueLength) - 1      // one byte of each piece is its number
                     var i = 0
                     while i < all.count {
-                        let piece = all.subdata(in: i..<min(all.count, i + step))
+                        let piece = seq.tag(all.subdata(in: i..<min(all.count, i + step)))
                         // Wait for room by time, not by count: "ready" signals pile up while nobody waits, so a
                         // count of retries could run out in milliseconds and leave half a frame on the wire.
                         var sent = false, refused = 0
@@ -155,7 +177,7 @@ final class Ble: NSObject, Transport, CBCentralManagerDelegate, CBPeripheralDele
                         i += step
                     }
                 }
-                inPipes[key] = (pipe, Deframer(), knock)
+                inPipes[key] = (pipe, Deframer(), knock, seq)
                 log("connected as peripheral to central \(r.central.identifier.uuidString.prefix(8)), piece size \(r.central.maximumUpdateValueLength) bytes, fast mode (notifications)" + (knock ? "" : ", no knock first"))
                 if let w = waiter, w.uuid == svc {
                     if w.set(pipe) { w.sem.signal() }
@@ -166,13 +188,14 @@ final class Ble: NSObject, Transport, CBCentralManagerDelegate, CBPeripheralDele
             if knock { continue }
             engine.trace("ble piece in", "\(data.count) B written to us")
             if var e = inPipes[key] {
-                if let frames = try? e.de.push(data) {
-                    for f in frames {
+                do {
+                    for f in try e.de.push(try e.seq.strip(data)) {
                         if !e.knocked { e.knocked = true; if f == Data([0x00]) { continue } }
                         e.pipe.feed(f)
                     }
                     inPipes[key] = e
-                } else {
+                } catch {
+                    log("closing the link: \(error)")
                     e.pipe.close()
                 }
             }
@@ -299,12 +322,15 @@ final class Ble: NSObject, Transport, CBCentralManagerDelegate, CBPeripheralDele
         let pipe = QueuePipe(kind: "bluetooth") { [weak self] frame in
             guard let self = self else { throw PipeClosed("closed") }
             let all = ClipBridge.frame(frame)
-            let step = max(20, min(512, p.maximumWriteValueLength(for: fast ? .withoutResponse : .withResponse)))
+            let step = max(20, min(512, p.maximumWriteValueLength(for: fast ? .withoutResponse : .withResponse))) - 1
             var i = 0
             while i < all.count {
-                let piece = all.subdata(in: i..<min(all.count, i + step))
+                let piece = l.seq.tag(all.subdata(in: i..<min(all.count, i + step)))     // one byte is its number
                 let t0 = Date()
-                if fast {
+                // Every 8th piece asks for a reply: writes are handled in order, so the reply means the other side
+                // has taken everything before it, and we never run far ahead of it.
+                l.sentPieces += 1
+                if fast && l.sentPieces % bleBarrier != 0 {
                     var refused = 0
                     let deadline = Date().addingTimeInterval(20)
                     while true {
@@ -369,7 +395,7 @@ final class Ble: NSObject, Transport, CBCentralManagerDelegate, CBPeripheralDele
     func peripheral(_ p: CBPeripheral, didUpdateValueFor ch: CBCharacteristic, error: Error?) {
         guard let l = links[p.identifier], let d = ch.value, let pipe = l.pipe else { return }
         engine.trace("ble piece in", "\(d.count) B notified to us")
-        if let frames = try? l.de.push(d) { frames.forEach { pipe.feed($0) } } else { pipe.close() }
+        do { try l.de.push(try l.seq.strip(d)).forEach { pipe.feed($0) } } catch { log("closing the link: \(error)"); pipe.close() }
     }
 
     func findInvite(_ ikey: Data, timeout: TimeInterval) -> Pipe? {

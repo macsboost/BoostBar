@@ -13,6 +13,30 @@ from . import proto as P
 
 RX = "c1b0b001-7a3c-4c1b-9b1d-626f6f737462"
 TX = "c1b0b002-7a3c-4c1b-9b1d-626f6f737462"
+KNOCK = b"\0\0\0\0\x01\0"    # piece number 0, then the frame 00: opens a pipe
+BARRIER = 8                      # every 8th piece a central writes asks for a reply (see PROTOCOL.md)
+
+
+class Seq:
+    """The 1-byte piece numbers on a Bluetooth link, so a missing piece is caught at once instead of stalling."""
+    def __init__(self, expect=None):
+        self.out, self.exp, self.got = 0, expect, 0
+
+    def tag(self, chunk):
+        b = bytes([self.out]) + chunk
+        self.out = (self.out + 1) & 255
+        return b
+
+    def strip(self, data):
+        if not data:
+            raise ValueError("empty Bluetooth piece")
+        if self.exp is not None and data[0] != self.exp:
+            raise ValueError(f"Bluetooth piece {self.exp} missing (got {data[0]} after {self.got} B)")
+        self.exp = (data[0] + 1) & 255
+        self.got += len(data) - 1
+        return data[1:]
+
+
 RX_FLAGS = ["write", "write-without-response"]
 TX_FLAGS = ["notify"]
 BLUEZ = "org.bluez"
@@ -202,7 +226,7 @@ class Ble:
             data, opts = bytes(params.unpack()[0]), params.unpack()[1]
             dev = opts.get("device", "?")
             # The knock opens a new pipe: leftovers from an earlier connection can't swallow the new one's frames.
-            knock = data == b"\0\0\0\x01\0"
+            knock = data == KNOCK
             if knock and s["pipe"] is not None:
                 s["pipe"].close()
                 s["pipe"] = None
@@ -210,7 +234,7 @@ class Ble:
                 if s["pipe"]:
                     s["pipe"].close()
                 mtu = int(opts.get("mtu", 23))
-                s["device"], s["deframer"] = dev, P.Deframer()
+                s["device"], s["deframer"], s["seq"] = dev, P.Deframer(), Seq(1 if knock else None)
                 s["pipe"] = P.QueuePipe(lambda frame, s=s, mtu=mtu: self._notify_out(s, frame, mtu), "bluetooth")
                 s["knocked"] = knock
                 self._log(f"connected as peripheral to {str(dev)[-17:]}, piece size {max(20, min(mtu - 3, 500))} bytes, "
@@ -225,13 +249,14 @@ class Ble:
                 return inv.return_value(None)
             self.e.trace("ble piece in", f"{len(data)} B written to us")
             try:
-                for f in s["deframer"].push(data):
+                for f in s["deframer"].push(s["seq"].strip(data)):
                     if not s["knocked"]:
                         s["knocked"] = True
                         if f == b"\x00":           # the central's opening knock
                             continue
                     s["pipe"].feed(f)
-            except Exception:
+            except Exception as ex:
+                self._log(f"closing the link: {ex}")
                 s["pipe"].close()
             inv.return_value(None)
         elif method == "Confirm":
@@ -252,12 +277,12 @@ class Ble:
 
     def _notify_out(self, s, frame, mtu):
         data = P.frame(frame)
-        step = max(20, min(mtu - 3, 500))
+        step = max(20, min(mtu - 3, 500)) - 1          # one byte of each piece is its number
         for i in range(0, len(data), step):
             t0 = time.time()
             self.bus.emit_signal(None, s["path"] + "/tx", "org.freedesktop.DBus.Properties", "PropertiesChanged",
                                  GLib.Variant("(sa{sv}as)", ("org.bluez.GattCharacteristic1",
-                                                             {"Value": GLib.Variant("ay", data[i:i + step])}, [])))
+                                                             {"Value": GLib.Variant("ay", s["seq"].tag(data[i:i + step]))}, [])))
             self.e.trace("ble notify", f"{min(step, len(data) - i)} B handed to BlueZ in {(time.time() - t0) * 1000:.1f} ms")
 
     # ---- central -----------------------------------------------------------------------------------------
@@ -342,7 +367,6 @@ class Ble:
             rxi = rx.get_interface("org.bluez.GattCharacteristic1")
             fl = rxi.get_cached_property("Flags")
             fast = "write-without-response" in (fl.unpack() if fl else [])
-            wtype = "command" if fast else "request"
 
             def piece():
                 # The MTU is agreed just after connecting, so it is read for every frame, not once.
@@ -351,15 +375,21 @@ class Ble:
             self._log(f"connected as central to {path[-17:]}, piece size {piece()} bytes, "
                       + ("fast mode (writes without response)" if fast else "slow mode (acknowledged writes: older ClipBridge)"))
 
+            seq, sent = Seq(0), [0]
+
             def out(frame):
                 data = P.frame(frame)
                 i = 0
                 while i < len(data):
-                    step = piece()
+                    step = piece() - 1                 # one byte of each piece is its number
                     t0 = time.time()
+                    # Every 8th piece asks for a reply: writes are handled in order, so the reply means the other
+                    # side has taken everything before it, and we never run far ahead of it.
+                    sent[0] += 1
+                    wtype = "request" if not fast or sent[0] % BARRIER == 0 else "command"
                     try:
                         self._call(rxp, "org.bluez.GattCharacteristic1", "WriteValue", GLib.Variant(
-                            "(aya{sv})", (data[i:i + step], {"type": GLib.Variant("s", wtype)})))
+                            "(aya{sv})", (seq.tag(data[i:i + step]), {"type": GLib.Variant("s", wtype)})))
                     except Exception as ex:
                         self.e.trace("ble write", f"{min(step, len(data) - i)} B FAILED after {(time.time() - t0) * 1000:.0f} ms: {ex}")
                         raise P.PipeClosed(str(ex))
@@ -372,9 +402,10 @@ class Ble:
             def got(data):
                 self.e.trace("ble piece in", f"{len(data)} B notified to us")
                 try:
-                    for f in de.push(data):
+                    for f in de.push(seq.strip(data)):
                         pipe.feed(f)
-                except Exception:
+                except Exception as ex:
+                    self._log(f"closing the link: {ex}")
                     pipe.close()
             self._notify = getattr(self, "_notify", {})
             self._notify[txp] = got

@@ -279,6 +279,9 @@ final class Engine {
             why = "wait"; text = String(format: "waiting %.0f s before connecting again", d.next.timeIntervalSince(now))
         } else if let mid = d.mid, (sessions[mid] ?? []).contains(where: { $0.kind == "bluetooth" && now.timeIntervalSince($0.lastRecv) < 20 }) {
             why = "linked"; text = "already linked"
+        } else if d.mid == nil, !members().isEmpty, members().allSatisfy({ m in
+                    (sessions[strv(m["id"])] ?? []).contains { $0.kind == "bluetooth" && now.timeIntervalSince($0.lastRecv) < 20 } }) {
+            why = "unknown"; text = "not trying an unknown device: every member is already linked"
         } else if let mid = d.mid, !prefersMeCentral(mid), now.timeIntervalSince(d.seen) < Engine.yieldSeconds {
             why = "yield"; text = "leaving it \(Int(Engine.yieldSeconds)) s to connect to us first"
         } else {
@@ -306,11 +309,11 @@ final class Engine {
         var d = bleDev[dev] ?? BleDial()
         if let m = mid { d.mid = m }
         let wait: Int
-        if lasted >= 10 { d.fails = 0; wait = 1 } else { d.fails += 1; wait = min(30, 1 << min(d.fails, 5)) }
+        if mid != nil && lasted >= 10 { d.fails = 0; wait = 1 } else       // a slow failure counts as a failure { d.fails += 1; wait = min(30, 1 << min(d.fails, 5)) }
         d.next = now.addingTimeInterval(TimeInterval(wait)); d.seen = now; d.why = nil
         bleDev[dev] = d
         lock.unlock()
-        var l: [String: Any] = ["what": "bluetooth", "note": String(format: "device %@: link ended after %.1f s, next try in %d s", String(dev.suffix(8)), lasted, wait)]
+        var l: [String: Any] = ["what": "bluetooth", "note": String(format: "device %@: %@ after %.1f s, next try in %d s", String(dev.suffix(8)), mid == nil ? "no link made" : "link ended", lasted, wait)]
         if let m = mid { l["peer"] = m }
         log(l)
     }
