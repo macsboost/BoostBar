@@ -150,7 +150,8 @@ func zipName(_ name: String) -> String {
     var n = String(String.UnicodeScalarView(name.unicodeScalars.map { bad.contains($0) ? "_" : $0 }))
     while n.hasSuffix(".") || n.hasSuffix(" ") { n.removeLast() }
     if n.isEmpty { n = "_" }
-    let reserved: Set<String> = ["CON", "PRN", "AUX", "NUL"].union((1...9).flatMap { ["COM\($0)", "LPT\($0)"] })
+    var reserved: Set<String> = ["CON", "PRN", "AUX", "NUL"]
+    for k in 1...9 { reserved.insert("COM\(k)"); reserved.insert("LPT\(k)") }
     if reserved.contains((n.split(separator: ".", omittingEmptySubsequences: false).first.map(String.init) ?? "").uppercased()) { n = "_" + n }
     if n.utf8.count > 240 {
         var out = "", size = 0
@@ -193,10 +194,14 @@ final class ZipWriter {
         let n = Data(name.utf8)
         let (tm, dt) = ZipWriter.dos(mtime)
         let off = at, big = size >= 0xFFFFFFFF
-        let extra = big ? le16(1) + le16(16) + le64(size) + le64(size) : Data()
+        var extra = Data()
+        if big { extra.append(le16(1)); extra.append(le16(16)); extra.append(le64(size)); extra.append(le64(size)) }
         let sz: UInt64 = big ? 0xFFFFFFFF : size
-        try put(le32(0x04034B50) + le16(big ? 45 : 20) + le16(0x0800) + le16(0) + le16(Int(tm)) + le16(Int(dt))
-                + le32(UInt64(crc)) + le32(sz) + le32(sz) + le16(n.count) + le16(extra.count) + n + extra)
+        var h = le32(0x04034B50)
+        h.append(le16(big ? 45 : 20)); h.append(le16(0x0800)); h.append(le16(0)); h.append(le16(Int(tm))); h.append(le16(Int(dt)))
+        h.append(le32(UInt64(crc))); h.append(le32(sz)); h.append(le32(sz)); h.append(le16(n.count)); h.append(le16(extra.count))
+        h.append(n); h.append(extra)
+        try put(h)
         entries.append((n, crc, size, tm, dt, off, dir))
     }
 
@@ -221,19 +226,32 @@ final class ZipWriter {
             var vals: [UInt64] = []
             if bigSize { vals += [e.size, e.size] }
             if bigOff { vals.append(e.off) }
-            let extra = vals.isEmpty ? Data() : le16(1) + le16(8 * vals.count) + vals.reduce(Data()) { $0 + le64($1) }
+            var extra = Data()
+            if !vals.isEmpty {
+                extra.append(le16(1)); extra.append(le16(8 * vals.count))
+                for v in vals { extra.append(le64(v)) }
+            }
             let sz: UInt64 = bigSize ? 0xFFFFFFFF : e.size
-            try put(le32(0x02014B50) + le16(45) + le16(extra.isEmpty ? 20 : 45) + le16(0x0800) + le16(0) + le16(Int(e.tm))
-                    + le16(Int(e.dt)) + le32(UInt64(e.crc)) + le32(sz) + le32(sz) + le16(e.name.count) + le16(extra.count)
-                    + le16(0) + le16(0) + le16(0) + le32(e.dir ? 0x10 : 0) + le32(bigOff ? 0xFFFFFFFF : e.off) + e.name + extra)
+            var h = le32(0x02014B50)
+            h.append(le16(45)); h.append(le16(extra.isEmpty ? 20 : 45)); h.append(le16(0x0800)); h.append(le16(0))
+            h.append(le16(Int(e.tm))); h.append(le16(Int(e.dt))); h.append(le32(UInt64(e.crc))); h.append(le32(sz)); h.append(le32(sz))
+            h.append(le16(e.name.count)); h.append(le16(extra.count)); h.append(le16(0)); h.append(le16(0)); h.append(le16(0))
+            h.append(le32(e.dir ? 0x10 : 0)); h.append(le32(bigOff ? 0xFFFFFFFF : e.off)); h.append(e.name); h.append(extra)
+            try put(h)
         }
         let cdEnd = at, count = UInt64(entries.count), cdSize = cdEnd - cdStart
         if count >= 0xFFFF || cdStart >= 0xFFFFFFFF || cdSize >= 0xFFFFFFFF {
-            try put(le32(0x06064B50) + le64(44) + le16(45) + le16(45) + le32(0) + le32(0) + le64(count) + le64(count) + le64(cdSize) + le64(cdStart))
-            try put(le32(0x07064B50) + le32(0) + le64(cdEnd) + le32(1))
-            try put(le32(0x06054B50) + le16(0) + le16(0) + le16(0xFFFF) + le16(0xFFFF) + le32(0xFFFFFFFF) + le32(0xFFFFFFFF) + le16(0))
+            var z = le32(0x06064B50)
+            for d in [le64(44), le16(45), le16(45), le32(0), le32(0), le64(count), le64(count), le64(cdSize), le64(cdStart)] { z.append(d) }
+            var loc = le32(0x07064B50)
+            for d in [le32(0), le64(cdEnd), le32(1)] { loc.append(d) }
+            var end = le32(0x06054B50)
+            for d in [le16(0), le16(0), le16(0xFFFF), le16(0xFFFF), le32(0xFFFFFFFF), le32(0xFFFFFFFF), le16(0)] { end.append(d) }
+            try put(z); try put(loc); try put(end)
         } else {
-            try put(le32(0x06054B50) + le16(0) + le16(0) + le16(Int(count)) + le16(Int(count)) + le32(cdSize) + le32(cdStart) + le16(0))
+            var end = le32(0x06054B50)
+            for d in [le16(0), le16(0), le16(Int(count)), le16(Int(count)), le32(cdSize), le32(cdStart), le16(0)] { end.append(d) }
+            try put(end)
         }
         try fh.close()
     }
