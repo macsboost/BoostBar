@@ -1,0 +1,216 @@
+name: Linux Build (beta)
+
+# Builds the Linux edition (Python + GTK 3, linux/) into boostbar_<VERSION>_amd64.deb, installs it, runs its
+# self-test, draws snapshots, starts it under a virtual display, and installs it on clean Debian 12 and Ubuntu 22.04.
+# On a push of a v* tag or a push to main, it then adds the .deb to that version's GitHub release, if the Mac or
+# Windows workflow has made one (draft or published). It never creates, publishes or edits a release.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: ["linux/**", ".github/workflows/linux.yml", "VERSION"]
+  push:
+    branches: [main]
+    tags: ["v*"]          # (path filters don't apply to tag pushes)
+    paths: ["linux/**", ".github/workflows/linux.yml", "VERSION"]
+
+permissions:
+  contents: write         # to add the .deb to an existing release
+
+concurrency:
+  group: linux-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install GTK, the tray library and test tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q python3-gi python3-gi-cairo python3-cairo gir1.2-gtk-3.0 \
+            gir1.2-ayatanaappindicator3-0.1 xvfb xcompmgr imagemagick lintian
+
+      - name: Build the .deb (amd64, and the same files as arm64)
+        run: |
+          linux/packaging/build-deb.sh
+          BOOSTBAR_DEB_ARCH=arm64 linux/packaging/build-deb.sh
+
+      - name: Lintian (packaging advice; doesn't fail the build)
+        run: lintian --no-tag-display-limit build/linux/*.deb || true
+
+      - name: Install it
+        run: sudo apt-get install -y ./build/linux/boostbar_*_amd64.deb
+
+      - name: Self-test
+        run: boostbar --selftest
+
+      - name: Snapshots (the bar, tray icon, weather icons, a chart, and the Settings pages)
+        run: |
+          boostbar --snapshot snapshots
+          xvfb-run -a -s "-screen 0 1600x900x24" boostbar --snapshot-ui snapshots
+          # the live radar and forecast (needs the weather services; a hiccup there doesn't fail the build)
+          boostbar --snapshot-radar snapshots || echo "::warning::the live radar or forecast couldn't be fetched"
+
+
+      - name: Smoke test (starts on a virtual display, keeps running; idle cost on this runner)
+        run: |
+          export XDG_CONFIG_HOME="$RUNNER_TEMP/cfg"
+          Xvfb :91 -screen 0 1600x900x24 & XV=$!
+          sleep 2
+          DISPLAY=:91 xcompmgr & CM=$!     # a compositor, as every common desktop has (the lights need one)
+          sleep 1
+          DISPLAY=:91 boostbar > "$RUNNER_TEMP/boostbar.log" 2>&1 & PID=$!
+          sleep 15
+          if ! kill -0 "$PID" 2>/dev/null; then echo "::error::BoostBar quit within 15 s"; cat "$RUNNER_TEMP/boostbar.log"; exit 1; fi
+          DISPLAY=:91 import -window root snapshots/smoke_desktop.png || true
+          t() { awk '{print $14 + $15}' /proc/$PID/stat; }
+          T0=$(t); sleep 60; T1=$(t)
+          if ! kill -0 "$PID" 2>/dev/null; then echo "::error::BoostBar quit while idle"; cat "$RUNNER_TEMP/boostbar.log"; exit 1; fi
+          HZ=$(getconf CLK_TCK)
+          echo "Idle CPU over 60 s on the CI runner (a virtual machine): $(( (T1 - T0) * 1000 / HZ )) ms of CPU time"
+          kill "$PID"; sleep 1
+          echo "--- log"; cat "$RUNNER_TEMP/boostbar.log"
+          # again with the holiday lights on (the Show, which always moves) and keep-awake hot corners set
+          python3 - <<'PY'
+          import json, os
+          p = os.path.join(os.environ["XDG_CONFIG_HOME"], "boostbar", "settings.json")
+          s = json.load(open(p)); s.update(lights_on=True, welcome_shown=True); json.dump(s, open(p, "w"))
+          PY
+          DISPLAY=:91 boostbar > "$RUNNER_TEMP/boostbar2.log" 2>&1 & PID=$!
+          sleep 10
+          if ! kill -0 "$PID" 2>/dev/null; then echo "::error::BoostBar with lights quit"; cat "$RUNNER_TEMP/boostbar2.log"; exit 1; fi
+          DISPLAY=:91 import -window root snapshots/smoke_lights.png || true
+          T0=$(t); sleep 30; T1=$(t)
+          echo "With the holiday lights animating, over 30 s: $(( (T1 - T0) * 1000 / HZ )) ms of CPU time"
+          kill "$PID"; kill "$CM" "$XV" || true
+          echo "--- log"; cat "$RUNNER_TEMP/boostbar2.log"
+
+      - name: Install on clean Debian 12 and Ubuntu 22.04 (dependencies come from apt)
+        run: |
+          # (a mirror mid-sync can 404 a dependency: try each one twice)
+          for img in debian:12 ubuntu:22.04; do
+            echo "=== $img"
+            docker run --rm -v "$PWD/build/linux:/deb:ro" "$img" bash -c \
+              "for t in 1 2; do apt-get update -q >/dev/null && DEBIAN_FRONTEND=noninteractive apt-get install -y -q /deb/boostbar_*_amd64.deb >/dev/null && break; sleep 20; done; boostbar --version && boostbar --selftest"
+          done
+
+      - name: Attach the .deb to the GitHub release (a v* tag or main only; never creates a release)
+        # Pull requests, manual runs and other branches log that they skipped, then dry-run the lookup.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: linux/packaging/attach-release.sh --wait 60
+
+      - name: Print the snapshots into the log (base64, between IMG_BEGIN and IMG_END)
+        if: always()
+        run: |
+          for f in snapshots/*.png; do
+            [ -f "$f" ] || continue
+            echo "IMG_BEGIN $(basename "$f")"; base64 -w 4000 "$f"; echo "IMG_END"
+          done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BoostBar-Linux-deb
+          path: |
+            build/linux/boostbar_*.deb
+            build/linux/boostbar_*.deb.sha256
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: BoostBar-Linux-snapshots
+          path: snapshots/
+
+  gnome-top-bar:
+    # The GNOME Shell extension: its metadata and a lint, then a real GNOME Shell 46 (Ubuntu 24.04) on a virtual
+    # display with the extension and the app running, screenshotted. Builds its own copy of the .deb.
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check metadata.json
+        run: |
+          python3 - <<'PY'
+          import json, os
+          d = "linux/gnome-extension/boostbar@macsboost.com"
+          m = json.load(open(os.path.join(d, "metadata.json")))
+          assert m["uuid"] == os.path.basename(d), "uuid must match its folder"
+          assert m["shell-version"] == ["46"], "shell-version should be the tested ones: %r" % m["shell-version"]
+          for k in ("name", "description", "url"):
+              assert m.get(k), "missing " + k
+          print("metadata.json ok:", m["uuid"], m["shell-version"])
+          PY
+
+      - name: Lint the extension (ESLint with a GJS config)
+        run: |
+          npm install --no-save --no-audit --no-fund eslint@9 @eslint/js@9 >/dev/null
+          npx eslint -c linux/gnome-extension/eslint.config.mjs linux/gnome-extension
+
+      - name: Install GNOME Shell, BoostBar's needs and test tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q gnome-shell gnome-shell-extension-prefs dbus-x11 xvfb imagemagick \
+            python3-gi python3-gi-cairo python3-cairo gir1.2-gtk-3.0 gir1.2-ayatanaappindicator3-0.1 zip
+          gnome-shell --version
+
+      - name: Build and install the .deb, pack the extension zip
+        run: |
+          linux/packaging/build-deb.sh
+          sudo apt-get install -y -q ./build/linux/boostbar_*_amd64.deb
+          linux/gnome-extension/pack.sh
+          unzip -l build/linux/boostbar@macsboost.com.shell-extension.zip
+
+      - name: GNOME Shell 46 on a virtual display, with the extension and the app
+        run: |
+          mkdir -p snapshots
+          export XDG_RUNTIME_DIR="$(mktemp -d)"; chmod 700 "$XDG_RUNTIME_DIR"
+          export XDG_CONFIG_HOME="$RUNNER_TEMP/cfg" XDG_SESSION_TYPE=x11 XDG_CURRENT_DESKTOP=GNOME LIBGL_ALWAYS_SOFTWARE=1
+          dbus-run-session -- bash -ec '
+            Xvfb :93 -screen 0 1280x800x24 & XV=$!; sleep 2; export DISPLAY=:93
+            gsettings set org.gnome.shell disable-user-extensions false
+            gsettings set org.gnome.shell enabled-extensions "[\"boostbar@macsboost.com\"]"
+            gnome-shell --x11 --replace > "$RUNNER_TEMP/shell.log" 2>&1 & SH=$!
+            sleep 20
+            kill -0 $SH || { echo "::error::GNOME Shell did not start"; cat "$RUNNER_TEMP/shell.log"; exit 1; }
+            ext_state() {   # the Shell says what state the extension is in: 1 = enabled and running, 3 = error
+              gdbus call --session --dest org.gnome.Shell --object-path /org/gnome/Shell \
+                --method org.gnome.Shell.Extensions.GetExtensionInfo boostbar@macsboost.com 2>&1 | tee -a "$RUNNER_TEMP/ext.txt" | cut -c1-600
+            }
+            ext_state
+            import -window root -crop 1280x48+0+0 snapshots/topbar_not_running.png
+            boostbar > "$RUNNER_TEMP/app.log" 2>&1 & APP=$!
+            sleep 15
+            kill -0 $APP || { echo "::error::BoostBar quit"; cat "$RUNNER_TEMP/app.log"; exit 1; }
+            import -window root -crop 1280x48+0+0 snapshots/topbar.png
+            import -window root -resize 50% snapshots/topbar_desktop.png
+            echo "--- readings over D-Bus"
+            gdbus call --session --dest com.macsboost.boostbar --object-path /com/macsboost/boostbar \
+              --method com.macsboost.boostbar.Bar1.GetReadings | cut -c1-400
+            ext_state
+            kill $APP; sleep 1; kill $SH $XV || true
+          '
+          echo "--- GNOME Shell log (BoostBar lines and errors)"
+          grep -i -E "boostbar|JS ERROR|extension" "$RUNNER_TEMP/shell.log" | head -40 || true
+          echo "--- app log"; cat "$RUNNER_TEMP/app.log"
+          grep -q "'state': <1.0>" "$RUNNER_TEMP/ext.txt" || { echo "::error::the extension isn't running (state 1)"; exit 1; }
+          grep -q "JS ERROR" "$RUNNER_TEMP/shell.log" && { echo "::error::the Shell logged a JavaScript error"; exit 1; } || true
+
+      - name: Print the top bar snapshots into the log (base64, between IMG_BEGIN and IMG_END)
+        if: always()
+        run: |
+          for f in snapshots/*.png; do
+            [ -f "$f" ] || continue
+            echo "IMG_BEGIN $(basename "$f")"; base64 -w 4000 "$f"; echo "IMG_END"
+          done
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: BoostBar-Linux-gnome-top-bar
+          path: |
+            snapshots/
+            build/linux/boostbar@macsboost.com.shell-extension.zip

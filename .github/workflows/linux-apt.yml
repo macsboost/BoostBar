@@ -1,0 +1,126 @@
+name: Linux apt repository (beta)
+
+# The beta channel for apt. Beta packages are <VERSION>~beta<N>, where N is the number in linux/BETA.
+#
+# test: builds the amd64 and arm64 packages and a signed apt repository from them
+# (linux/packaging/build-apt-repo.sh), then proves it works on an Intel/AMD runner and an ARM one: a clean Debian 12
+# and Ubuntu 22.04 add the repository and `apt install boostbar` from it, and a tampered copy is refused. This
+# signs with a throwaway key made for the run.
+#
+# publish: only on a push to the `linux` branch, only when the repository has the secret APT_SIGNING_KEY, and only
+# when this beta number isn't published yet. So a beta goes out when Mac (or someone he asks) raises the number
+# in linux/BETA and pushes; ordinary pushes publish nothing. It is signed with Mac's key and pushed to the
+# gh-pages branch under apt/, which GitHub Pages serves at https://macsboost.github.io/BoostBar/apt.
+# It never touches GitHub releases, tags or VERSION.
+on:
+  pull_request:
+    paths: ["linux/**", ".github/workflows/linux-apt.yml", "VERSION"]
+  push:
+    branches: [linux]
+    paths: ["linux/**", ".github/workflows/linux-apt.yml", "VERSION"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-apt-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the beta packages
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q apt-utils gnupg >/dev/null
+          export BOOSTBAR_DEB_VERSION="$(tr -d '[:space:]' < VERSION)~beta$(tr -d '[:space:]' < linux/BETA)"
+          for a in amd64 arm64; do BOOSTBAR_DEB_ARCH=$a linux/packaging/build-deb.sh; done
+          echo "DEBVER=$BOOSTBAR_DEB_VERSION" >> "$GITHUB_ENV"
+
+      - name: Test repository, signed with a throwaway key
+        run: |
+          export GNUPGHOME="$(mktemp -d)"; chmod 700 "$GNUPGHOME"
+          gpg --batch --passphrase '' --quick-gen-key "BoostBar apt TEST (throwaway)" ed25519 sign 1d
+          linux/packaging/build-apt-repo.sh "$RUNNER_TEMP/repo" build/linux/boostbar_${DEBVER}_*.deb
+          gpgv --keyring "$RUNNER_TEMP/repo/boostbar-archive-keyring.gpg" "$RUNNER_TEMP/repo/dists/beta/InRelease" >/dev/null
+          echo "InRelease signature verifies"
+          # a second copy with one byte added to each package list: apt must refuse it
+          cp -r "$RUNNER_TEMP/repo" "$RUNNER_TEMP/tampered"
+          for p in "$RUNNER_TEMP"/tampered/dists/beta/main/binary-*/Packages; do echo >> "$p"; gzip -9nk -f "$p"; done
+
+      - name: apt install from it on clean Debian 12 and Ubuntu 22.04; a tampered copy is refused
+        run: |
+          (cd "$RUNNER_TEMP/repo" && python3 -m http.server 8099 >/dev/null 2>&1 &)
+          (cd "$RUNNER_TEMP/tampered" && python3 -m http.server 8098 >/dev/null 2>&1 &)
+          sleep 2
+          add='install -d -m 0755 /etc/apt/keyrings && cp /repo/boostbar-archive-keyring.gpg /etc/apt/keyrings/boostbar.gpg && echo "deb [signed-by=/etc/apt/keyrings/boostbar.gpg] http://localhost:PORT beta main" > /etc/apt/sources.list.d/boostbar.list'
+          for img in debian:12 ubuntu:22.04; do
+            echo "=== $img on $(uname -m)"
+            docker run --rm --network host -v "$RUNNER_TEMP/repo:/repo:ro" "$img" bash -ec "
+              ${add/PORT/8099}
+              for t in 1 2; do apt-get update -q >/dev/null && DEBIAN_FRONTEND=noninteractive apt-get install -y -q boostbar >/dev/null && break; sleep 20; done
+              dpkg-query -W -f='\${Package} \${Version} \${Architecture}\n' boostbar; boostbar --selftest | tail -1"
+          done
+          echo "=== tampered copy (must be refused)"
+          if docker run --rm --network host -v "$RUNNER_TEMP/repo:/repo:ro" debian:12 bash -ec "
+              ${add/PORT/8098}
+              apt-get update -q -o Dir::Etc::sourcelist=sources.list.d/boostbar.list -o Dir::Etc::sourceparts=- 2>&1 | tee /tmp/u.txt
+              ! grep -q -E '^E:' /tmp/u.txt"; then
+            echo "::error::apt accepted a tampered package list"; exit 1
+          fi
+          echo "apt refused the tampered copy"
+
+  publish:
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/linux'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write       # to push the repository to gh-pages
+    env:
+      HAS_KEY: ${{ secrets.APT_SIGNING_KEY != '' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Is this beta number already published?
+        id: need
+        run: |
+          DEBVER="$(tr -d '[:space:]' < VERSION)~beta$(tr -d '[:space:]' < linux/BETA)"
+          echo "DEBVER=$DEBVER" >> "$GITHUB_ENV"
+          git fetch -q origin gh-pages:gh-pages 2>/dev/null || true
+          if [[ "$HAS_KEY" != "true" ]]; then echo "No APT_SIGNING_KEY secret: not publishing."; echo "go=false" >> "$GITHUB_OUTPUT"
+          elif git ls-tree -r --name-only gh-pages 2>/dev/null | grep -qF "boostbar_${DEBVER}_amd64.deb"; then
+            echo "boostbar $DEBVER is already published: not publishing. Raise the number in linux/BETA to put out a new beta."; echo "go=false" >> "$GITHUB_OUTPUT"
+          else echo "boostbar $DEBVER is new: publishing."; echo "go=true" >> "$GITHUB_OUTPUT"; fi
+
+      - name: Build, sign with Mac's key and push to gh-pages
+        if: steps.need.outputs.go == 'true'
+        env:
+          APT_SIGNING_KEY: ${{ secrets.APT_SIGNING_KEY }}
+          APT_SIGNING_PASSPHRASE: ${{ secrets.APT_SIGNING_PASSPHRASE }}
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q apt-utils gnupg >/dev/null
+          for a in amd64 arm64; do BOOSTBAR_DEB_VERSION="$DEBVER" BOOSTBAR_DEB_ARCH=$a linux/packaging/build-deb.sh; done
+          export GNUPGHOME="$(mktemp -d)"; chmod 700 "$GNUPGHOME"
+          printf '%s\n' "$APT_SIGNING_KEY" | gpg --batch --import
+          if git show-ref -q refs/heads/gh-pages; then git worktree add -q site gh-pages
+          else git worktree add -q --detach site && (cd site && git checkout -q --orphan gh-pages && git rm -rfq . && touch .nojekyll); fi
+          POOL=site/apt/pool/main/b/boostbar
+          mkdir -p "$POOL"
+          # keep the four newest earlier betas of each kind, so a bad one can be stepped back from
+          for a in amd64 arm64; do ls "$POOL"/*_$a.deb 2>/dev/null | sort -V | head -n -4 | xargs -r rm -f; done
+          rm -rf site/apt/dists
+          linux/packaging/build-apt-repo.sh site/apt build/linux/boostbar_${DEBVER}_*.deb
+          cp linux/packaging/apt-index.html site/apt/index.html
+          touch site/.nojekyll
+          cd site
+          git add -A
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -q -m "apt beta: boostbar $DEBVER"
+          git push -q origin gh-pages
+          echo "Published boostbar $DEBVER to https://macsboost.github.io/BoostBar/apt"

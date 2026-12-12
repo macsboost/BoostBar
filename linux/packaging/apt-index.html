@@ -1,0 +1,16 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>BoostBar for Linux (beta): apt repository</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>body{font:16px/1.5 system-ui,sans-serif;max-width:44em;margin:3em auto;padding:0 1em;color:#222}pre{background:#f3f3f3;padding:1em;overflow:auto;border-radius:6px}</style>
+<h1>BoostBar for Linux (beta)</h1>
+<p>This is the apt repository for the beta of BoostBar on Debian 12 or later and Ubuntu 22.04 or later, on Intel or AMD PCs (amd64) and ARM ones (arm64).
+Add it once, and <code>apt</code> installs BoostBar and keeps it up to date:</p>
+<pre>sudo install -d -m 0755 /etc/apt/keyrings
+sudo curl -fsSL -o /etc/apt/keyrings/boostbar.gpg https://macsboost.github.io/BoostBar/apt/boostbar-archive-keyring.gpg
+echo "deb [signed-by=/etc/apt/keyrings/boostbar.gpg] https://macsboost.github.io/BoostBar/apt beta main" | sudo tee /etc/apt/sources.list.d/boostbar.list
+sudo apt update
+sudo apt install boostbar</pre>
+<p>To remove it: <code>sudo apt remove boostbar</code>, then delete
+<code>/etc/apt/sources.list.d/boostbar.list</code> and <code>/etc/apt/keyrings/boostbar.gpg</code>.</p>
+<p>More about BoostBar: <a href="https://biz-cord.com/boostbar">biz-cord.com/boostbar</a></p>

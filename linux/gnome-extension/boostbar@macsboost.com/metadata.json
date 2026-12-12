@@ -1,0 +1,8 @@
+{
+  "uuid": "boostbar@macsboost.com",
+  "name": "BoostBar (beta)",
+  "description": "Shows BoostBar in the top bar: googly eyes, the network graph, CPU, memory and CPU temperature, with BoostBar's menu. Needs the BoostBar app (the readings come from it). Beta.",
+  "shell-version": ["46"],
+  "url": "https://github.com/macsboost/BoostBar",
+  "version-name": "1.0 beta"
+}

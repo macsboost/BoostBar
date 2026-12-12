@@ -1,0 +1,3 @@
+/* BoostBar in the top bar: the drawing does the rest */
+.boostbar-button { -natural-hpadding: 4px; -minimum-hpadding: 2px; }
+.boostbar-area { padding: 0; }
