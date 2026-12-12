@@ -278,24 +278,67 @@ Formatting is left out (the copy goes as `text`) when HTML and RTF together exce
 it off. Over Bluetooth a bundle above 32 KB goes as its plain text: same `id`, `ctr` and `origin`, `kind` `"text"`,
 `sha256` equal to `tsha`. `image/gif` is also an accepted picture type from 0.4.15.
 
-## 11. Files sent when pasted (0.4.15)
+## 11. Files sent when pasted (0.4.15; resumable from 0.4.16)
 
-A bigger copy of files (up to 64 GB, 20,000 files) has `kind` `"offer"`. Its data is only the manifest of
-section 9; `start` carries `count`, `lines` and `total` (bytes of all files). It is sent on network sessions only.
-The receiver puts a promise of the files on its clipboard and fetches them when something asks for them: a paste.
-(The Linux app fetches at once.) The machine that copied them serves the offer for the keep time; the receiver
-withdraws its promise after the same time.
+A bigger copy of files (over 8 MB or 500 files, up to 64 GB and 20,000 files) has `kind` `"offer"`. Its data is
+only the manifest of section 9; `start` carries `count`, `lines` and `total` (bytes of all files). It is sent on
+network sessions only. The receiver puts the files on its clipboard without their data (a pasteboard promise on the
+Mac, Explorer's virtual files on Windows; the Linux app fetches at once) and fetches them when they are pasted.
 
-On the network session to the offer's `origin`:
+An offer can be started for 15 minutes after the copy; while a fetch makes progress it stays available, and it
+stays available for 15 minutes after the last progress. The machine that copied the files keeps its offers on disk,
+so it still serves them after a restart.
+
+A fetch is made of attempts. Each attempt, on the network session to the offer's `origin`:
 
 | Message | Direction | Meaning |
 |---|---|---|
-| `{"t":"fetch","id":<copy id>,"fid":<16 hex>}` | receiver → origin | send the files of this offer |
-| `{"t":"fstart","fid":…,"size":<total>}` | origin → receiver | they follow |
-| chunk frames with the 8 bytes of `fid` as their id | origin → receiver | every file's bytes, in manifest order, in pieces of up to 256 KB |
-| `{"t":"fend","fid":…,"sha256":<hex>}` | origin → receiver | all sent; the hash is of the whole stream |
-| `{"t":"fcancel","fid":…,"note":…}` | either | stopped: refused, cancelled, or a file changed since it was copied |
+| `{"t":"fetch","id":<copy id>,"fid":<16 hex>,"need":[[i,have,sha],…]}` | receiver → origin | send these files of the offer: file `i` (manifest order), of which the receiver already has the first `have` bytes, whose SHA-256 is `sha` (null when `have` is 0) |
+| `{"t":"fstart","fid":…}` | origin → receiver | the attempt begins |
+| `{"t":"ffile","fid":…,"i":…,"off":…}` then chunk frames (id: the 8 bytes of `fid`, up to 256 KB each) | origin → receiver | file `i` from byte `off` to its end |
+| `{"t":"fdone","fid":…,"i":…,"sha256":…}` | origin → receiver | file `i` complete; the hash is of the whole file |
+| `{"t":"fsame","fid":…,"i":…}` | origin → receiver | the receiver already has all of file `i` (its hash matched) |
+| `{"t":"fskip","fid":…,"i":…,"note":…}` | origin → receiver | file `i` won't come: it changed since it was copied (size, date or the receiver's part no longer match) or can't be read |
+| `{"t":"fend","fid":…}` | origin → receiver | every file asked for has been answered |
+| `{"t":"fcancel","fid":…,"note":…}` | either | stopped: refused (`no longer available`, `only sent over the network`), cancelled, or given up |
 
-The origin reads the files from where they were copied and stops if a size no longer matches. The receiver writes
-each file as it arrives and accepts the result only if every file is complete and the hash matches. A fetch with
-nothing arriving for 30 s has failed.
+The receiver checks each file's hash when it is complete; a mismatch starts that file again (once). An attempt that
+ends early (connection lost, 30 s with nothing arriving) is followed by a new attempt with a new `fid` as soon as a
+network session is back, asking only for what is still missing. The fetch gives up after 15 minutes without
+progress. Without disk space for what remains, it pauses. Files received lately (and parts of files) are kept for
+15 minutes and reused when the same files (same name, size and date) are offered again; the sender's check of the
+part's hash decides.
+
+Both machines keep the computer from idle sleep while a fetch runs.
+
+## 12. Names the disk refuses (0.4.16)
+
+Received names are kept exactly as sent (only `""`, `.`, `..` and NUL are replaced). Each file and folder is first
+written under its exact name. When the disk refuses it (a character or name Windows can't hold, a name too long,
+or a name it treats as the same as one already written, such as `Report.txt` and `report.txt`), that file, or that
+folder with everything in it, goes into a .zip in the same place, holding the exact name and date. The zip is
+named after the original with `<>:"/\|?*` and control characters as `_`, trailing dots and spaces removed, a `_`
+before a Windows device name, shortened (whole characters, then `…`) past 240 bytes, then `.zip`, with ` (2)` and
+so on when taken. The zip has no compression, UTF-8 names, and ZIP64 when needed.
+
+On Windows the virtual-file list Explorer receives applies the same rule ahead of time: every path part must be a
+name Windows can hold, unique (ignoring case) in its folder, and the path shorter than 260 characters.
+
+## 13. Macs that share Apple's clipboard (0.4.16)
+
+Macs signed in to one Apple Account pass copies to each other through Universal Clipboard. ClipBridge learns which
+Macs these are and sends such a set one copy between them.
+
+* **Learning.** When a Mac's clipboard gets a copy marked as coming from another Apple device and it matches a copy
+  ClipBridge recently brought (by hash, plain-text hash, picture size, or top-level file names), the Mac records
+  that it shares Apple's clipboard with the Mac the copy came from (the Mac it was copied on, or the only other Mac
+  in the group), with how long Apple took. Members tell each other with
+  `{"t":"apple_pairs","pairs":{"<id>|<id>":{"seen","delay","misses","at"}}}`, on connecting and on every change.
+  A pair counts while seen within the last hour and missed fewer than 2 times in a row.
+* **Sending** text, formatted text, pictures and small files (not offers): for each set of linked Macs, the sender
+  sends the copy to one (itself when it is in the set, else the one with the best connection) and to each other Mac
+  `{"t":"expect","id","ctr","origin","kind","keys":[…],"via":<mid>}`.
+* A Mac that gets an `expect` keeps its keys, so when Apple's clipboard brings the copy it is recognised (not sent on
+  as a new copy), and answers `{"t":"expect_ok","id"}`.
+* The sender waits, after the chosen Mac has the copy, about twice the learned delay (2 to 8 s). A Mac that hasn't
+  answered gets the copy directly, and the pair's misses go up.
