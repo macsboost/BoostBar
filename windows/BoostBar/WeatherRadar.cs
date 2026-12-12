@@ -116,6 +116,8 @@ namespace BoostBar
 
         /// NEXRAD covers the contiguous United States (this mosaic doesn't reach Alaska, Hawaii or anywhere abroad).
         public static bool Covers(double lat, double lon) => lat > 23 && lat < 51 && lon > -127 && lon < -65;
+        /// Whether a radar source reaches the place: RainViewer's mosaic is worldwide, NEXRAD's stops at the US border.
+        public static bool Covers(RadarStyle s, double lat, double lon) => s == RadarStyle.RainViewer || Covers(lat, lon);
 
         /// One tile and where it lands on the picture, as a share of the picture's width and height (origin top-left).
         public struct Placed { public int X, Y; public RectangleF Rect; }
@@ -144,6 +146,8 @@ namespace BoostBar
         double widthMeters = Meters(RadarSpan.Regional).Value;
         (double Lat, double Lon)? center;
         Bitmap basemap;
+        /// The map under the radar came from OpenStreetMap (its credit is drawn on it), not the Mesonet's state lines.
+        bool basemapIsOsm;
         Bitmap[] frames = new Bitmap[0];
         DateTime? loadedAt;
         bool loading;
@@ -163,7 +167,7 @@ namespace BoostBar
 
         public async Task RefreshIfNeeded(double lat, double lon, double width, RadarStyle wanted = RadarStyle.RainViewer)
         {
-            if (!Covers(lat, lon) || loading) return;
+            if (!Covers(wanted, lat, lon) || loading) return;
             var restyled = wanted != style;
             style = wanted;
             var moved = !center.HasValue || Math.Abs(center.Value.Lat - lat) > 0.05 || Math.Abs(center.Value.Lon - lon) > 0.05 || Math.Abs(width - widthMeters) > 1 || restyled;
@@ -183,8 +187,16 @@ namespace BoostBar
                     })).ConfigureAwait(false);
                     return tiles.Any(t => t.Bytes != null) ? Compose(tiles.Where(t => t.Bytes != null).Select(t => (t.t.Rect, t.Bytes))) : null;
                 }
-                // the borders rarely change (the service caches them for two weeks); the radar is fetched fresh
-                var borders = basemap != null ? Task.FromResult<Bitmap>(null) : Borders(Layer, zoom);
+                // the map: OpenStreetMap (OpenFreeMap's tiles, drawn by OsmMap); if those can't be had, the Mesonet's state
+                // and county lines in the US, and plain ground elsewhere. The radar is fetched fresh each time.
+                var osm = basemap != null ? Task.FromResult<(Bitmap Map, Func<double, double, PointF> Project)?>(null) : OsmMap.Render(lat, lon, width, Width, Height, Px);
+                var borders = Task.Run(async () =>
+                {
+                    if (basemap != null) return null;
+                    try { var m = await osm.ConfigureAwait(false); if (m != null) { basemapIsOsm = true; return m.Value.Map; } } catch { }
+                    basemapIsOsm = false;
+                    return Covers(lat, lon) ? await Borders(Layer, zoom).ConfigureAwait(false) : null;
+                });
                 Task<Bitmap[]> radar;
                 var newAges = Lags;
                 if (style == RadarStyle.RainViewer)
@@ -322,6 +334,12 @@ namespace BoostBar
                     g.DrawString(across, Small, b, r.Right - 5 - g.MeasureString(across, Small).Width, r.Bottom - 16);
                 }
                 if (!string.IsNullOrEmpty(place)) g.DrawString(place, Small, b, r.X + 5, r.Y + 4);
+            }
+            if (basemapIsOsm && basemap != null)
+            {
+                using (var tiny = new Font("Segoe UI", 7f, GraphicsUnit.Pixel))
+                using (var b = new SolidBrush(Color.FromArgb(115, 255, 255, 255)))
+                    g.DrawString(OsmMap.Credit, tiny, b, r.Right - 5 - g.MeasureString(OsmMap.Credit, tiny).Width, r.Y + 3);
             }
         }
 

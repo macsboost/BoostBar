@@ -120,7 +120,7 @@ namespace BoostBar
             };
             Alerts.Changed += () => { strip.AlertBadge = AlertInfo.Badge && Alerts.Active.Count > 0; MarkDirty(); SettingsForm.RefreshOpen(); };
 
-            Weather.OnChange = () => { RefreshContent(); SettingsForm.RefreshOpen(); };
+            Weather.OnChange = () => { RefreshContent(); SettingsForm.RefreshOpen(); RadarForm.UpdateOpen(); };
             Weather.OnStationReading = SettingsForm.RefreshOpen;
             Weather.OnHoverFrame = () =>
             {
@@ -669,6 +669,7 @@ namespace BoostBar
                 return;
             }
             if (seg == Segment.Eyes) { HideHover(); EyesClicked(); }
+            else if (seg == Segment.Weather) { HideHover(); RadarForm.ShowFor(Weather); }      // the radar window
             else if (seg == Segment.Lights)
             {
                 HideHover();

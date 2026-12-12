@@ -106,6 +106,8 @@ final class WeatherRadar {
     private var loading = false
     private(set) var failed = false
     private var snapshotter: MKMapSnapshotter?
+    /// The map under the radar came from OpenStreetMap (its credit is drawn on it); false for Apple Maps.
+    private var baseIsOSM = false
     var onUpdate: (() -> Void)?
 
     var frameCount: Int { frames.count }
@@ -140,7 +142,36 @@ final class WeatherRadar {
         }
     }
 
+    /// The base map: OpenStreetMap (OpenFreeMap's tiles, drawn by OSMMap), or Apple Maps when those can't be had.
     private func takeSnapshot(lat: Double, lon: Double) {
+        OSMMap.render(lat: lat, lon: lon, widthMeters: widthMeters, size: Self.size) { [weak self] img, project in
+            guard let self else { return }
+            guard let img, let project else {
+                self.appleSnapshot(lat: lat, lon: lon); return
+            }
+            self.base = img; self.baseIsOSM = true
+            self.layOut(lat: lat, lon: lon, unit: project)
+            self.loadTiles()
+        }
+    }
+
+    /// Which radar tiles cover the picture, given where a place lands on it (fractions from the top left).
+    private func layOut(lat: Double, lon: Double, unit: (Double, Double) -> CGPoint) {
+        let zoom = self.zoom
+        let t = TileMath.tile(lat: lat, lon: lon, zoom: zoom)
+        var out: [(key: String, x: Int, y: Int, rect: CGRect)] = []
+        for dy in -2...2 { for dx in -2...2 {
+            let x = t.x + dx, y = t.y + dy
+            guard x >= 0, y >= 0 else { continue }
+            let nw = TileMath.corner(x: x, y: y, zoom: zoom), se = TileMath.corner(x: x + 1, y: y + 1, zoom: zoom)
+            let a = unit(nw.lat, nw.lon), b = unit(se.lat, se.lon)
+            let r = CGRect(x: a.x, y: a.y, width: b.x - a.x, height: b.y - a.y)
+            if r.width > 0, r.height > 0, r.intersects(CGRect(x: 0, y: 0, width: 1, height: 1)) { out.append(("\(x)/\(y)", x, y, r)) }
+        } }
+        layout = out
+    }
+
+    private func appleSnapshot(lat: Double, lon: Double) {
         let o = MKMapSnapshotter.Options()
         let c = CLLocationCoordinate2D(latitude: lat, longitude: lon)
         o.region = MKCoordinateRegion(center: c, latitudinalMeters: widthMeters * Double(Self.size.height / Self.size.width),
@@ -156,7 +187,7 @@ final class WeatherRadar {
             guard let self else { return }
             self.snapshotter = nil
             guard let snap else { self.loading = false; self.failed = true; self.onUpdate?(); return }
-            self.base = snap.image
+            self.base = snap.image; self.baseIsOSM = false
             // Work out which way the snapshot's y axis runs rather than assume it: a point to the north either has
             // the smaller y (origin top-left) or the larger (origin bottom-left).
             let w = Double(WeatherRadar.size.width), h = Double(WeatherRadar.size.height)
@@ -168,18 +199,7 @@ final class WeatherRadar {
                 let y = topLeft ? Double(p.y) : h - Double(p.y)
                 return CGPoint(x: Double(p.x) / w, y: y / h)
             }
-            let zoom = self.zoom
-            let t = TileMath.tile(lat: lat, lon: lon, zoom: zoom)
-            var out: [(key: String, x: Int, y: Int, rect: CGRect)] = []
-            for dy in -2...2 { for dx in -2...2 {
-                let x = t.x + dx, y = t.y + dy
-                guard x >= 0, y >= 0 else { continue }
-                let nw = TileMath.corner(x: x, y: y, zoom: zoom), se = TileMath.corner(x: x + 1, y: y + 1, zoom: zoom)
-                let a = unit(nw.lat, nw.lon), b = unit(se.lat, se.lon)
-                let r = CGRect(x: a.x, y: a.y, width: b.x - a.x, height: b.y - a.y)
-                if r.width > 0, r.height > 0, r.intersects(CGRect(x: 0, y: 0, width: 1, height: 1)) { out.append(("\(x)/\(y)", x, y, r)) }
-            } }
-            self.layout = out
+            self.layOut(lat: lat, lon: lon, unit: unit)
             self.loadTiles()
         }
     }
@@ -285,6 +305,11 @@ final class WeatherRadar {
         if !isReady { caption = failed ? "Radar unavailable" : "Loading radar…" }
         else { let a = age(of: frame); caption = a == 0 ? "now" : "\(a) min ago" }
         (caption as NSString).draw(at: NSPoint(x: r.minX + 6, y: r.maxY - 15), withAttributes: small)
+        if baseIsOSM, base != nil {
+            let tiny: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 7), .foregroundColor: NSColor.white.withAlphaComponent(0.45)]
+            let w = (OSMMap.credit as NSString).size(withAttributes: tiny).width
+            (OSMMap.credit as NSString).draw(at: NSPoint(x: r.maxX - 5 - w, y: r.minY + 3), withAttributes: tiny)
+        }
         if isReady {
             let across = (metric ? String(format: "%.0f km", (widthMeters / 1000 / 10).rounded() * 10)
                                  : String(format: "%.0f mi", (widthMeters / 1609.344 / 10).rounded() * 10)) + " across"

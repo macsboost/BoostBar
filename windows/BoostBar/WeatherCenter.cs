@@ -297,6 +297,9 @@ namespace BoostBar
         bool StationIsLive => station?.LastHeard != null && (DateTime.UtcNow - station.LastHeard.Value).TotalSeconds < StationSilence;
 
         /// Current conditions: the provider's, with a station's readings laid over them while the station is talking.
+        /// The weather station, while it is talking, for the radar window.
+        public (string Name, WeatherNow Reading, List<LightningStrike> Strikes, DateTime? LastHeard)? StationSnapshot =>
+            StationIsLive ? (station.Name, station.Reading, station.Strikes, station.LastHeard) : ((string, WeatherNow, List<LightningStrike>, DateTime?)?)null;
         public WeatherNow Current => StationIsLive ? (report?.Now ?? new WeatherNow()).Overlaid(station.Reading) : report?.Now;
 
         DateTime? UpdatedAt
@@ -441,7 +444,7 @@ namespace BoostBar
             hoverTimer = null;
         }
 
-        bool ShowsRadar { get { var c = Prefs.WeatherCoordinate; return Prefs.WeatherRadar && c.HasValue && WeatherRadar.Covers(c.Value.Lat, c.Value.Lon); } }
+        bool ShowsRadar { get { var c = Prefs.WeatherCoordinate; return Prefs.WeatherRadar && c.HasValue && WeatherRadar.Covers(Prefs.WeatherRadarStyle, c.Value.Lat, c.Value.Lon); } }
 
         /// The loop plays through, then rests on the newest frame for a moment.
         int RadarFrame { get { var n = Radar.FrameCount; return n > 0 ? Math.Min(n - 1, radarStep % (n + 4)) : 0; } }
