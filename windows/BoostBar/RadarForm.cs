@@ -155,7 +155,7 @@ namespace BoostBar
                     foreach (var ch in s)
                     {
                         if (ch == '"' || ch == '\\') sb.Append('\\').Append(ch);
-                        else if (ch < 0x20 || ch == '<' || ch == '>' || ch == '&' || ch == ' ' || ch == ' ') sb.Append("\\u").Append(((int)ch).ToString("x4"));
+                        else if (ch < 0x20 || ch == '<' || ch == '>' || ch == '&' || ch == (char)0x2028 || ch == (char)0x2029) sb.Append("\\u").Append(((int)ch).ToString("x4"));
                         else sb.Append(ch);
                     }
                     return sb.Append('"').ToString();
