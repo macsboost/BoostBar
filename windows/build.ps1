@@ -16,6 +16,13 @@ if ($LASTEXITCODE) { throw "app build failed" }
 dotnet build windows/BoostBarSaver/BoostBarSaver.csproj -c Release -p:Version=$Version -o "$B/saver" --nologo
 if ($LASTEXITCODE) { throw "screen saver build failed" }
 
+# Signing (only when the workflow has set up the signing account; see windows/sign.ps1): BoostBar's own programs, before
+# they're packed. The four .scr files below are copies of the signed BoostBarSaver.exe; the installer and its
+# uninstaller are signed by Inno Setup through the same script.
+$sign = (Resolve-Path windows/sign.ps1).Path
+$signing = [bool]($env:BOOSTBAR_SIGN_METADATA -and $env:BOOSTBAR_SIGN_DLIB)
+& $sign "$B/app/BoostBar.exe" "$B/saver/BoostBarSaver.exe"
+
 # Licences: About ▸ Licenses opens THIRD-PARTY-NOTICES.txt next to BoostBar.exe
 Copy-Item LICENSE, THIRD-PARTY-NOTICES.txt "$B/app/"
 
@@ -58,7 +65,9 @@ Write-Host "Built $zip ($([math]::Round((Get-Item $zip).Length / 1MB, 1)) MB)"
 
 $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
 if (-not $iscc) { $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
-& $iscc "/DVersion=$Version" "/DBuildDir=$((Resolve-Path $B).Path)" windows/installer/BoostBar.iss
+$innoArgs = @("/DVersion=$Version", "/DBuildDir=$((Resolve-Path $B).Path)")
+if ($signing) { $innoArgs += @("/DSign", ('/Sboostbarsign=pwsh.exe -NoProfile -ExecutionPolicy Bypass -File $q' + $sign + '$q $f')) }
+& $iscc @innoArgs windows/installer/BoostBar.iss
 if ($LASTEXITCODE) { throw "installer build failed" }
 
 $exe = "$B/out/BoostBar-Setup.exe"

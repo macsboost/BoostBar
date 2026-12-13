@@ -25,6 +25,7 @@ on:
 
 permissions:
   contents: write
+  id-token: write      # signs in to Azure for code signing (OpenID Connect: no password or key is stored here)
 
 concurrency:
   group: windows-${{ github.ref }}
@@ -34,6 +35,16 @@ jobs:
   windows:
     runs-on: windows-latest
     timeout-minutes: 90
+    env:
+      # Code signing with Microsoft Artifact Signing (docs/windows-signing.md). None of these are secret: the sign-in is
+      # OpenID Connect to the app registration below, allowed only for this repository's main branch. Signing starts
+      # once SIGNING_PROFILE names the certificate profile.
+      AZURE_CLIENT_ID: 10ad0e6d-b485-47d5-97db-c11d7b525021
+      AZURE_TENANT_ID: 41575936-ff46-4d50-a2f8-bce731f60d25
+      AZURE_SUBSCRIPTION_ID: 2dcf6463-4c83-4e49-817f-bb7a0f5f3178
+      SIGNING_ENDPOINT: https://eus.codesigning.azure.net/
+      SIGNING_ACCOUNT: boostbar-signing
+      SIGNING_PROFILE: ""
     steps:
       - uses: actions/checkout@v4
 
@@ -47,6 +58,36 @@ jobs:
           if (-not (Get-Command iscc -ErrorAction SilentlyContinue) -and -not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
             choco install innosetup -y --no-progress
           }
+
+      # Code signing with Microsoft Artifact Signing, on builds of main only, once SIGNING_PROFILE (above) is set.
+      # Until then, and on pull requests, builds are unsigned as before.
+      - name: Sign in to Azure (for code signing)
+        id: azure
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && env.SIGNING_PROFILE != ''
+        uses: azure/login@v2
+        with:
+          client-id: ${{ env.AZURE_CLIENT_ID }}
+          tenant-id: ${{ env.AZURE_TENANT_ID }}
+          subscription-id: ${{ env.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Set up code signing
+        if: steps.azure.outcome == 'success'
+        shell: pwsh
+        run: |
+          $d = "$env:RUNNER_TEMP\artifact-signing"
+          New-Item -ItemType Directory -Force $d | Out-Null
+          # Microsoft's signing library for SignTool, from NuGet
+          Invoke-WebRequest https://www.nuget.org/api/v2/package/Microsoft.ArtifactSigning.Client -OutFile "$d\client.zip"
+          Expand-Archive "$d\client.zip" "$d\client" -Force
+          $dlib = Get-ChildItem "$d\client" -Recurse -Filter Azure.CodeSigning.Dlib.dll | Where-Object { $_.FullName -match '\\x64\\' } | Select-Object -First 1
+          if (-not $dlib) { throw "Azure.CodeSigning.Dlib.dll (x64) not found in the package" }
+          # which account and certificate profile to sign with; the sign-in is the Azure CLI's, from the step above
+          @{ Endpoint = $env:SIGNING_ENDPOINT; CodeSigningAccountName = $env:SIGNING_ACCOUNT; CertificateProfileName = $env:SIGNING_PROFILE
+             ExcludeCredentials = @("ManagedIdentityCredential", "EnvironmentCredential", "WorkloadIdentityCredential", "SharedTokenCacheCredential",
+                                    "VisualStudioCredential", "VisualStudioCodeCredential", "AzurePowerShellCredential", "AzureDeveloperCliCredential",
+                                    "InteractiveBrowserCredential") } | ConvertTo-Json | Set-Content -Encoding utf8 "$d\metadata.json"
+          "BOOSTBAR_SIGN_METADATA=$d\metadata.json" >> $env:GITHUB_ENV
+          "BOOSTBAR_SIGN_DLIB=$($dlib.FullName)" >> $env:GITHUB_ENV
 
       - name: Build
         shell: pwsh
@@ -203,6 +244,19 @@ jobs:
           $want | ForEach-Object { "$(if (Test-Path (Join-Path $dir $_)) { 'ok     ' } else { 'MISSING' }) $_" }
           if ($missing) { throw "pack is missing: $($missing -join ', ')" }
           if (-not (Select-String -Path "$dir\savers\Watercraft-NOTICE.md" -Pattern '^Required Notice:' -Quiet)) { throw "Watercraft NOTICE has no Required Notice line" }
+
+      - name: Check the signatures
+        if: steps.azure.outcome == 'success'
+        shell: pwsh
+        run: |
+          $files = @("build/win/out/BoostBar-Setup.exe", "build/win/app/BoostBar.exe", "build/win/saver/BoostBarSaver.exe", "$env:LOCALAPPDATA\Programs\BoostBar\unins000.exe")
+          $bad = @()
+          foreach ($f in $files) {
+            $s = Get-AuthenticodeSignature $f
+            "{0,-8} {1}  {2}" -f $s.Status, $f, $s.SignerCertificate.Subject
+            if ($s.Status -ne "Valid") { $bad += $f }
+          }
+          if ($bad) { throw "not validly signed: $($bad -join ', ')" }
 
       - uses: actions/upload-artifact@v4
         with:
