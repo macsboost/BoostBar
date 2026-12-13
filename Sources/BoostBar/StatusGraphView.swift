@@ -494,8 +494,6 @@ final class StatusGraphView: NSView {
 
     private var laidOutHeight: CGFloat = -1
 
-    /// Lays out the segments and returns the total width the status item needs.
-    @discardableResult
     /// The space you see between neighbouring pieces, the same for every pair.
     static let pieceGap: CGFloat = 4
 
@@ -532,6 +530,8 @@ final class StatusGraphView: NSView {
         return a
     }
 
+    /// Lays out the segments and returns the total width the status item needs.
+    @discardableResult
     func layoutSegments(height h: CGFloat) -> CGFloat {
         laidOutHeight = h
         var x = Self.pad
