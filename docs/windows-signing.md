@@ -25,21 +25,15 @@ What gets signed: `BoostBar.exe`, `BoostBarSaver.exe` (and so the four `.scr` co
 6. **Permission to sign.** On the certificate profile (or the account): Access control (IAM) ▸ Add role assignment ▸
    *Artifact Signing Certificate Profile Signer* ▸ the app registration from step 5.
 
-## Tell the workflow (in GitHub)
+## Tell the workflow
 
-Repository Settings ▸ Secrets and variables ▸ Actions ▸ **Variables** (none of these are secret):
+The account's details are in the `env:` block of `.github/workflows/windows.yml` (none of them are secret). Once the
+certificate profile exists, put its name in `SIGNING_PROFILE` there; the next build of `main` signs. Its "Check the
+signatures" step fails the build if any of the files above isn't validly signed.
 
-| Variable | Value |
-|---|---|
-| `AZURE_CLIENT_ID` | the app registration's Application (client) ID |
-| `AZURE_TENANT_ID` | the Directory (tenant) ID |
-| `AZURE_SUBSCRIPTION_ID` | the subscription ID |
-| `AZURE_SIGNING_ENDPOINT` | the account's endpoint, for example `https://eus.codesigning.azure.net/` |
-| `AZURE_SIGNING_ACCOUNT` | the Artifact Signing account name |
-| `AZURE_SIGNING_PROFILE` | the certificate profile name |
-
-The next build of `main` signs. Its "Check the signatures" step fails the build if any of the files above isn't validly
-signed.
+The account set up for BoostBar: Artifact Signing account `boostbar-signing` (Basic, East US) in resource group
+`boostbar-signing`; app registration "BoostBar GitHub signing" with a federated credential for
+`repo:macsboost/BoostBar:ref:refs/heads/main`, holding the Certificate Profile Signer role on the account.
 
 ## Notes
 
