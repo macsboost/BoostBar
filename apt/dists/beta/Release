@@ -1,28 +1,28 @@
 Architectures: amd64 arm64
 Codename: beta
 Components: main
-Date: Sun, 13 Dec 2026 20:01:00 +0000
+Date: Sun, 13 Dec 2026 21:34:06 +0000
 Description: BoostBar for Linux, beta channel (betas and releases)
 Label: BoostBar (beta)
 Origin: BoostBar
 Suite: beta
 MD5Sum:
- b5f0df9954fcc875e7fea769cca28e88            11864 main/binary-amd64/Packages
- b0df217bf795980f9eee9aa0d3e7f451             2390 main/binary-amd64/Packages.gz
- bfb4e5c98222a248edfe11a18ea9f1a9            10463 main/binary-arm64/Packages
- 4a25bcc231e028b0bd7c3722e66518d2             2200 main/binary-arm64/Packages.gz
+ a0753195bc10aaf858da6b4e03a7e5e1            11968 main/binary-amd64/Packages
+ a79a6c4211602a093a84a2e744fa424d             2397 main/binary-amd64/Packages.gz
+ 4483ec38af91ba1dbce4b319f2cdb9eb            10567 main/binary-arm64/Packages
+ 62d26f7b156690fee722da378f78a5e5             2197 main/binary-arm64/Packages.gz
 SHA1:
- c865fe5191d036596ae5ea421b4031ce2c2dcb52            11864 main/binary-amd64/Packages
- 94d1d8cb144bca3af1ef425f4a2503e0e92b9e41             2390 main/binary-amd64/Packages.gz
- b9662178fd756ff17c7d7f25ac553f97c1bffed4            10463 main/binary-arm64/Packages
- b6bc143d9d2eefdaff9aec6da1c4df4215e5fd0a             2200 main/binary-arm64/Packages.gz
+ f1b227c1648331fb42c445f4ad6be36e52946384            11968 main/binary-amd64/Packages
+ 5fb63737e78848765675f5382ba546dca28ae391             2397 main/binary-amd64/Packages.gz
+ 3b96adbb8b009782b0f43ff75311e87306257636            10567 main/binary-arm64/Packages
+ 3b69afd27811050a6b6b6c56bb14c147222b36f9             2197 main/binary-arm64/Packages.gz
 SHA256:
- 0ea0bced3870fb51294d2b367f84fbf0f358256feff22bdc072ad518d945c981            11864 main/binary-amd64/Packages
- 67f4c1099b020efd311f1dc737d08b1484101d068d10bfcf04b8bb504e4f7dd3             2390 main/binary-amd64/Packages.gz
- 6483ff71264a8723f2238c721c17a8aa5c370c392f7ddc4842a34351442794a5            10463 main/binary-arm64/Packages
- 924cd7d230e3e8dd6c40ee231974928ec2b22dd769baa71215d6ffdec37a1757             2200 main/binary-arm64/Packages.gz
+ 0fdda9a2027de704bd60a6f4fac64b1a6e4faaa129bc3117310905500dc980de            11968 main/binary-amd64/Packages
+ 25d62ab90a6d2504d834e9387d94c6d146221acf3a1373cf002e15d6e5ab7c17             2397 main/binary-amd64/Packages.gz
+ 3092f0a177cad3f1436e061e90affa12076170b75d2a7a20178db7a2bf7437b0            10567 main/binary-arm64/Packages
+ c116ac8677651077a5946846d000a110e266ccea48119b6e37e2761a219f2a51             2197 main/binary-arm64/Packages.gz
 SHA512:
- 9284527d6df1b3fe01d86d945bad3638320dec2f6151ec159d3d08290384df65936fdd466276ffa372f548947b57ac25c1921325c3cab67889059530515b75a4            11864 main/binary-amd64/Packages
- e57c49a436383585c956f1c73a39d5df1a9bc1e47d339855bd6f26818d0d6c3858c238e2e5aa36be59b9d6adb2a72811dc13dc05f674ff6c67cd95bb869b0499             2390 main/binary-amd64/Packages.gz
- 43211da8df722eac41ad15d3bb6d514d52be04e49926788f0e44a46f63af585c4d05a82e2cb935520ccf412214d1f4c01fdbdd2d1de31a4567e5e0e004aba9e2            10463 main/binary-arm64/Packages
- a80d9bcae8f39da0b365e1ffd7fe01dcd54398b14f739c1f41fe76bb847ff72682f49c56537bc656858b551636ed74577e32d2929408db6ada0f8b34c4b77450             2200 main/binary-arm64/Packages.gz
+ 56542fe4dee3e5ab59a51ef357cb458ffbc36d5435345c693765a2849727d6a95c8c47d86769fce871a81cf410415aabf70add75a410e282797fdaf51080b15d            11968 main/binary-amd64/Packages
+ 4224b2c20374f51aeed7f73dcac5bd5ec033ad1a873bc1f1ba3c29e3670946aff2556759081a789ba7c84a62e4f95348acf47241b100fd32bfcf94bde869fca2             2397 main/binary-amd64/Packages.gz
+ 33274b80556bb029b4ed51200a3dea21c26909fd2688d6521c2ab0eb693a7eda18a9e149b921978d3d56ad86559aab7b43c5473ac1fd704bc2566f114a20ea54            10567 main/binary-arm64/Packages
+ 0731d8f041b4aafe46d0a28f1218d98aea5e77dc00d03c3df4846e519d772449d1aae5816ea3a45bf7887b877e84acce3eef08b5c3746e2be35c9c133bf219dc             2197 main/binary-arm64/Packages.gz
