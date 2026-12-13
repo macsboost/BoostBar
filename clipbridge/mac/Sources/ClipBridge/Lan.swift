@@ -105,6 +105,7 @@ final class Lan: Transport {
             if typ == 3 {
                 engine.holdSeen(flag: tag[tag.startIndex], sid: Data(tag.dropFirst()), ip: ip, port: port)
             } else if typ == 2 {
+                engine.codeSeen(Data(buf[15..<19]))
                 lock.lock(); let ws = waiters; lock.unlock()
                 for w in ws where w.0 == tag { w.1(ip, port) }
             } else if typ == 1, let secret = engine.groupSecret(), engine.store.bool("enabled") {

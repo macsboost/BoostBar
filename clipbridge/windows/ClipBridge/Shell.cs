@@ -609,6 +609,112 @@ namespace ClipBridge
         }
     }
 
+    /// 0.4.21: the radar: the machines in range with a phosphor sweep. The distance from the middle is the last ping,
+    /// or for machines not yet paired the Bluetooth signal strength; the angle is fixed per machine and means nothing.
+    /// On the pairing screen, machines that could pair are bright and machines already in the group dim.
+    sealed class RadarPainter
+    {
+        public Engine Engine; public bool Pairing; public string CenterLabel = "this PC";
+        static readonly Font SmallFont = new Font("Segoe UI", 11f, GraphicsUnit.Pixel);
+        static readonly Color Blue = Color.FromArgb(62, 194, 255), Green = Color.FromArgb(60, 210, 90), Amber = Color.FromArgb(255, 184, 51);
+        readonly System.Diagnostics.Stopwatch clock = System.Diagnostics.Stopwatch.StartNew();
+        readonly Dictionary<string, double> lit = new Dictionary<string, double>();
+        double angle;
+
+        sealed class Blip { public string Key, Label; public double A, R, Cap; public Color Color; public bool Away; }
+
+        List<Blip> Blips()
+        {
+            var o = new List<Blip>();
+            if (Engine == null) return o;
+            foreach (var b in Engine.Radar(Pairing))
+            {
+                uint h = 2166136261; foreach (var c in Encoding.UTF8.GetBytes(b.Key)) h = (h ^ c) * 16777619;
+                o.Add(new Blip { Key = b.Key, Label = b.Label, A = (h % 3600) / 3600.0 * 2 * Math.PI, R = b.Radius,
+                                 Color = b.Kind != "member" ? Amber : b.Link == "bluetooth" ? Green : Blue,
+                                 Cap = Pairing && b.Kind == "member" ? 0.22 : 1, Away = b.Link == null });
+            }
+            return o;
+        }
+
+        public void Step(double dt)
+        {
+            double now = clock.Elapsed.TotalSeconds, a0 = angle;
+            angle += dt * 2 * Math.PI / 3;                 // one turn in 3 s
+            foreach (var b in Blips())
+            {
+                if (b.Away) continue;
+                double d = ((b.A - a0) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI);
+                if (d <= angle - a0) lit[b.Key] = now;
+            }
+            if (angle > 2 * Math.PI * 1000) angle %= 2 * Math.PI;
+        }
+
+        public void Paint(Graphics g, RectangleF r)
+        {
+            using (var b = new SolidBrush(Color.FromArgb(15, 255, 255, 255))) HoverForm.FillRound(g, b, r, 6);
+            float cx = r.X + r.Width / 2, cy = r.Y + r.Height / 2, R = Math.Min(r.Width, r.Height) / 2 - 6;
+            using (var p = new Pen(Color.FromArgb(34, 255, 255, 255), 1))
+            {
+                foreach (var k in new[] { 0.34f, 0.68f, 1f }) g.DrawEllipse(p, cx - R * k, cy - R * k, 2 * R * k, 2 * R * k);
+                g.DrawLine(p, cx - R, cy, cx + R, cy); g.DrawLine(p, cx, cy - R, cx, cy + R);
+            }
+            // phosphor: the beam's wake fades over about two and a half seconds
+            double deg = angle * 180 / Math.PI;
+            const int steps = 48; double span = 300.0 / steps;
+            for (int i = steps - 1; i >= 0; i--)
+            {
+                double age = i * span / 120.0;                 // seconds behind the beam (120 degrees a second)
+                int alpha = (int)(140 * Math.Exp(-age * 1.1));
+                if (alpha < 2) continue;
+                using (var b = new SolidBrush(Color.FromArgb(alpha, Blue)))
+                    g.FillPie(b, cx - R, cy - R, 2 * R, 2 * R, (float)(deg - (i + 1) * span), (float)span + 0.6f);
+            }
+            using (var p = new Pen(Color.FromArgb(242, 150, 225, 255), 1.5f)) g.DrawLine(p, cx, cy, cx + R * (float)Math.Cos(angle), cy + R * (float)Math.Sin(angle));
+            g.FillEllipse(Brushes.White, cx - 3.5f, cy - 3.5f, 7, 7);
+            using (var b = new SolidBrush(Color.FromArgb(140, 255, 255, 255))) g.DrawString(CenterLabel, SmallFont, b, cx - 18, cy + 6);
+            double now = clock.Elapsed.TotalSeconds;
+            foreach (var bl in Blips())
+            {
+                float x = cx + R * (float)(bl.R * Math.Cos(bl.A)), y = cy + R * (float)(bl.R * Math.Sin(bl.A));
+                double age = lit.TryGetValue(bl.Key, out var at) ? now - at : 99;
+                double k = (bl.Away ? 0.25 : Math.Max(0.2, 1 - age / 2.6)) * bl.Cap;
+                using (var b = new SolidBrush(Color.FromArgb((int)(255 * k), bl.Away ? Color.White : bl.Color))) g.FillEllipse(b, x - 4.5f, y - 4.5f, 9, 9);
+                if (!bl.Away && age < 0.4 && bl.Cap >= 1)
+                {
+                    float gr = 4.5f + (float)age * 22;
+                    using (var p = new Pen(Color.FromArgb((int)(127 * (1 - age / 0.4)), bl.Color))) g.DrawEllipse(p, x - gr, y - gr, 2 * gr, 2 * gr);
+                }
+                var label = bl.Away ? bl.Label + ": away" : bl.Label;
+                var lw = g.MeasureString(label, SmallFont).Width;
+                float lx = x + 8 + lw > r.Right - 4 ? x - 8 - lw : x + 8;
+                using (var b = new SolidBrush(Color.FromArgb((int)(255 * (bl.Away ? 0.4 : 0.45 + 0.5 * k) * (bl.Cap < 1 ? 0.6 : 1)), 255, 255, 255))) g.DrawString(label, SmallFont, b, lx, y - 8);
+            }
+        }
+    }
+
+    /// 0.4.21: the radar on its own, for the pairing screen.
+    sealed class RadarControl : Control
+    {
+        public readonly RadarPainter Painter = new RadarPainter();
+        readonly Timer anim = new Timer { Interval = 33 };
+        readonly System.Diagnostics.Stopwatch clock = System.Diagnostics.Stopwatch.StartNew();
+        double lastT;
+        public RadarControl()
+        {
+            DoubleBuffered = true; BackColor = Color.FromArgb(32, 32, 36);
+            anim.Tick += (s, a) => { double now = clock.Elapsed.TotalSeconds; Painter.Step(Math.Min(0.1, now - lastT)); lastT = now; Invalidate(); };
+            anim.Start();
+            Disposed += (s, a) => anim.Dispose();
+        }
+        protected override void OnPaint(PaintEventArgs pe)
+        {
+            var g = pe.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias; g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+            float s = DeviceDpi / 96f; g.ScaleTransform(s, s);
+            Painter.Paint(g, new RectangleF(6, 6, Width / s - 12, Height / s - 12));
+        }
+    }
+
     /// The hover panel (0.4.21): BoostBar's look (dark, 400 wide, rounded, Segoe UI). A radar of the machines in range
     /// with a phosphor sweep and the last transfer's stats; or, while a transfer runs, a small panel with a pie of its
     /// progress, where it comes from and its stats.
@@ -623,8 +729,8 @@ namespace ClipBridge
         static readonly Color Blue = Color.FromArgb(62, 194, 255), Green = Color.FromArgb(60, 210, 90);
         readonly Timer anim = new Timer { Interval = 33 };
         readonly System.Diagnostics.Stopwatch clock = System.Diagnostics.Stopwatch.StartNew();
-        double angle, lastT;
-        readonly Dictionary<string, double> lit = new Dictionary<string, double>();
+        double lastT;
+        readonly RadarPainter radar = new RadarPainter { CenterLabel = "this PC" };
         public bool Pinned;
 
         public HoverForm()
@@ -735,33 +841,8 @@ namespace ClipBridge
         void Step()
         {
             double now = clock.Elapsed.TotalSeconds, dt = Math.Min(0.1, now - lastT); lastT = now;
-            if (Current() == null)
-            {
-                double a0 = angle;
-                angle += dt * 2 * Math.PI / 3;                 // one turn in 3 s
-                foreach (var b in Blips())
-                {
-                    if (b.Item6) continue;
-                    double d = ((b.Item3 - a0) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI);
-                    if (d <= angle - a0) lit[b.Item1] = now;
-                }
-                if (angle > 2 * Math.PI * 1000) angle %= 2 * Math.PI;
-            }
+            if (Current() == null) radar.Step(dt);
             Invalidate();
-        }
-
-        /// Where each machine sits: an angle fixed by its id, a ring by how it is linked (Bluetooth close, network
-        /// further out, not linked at the edge). Only the distance from the centre means anything.
-        List<Tuple<string, string, double, double, Color, bool>> Blips()
-        {
-            var o = new List<Tuple<string, string, double, double, Color, bool>>();
-            foreach (var m in Shell.Engine.LinkKinds())
-            {
-                uint h = 2166136261; foreach (var c in Encoding.UTF8.GetBytes(m.Item1)) h = (h ^ c) * 16777619;
-                double a = (h % 3600) / 3600.0 * 2 * Math.PI;
-                o.Add(Tuple.Create(m.Item1, m.Item2, a, m.Item3 ? 0.34 : m.Item4 ? 0.68 : 0.94, m.Item3 ? Green : Blue, !(m.Item3 || m.Item4)));
-            }
-            return o;
         }
 
         protected override void OnPaint(PaintEventArgs pe)
@@ -774,50 +855,14 @@ namespace ClipBridge
             using (var b = new SolidBrush(Color.White)) g.DrawString(Title(null), TitleFont, b, 16, 12);
             using (var b = new SolidBrush(Color.FromArgb(153, 255, 255, 255))) g.DrawString(Subtitle(null), LineFont, b, 16, 34);
             var r = new RectangleF(16, 60, Wd - 32, RadarH);
-            using (var b = new SolidBrush(Color.FromArgb(15, 255, 255, 255))) FillRound(g, b, r, 6);
-            float cx = r.X + r.Width / 2, cy = r.Y + r.Height / 2, R = Math.Min(r.Width, r.Height) / 2 - 6;
-            using (var p = new Pen(Color.FromArgb(34, 255, 255, 255), 1))
-            {
-                foreach (var k in new[] { 0.34f, 0.68f, 1f }) g.DrawEllipse(p, cx - R * k, cy - R * k, 2 * R * k, 2 * R * k);
-                g.DrawLine(p, cx - R, cy, cx + R, cy); g.DrawLine(p, cx, cy - R, cx, cy + R);
-            }
-            // phosphor: the beam's wake fades over about two and a half seconds
-            double deg = angle * 180 / Math.PI;
-            const int steps = 48; double span = 300.0 / steps;
-            for (int i = steps - 1; i >= 0; i--)
-            {
-                double age = i * span / 120.0;                 // seconds behind the beam (120 degrees a second)
-                int alpha = (int)(140 * Math.Exp(-age * 1.1));
-                if (alpha < 2) continue;
-                using (var b = new SolidBrush(Color.FromArgb(alpha, Blue)))
-                    g.FillPie(b, cx - R, cy - R, 2 * R, 2 * R, (float)(deg - (i + 1) * span), (float)span + 0.6f);
-            }
-            using (var p = new Pen(Color.FromArgb(242, 150, 225, 255), 1.5f)) g.DrawLine(p, cx, cy, cx + R * (float)Math.Cos(angle), cy + R * (float)Math.Sin(angle));
-            g.FillEllipse(Brushes.White, cx - 3.5f, cy - 3.5f, 7, 7);
-            using (var b = new SolidBrush(Color.FromArgb(140, 255, 255, 255))) g.DrawString("this PC", SmallFont, b, cx - 18, cy + 6);
-            double now = clock.Elapsed.TotalSeconds;
-            foreach (var bl in Blips())
-            {
-                float x = cx + R * (float)(bl.Item4 * Math.Cos(bl.Item3)), y = cy + R * (float)(bl.Item4 * Math.Sin(bl.Item3));
-                double age = lit.TryGetValue(bl.Item1, out var at) ? now - at : 99;
-                double k = bl.Item6 ? 0.25 : Math.Max(0.2, 1 - age / 2.6);
-                using (var b = new SolidBrush(Color.FromArgb((int)(255 * k), bl.Item6 ? Color.White : bl.Item5))) g.FillEllipse(b, x - 4.5f, y - 4.5f, 9, 9);
-                if (!bl.Item6 && age < 0.4)
-                {
-                    float gr = 4.5f + (float)age * 22;
-                    using (var p = new Pen(Color.FromArgb((int)(127 * (1 - age / 0.4)), bl.Item5))) g.DrawEllipse(p, x - gr, y - gr, 2 * gr, 2 * gr);
-                }
-                var label = bl.Item6 ? bl.Item2 + ": away" : bl.Item2;
-                var lw = g.MeasureString(label, SmallFont).Width;
-                float lx = x + 8 + lw > r.Right - 4 ? x - 8 - lw : x + 8;
-                using (var b = new SolidBrush(Color.FromArgb((int)(255 * (bl.Item6 ? 0.4 : 0.45 + 0.5 * k)), 255, 255, 255))) g.DrawString(label, SmallFont, b, lx, y - 8);
-            }
+            radar.Engine = Shell.Engine;
+            radar.Paint(g, r);
             float yy = r.Bottom + 10;
             DrawStats(g, Stats(null), 16, ref yy, Wd - 32);
             if (Pinned) using (var b = new SolidBrush(Color.FromArgb(90, 255, 255, 255))) g.DrawString("Click the paperclip again to close", SmallFont, b, 16, yy + 2);
         }
 
-        static void FillRound(Graphics g, Brush b, RectangleF r, float rad)
+        internal static void FillRound(Graphics g, Brush b, RectangleF r, float rad)
         {
             using (var p = new GraphicsPath())
             {
@@ -1199,8 +1244,9 @@ namespace ClipBridge
     {
         readonly Engine engine;
         readonly Action changed;
-        readonly Label ready = new Label { AutoSize = false, Left = 20, Top = 120, Width = 420, Height = 24, ForeColor = SystemColors.GrayText };
-        readonly Label result = new Label { AutoSize = false, Left = 20, Top = 150, Width = 420, Height = 48, Font = new Font("Segoe UI Semibold", 10f) };
+        readonly RadarControl radar = new RadarControl { Left = 20, Top = 112, Width = 420, Height = 230 };
+        readonly Label ready = new Label { AutoSize = false, Left = 20, Top = 350, Width = 420, Height = 40, ForeColor = SystemColors.GrayText };
+        readonly Label result = new Label { AutoSize = false, Left = 20, Top = 392, Width = 420, Height = 40, Font = new Font("Segoe UI Semibold", 10f) };
         readonly Hold.Tracker tracker = new Hold.Tracker();
         readonly Stopwatch clock = Stopwatch.StartNew();
         readonly Timer timer = new Timer { Interval = 500 };
@@ -1209,16 +1255,17 @@ namespace ClipBridge
         {
             engine = e; this.changed = changed;
             Text = "Add a machine"; FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = MinimizeBox = false;
-            StartPosition = FormStartPosition.CenterScreen; AutoScaleMode = AutoScaleMode.Dpi; ClientSize = new Size(460, 270);
+            StartPosition = FormStartPosition.CenterScreen; AutoScaleMode = AutoScaleMode.Dpi; ClientSize = new Size(460, 520);
             Font = new Font("Segoe UI", 9.5f);
             Controls.Add(new Label { Text = "Open this screen on both machines.", Left = 20, Top = 16, Width = 420, Height = 24, Font = new Font("Segoe UI Semibold", 11f) });
             Controls.Add(new Label { Text = "Put two fingers on any two letter keys, say F and J. Press them on both machines at the same moment, "
                 + "hold for a second or two, then let go of both together.", Left = 20, Top = 46, Width = 420, Height = 64 });
-            Controls.Add(ready); Controls.Add(result);
-            Controls.Add(new Label { Text = "Machines not side by side? Use a code instead:", Left = 20, Top = 204, Width = 420, Height = 20, ForeColor = SystemColors.GrayText });
-            var sc = new Button { Text = "Show a code", Left = 20, Top = 228, Width = 130, Height = 28 };
-            var tc = new Button { Text = "Type a code...", Left = 158, Top = 228, Width = 130, Height = 28 };
-            sc.Click += (s, a) => showCode(); tc.Click += (s, a) => { Close(); typeCode(); };
+            radar.Painter.Engine = e; radar.Painter.Pairing = true;   // what's in range: pairing screens and codes bright, members dim
+            Controls.Add(radar); Controls.Add(ready); Controls.Add(result);
+            Controls.Add(new Label { Text = "Machines not side by side? Use a code instead:", Left = 20, Top = 440, Width = 420, Height = 20, ForeColor = SystemColors.GrayText });
+            var sc = new Button { Text = "Show a code", Left = 20, Top = 464, Width = 130, Height = 28 };
+            var tc = new Button { Text = "Type a code...", Left = 158, Top = 464, Width = 130, Height = 28 };
+            sc.Click += (s, a) => showCode(); tc.Click += (s, a) => typeCode();
             Controls.Add(sc); Controls.Add(tc);
             engine.OpenHold();
             Application.AddMessageFilter(this);
@@ -1229,7 +1276,10 @@ namespace ClipBridge
         void Tick()
         {
             int n = engine.HoldReady().Count;
-            ready.Text = n == 0 ? "Waiting for the other machine to open its pairing screen..." : n == 1 ? "1 other machine is ready." : $"{n} other machines are ready: close all but one.";
+            var t = n == 0 ? "Waiting for the other machine to open its pairing screen..." : n == 1 ? "1 other machine is ready." : $"{n} other machines are ready: close all but one.";
+            var inv = engine.InviteOpen();
+            if (inv != null) t += $"\nYour code: {inv.Code.Substring(0, 4)} {inv.Code.Substring(4)} ({(int)(inv.Until - T.Now())} s left). Type it on the other machine.";
+            ready.Text = t;
         }
 
         /// Key messages for this window, read by their scan code (where the key is), not by letter.

@@ -121,6 +121,17 @@ class Tracker:
 BLE_PREFIX = C.sha256(b"CB1 hold ble")[:8]
 
 
+# The radar (0.4.21): how far out a machine sits. Ping on a log scale (1 ms near the middle, 300 ms at the edge), or
+# Bluetooth signal strength (-35 dBm near the middle, -95 dBm at the edge).
+def radius_for_ping(ms):
+    import math
+    return 0.18 + 0.77 * max(0.0, min(1.0, math.log10(max(1.0, ms)) / math.log10(300)))
+
+
+def radius_for_rssi(dbm):
+    return 0.18 + 0.77 * max(0.0, min(1.0, (-dbm - 35) / 60))
+
+
 def presence_uuid(flag: int, sid: bytes) -> str:
     return C.uuid_str(BLE_PREFIX + bytes([flag]) + sid)
 

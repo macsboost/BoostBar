@@ -115,6 +115,7 @@ class Lan:
             if typ == 3:
                 self.e.hold_seen(tag[0], tag[1:], (ip, port))
             elif typ == 2:
+                self.e.code_seen(data[15:19], ip)
                 for w in list(self.waiters):
                     if w[0] == tag:
                         w[1](ip, port)

@@ -161,7 +161,7 @@ namespace ClipBridge
     /// 0.4.21: the pairing screen is open (pairing by holding keys).
     sealed class HoldState
     {
-        public sealed class Peer { public string Ip; public int Port; public byte Flag; public byte[] Sid; public double At; public bool Ble; }
+        public sealed class Peer { public string Ip; public int Port; public byte Flag; public byte[] Sid; public double At; public bool Ble; public double? Rssi; }
         public sealed class Attempt { public byte[][] Cands; public bool Used; public Action<bool, string> Finish; }
         public readonly byte[] Sid = C.Random(7);
         public int Tries = Hold.Tries;
@@ -169,6 +169,14 @@ namespace ClipBridge
         public Attempt Current;
         public bool Busy;
         public string Pair, Role;
+        public readonly Dictionary<string, double> Codes = new Dictionary<string, double>();   // machines showing an invite code
+    }
+
+    /// 0.4.21: one machine on the radar. Kind: "member" (dim on the pairing screen), "ready" (another pairing screen),
+    /// "code" (a machine showing a code). Link: "bluetooth", "network" or null (not linked).
+    sealed class RadarBlip
+    {
+        public string Key, Label, Kind, Link; public double Radius;
     }
 
     sealed class Invite { public string Code; public byte[] Key; public double Until; public int Tries; }
@@ -902,7 +910,7 @@ namespace ClipBridge
 
         /// A machine whose pairing screen is open: from a network beacon (with its address) or a Bluetooth
         /// advertisement (without). Counted once whichever way it was seen.
-        public void HoldSeen(byte flag, byte[] sid, string ip = null, int port = 0)
+        public void HoldSeen(byte flag, byte[] sid, string ip = null, int port = 0, double? rssi = null)
         {
             var h = HoldOpen; if (h == null || C.Eq(sid, h.Sid)) return;
             bool isNew;
@@ -911,9 +919,38 @@ namespace ClipBridge
                 var k = C.Hex(sid);
                 h.Peers.TryGetValue(k, out var old);
                 isNew = old == null || T.Now() - old.At >= Hold.ReadySecs;
-                h.Peers[k] = new HoldState.Peer { Ip = ip ?? old?.Ip, Port = ip != null ? port : (old?.Port ?? 0), Flag = flag, Sid = sid, At = T.Now(), Ble = (old?.Ble ?? false) || ip == null };
+                h.Peers[k] = new HoldState.Peer { Ip = ip ?? old?.Ip, Port = ip != null ? port : (old?.Port ?? 0), Flag = flag, Sid = sid, At = T.Now(), Ble = (old?.Ble ?? false) || ip == null, Rssi = rssi ?? old?.Rssi };
             }
             if (isNew) UI?.StateChanged();
+        }
+
+        public void CodeSeen(byte[] instance) { var h = HoldOpen; if (h != null) lock (h.Codes) h.Codes[C.Hex(instance)] = T.Now(); }
+
+        /// What the radar shows. The distance comes from the last ping, or for machines not yet paired from the
+        /// Bluetooth signal strength; failing both, from how the machine is linked.
+        public List<RadarBlip> Radar(bool pairing)
+        {
+            var o = new List<RadarBlip>();
+            foreach (var m in Members())
+            {
+                var id = m.Str("id"); List<Session> ss;
+                lock (gate) ss = sessions.TryGetValue(id, out var l) ? l.ToList() : new List<Session>();
+                bool ble = ss.Any(x => x.Kind == "bluetooth"), net = ss.Any(x => x.Kind == "network");
+                var rtts = ss.Where(x => x.RttMs.HasValue).Select(x => x.RttMs.Value).ToList();
+                o.Add(new RadarBlip { Key = id, Label = m.Str("name"), Kind = "member", Link = ble ? "bluetooth" : net ? "network" : null,
+                                      Radius = rtts.Count > 0 ? Hold.RadiusForPing(rtts.Min()) : ble ? 0.34 : net ? 0.62 : 0.94 });
+            }
+            var h = HoldOpen;
+            if (pairing && h != null)
+            {
+                foreach (var p in HoldReady())
+                    o.Add(new RadarBlip { Key = C.Hex(p.Sid), Label = "ready to pair", Kind = "ready", Link = p.Rssi.HasValue ? "bluetooth" : "network",
+                                          Radius = p.Rssi.HasValue ? Hold.RadiusForRssi(p.Rssi.Value) : 0.5 });
+                lock (h.Codes)
+                    foreach (var kv in h.Codes.Where(kv => T.Now() - kv.Value < Hold.ReadySecs))
+                        o.Add(new RadarBlip { Key = kv.Key, Label = "showing a code", Kind = "code", Link = "network", Radius = 0.55 });
+            }
+            return o;
         }
 
         /// The Bluetooth service id to advertise while the pairing screen is open.
@@ -1243,6 +1280,10 @@ namespace ClipBridge
                 case "ack": lock (gate) BumpCtr(m.Int("ctr")); break;    // 0.4.9: the receiver's counter, so a copy dropped as old isn't repeated
                 case "hello":
                     { var os = m.Str("os"); if (os == "mac" || os == "windows" || os == "linux") lock (gate) PeerOs[s.PeerId] = os; }
+                    {   // 0.4.21: a first ping now, so the radar has a distance at once
+                        var sp = s; sp.LastPing = DateTime.UtcNow;
+                        T.Spawn(() => { try { sp.SendJson(new D { ["t"] = "probe", ["n"] = "keepalive", ["want"] = 0 }); sp.PingDone = DateTime.UtcNow; } catch { } });
+                    }
                     {
                         // 0.4.13: a Bluetooth link between two PCs that the network already covers is closed by the side
                         // that made it
@@ -1340,6 +1381,7 @@ namespace ClipBridge
                     try { s.SendJson(new D { ["t"] = "probe_ack", ["n"] = m.Str("n"), ["pad"] = new string('0', want) }); } catch { }
                     break;
                 case "probe_ack":
+                    if (m.Str("n") == "keepalive" && s.PingDone != DateTime.MinValue) s.RttMs = (DateTime.UtcNow - s.PingDone).TotalMilliseconds;   // 0.4.21: for the radar
                     ManualResetEventSlim pev; lock (probes) probes.TryGetValue(m.Str("n"), out pev);
                     pev?.Set();
                     var p = s.Probe;

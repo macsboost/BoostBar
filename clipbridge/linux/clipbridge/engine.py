@@ -570,7 +570,7 @@ class Engine:
         """1 when this machine is in a group with other machines (it then brings the other one in)."""
         return 1 if len(self.members(include_me=True)) >= 2 else 0
 
-    def hold_seen(self, flag: int, sid: bytes, addr=None):
+    def hold_seen(self, flag: int, sid: bytes, addr=None, rssi=None):
         """A machine whose pairing screen is open: from a network beacon (with its address) or a Bluetooth
         advertisement (without). Counted once whichever way it was seen."""
         h = self.hold
@@ -579,7 +579,34 @@ class Engine:
         old = h["peers"].get(sid)
         new = old is None or time.time() - old["at"] >= H.READY_SECS
         h["peers"][sid] = {"addr": addr or (old or {}).get("addr"), "flag": flag, "sid": sid, "at": time.time(),
-                           "ble": (old or {}).get("ble", False) or addr is None}
+                           "ble": (old or {}).get("ble", False) or addr is None,
+                           "rssi": rssi if rssi is not None else (old or {}).get("rssi")}
+
+    def code_seen(self, instance: bytes, ip):
+        """0.4.21: a machine on the network showing an invite code, for the pairing screen's radar."""
+        h = self.hold
+        if h is not None:
+            h.setdefault("codes", {})[instance] = {"ip": ip, "at": time.time()}
+
+    def radar(self, pairing=False):
+        """0.4.21: what the radar shows: [(key, label, radius 0..1, kind, linked)]. kind is "member" (dim on the
+        pairing screen), "ready" (another pairing screen) or "code" (a machine showing a code). The radius comes
+        from the last ping, or for machines not yet paired the Bluetooth signal strength; else from how it is linked."""
+        out = []
+        for mid, name, ble, net in self.link_kinds():
+            with self.lock:
+                rtts = [x.rtt_ms for x in self.sessions.get(mid, []) if getattr(x, "rtt_ms", None)]
+            r = H.radius_for_ping(min(rtts)) if rtts else (0.34 if ble else 0.62 if net else 0.94)
+            out.append((mid, name, r, "member", "bluetooth" if ble else "network" if net else None))
+        h = self.hold
+        if h is not None and pairing:
+            for p in self.hold_ready():
+                r = H.radius_for_rssi(p["rssi"]) if p.get("rssi") is not None else 0.5
+                out.append((p["sid"].hex(), "ready to pair", r, "ready", "bluetooth" if p.get("rssi") is not None else "network"))
+            for inst, c in list(h.get("codes", {}).items()):
+                if time.time() - c["at"] < H.READY_SECS:
+                    out.append((inst.hex(), "showing a code", 0.55, "code", "network"))
+        return out
         if new:
             self.ui.state_changed()
 
@@ -1269,6 +1296,8 @@ class Engine:
                 self.log({"what": "bluetooth", "peer": s.peer_id, "note": "closing: the network already links these two PCs"})
                 s.close()
                 return
+            s.last_ping = time.time()               # 0.4.21: a first ping now, so the radar has a distance at once
+            threading.Thread(target=self._send_ping, args=(s,), daemon=True).start()
             with self.lock:                         # learn the group's copy counter (a new member starts at 0)
                 self._bump_ctr(int(m.get("ctr", 0) or 0))
             ip = getattr(s.pipe, "peer_ip", None)
@@ -1366,6 +1395,8 @@ class Engine:
             want = max(0, min(int(m.get("want", 0) or 0), SPEED_TEST_BYTES))
             s.send_json({"t": "probe_ack", "n": m.get("n"), "pad": "0" * want})
         elif t == "probe_ack":
+            if m.get("n") == "keepalive" and getattr(s, "ping_done", 0):
+                s.rtt_ms = (time.time() - s.ping_done) * 1000     # 0.4.21: for the radar
             ev = self._probes.get(m.get("n"))
             if ev:
                 ev.set()

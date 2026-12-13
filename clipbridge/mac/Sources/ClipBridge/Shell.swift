@@ -163,6 +163,112 @@ final class NoticeView: NSView {
     }
 }
 
+/// 0.4.21: the radar: the machines in range with a phosphor sweep. The distance from the middle is the last ping, or
+/// for machines not yet paired the Bluetooth signal strength; the angle is fixed per machine and means nothing. On the
+/// pairing screen, machines that could pair are bright and machines already in the group dim.
+final class RadarView: NSView {
+    weak var engine: Engine?
+    var pairing = false
+    var centerLabel = "this Mac"
+    override var isFlipped: Bool { true }
+    private var angle: CGFloat = 0
+    private var lastFrame = Date()
+    private var lit: [String: Date] = [:]
+    private var timer: Timer?
+    static let blue = NSColor(srgbRed: 0.24, green: 0.76, blue: 1, alpha: 1)
+    static let green = NSColor(srgbRed: 0.24, green: 0.82, blue: 0.35, alpha: 1)
+    static let amber = NSColor(srgbRed: 1, green: 0.72, blue: 0.2, alpha: 1)
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if timer == nil, window != nil {
+            timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30, repeats: true) { [weak self] _ in self?.step() }
+        }
+    }
+
+    private struct Blip { let key: String, label: String, a: CGFloat, r: CGFloat, color: NSColor, cap: CGFloat, away: Bool }
+
+    private func blips() -> [Blip] {
+        guard let e = engine else { return [] }
+        return e.radar(pairing: pairing).map { b in
+            var h: UInt32 = 2166136261
+            for c in b.key.utf8 { h = (h ^ UInt32(c)) &* 16777619 }
+            let color = b.kind != "member" ? Self.amber : b.link == "bluetooth" ? Self.green : Self.blue
+            return Blip(key: b.key, label: b.label, a: CGFloat(h % 3600) / 3600 * 2 * .pi, r: b.radius, color: color,
+                        cap: pairing && b.kind == "member" ? 0.22 : 1, away: b.link == nil)
+        }
+    }
+
+    private func step() {
+        guard let w = window, w.isVisible, !isHidden else { lastFrame = Date(); return }
+        let dt = CGFloat(min(0.1, Date().timeIntervalSince(lastFrame)))
+        lastFrame = Date()
+        let a0 = angle
+        angle += dt * 2 * .pi / 3                       // one turn in 3 s
+        for b in blips() where !b.away {
+            let d = (b.a - a0).truncatingRemainder(dividingBy: 2 * .pi)
+            if (d < 0 ? d + 2 * .pi : d) <= angle - a0 { lit[b.key] = Date() }
+        }
+        if angle > 2 * .pi * 1000 { angle = angle.truncatingRemainder(dividingBy: 2 * .pi) }
+        needsDisplay = true
+    }
+
+    override func draw(_ dirty: NSRect) {
+        let r = bounds, white = NSColor.white
+        NSColor.white.withAlphaComponent(0.06).setFill()
+        NSBezierPath(roundedRect: r, xRadius: 6, yRadius: 6).fill()
+        let c = NSPoint(x: r.midX, y: r.midY), R = min(r.width, r.height) / 2 - 6
+        NSColor.white.withAlphaComponent(0.13).setStroke()
+        for k in [0.34, 0.68, 1.0] as [CGFloat] {
+            let p = NSBezierPath(ovalIn: NSRect(x: c.x - R * k, y: c.y - R * k, width: 2 * R * k, height: 2 * R * k)); p.lineWidth = 1; p.stroke()
+        }
+        let cross = NSBezierPath()
+        cross.move(to: NSPoint(x: c.x - R, y: c.y)); cross.line(to: NSPoint(x: c.x + R, y: c.y))
+        cross.move(to: NSPoint(x: c.x, y: c.y - R)); cross.line(to: NSPoint(x: c.x, y: c.y + R))
+        cross.lineWidth = 1; cross.stroke()
+        // phosphor: the beam's wake fades over about two and a half seconds
+        let steps = 48, span = CGFloat(300.0 / 48.0) * .pi / 180
+        for i in stride(from: steps - 1, through: 0, by: -1) {
+            let age = CGFloat(i) * span / (2 * .pi / 3)
+            let al = 0.55 * exp(-age * 1.1)
+            if al < 0.01 { continue }
+            let p = NSBezierPath()
+            p.move(to: c)
+            p.appendArc(withCenter: c, radius: R, startAngle: (angle - CGFloat(i + 1) * span) * 180 / .pi,
+                        endAngle: (angle - CGFloat(i) * span) * 180 / .pi + 0.6, clockwise: false)
+            p.close()
+            Self.blue.withAlphaComponent(al).setFill()
+            p.fill()
+        }
+        let beam = NSBezierPath()
+        beam.move(to: c); beam.line(to: NSPoint(x: c.x + R * cos(angle), y: c.y + R * sin(angle)))
+        NSColor(srgbRed: 0.59, green: 0.88, blue: 1, alpha: 0.95).setStroke()
+        beam.lineWidth = 1.5; beam.stroke()
+        white.setFill()
+        NSBezierPath(ovalIn: NSRect(x: c.x - 3.5, y: c.y - 3.5, width: 7, height: 7)).fill()
+        (centerLabel as NSString).draw(at: NSPoint(x: c.x - 18, y: c.y + 6),
+                                       withAttributes: [.font: NSFont.systemFont(ofSize: 10), .foregroundColor: white.withAlphaComponent(0.55)])
+        for b in blips() {
+            let p = NSPoint(x: c.x + R * b.r * cos(b.a), y: c.y + R * b.r * sin(b.a))
+            let age = lit[b.key].map { Date().timeIntervalSince($0) } ?? 99
+            let k = (b.away ? 0.25 : max(0.2, 1 - CGFloat(age) / 2.6)) * b.cap
+            (b.away ? NSColor.white : b.color).withAlphaComponent(k).setFill()
+            NSBezierPath(ovalIn: NSRect(x: p.x - 4.5, y: p.y - 4.5, width: 9, height: 9)).fill()
+            if !b.away && age < 0.4 && b.cap == 1 {                       // a ring flares as the beam passes
+                let g = 4.5 + CGFloat(age) * 22
+                b.color.withAlphaComponent(0.5 * (1 - CGFloat(age) / 0.4)).setStroke()
+                NSBezierPath(ovalIn: NSRect(x: p.x - g, y: p.y - g, width: 2 * g, height: 2 * g)).stroke()
+            }
+            let label = (b.away ? "\(b.label): away" : b.label) as NSString
+            let la: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 11),
+                                                    .foregroundColor: white.withAlphaComponent((b.away ? 0.4 : 0.45 + 0.5 * k) * (b.cap < 1 ? 0.6 : 1))]
+            let lw = label.size(withAttributes: la).width
+            let lx = p.x + 8 + lw > r.maxX - 4 ? p.x - 8 - lw : p.x + 8
+            label.draw(at: NSPoint(x: lx, y: p.y - 7), withAttributes: la)
+        }
+    }
+}
+
 final class HoverView: NSView {
     weak var shell: Shell?
     var pinned = false
@@ -173,13 +279,8 @@ final class HoverView: NSView {
     // with a pie of its progress, where it comes from and its stats.
     static let width: CGFloat = 400, compactWidth: CGFloat = 320
     private static let radarH: CGFloat = 190
-    private var trail: CGContext?
-    private var angle: CGFloat = 0
-    private var lastFrame = Date()
-    private var lit: [String: Date] = [:]
+    let radar = RadarView()
     private var timer: Timer?
-
-    /// The transfer running now, or one that ended in the last 3 s (so its final figures show for a moment).
     private var transfer: Transfer? {
         guard let e = shell?.engine else { return nil }
         if let t = e.activeTransfer() { return t }
@@ -257,119 +358,29 @@ final class HoverView: NSView {
         return NSSize(width: Self.width, height: 14 + 20 + 18 + 8 + Self.radarH + 10 + rows * 17 + 12 + (pinned ? 16 : 0))
     }
 
-    // MARK: animation (only while the panel is on screen)
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        if timer == nil {
-            timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30, repeats: true) { [weak self] _ in self?.step() }
-        }
-    }
-
-    private func step() {
-        guard let w = window, w.isVisible else { lastFrame = Date(); return }
-        let dt = CGFloat(min(0.1, Date().timeIntervalSince(lastFrame)))
-        lastFrame = Date()
-        if transfer == nil { sweep(dt) }
-        needsDisplay = true
-    }
-
     private var radarRect: NSRect { NSRect(x: 16, y: 14 + 20 + 18 + 8, width: bounds.width - 32, height: Self.radarH) }
 
-    /// Where a machine sits: an angle fixed by its id, and a ring by how it is linked (Bluetooth close, network
-    /// further out, not linked at the edge). Only the distance from the centre means anything.
-    private func blips() -> [(id: String, name: String, a: CGFloat, r: CGFloat, color: NSColor, away: Bool)] {
-        guard let e = shell?.engine else { return [] }
-        return e.linkInfo().map { m in
-            var h: UInt32 = 2166136261
-            for b in m.id.utf8 { h = (h ^ UInt32(b)) &* 16777619 }
-            let a = CGFloat(h % 3600) / 3600 * 2 * .pi
-            let ble = m.links.contains { $0.kind == "bluetooth" }, net = m.links.contains { $0.kind == "network" }
-            let r: CGFloat = ble ? 0.34 : net ? 0.68 : 0.94
-            let c = ble ? NSColor(srgbRed: 0.24, green: 0.82, blue: 0.35, alpha: 1) : NSColor(srgbRed: 0.24, green: 0.76, blue: 1, alpha: 1)
-            return (m.id, m.name, a, r, c, m.links.isEmpty)
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if radar.superview == nil { addSubview(radar) }
+        radar.engine = shell?.engine
+        if timer == nil {        // the stats and the panel's face change while it is open
+            timer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+                if self?.window?.isVisible == true { self?.needsDisplay = true }
+            }
         }
-    }
-
-    private func sweep(_ dt: CGFloat) {
-        let r = radarRect
-        let scale = window?.backingScaleFactor ?? 2
-        let pw = Int(r.width * scale), ph = Int(r.height * scale)
-        if trail == nil || trail!.width != pw || trail!.height != ph {
-            trail = CGContext(data: nil, width: pw, height: ph, bitsPerComponent: 8, bytesPerRow: 0,
-                              space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
-            trail?.scaleBy(x: scale, y: scale)
-        }
-        guard let t = trail else { return }
-        // phosphor: what the beam lit fades over about two and a half seconds
-        t.setBlendMode(.destinationOut)
-        t.setFillColor(CGColor(gray: 0, alpha: min(1, dt * 1.1)))
-        t.fill(CGRect(x: 0, y: 0, width: r.width, height: r.height))
-        t.setBlendMode(.normal)
-        let a0 = angle
-        angle += dt * 2 * .pi / 3                       // one turn in 3 s
-        let c = CGPoint(x: r.width / 2, y: r.height / 2), R = min(r.width, r.height) / 2 - 6
-        // the bitmap's y runs up; the view's runs down: sweep clockwise on screen
-        t.move(to: c)
-        t.addArc(center: c, radius: R, startAngle: -a0, endAngle: -angle - 0.01, clockwise: true)
-        t.closePath()
-        t.setFillColor(CGColor(srgbRed: 0.24, green: 0.76, blue: 1, alpha: 0.55))
-        t.fillPath()
-        for b in blips() where !b.away {
-            let d = (b.a - a0).truncatingRemainder(dividingBy: 2 * .pi)
-            if (d < 0 ? d + 2 * .pi : d) <= angle - a0 { lit[b.id] = Date() }
-        }
-        if angle > 2 * .pi * 1000 { angle = angle.truncatingRemainder(dividingBy: 2 * .pi) }
     }
 
     // MARK: drawing
     override func draw(_ dirty: NSRect) {
         let white = NSColor.white, dim = NSColor.white.withAlphaComponent(0.6)
-        if let t = transfer { drawCompact(t); return }
+        if let t = transfer { radar.isHidden = true; drawCompact(t); return }
         (title() as NSString).draw(at: NSPoint(x: 16, y: 12), withAttributes: [.font: NSFont.systemFont(ofSize: 13, weight: .semibold), .foregroundColor: white])
         (subtitle() as NSString).draw(at: NSPoint(x: 16, y: 34), withAttributes: [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: dim])
         let r = radarRect
-        NSColor.white.withAlphaComponent(0.06).setFill()
-        NSBezierPath(roundedRect: r, xRadius: 6, yRadius: 6).fill()
-        let c = NSPoint(x: r.midX, y: r.midY), R = min(r.width, r.height) / 2 - 6
-        NSColor.white.withAlphaComponent(0.13).setStroke()
-        for k in [0.34, 0.68, 1.0] as [CGFloat] {
-            let p = NSBezierPath(ovalIn: NSRect(x: c.x - R * k, y: c.y - R * k, width: 2 * R * k, height: 2 * R * k)); p.lineWidth = 1; p.stroke()
-        }
-        let cross = NSBezierPath()
-        cross.move(to: NSPoint(x: c.x - R, y: c.y)); cross.line(to: NSPoint(x: c.x + R, y: c.y))
-        cross.move(to: NSPoint(x: c.x, y: c.y - R)); cross.line(to: NSPoint(x: c.x, y: c.y + R))
-        cross.lineWidth = 1; cross.stroke()
-        if let img = trail?.makeImage(), let ctx = NSGraphicsContext.current?.cgContext {
-            ctx.saveGState()
-            ctx.translateBy(x: r.minX, y: r.maxY); ctx.scaleBy(x: 1, y: -1)   // the bitmap is y-up
-            ctx.draw(img, in: CGRect(x: 0, y: 0, width: r.width, height: r.height))
-            ctx.restoreGState()
-        }
-        let beam = NSBezierPath()
-        beam.move(to: c); beam.line(to: NSPoint(x: c.x + R * cos(angle), y: c.y + R * sin(angle)))
-        NSColor(srgbRed: 0.59, green: 0.88, blue: 1, alpha: 0.95).setStroke()
-        beam.lineWidth = 1.5; beam.stroke()
-        NSColor.white.setFill()
-        NSBezierPath(ovalIn: NSRect(x: c.x - 3.5, y: c.y - 3.5, width: 7, height: 7)).fill()
-        let small: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 10), .foregroundColor: white.withAlphaComponent(0.55)]
-        ("this Mac" as NSString).draw(at: NSPoint(x: c.x - 18, y: c.y + 6), withAttributes: small)
-        for b in blips() {
-            let p = NSPoint(x: c.x + R * b.r * cos(b.a), y: c.y + R * b.r * sin(b.a))
-            let age = lit[b.id].map { Date().timeIntervalSince($0) } ?? 99
-            let k = b.away ? 0.25 : max(0.2, 1 - CGFloat(age) / 2.6)
-            (b.away ? NSColor.white : b.color).withAlphaComponent(k).setFill()
-            NSBezierPath(ovalIn: NSRect(x: p.x - 4.5, y: p.y - 4.5, width: 9, height: 9)).fill()
-            if !b.away && age < 0.4 {                       // a ring flares as the beam passes
-                let g = 4.5 + CGFloat(age) * 22
-                b.color.withAlphaComponent(0.5 * (1 - CGFloat(age) / 0.4)).setStroke()
-                NSBezierPath(ovalIn: NSRect(x: p.x - g, y: p.y - g, width: 2 * g, height: 2 * g)).stroke()
-            }
-            let label = (b.away ? "\(b.name): away" : b.name) as NSString
-            let la: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: white.withAlphaComponent(b.away ? 0.4 : 0.45 + 0.5 * k)]
-            let lw = label.size(withAttributes: la).width
-            let lx = p.x + 8 + lw > r.maxX - 4 ? p.x - 8 - lw : p.x + 8
-            label.draw(at: NSPoint(x: lx, y: p.y - 7), withAttributes: la)
-        }
+        radar.engine = shell?.engine
+        if radar.frame != r { radar.frame = r }
+        radar.isHidden = false
         var y = r.maxY + 10
         drawStats(stats(), x: 16, y: &y, width: bounds.width - 32)
         if pinned {
@@ -1130,21 +1141,22 @@ final class HoldWindow: NSObject, NSWindowDelegate {
     private let engine: Engine
     private let changed: () -> Void
     private let win: NSWindow
-    private let ready = NSTextField(labelWithString: "")
+    private let ready = NSTextField(wrappingLabelWithString: "")
     private let result = NSTextField(wrappingLabelWithString: "")
     private let tracker = Hold.Tracker()
+    private let radar = RadarView()
     private var monitor: Any?
     private var timer: Timer?
     private(set) var isOpen = true
 
     var onShowCode: (() -> Void)?, onTypeCode: (() -> Void)?
     @objc private func showCode() { onShowCode?() }
-    @objc private func typeCode() { win.close(); onTypeCode?() }
+    @objc private func typeCode() { onTypeCode?() }
 
     init(engine: Engine, changed: @escaping () -> Void) {
         self.engine = engine
         self.changed = changed
-        win = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 440, height: 300), styleMask: [.titled, .closable],
+        win = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 440, height: 540), styleMask: [.titled, .closable],
                        backing: .buffered, defer: false)
         super.init()
         win.title = "Add a Machine"
@@ -1161,7 +1173,21 @@ final class HoldWindow: NSObject, NSWindowDelegate {
         let show = NSButton(title: "Show a Code", target: self, action: #selector(showCode))
         let type = NSButton(title: "Type a Code…", target: self, action: #selector(typeCode))
         let codes = NSStackView(views: [show, type])
-        let stack = NSStackView(views: [head, steps, ready, result, other, codes])
+        radar.engine = engine
+        radar.pairing = true                        // 0.4.21: what's in range: pairing screens and codes bright, members dim
+        radar.translatesAutoresizingMaskIntoConstraints = false
+        let radarBox = NSView()
+        radarBox.wantsLayer = true
+        radarBox.layer?.backgroundColor = NSColor(srgbRed: 32 / 255, green: 32 / 255, blue: 36 / 255, alpha: 1).cgColor
+        radarBox.layer?.cornerRadius = 8
+        radarBox.translatesAutoresizingMaskIntoConstraints = false
+        radarBox.addSubview(radar)
+        NSLayoutConstraint.activate([radarBox.widthAnchor.constraint(equalToConstant: 400), radarBox.heightAnchor.constraint(equalToConstant: 220),
+                                     radar.leadingAnchor.constraint(equalTo: radarBox.leadingAnchor, constant: 8),
+                                     radar.trailingAnchor.constraint(equalTo: radarBox.trailingAnchor, constant: -8),
+                                     radar.topAnchor.constraint(equalTo: radarBox.topAnchor, constant: 8),
+                                     radar.bottomAnchor.constraint(equalTo: radarBox.bottomAnchor, constant: -8)])
+        let stack = NSStackView(views: [head, steps, radarBox, ready, result, other, codes])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 12
@@ -1194,8 +1220,12 @@ final class HoldWindow: NSObject, NSWindowDelegate {
 
     private func tick() {
         let n = engine.holdReady().count
-        ready.stringValue = n == 0 ? "Waiting for the other machine to open its pairing screen…"
+        var t = n == 0 ? "Waiting for the other machine to open its pairing screen…"
             : n == 1 ? "1 other machine is ready." : "\(n) other machines are ready: close all but one."
+        if let inv = engine.inviteOpen() {
+            t += "\nYour code: \(inv.code.prefix(4)) \(inv.code.suffix(4)) (\(Int(inv.until - now())) s left). Type it on the other machine."
+        }
+        ready.stringValue = t
     }
 
     private func release(_ keys: [Int], _ ms: Int) {

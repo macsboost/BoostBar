@@ -67,6 +67,11 @@ enum Hold {
     static let blePrefix = C.sha256(Data("CB1 hold ble".utf8)).prefix(8)
     static let bleExtra: TimeInterval = 8
 
+    /// The radar: how far out a machine sits. Ping on a log scale (1 ms near the middle, 300 ms at the edge), or
+    /// Bluetooth signal strength (-35 dBm near the middle, -95 dBm at the edge).
+    static func radius(pingMs ms: Double) -> CGFloat { 0.18 + 0.77 * CGFloat(max(0, min(1, log10(max(1, ms)) / log10(300)))) }
+    static func radius(rssi dbm: Double) -> CGFloat { 0.18 + 0.77 * CGFloat(max(0, min(1, (-dbm - 35) / 60))) }
+
     static func presenceUUID(_ flag: UInt8, _ sid: Data) -> String { C.uuidStr(Data(blePrefix) + Data([flag]) + sid) }
 
     static func parsePresence(_ u: String) -> (UInt8, Data)? {

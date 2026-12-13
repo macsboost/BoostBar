@@ -104,17 +104,19 @@ def icon_file(cache, state, step=None, direction="send", green=False):
 class Radar(Gtk.DrawingArea):
     """0.4.21: the radar from the Mac and Windows hover panels: the machines in range with a phosphor sweep and the
     last transfer's stats; while a transfer runs, a pie of its progress with where it comes from and its stats."""
-    BLUE, GREEN = (0.24, 0.76, 1.0), (0.24, 0.82, 0.35)
+    BLUE, GREEN, AMBER = (0.24, 0.76, 1.0), (0.24, 0.82, 0.35), (1.0, 0.72, 0.2)
 
-    def __init__(self, engine):
+    def __init__(self, engine, pairing=False):
         super().__init__()
         self.e, self.angle, self.lit, self.last = engine, 0.0, {}, time.monotonic()
-        self.trail = []                              # (angle, time) of recent beam positions
-        self.set_size_request(380, 300)
+        self.pairing = pairing                       # the pairing screen: machines in range bright, members dim
+        self.set_size_request(380, 230 if pairing else 300)
         self.connect("draw", self._draw)
         GLib.timeout_add(33, self._step)
 
     def _transfer(self):
+        if self.pairing:
+            return None
         t = self.e.active_transfer()
         if t:
             return t
@@ -123,13 +125,18 @@ class Radar(Gtk.DrawingArea):
         return max(done, key=lambda x: x.finished) if done else None
 
     def _blips(self):
+        """(key, label, angle, radius, colour, alpha cap, away). The angle is fixed by the key; the distance from
+        the middle is the ping or the signal strength."""
         out = []
-        for mid, name, ble, net in self.e.link_kinds():
+        for key, label, rad, kind, link in self.e.radar(self.pairing):
             h = 2166136261
-            for b in mid.encode():
+            for b in key.encode():
                 h = ((h ^ b) * 16777619) & 0xFFFFFFFF
             a = (h % 3600) / 3600 * 2 * math.pi
-            out.append((mid, name, a, 0.34 if ble else 0.68 if net else 0.94, self.GREEN if ble else self.BLUE, not (ble or net)))
+            away = link is None
+            col = self.AMBER if kind != "member" else self.GREEN if link == "bluetooth" else self.BLUE
+            cap = 0.22 if (self.pairing and kind == "member") else 1.0
+            out.append((key, label, a, rad, col, cap, away))
         return out
 
     def _step(self):
@@ -142,7 +149,7 @@ class Radar(Gtk.DrawingArea):
         if self._transfer() is None:
             a0 = self.angle
             self.angle += dt * 2 * math.pi / 3
-            for mid, _, a, _, _, away in self._blips():
+            for mid, _, a, _, _, _, away in self._blips():
                 if not away and ((a - a0) % (2 * math.pi)) <= self.angle - a0:
                     self.lit[mid] = now
         self.queue_draw()
@@ -215,8 +222,8 @@ class Radar(Gtk.DrawingArea):
                 self._text(cr, 0, y, v, 11, 0.85, right=W - 12)
                 y += 17
             return
-        cx, cy = W / 2, 110
-        R = 96
+        cx, cy = W / 2, (Ht / 2 if self.pairing else 110)
+        R = min(96, Ht / 2 - 8)
         cr.set_source_rgba(1, 1, 1, 0.13)
         cr.set_line_width(1)
         for k in (0.34, 0.68, 1.0):
@@ -244,21 +251,24 @@ class Radar(Gtk.DrawingArea):
         cr.arc(cx, cy, 3.5, 0, 2 * math.pi)
         cr.fill()
         now = time.monotonic()
-        for mid, name, a, r, col, away in self._blips():
+        for mid, name, a, r, col, cap, away in self._blips():
             x, y = cx + R * r * math.cos(a), cy + R * r * math.sin(a)
             age = now - self.lit.get(mid, -99)
-            k = 0.25 if away else max(0.2, 1 - age / 2.6)
+            k = (0.25 if away else max(0.2, 1 - age / 2.6)) * cap
             cr.set_source_rgba(*((1, 1, 1) if away else col), k)
             cr.arc(x, y, 4.5, 0, 2 * math.pi)
             cr.fill()
-            if not away and age < 0.4:
+            if not away and age < 0.4 and cap == 1.0:
                 cr.set_source_rgba(*col, 0.5 * (1 - age / 0.4))
                 cr.arc(x, y, 4.5 + age * 22, 0, 2 * math.pi)
                 cr.stroke()
             label = f"{name}: away" if away else name
             cr.set_font_size(11)
             lw = cr.text_extents(label).x_advance
-            self._text(cr, x + 8 if x + 8 + lw < W - 4 else x - 8 - lw, y + 4, label, 11, 0.4 if away else 0.45 + 0.5 * k)
+            self._text(cr, x + 8 if x + 8 + lw < W - 4 else x - 8 - lw, y + 4, label, 11,
+                       (0.4 if away else 0.45 + 0.5 * k) * (0.6 if cap < 1 else 1))
+        if self.pairing:
+            return
         y = cy + R + 22
         for k_, v in self._stats(None):
             self._text(cr, 16, y, k_, 11, 0.45)
@@ -274,7 +284,7 @@ class HoldWindow:
         self.shell, self.e, self.H = shell, shell.e, H
         self.tracker = H.Tracker()
         self.win = Gtk.Window(title="Add a machine")
-        self.win.set_default_size(460, 280)
+        self.win.set_default_size(460, 520)
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin=20)
         self.win.add(box)
         steps = Gtk.Label(xalign=0)
@@ -283,6 +293,8 @@ class HoldWindow:
                          "J. Press them on both machines at the same moment, hold for a second or two, then let go "
                          "of both together.")
         box.pack_start(steps, False, False, 0)
+        self.radar = Radar(self.e, pairing=True)        # 0.4.21: what's in range: pairing screens and codes bright
+        box.pack_start(self.radar, False, False, 0)
         self.ready = Gtk.Label(xalign=0)
         box.pack_start(self.ready, False, False, 0)
         self.result = Gtk.Label(xalign=0)
@@ -292,7 +304,7 @@ class HoldWindow:
         other.get_style_context().add_class("dim-label")
         box.pack_start(other, False, False, 0)
         codes = Gtk.Box(spacing=8)
-        for label, fn in (("Show a code", lambda b: shell._add()), ("Type a code...", lambda b: (self.win.destroy(), shell._join()))):
+        for label, fn in (("Show a code", lambda b: shell._add()), ("Type a code...", lambda b: shell._join())):
             b = Gtk.Button(label=label)
             b.connect("clicked", fn)
             codes.pack_start(b, False, False, 0)
@@ -308,8 +320,12 @@ class HoldWindow:
         if self.win.get_window() is None:
             return False
         n = len(self.e.hold_ready())
-        self.ready.set_text("Waiting for the other machine to open its pairing screen..." if n == 0 else
-                            "1 other machine is ready." if n == 1 else f"{n} other machines are ready: close all but one.")
+        t = ("Waiting for the other machine to open its pairing screen..." if n == 0 else
+             "1 other machine is ready." if n == 1 else f"{n} other machines are ready: close all but one.")
+        inv = self.e.invite_open()
+        if inv:
+            t += f"\nYour code: {inv['code'][:4]} {inv['code'][4:]} ({int(inv['until'] - time.time())} s left). Type it on the other machine."
+        self.ready.set_text(t)
         return True
 
     def _down(self, w, ev):

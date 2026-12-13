@@ -171,6 +171,7 @@ namespace ClipBridge
         public long SentBytes, RecvBytes;
         public DateTime LastRecv = DateTime.UtcNow, LastPing = DateTime.UtcNow;
         public DateTime PingDone = DateTime.MinValue;    // when the last keepalive ping actually went out
+        public double? RttMs;                            // 0.4.21: its round trip, for the radar
         public Action<string, string> Tracer;
         public string RemoteListen;          // "ip:port" the member at the other end listens on, from its hello      // set while a Bluetooth trace runs: Tracer(where, detail)
 

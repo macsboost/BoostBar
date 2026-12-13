@@ -79,6 +79,7 @@ namespace ClipBridge
                 if (typ == 3) e.HoldSeen(tag[0], C.Sub(tag, 1), ip, port);
                 else if (typ == 2)
                 {
+                    e.CodeSeen(C.Sub(buf, 15, 4));
                     List<Tuple<byte[], Action<string, int>>> ws; lock (waiters) ws = waiters.ToList();
                     foreach (var w in ws) if (C.Eq(w.Item1, tag)) w.Item2(ip, port);
                 }

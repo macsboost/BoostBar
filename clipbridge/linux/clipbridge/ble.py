@@ -351,7 +351,8 @@ class Ble:
             for u in uuids:
                 got = H.parse_presence(u)
                 if got:
-                    self.e.hold_seen(got[0], got[1])
+                    rs = dev.get_cached_property("RSSI")
+                    self.e.hold_seen(got[0], got[1], rssi=rs.unpack() if rs else None)
         hit = uuids & self.scanning_for
         if not hit or path in self.central_up:
             return

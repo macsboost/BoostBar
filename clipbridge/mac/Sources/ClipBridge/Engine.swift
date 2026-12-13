@@ -230,7 +230,7 @@ extension Transport { func dial(_ ip: String, _ port: UInt16) -> Pipe? { nil } }
 
 /// 0.4.21: the pairing screen is open (pairing by holding keys).
 final class HoldState {
-    struct Peer { var ip: String?; var port: UInt16; let flag: UInt8; let sid: Data; var at: TimeInterval; var ble: Bool }
+    struct Peer { var ip: String?; var port: UInt16; let flag: UInt8; let sid: Data; var at: TimeInterval; var ble: Bool; var rssi: Double? }
     final class Attempt {
         let cands: [Data]
         var used = false
@@ -243,7 +243,12 @@ final class HoldState {
     var attempt: Attempt?
     var busy = false
     var pair: String?, role: String?
+    var codes: [Data: TimeInterval] = [:]       // machines on the network showing an invite code, for the radar
 }
+
+/// 0.4.21: one machine on the radar. kind: "member" (dim on the pairing screen), "ready" (another pairing screen),
+/// "code" (a machine showing a code). link: "bluetooth", "network" or nil (not linked).
+struct RadarBlip { let key: String, label: String, radius: CGFloat, kind: String, link: String? }
 
 struct Invite { let code: String; let key: Data; let until: TimeInterval; var tries = 0 }
 
@@ -836,15 +841,43 @@ final class Engine {
 
     /// A machine whose pairing screen is open: from a network beacon (with its address) or a Bluetooth
     /// advertisement (without). Counted once whichever way it was seen.
-    func holdSeen(flag: UInt8, sid: Data, ip: String? = nil, port: UInt16 = 0) {
+    func holdSeen(flag: UInt8, sid: Data, ip: String? = nil, port: UInt16 = 0, rssi: Double? = nil) {
         guard let h = hold, sid != h.sid else { return }
         lock.lock()
         let old = h.peers[sid]
         let new = old == nil || now() - old!.at >= Hold.readySecs
         h.peers[sid] = HoldState.Peer(ip: ip ?? old?.ip, port: ip != nil ? port : (old?.port ?? 0), flag: flag, sid: sid, at: now(),
-                                      ble: (old?.ble ?? false) || ip == nil)
+                                      ble: (old?.ble ?? false) || ip == nil, rssi: rssi ?? old?.rssi)
         lock.unlock()
         if new { ui?.stateChanged() }
+    }
+
+    func codeSeen(_ instance: Data) {
+        guard let h = hold else { return }
+        lock.lock(); h.codes[instance] = now(); lock.unlock()
+    }
+
+    /// What the radar shows. The distance comes from the last ping, or for machines not yet paired from the
+    /// Bluetooth signal strength; failing both, from how the machine is linked.
+    func radar(pairing: Bool) -> [RadarBlip] {
+        var out: [RadarBlip] = []
+        for m in linkInfo() {
+            let ble = m.links.contains { $0.kind == "bluetooth" }, net = m.links.contains { $0.kind == "network" }
+            let rtt = m.links.compactMap { $0.rttMs }.min()
+            let r = rtt.map { Hold.radius(pingMs: $0) } ?? (ble ? 0.34 : net ? 0.62 : 0.94)
+            out.append(RadarBlip(key: m.id, label: m.name, radius: r, kind: "member", link: ble ? "bluetooth" : net ? "network" : nil))
+        }
+        if pairing, let h = hold {
+            for p in holdReady() {
+                out.append(RadarBlip(key: C.hex(p.sid), label: "ready to pair", radius: p.rssi.map { Hold.radius(rssi: $0) } ?? 0.5,
+                                     kind: "ready", link: p.rssi != nil ? "bluetooth" : "network"))
+            }
+            lock.lock(); let codes = h.codes; lock.unlock()
+            for (k, at) in codes where now() - at < Hold.readySecs {
+                out.append(RadarBlip(key: C.hex(k), label: "showing a code", radius: 0.55, kind: "code", link: "network"))
+            }
+        }
+        return out
     }
 
     /// The Bluetooth service id to advertise while the pairing screen is open.
@@ -1380,6 +1413,8 @@ final class Engine {
             lock.lock(); bumpCtr(intv(m["ctr"])); lock.unlock()
         case "hello":
             if ["mac", "windows", "linux"].contains(strv(m["os"])) { lock.lock(); peerOS[s.peerId] = strv(m["os"]); lock.unlock() }
+            s.lastPing = Date()                     // 0.4.21: a first ping now, so the radar has a distance at once
+            spawn { if (try? s.sendJSON(["t": "probe", "n": "keepalive", "want": 0])) != nil { s.pingDone = Date() } }
             lock.lock(); let leave = s.kind == "bluetooth" && s.initiator && macLeavesBleTo(s.peerId); lock.unlock()
             if leave {                              // 0.4.13: we found out who this is; let the PC connect to us instead
                 log(["what": "bluetooth", "peer": s.peerId, "note": "this Mac connected to a PC: closing so the PC connects to us"])
@@ -1471,7 +1506,7 @@ final class Engine {
         case "probe_ack":
             lock.lock(); let sem = probes[strv(m["n"])]; lock.unlock()
             sem?.signal()
-            if strv(m["n"]) == "keepalive" && s.pingDone != .distantPast {
+            if strv(m["n"]) == "keepalive" && s.pingDone != .distantPast {      // also the radar's distance
                 s.rttMs = Date().timeIntervalSince(s.pingDone) * 1000
             }
             if let p = s.probe, p.0 == strv(m["n"]) {

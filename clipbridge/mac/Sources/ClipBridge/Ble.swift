@@ -269,7 +269,7 @@ final class Ble: NSObject, Transport, CBCentralManagerDelegate, CBPeripheralDele
         let adv = ((advertisementData[CBAdvertisementDataServiceUUIDsKey] as? [CBUUID]) ?? [])
             + ((advertisementData[CBAdvertisementDataOverflowServiceUUIDsKey] as? [CBUUID]) ?? [])
         if engine.hold != nil {
-            for u in adv { if let got = Hold.parsePresence(u.uuidString) { engine.holdSeen(flag: got.0, sid: got.1) } }
+            for u in adv { if let got = Hold.parsePresence(u.uuidString) { engine.holdSeen(flag: got.0, sid: got.1, rssi: rssi.intValue == 127 ? nil : rssi.doubleValue) } }
         }
         if links[p.identifier] != nil && scanningEvery { return }      // every advertisement arrives while scanning for all
         guard let uuid = adv.map({ $0.uuidString.lowercased() }).first(where: { scanning.contains($0) }) else { return }

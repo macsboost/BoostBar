@@ -226,7 +226,7 @@ namespace ClipBridge
             {
                 var ads = a.Advertisement.ServiceUuids.Select(g => g.ToString().ToLowerInvariant()).ToList();
                 if (e.HoldOpen != null)                     // 0.4.21: machines with their pairing screen open
-                    foreach (var u in ads) { var got = Hold.ParsePresence(u); if (got != null) e.HoldSeen(got.Item1, got.Item2); }
+                    foreach (var u in ads) { var got = Hold.ParsePresence(u); if (got != null) e.HoldSeen(got.Item1, got.Item2, rssi: a.RawSignalStrengthInDBm); }
                 var hit = ads.FirstOrDefault(u => scanning.Contains(u));
                 if (hit == null) return;
                 lock (connecting) { if (connecting.Contains(a.BluetoothAddress)) return; }

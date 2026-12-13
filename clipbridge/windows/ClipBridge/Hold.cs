@@ -81,6 +81,11 @@ namespace ClipBridge
         // after the keys go up both sides advertise and scan for one id made from both screen ids.
         static readonly byte[] BlePrefix = C.Sub(C.Sha256(C.U("CB1 hold ble")), 0, 8);
         public const double BleExtra = 8;
+
+        /// The radar: how far out a machine sits. Ping on a log scale (1 ms near the middle, 300 ms at the edge), or
+        /// Bluetooth signal strength (-35 dBm near the middle, -95 dBm at the edge).
+        public static double RadiusForPing(double ms) => 0.18 + 0.77 * Math.Max(0, Math.Min(1, Math.Log10(Math.Max(1, ms)) / Math.Log10(300)));
+        public static double RadiusForRssi(double dbm) => 0.18 + 0.77 * Math.Max(0, Math.Min(1, (-dbm - 35) / 60));
         public static string PresenceUuid(byte flag, byte[] sid) => C.UuidStr(C.Cat(BlePrefix, new[] { flag }, sid));
         public static Tuple<byte, byte[]> ParsePresence(string u)
         {
