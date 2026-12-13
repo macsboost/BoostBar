@@ -8,7 +8,7 @@ enum Shell {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: path)
         p.arguments = args
-        let out = Pipe()
+        let out = Foundation.Pipe()      // (ClipBridge has a Pipe of its own)
         p.standardOutput = out
         p.standardError = FileHandle.nullDevice
         do { try p.run() } catch { return (-1, "") }

@@ -33,7 +33,9 @@
     <key>NSLocationWhenInUseUsageDescription</key>
     <string>Shows local weather and your Wi-Fi network name. Your location is rounded to about a kilometre and sent only to the weather service you pick.</string>
     <key>NSLocalNetworkUsageDescription</key>
-    <string>Reads a weather station you pick in Settings (Tempest, Ecowitt or Davis). Lets holiday lights receive a light stream or DMX (Art-Net, sACN) from your network when you turn that on.</string>
+    <string>Reads a weather station you pick in Settings (Tempest, Ecowitt or Davis). Lets holiday lights receive a light stream or DMX (Art-Net, sACN) from your network when you turn that on. Lets ClipBridge, when you switch it on, find your other computers on the local network to copy and paste between them.</string>
+    <key>NSBluetoothAlwaysUsageDescription</key>
+    <string>ClipBridge, when you switch it on, uses Bluetooth to copy and paste between your own nearby computers when the network will not let them talk.</string>
     <key>NSAppTransportSecurity</key>
     <dict>
         <!-- Weather stations on the local network answer over plain HTTP (Ecowitt, Davis WeatherLink Live). -->
