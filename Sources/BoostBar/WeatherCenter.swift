@@ -175,6 +175,8 @@ final class WeatherCenter {
     private(set) var lastError: String?
     /// Pressure every ten minutes over the last three hours, for the trend.
     private var pressureLog: [(time: Date, hPa: Double)] = []
+    /// The station's wind over the last hour, a sample a minute, for the radar window's chart.
+    private(set) var stationWindLog: [(time: Date, windMS: Double, gustMS: Double?)] = []
 
     private(set) var running = false
     /// What the menu bar shows right now (refreshed by `tick`).
@@ -247,10 +249,12 @@ final class WeatherCenter {
             }
             var first = true
             var told = Date.distantPast
+            stationWindLog = []
             station?.onUpdate = { [weak self] in
                 if first { first = false; self?.onChange?() }     // Settings shows "last reading …"
                 // …and the readings themselves, kept current (a Tempest speaks every three seconds; that's often enough)
                 if Date().timeIntervalSince(told) >= 3 { told = Date(); self?.onStationReading?() }
+                self?.logStationWind()
             }
             station?.start()
         }
@@ -470,6 +474,31 @@ final class WeatherCenter {
         guard n > 0 else { return 0 }
         return min(n - 1, radarStep % (n + 4))
     }
+
+    private func logStationWind() {
+        guard let r = station?.reading, let w = r.windMS else { return }
+        let now = Date()
+        if let last = stationWindLog.last, now.timeIntervalSince(last.time) < 60 { return }
+        stationWindLog.append((now, w, r.gustMS))
+        stationWindLog.removeAll { now.timeIntervalSince($0.time) > 3600 }
+    }
+
+    /// How far the pressure has moved over the last few hours (at least 50 minutes of readings), for the radar window.
+    var pressureChange: (hPa: Double, hours: Double)? {
+        guard let first = pressureLog.first, let last = pressureLog.last else { return nil }
+        let span = last.time.timeIntervalSince(first.time)
+        guard span >= 3000 else { return nil }
+        return (last.hPa - first.hPa, span / 3600)
+    }
+
+    /// Whether the station measures lightning (so the radar window can say "None" rather than leave it out).
+    var stationSeesLightning: Bool { station?.capabilities.contains(.lightning) ?? false }
+    /// How often the station's readings arrive, and whether they come from Tempest online rather than the network.
+    var stationReadsEvery: TimeInterval { station?.readsEvery ?? 60 }
+    var stationReadOnline: Bool { (station as? TempestStation)?.readOnline ?? false }
+
+    /// The next 24 hours of the forecast, the same hours the hover panel's chart draws.
+    var nextHours: [WeatherHour] { Array((report?.hours ?? []).prefix(25)) }
 
     private func pressureTrend(_ now: Double) -> String {
         guard let first = pressureLog.first, let last = pressureLog.last, last.time.timeIntervalSince(first.time) >= 3000 else { return "" }

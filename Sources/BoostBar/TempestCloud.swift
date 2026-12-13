@@ -41,6 +41,8 @@ struct TempestCloudState {
         r.pressureHPa = ob["sea_level_pressure"].double ?? ob["barometric_pressure"].double ?? ob["station_pressure"].double
         if let mm = ob["precip"].double { r.rainRateMMH = mm * 60 }        // rain in the last minute
         r.rainTodayMM = ob["precip_accum_local_day"].double
+        r.uvIndex = ob["uv"].double
+        r.solarWm2 = ob["solar_radiation"].double
         if let c = r.tempC { r.feelsC = ob["feels_like"].double ?? WeatherMath.feelsLike(tempC: c, humidity: r.humidity, windMS: r.windMS) }
         let t = ob["timestamp"].double.map { Date(timeIntervalSince1970: $0) }
         r.observedAt = t ?? now

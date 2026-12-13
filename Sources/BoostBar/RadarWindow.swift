@@ -70,10 +70,24 @@ final class RadarWindow: NSObject, NSWindowDelegate, WKNavigationDelegate {
     private func live() -> [String: Any] {
         var o: [String: Any] = [:]
         if let n = weather?.current { o["now"] = Self.reading(n) }
+        // the hover panel's chart: the next 24 hours, temperature and chance of rain
+        o["hours"] = (weather?.nextHours ?? []).map { h -> [String: Any] in
+            var d: [String: Any] = ["t": h.time.timeIntervalSince1970, "tempC": h.tempC]
+            if let p = h.pop { d["pop"] = p }
+            return d
+        }
+        if let p = weather?.pressureChange { o["pressureChange"] = ["hPa": p.hPa, "hours": p.hours] }
         o["station"] = weather?.stationSnapshot.map { s -> [String: Any] in
             var d: [String: Any] = ["name": s.name, "reading": Self.reading(s.reading),
                                     "strikes": s.strikes.filter { Date().timeIntervalSince($0.time) < 3600 }.map { ["km": $0.km] }]
             if let h = s.lastHeard { d["heardSecondsAgo"] = Date().timeIntervalSince(h) }
+            if self.weather?.stationSeesLightning == true { d["caps"] = ["lightning"] }
+            d["readsEvery"] = self.weather?.stationReadsEvery ?? 60
+            if self.weather?.stationReadOnline == true { d["online"] = true }
+            // the last hour of wind, a sample a minute: minutes ago, average and gust
+            d["wind"] = (self.weather?.stationWindLog ?? []).map { w -> [Double] in
+                [Date().timeIntervalSince(w.time) / 60, w.windMS, w.gustMS ?? w.windMS]
+            }
             return d
         } ?? NSNull()
         return o
@@ -85,6 +99,7 @@ final class RadarWindow: NSObject, NSWindowDelegate, WKNavigationDelegate {
         put("tempC", n.tempC); put("feelsC", n.feelsC); put("humidity", n.humidity); put("windMS", n.windMS)
         put("gustMS", n.gustMS); put("windDir", n.windDir); put("pressureHPa", n.pressureHPa)
         put("rainRateMMH", n.rainRateMMH); put("rainTodayMM", n.rainTodayMM)
+        put("uv", n.uvIndex); put("solarWm2", n.solarWm2); put("batteryV", n.batteryV)
         return r
     }
 

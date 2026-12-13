@@ -30,6 +30,25 @@ button.primary{background:#238636;border-color:#2ea043}
 #ticks{position:absolute;left:10px;right:310px;bottom:66px;height:6px;display:flex;gap:2px;z-index:2;padding:0 12px}
 #ticks i{flex:1;background:#30363d;border-radius:2px}#ticks i.f{background:#6e40c9}#ticks i.on{background:var(--acc)}
 .maplibregl-ctrl-attrib{font-size:10px}
+.card{background:#11161d;border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin-top:12px}
+.card canvas{display:block;width:100%}
+#fc{height:118px}
+#fcCard .row{margin-top:6px}
+.sthead{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px}
+.sthead b{font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pill{font-size:11px;color:var(--dim);white-space:nowrap;display:flex;align-items:center;gap:5px}
+.pill i{width:7px;height:7px;border-radius:50%;background:#6e7681;display:inline-block}
+.pill.live i{background:#3fb950;box-shadow:0 0 6px #3fb950}
+.sttop{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.sttop .big{font-size:30px}
+#stWind{width:88px;height:88px;flex:none}
+#stWindChart{height:58px;margin-top:8px}
+.tiles{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:8px}
+.tile{background:#161b22;border-radius:7px;padding:6px 8px;min-width:0}
+.tile small{display:block;color:var(--dim);font-size:10.5px}
+.tile b{display:block;font-size:15px;font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}
+.tile em{display:block;font-style:normal;color:var(--dim);font-size:10.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tile.warn b{color:#f0883e}
 @media (max-width:700px){#side{display:none}#map{right:0}#bar,#ticks{right:10px}}
 </style></head><body>
 <div id="map"></div>
@@ -42,15 +61,27 @@ button.primary{background:#238636;border-color:#2ea043}
   <span id="time">Loading radar…</span>
 </div>
 <div id="side">
-  <h2>Now</h2>
-  <div class="big" id="now">…</div>
-  <div class="row" id="nowSub"></div>
-  <div class="row" id="rain"></div>
+  <!-- with a station feeding the app its card takes the top; otherwise "Now" from the forecast does -->
+  <div id="nowBox">
+    <h2>Now</h2>
+    <div class="big" id="now">…</div>
+    <div class="row" id="nowSub"></div>
+  </div>
+  <div class="card" id="stationBox" style="margin-top:0" hidden>
+    <div class="sthead"><b id="stationName">Your weather station</b><span class="pill" id="stationAge"></span></div>
+    <div class="sttop">
+      <div><div class="big" id="stTemp">…</div><div class="row" id="stFeels"></div></div>
+      <canvas id="stWind" aria-label="Wind"></canvas>
+    </div>
+    <canvas id="stWindChart" hidden aria-label="Wind over the last hour"></canvas>
+    <div class="tiles" id="stTiles"></div>
+  </div>
 
-  <div id="stationBox" hidden>
-    <h2 id="stationName">Your weather station</h2>
-    <div class="grid" id="station"></div>
-    <div class="row" id="stationAge"></div>
+  <!-- the forecast always shows -->
+  <div class="card" id="fcCard">
+    <canvas id="fc" aria-label="The next 24 hours: temperature and chance of rain"></canvas>
+    <div class="row" id="fcWait">Loading the forecast…</div>
+    <div class="row" id="rain"></div>
   </div>
 
   <h2>Warnings</h2>
@@ -233,13 +264,17 @@ async function loadWarnings() {
 // ---- rain timing from Open-Meteo's 15-minute forecast
 async function loadRainTiming() {
   try {
-    const u = `https://api.open-meteo.com/v1/forecast?latitude=${cfg.lat}&longitude=${cfg.lon}&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,wind_gusts_10m,wind_direction_10m,precipitation&minutely_15=precipitation&forecast_minutely_15=16&wind_speed_unit=ms&timezone=auto`;
+    const u = `https://api.open-meteo.com/v1/forecast?latitude=${cfg.lat}&longitude=${cfg.lon}&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,wind_gusts_10m,wind_direction_10m,precipitation&minutely_15=precipitation&forecast_minutely_15=16&hourly=temperature_2m,precipitation_probability&forecast_hours=25&wind_speed_unit=ms&timezone=auto&timeformat=unixtime`;
     const w = await (await fetch(u)).json(), c = w.current;
     if (!cfg.now) setNow({tempC:c.temperature_2m, feelsC:c.apparent_temperature, humidity:c.relative_humidity_2m, windMS:c.wind_speed_10m, gustMS:c.wind_gusts_10m, windDir:c.wind_direction_10m});
+    if (!(cfg.hours && cfg.hours.length > 1) && w.hourly) {
+      fallbackHours = w.hourly.time.map((t, i) => ({t, tempC: w.hourly.temperature_2m[i], pop: w.hourly.precipitation_probability[i]}));
+      drawForecast();
+    }
     const p = w.minutely_15.precipitation, wet = v => v >= 0.1, nowWet = c.precipitation > 0;
     const k = p.findIndex(v => nowWet ? !wet(v) : wet(v));
     $('rain').textContent = nowWet ? (k >= 0 ? 'Rain ending in about ' + (k * 15) + ' min' : 'Rain for the next 4 hours') : (k < 0 ? 'No rain in the next 4 hours' : k === 0 ? 'Rain starting now' : 'Rain in about ' + (k * 15) + ' min');
-  } catch (e) { $('rain').textContent = ''; }
+  } catch (e) { $('rain').textContent = ''; $('fcWait').textContent = 'The forecast is unavailable right now.'; }
 }
 
 // ---- readings from the app (forecast provider, overlaid by the station when there is one)
@@ -252,29 +287,159 @@ function setNow(n) {
   if (n.humidity != null) bits.push(Math.round(n.humidity) + '% humidity');
   $('nowSub').textContent = bits.join(' · ');
 }
-function setStation(s) {
-  if (!s) { $('stationBox').hidden = true; return; }
-  $('stationBox').hidden = false;
-  $('stationName').textContent = s.name || 'Your weather station';
-  const r = s.reading || {}, rows = [];
-  if (r.tempC != null) rows.push(['Temperature', T(r.tempC)]);
-  if (r.feelsC != null) rows.push(['Feels like', T(r.feelsC)]);
-  if (r.humidity != null) rows.push(['Humidity', Math.round(r.humidity) + '%']);
-  if (r.windMS != null) rows.push(['Wind', W(r.windMS) + (r.windDir != null ? ' ' + dir(r.windDir) : '')]);
-  if (r.gustMS != null) rows.push(['Gusts', W(r.gustMS)]);
-  if (r.pressureHPa != null) rows.push(['Pressure', cfg.miles ? (r.pressureHPa * 0.02953).toFixed(2) + ' inHg' : Math.round(r.pressureHPa) + ' hPa']);
-  if (r.rainRateMMH != null) rows.push(['Rain rate', R(r.rainRateMMH) + '/hr']);
-  if (r.rainTodayMM != null) rows.push(['Rain today', R(r.rainTodayMM)]);
-  const strikes = s.strikes || [];
-  if (strikes.length) {
-    const nearest = Math.min(...strikes.map(x => x.km));
-    rows.push(['Lightning', strikes.length + ' strike' + (strikes.length > 1 ? 's' : '') + ' in the last hour, nearest ' + D(nearest)]);
-  }
-  $('station').innerHTML = rows.map(([a, b]) => '<span>' + esc(a) + '</span><span>' + esc(b) + '</span>').join('') || '<span>Waiting for readings</span><span></span>';
-  $('stationAge').textContent = s.heardSecondsAgo == null ? '' : s.heardSecondsAgo < 90 ? 'Heard ' + Math.round(s.heardSecondsAgo) + ' s ago' : 'Last heard ' + Math.round(s.heardSecondsAgo / 60) + ' min ago';
+// ---- the next 24 hours, drawn like the weather hover's chart: the temperature as a line, the chance of rain as bars
+let fallbackHours = null;
+function canvasFor(c) {
+  const dpr = window.devicePixelRatio || 1, w = c.clientWidth, h = c.clientHeight;
+  if (c.width !== Math.round(w * dpr) || c.height !== Math.round(h * dpr)) { c.width = Math.round(w * dpr); c.height = Math.round(h * dpr); }
+  const g = c.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, w, h);
+  return [g, w, h];
 }
-window.bbUpdate = d => { if (!d) return; if (d.now) { cfg.now = d.now; setNow(d.now); } if ('station' in d) setStation(d.station); };
+function rr(g, x, y, w, h, r) { g.beginPath(); g.roundRect ? g.roundRect(x, y, w, h, r) : g.rect(x, y, w, h); }
+function drawForecast() {
+  const hours = (cfg.hours && cfg.hours.length > 1) ? cfg.hours : fallbackHours;
+  const have = !!(hours && hours.length > 1);
+  $('fc').hidden = !have; $('fcWait').hidden = have;
+  if (!have) return;
+  const [g, W0, H0] = canvasFor($('fc'));
+  const plot = {x: 6, y: 16, w: W0 - 12, h: H0 - 32}, step = plot.w / (hours.length - 1);
+  const small = '500 9px ui-monospace, SFMono-Regular, Menlo, monospace', dim = 'rgba(255,255,255,.6)';
+  // chance of rain: bars from the bottom, full height = 100%
+  g.fillStyle = 'rgba(64,200,224,.4)';
+  hours.forEach((h, i) => {
+    if (h.pop == null || h.pop < 5) return;
+    const bh = plot.h * Math.min(100, h.pop) / 100, bw = Math.max(2, step - 2);
+    g.fillRect(plot.x + i * step - bw / 2, plot.y + plot.h - bh, bw, bh);
+  });
+  // temperature
+  const temps = hours.map(h => h.tempC), lo = Math.min(...temps), hi = Math.max(...temps), range = Math.max(hi - lo, 2);
+  const pt = i => [plot.x + i * step, plot.y + plot.h - plot.h * (temps[i] - lo) / range];
+  g.beginPath(); temps.forEach((_, i) => i ? g.lineTo(...pt(i)) : g.moveTo(...pt(i)));
+  g.strokeStyle = '#ff9f0a'; g.lineWidth = 1.5; g.lineJoin = 'round'; g.stroke();
+  // the high and the low where they fall, the clock along the bottom
+  g.font = '600 9px ui-monospace, SFMono-Regular, Menlo, monospace'; g.fillStyle = '#fff'; g.textBaseline = 'alphabetic';
+  [[temps.indexOf(hi), true], [temps.indexOf(lo), false]].forEach(([i, above]) => {
+    if (!above && hi - lo < 1) return;
+    const s = T(temps[i]).replace(/[FC]$/, ''), w = g.measureText(s).width, [x, y] = pt(i);
+    // the low goes under the line, unless that would land on the clock along the bottom
+    const under = !above && y + 11 <= plot.y + plot.h - 1;
+    g.fillText(s, Math.min(Math.max(x - w / 2, 4), W0 - w - 4), above || !under ? y - 4 : y + 11);
+  });
+  g.font = small; g.fillStyle = dim;
+  for (let i = 0; i < hours.length; i += 6) {
+    const s = i === 0 ? 'now' : new Date(hours[i].t * 1000).toLocaleTimeString([], {hour: 'numeric'}), w = g.measureText(s).width;
+    g.fillText(s, Math.min(Math.max(plot.x + i * step - w / 2, 4), W0 - w - 4), H0 - 4);
+  }
+  const maxPop = Math.max(0, ...hours.map(h => h.pop || 0)), legend = 'rain chance up to ' + Math.round(maxPop) + '%';
+  g.fillText('next 24 hours', 6, 11);
+  g.fillText(legend, W0 - g.measureText(legend).width - 6, 11);
+}
+
+// ---- your weather station: the live readings, a wind dial, the last hour of wind, and a tile for each thing it measures
+const dewC = (t, rh) => { const a = 17.62, b = 243.12, y = Math.log(rh / 100) + a * t / (b + t); return b * y / (a - y); };
+const P = h => cfg.miles ? (h * 0.02953).toFixed(2) + ' inHg' : Math.round(h) + ' hPa';
+const uvWord = u => u < 3 ? 'low' : u < 6 ? 'moderate' : u < 8 ? 'high' : u < 11 ? 'very high' : 'extreme';
+function drawWindDial(r) {
+  const [g, w, h] = canvasFor($('stWind')), cx = w / 2, cy = h / 2, R = Math.min(w, h) / 2 - 6;
+  g.strokeStyle = '#30363d'; g.lineWidth = 6; g.beginPath(); g.arc(cx, cy, R, 0, 2 * Math.PI); g.stroke();
+  g.strokeStyle = 'rgba(255,255,255,.35)'; g.lineWidth = 1;
+  for (let k = 0; k < 16; k++) {
+    const a = k * Math.PI / 8, l = k % 4 ? 2 : 4;
+    g.beginPath(); g.moveTo(cx + Math.sin(a) * (R - 3), cy - Math.cos(a) * (R - 3)); g.lineTo(cx + Math.sin(a) * (R - 3 - l), cy - Math.cos(a) * (R - 3 - l)); g.stroke();
+  }
+  g.fillStyle = 'rgba(255,255,255,.55)'; g.font = '600 8px -apple-system, system-ui, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.fillText('N', cx, cy - R + 11);
+  if (r.windDir != null && r.windMS != null && r.windMS > 0.2) {
+    // where the wind comes from: a wedge on the ring pointing in
+    const a = r.windDir * Math.PI / 180, sx = Math.sin(a), sy = -Math.cos(a), px = -sy, py = sx;
+    g.fillStyle = '#58a6ff'; g.beginPath();
+    g.moveTo(cx + sx * (R - 13), cy + sy * (R - 13));
+    g.lineTo(cx + sx * (R + 3) + px * 6, cy + sy * (R + 3) + py * 6);
+    g.lineTo(cx + sx * (R + 3) - px * 6, cy + sy * (R + 3) - py * 6);
+    g.closePath(); g.fill();
+  }
+  const sp = r.windMS == null ? '–' : (cfg.miles ? Math.round(r.windMS * 2.23694) : Math.round(r.windMS * 3.6)) + '';
+  g.fillStyle = '#e6edf3'; g.font = '600 20px -apple-system, system-ui, sans-serif'; g.fillText(sp, cx, cy - 3);
+  g.fillStyle = 'rgba(255,255,255,.6)'; g.font = '500 9px -apple-system, system-ui, sans-serif';
+  const gust = r.gustMS != null && r.windMS != null && r.gustMS > r.windMS + 0.5 ? ' · G ' + (cfg.miles ? Math.round(r.gustMS * 2.23694) : Math.round(r.gustMS * 3.6)) : '';
+  g.fillText((cfg.miles ? 'mph' : 'km/h') + gust, cx, cy + 13);
+  g.textAlign = 'start'; g.textBaseline = 'alphabetic';
+}
+function drawWindChart(list) {
+  const c = $('stWindChart');
+  c.hidden = !(list && list.length > 2);
+  if (c.hidden) return;
+  const [g, w, h] = canvasFor(c), conv = ms => cfg.miles ? ms * 2.23694 : ms * 3.6;
+  const top = 12, bottom = h - 12, x = m => w - 4 - (w - 8) * Math.min(60, m) / 60;
+  const peak = Math.max(5, ...list.map(v => conv(v[2]))), y = v => bottom - (bottom - top) * conv(v) / peak;
+  const pts = [...list].sort((a, b) => b[0] - a[0]);
+  g.fillStyle = 'rgba(255,255,255,.06)'; rr(g, 0, 0, w, h, 6); g.fill();
+  g.beginPath(); pts.forEach((v, i) => i ? g.lineTo(x(v[0]), y(v[2])) : g.moveTo(x(v[0]), y(v[2])));
+  g.lineTo(x(pts[pts.length - 1][0]), bottom); g.lineTo(x(pts[0][0]), bottom); g.closePath();
+  g.fillStyle = 'rgba(88,166,255,.22)'; g.fill();
+  g.beginPath(); pts.forEach((v, i) => i ? g.lineTo(x(v[0]), y(v[1])) : g.moveTo(x(v[0]), y(v[1])));
+  g.strokeStyle = '#58a6ff'; g.lineWidth = 1.5; g.lineJoin = 'round'; g.stroke();
+  g.font = '500 9px ui-monospace, SFMono-Regular, Menlo, monospace'; g.fillStyle = 'rgba(255,255,255,.6)';
+  g.fillText('wind, last hour', 6, 10);
+  const pk = 'gusts up to ' + Math.round(peak) + (cfg.miles ? ' mph' : ' km/h');
+  g.fillText(pk, w - g.measureText(pk).width - 6, 10);
+  g.fillText('60 min ago', 6, h - 3);
+  g.fillText('now', w - g.measureText('now').width - 6, h - 3);
+}
+// The station card shows only while the feed is live. Its age counts up every second from the last reading; after
+// 60 s of silence the card goes and the standard "Now" comes back, until the station speaks again. (A station that
+// is only read once a minute, a Tempest read online away from its hub, gets its interval plus 30 s.)
+let lastStation = null, heardAt = null;
+const stationAge = () => heardAt == null ? null : (Date.now() - heardAt) / 1000;
+const liveFor = () => Math.max(60, ((lastStation && lastStation.readsEvery) || 0) + 30);
+function showStationOrNow() {
+  const age = stationAge(), live = !!lastStation && age != null && age < liveFor();
+  $('stationBox').hidden = !live; $('nowBox').hidden = live;
+  if (live) $('stationAge').innerHTML = '<i></i>' + (lastStation.online ? 'Online' : 'Live') + ' · ' + Math.floor(age) + ' s ago';
+  return live;
+}
+setInterval(showStationOrNow, 1000);
+function setStation(s) {
+  lastStation = s;
+  heardAt = s && s.heardSecondsAgo != null ? Date.now() - s.heardSecondsAgo * 1000 : null;
+  if (!showStationOrNow()) return;
+  $('stationName').textContent = s.name || 'Your weather station';
+  $('stationAge').className = 'pill live';
+  const r = s.reading || {};
+  $('stTemp').textContent = r.tempC != null ? T(r.tempC) : '–';
+  $('stFeels').textContent = r.feelsC != null && r.tempC != null && Math.abs(r.feelsC - r.tempC) >= 1 ? 'Feels like ' + T(r.feelsC) : r.windDir != null && r.windMS > 0.2 ? 'Wind from the ' + dir(r.windDir) : '';
+  drawWindDial(r);
+  drawWindChart(s.wind);
+  const tiles = [];
+  const tile = (label, value, sub, warn) => tiles.push('<div class="tile' + (warn ? ' warn' : '') + '"><small>' + esc(label) + '</small><b>' + esc(value) + '</b>' + (sub ? '<em>' + esc(sub) + '</em>' : '') + '</div>');
+  if (r.humidity != null) tile('Humidity', Math.round(r.humidity) + '%', r.tempC != null ? 'Dew point ' + T(dewC(r.tempC, r.humidity)) : '');
+  if (r.pressureHPa != null) {
+    const pc = cfg.pressureChange, d = pc ? pc.hPa : null;
+    tile('Pressure', P(r.pressureHPa), d == null ? '' : (Math.abs(d) <= 1 ? 'Steady' : (d > 0 ? '↑ ' : '↓ ') + (cfg.miles ? (Math.abs(d) * 0.02953).toFixed(2) + ' in' : Math.abs(d).toFixed(1) + ' hPa')) + ' in ' + Math.round(pc.hours) + ' h');
+  }
+  if (r.rainRateMMH != null || r.rainTodayMM != null) {
+    const wet = r.rainRateMMH != null && r.rainRateMMH > 0.05;
+    tile('Rain', wet ? R(r.rainRateMMH) + '/hr' : 'Dry', r.rainTodayMM != null ? 'Today ' + R(r.rainTodayMM) : '', false);
+  }
+  const strikes = s.strikes || [];
+  if (strikes.length || (s.caps || []).includes('lightning') || r.uv != null) {
+    const near = strikes.length ? Math.min(...strikes.map(x => x.km)) : null;
+    tile('Lightning, last hour', strikes.length ? strikes.length + ' strike' + (strikes.length > 1 ? 's' : '') : 'None', near != null ? 'Nearest ' + D(near) : '', near != null && near < 16);
+  }
+  if (r.uv != null) tile('UV index', (Math.round(r.uv * 10) / 10) + ' ' + uvWord(r.uv), r.solarWm2 != null ? 'Sunlight ' + Math.round(r.solarWm2) + ' W/m²' : '', r.uv >= 8);
+  if (r.batteryV != null) tile('Station battery', r.batteryV.toFixed(2) + ' V', r.batteryV >= 2.45 ? 'Good' : r.batteryV >= 2.36 ? 'Getting low' : 'Low: the station may slow its readings', r.batteryV < 2.36);
+  $('stTiles').innerHTML = tiles.join('');
+}
+window.addEventListener('resize', () => { drawForecast(); if (lastStation && showStationOrNow()) { drawWindDial(lastStation.reading || {}); drawWindChart(lastStation.wind); } });
+window.bbUpdate = d => {
+  if (!d) return;
+  if (d.now) { cfg.now = d.now; setNow(d.now); }
+  if (d.hours) { cfg.hours = d.hours; drawForecast(); }
+  if ('pressureChange' in d) cfg.pressureChange = d.pressureChange;
+  if ('station' in d) setStation(d.station);
+};
 if (cfg.now) setNow(cfg.now);
+drawForecast();
 if ('station' in cfg) setStation(cfg.station);
 
 map.on('load', () => { loadRadar(); loadWarnings(); });
