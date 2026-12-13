@@ -71,6 +71,26 @@ namespace ClipBridge
             Eq("open_from", Try(() => C.OpenFrom(aB, idB, aA.Pub, idA, H(sl.Str("boxed")))), sl.Str("plain"));
             var hp = v.Dict("http");
             Eq("http message", Encoding.UTF8.GetString(C.HttpSigMessage(hp.Str("method"), hp.Str("path"), hp.Int("time"), H(hp.Str("body")))), hp.Str("message"));
+            var hv = v.Dict("hold");
+            var hk = (hv.ContainsKey("keys") ? hv["keys"] as System.Collections.IEnumerable : null)?.Cast<object>().Select(Convert.ToInt32).ToArray();
+            if (hk != null && hk.Length == 2)
+            {
+                var pw = Hold.Candidates(hk, (int)hv.Int("ms"));
+                Eq("hold pw0", Encoding.UTF8.GetString(pw[0]), hv.Str("pw0"));
+                Eq("hold pw1", Encoding.UTF8.GetString(pw[1]), hv.Str("pw1"));
+                Eq("hold gen", Try(() => Hold.ToBytes(Hold.Generator(pw[0]))), hv.Str("gen"));
+                var sj = new Hold.Speke(pw[0], H(hv.Str("privJ"))); var sv = new Hold.Speke(pw[0], H(hv.Str("privV")));
+                Eq("hold pubJ", C.Hex(sj.Pub), hv.Str("pubJ"));
+                Eq("hold pubV", C.Hex(sv.Pub), hv.Str("pubV"));
+                Eq("hold z", Try(() => sj.Shared(sv.Pub)), hv.Str("z"));
+                Eq("hold z other side", Try(() => sv.Shared(sj.Pub)), hv.Str("z"));
+                var hk2 = Hold.Key(H(hv.Str("transcript")), 1, 0, H(hv.Str("z")));
+                Eq("hold key", C.Hex(hk2), hv.Str("key"));
+                Eq("hold tags", C.Hex(Hold.Tag(hk2, "V")) + C.Hex(Hold.Tag(hk2, "J")), hv.Str("tagV") + hv.Str("tagJ"));
+                Eq("hold invite key", C.Hex(Hold.InviteKey(hk2)), hv.Str("invite_key"));
+                try { sv.Shared(new byte[256]); bad.Add("hold rejects 0"); } catch { }
+            }
+            else bad.Add("hold vectors missing");
             var sm = v.Dict("summary"); var got = C.TextSummary(sm.Str("text"));
             if (got.Int("chars") != sm.Int("chars") || got.Int("words") != sm.Int("words") || got.Int("lines") != sm.Int("lines")) bad.Add("summary");
             return bad;

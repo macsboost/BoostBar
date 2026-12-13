@@ -36,6 +36,25 @@ enum Vectors {
         let ctr = UInt64(intv(a["counter"]))
         eq("aead seal", C.hex((try? C.seal(H(a["key"]), ctr, H(a["plain"]), aad: H(a["aad"]))) ?? Data()), a["boxed"])
         eq("aead open", C.hex((try? C.open(H(a["key"]), ctr, H(a["boxed"]), aad: H(a["aad"]))) ?? Data()), a["plain"])
+        let hv = d(v["hold"])
+        let hk = (hv["keys"] as? [Int]) ?? []
+        if hk.count == 2 {
+            let pw = Hold.candidates(hk, intv(hv["ms"]))
+            eq("hold pw0", String(decoding: pw[0], as: UTF8.self), hv["pw0"])
+            eq("hold pw1", String(decoding: pw[1], as: UTF8.self), hv["pw1"])
+            if Hold.macKeys[0x03] != intv(hv["mac_f"]) || Hold.macKeys[0x26] != intv(hv["mac_j"]) { bad.append("hold mac keys") }
+            eq("hold gen", C.hex(Mod.bytes(Hold.generator(pw[0]))), hv["gen"])
+            let sj = Hold.Speke(pw[0], priv: H(hv["privJ"])), sv = Hold.Speke(pw[0], priv: H(hv["privV"]))
+            eq("hold pubJ", C.hex(sj.pub), hv["pubJ"])
+            eq("hold pubV", C.hex(sv.pub), hv["pubV"])
+            eq("hold z", C.hex((try? sj.shared(sv.pub)) ?? Data()), hv["z"])
+            eq("hold z other side", C.hex((try? sv.shared(sj.pub)) ?? Data()), hv["z"])
+            let k = Hold.key(H(hv["transcript"]), 1, 0, H(hv["z"]))
+            eq("hold key", C.hex(k), hv["key"])
+            eq("hold tags", C.hex(Hold.tag(k, "V")) + C.hex(Hold.tag(k, "J")), strv(hv["tagV"]) + strv(hv["tagJ"]))
+            eq("hold invite key", C.hex(Hold.inviteKey(k)), hv["invite_key"])
+            if (try? sv.shared(Data(repeating: 0, count: 256))) != nil { bad.append("hold rejects 0") }
+        } else { bad.append("hold vectors missing") }
         let s = d(v["sign"])
         if !C.verify(sA.pub, H(s["msg"]), H(s["sig"])) { bad.append("verify") }
         if C.verify(sB.pub, H(s["msg"]), H(s["sig"])) { bad.append("verify rejects") }

@@ -701,6 +701,11 @@ namespace ClipBridge
             timer.Tick += (s, a) => Tick();
             timer.Start();
             Engine.Log(new D { ["what"] = "started", ["note"] = "ClipBridge Beta " + Application.ProductVersion + ", " + Environment.OSVersion });
+            // 0.4.21: after sleep every link is dead though nothing says so yet: drop them so they are made again at once
+            Microsoft.Win32.SystemEvents.PowerModeChanged += (s4, a4) =>
+            {
+                if (a4.Mode == Microsoft.Win32.PowerModes.Resume) T.Spawn(() => { System.Threading.Thread.Sleep(2000); Engine.Woke(); });
+            };
         }
 
         // ---- engine callbacks (any thread) ---------------------------------------------------------------
@@ -826,6 +831,7 @@ namespace ClipBridge
             }
             foreach (var l in Lines().Take(4)) Add(m.Items, l, null);
             m.Items.Add(new ToolStripSeparator());
+            Add(m.Items, "Pair by holding keys...", PairByHolding);
             Add(m.Items, "Add a machine...", AddMachine);
             Add(m.Items, "Join a group...", JoinGroup);
             if (Engine.Group != null)
@@ -871,6 +877,15 @@ namespace ClipBridge
         {
             if (speedForm == null || speedForm.IsDisposed) speedForm = new SpeedForm(Engine);
             speedForm.ShowNow();
+        }
+
+        HoldForm holdForm;
+
+        /// 0.4.21: the pairing screen for pairing by holding keys.
+        void PairByHolding()
+        {
+            if (holdForm == null || holdForm.IsDisposed) holdForm = new HoldForm(Engine, () => dirty = true);
+            holdForm.Show(); holdForm.Activate();
         }
 
         void AddMachine()
@@ -967,6 +982,72 @@ namespace ClipBridge
     }
 
     /// Live speed test: choose a machine, test the network or Bluetooth link, watch it run.
+    /// 0.4.21: the pairing screen for pairing by holding keys. It reads keys only while it is in front.
+    sealed class HoldForm : Form, IMessageFilter
+    {
+        readonly Engine engine;
+        readonly Action changed;
+        readonly Label ready = new Label { AutoSize = false, Left = 20, Top = 120, Width = 420, Height = 24, ForeColor = SystemColors.GrayText };
+        readonly Label result = new Label { AutoSize = false, Left = 20, Top = 150, Width = 420, Height = 48, Font = new Font("Segoe UI Semibold", 10f) };
+        readonly Hold.Tracker tracker = new Hold.Tracker();
+        readonly Stopwatch clock = Stopwatch.StartNew();
+        readonly Timer timer = new Timer { Interval = 500 };
+
+        public HoldForm(Engine e, Action changed)
+        {
+            engine = e; this.changed = changed;
+            Text = "Pair by holding keys"; FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = MinimizeBox = false;
+            StartPosition = FormStartPosition.CenterScreen; AutoScaleMode = AutoScaleMode.Dpi; ClientSize = new Size(460, 215);
+            Font = new Font("Segoe UI", 9.5f);
+            Controls.Add(new Label { Text = "Open this screen on both machines.", Left = 20, Top = 16, Width = 420, Height = 24, Font = new Font("Segoe UI Semibold", 11f) });
+            Controls.Add(new Label { Text = "Put two fingers on any two letter keys, say F and J. Press them on both machines at the same moment, "
+                + "hold for a second or two, then let go of both together.", Left = 20, Top = 46, Width = 420, Height = 64 });
+            Controls.Add(ready); Controls.Add(result);
+            engine.OpenHold();
+            Application.AddMessageFilter(this);
+            timer.Tick += (s, a) => Tick(); timer.Start(); Tick();
+            FormClosed += (s, a) => { Application.RemoveMessageFilter(this); timer.Stop(); engine.CloseHold(); changed(); };
+        }
+
+        void Tick()
+        {
+            int n = engine.HoldReady().Count;
+            ready.Text = n == 0 ? "Waiting for the other machine to open its pairing screen..." : n == 1 ? "1 other machine is ready." : $"{n} other machines are ready: close all but one.";
+        }
+
+        /// Key messages for this window, read by their scan code (where the key is), not by letter.
+        public bool PreFilterMessage(ref Message m)
+        {
+            const int WM_KEYDOWN = 0x100, WM_KEYUP = 0x101, WM_SYSKEYDOWN = 0x104, WM_SYSKEYUP = 0x105;
+            if (m.Msg != WM_KEYDOWN && m.Msg != WM_KEYUP && m.Msg != WM_SYSKEYDOWN && m.Msg != WM_SYSKEYUP) return false;
+            if (IsDisposed || !(m.HWnd == Handle || FromChildHandle(m.HWnd) == this)) return false;
+            long lp = m.LParam.ToInt64();
+            int scan = (int)((lp >> 16) & 0xFF) | ((lp & (1 << 24)) != 0 ? 0x100 : 0);     // extended keys never count
+            double t = clock.Elapsed.TotalSeconds;
+            if (m.Msg == WM_KEYDOWN || m.Msg == WM_SYSKEYDOWN) tracker.KeyDown(scan, t);
+            else { var got = tracker.KeyUp(scan, t); if (got != null) Release(got.Item1, got.Item2); }
+            return true;                                         // swallowed
+        }
+
+        void Release(int[] keys, int ms)
+        {
+            result.Text = "Pairing...";
+            engine.HoldRelease(keys, ms, (r, note) => { try { BeginInvoke((Action)(() => Done(r, note))); } catch { } });
+        }
+
+        void Done(string r, string note)
+        {
+            result.Text = r == "paired" ? "Paired with " + note + "." : note;
+            changed();
+            if (r == "paired" || r == "closed")
+            {
+                var t = new Timer { Interval = r == "paired" ? 1500 : 2500 };
+                t.Tick += (s, a) => { t.Stop(); t.Dispose(); Close(); };
+                t.Start();
+            }
+        }
+    }
+
     sealed class SpeedForm : Form
     {
         readonly Engine e;

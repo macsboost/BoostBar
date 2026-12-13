@@ -43,7 +43,7 @@ final class Lan: Transport {
         engine.transports.append(self)
         spawn { self.acceptLoop() }
         spawn { self.listenLoop() }
-        spawn { while true { self.sendBeacons(); Thread.sleep(forTimeInterval: 2) } }
+        spawn { while true { self.sendBeacons(); Thread.sleep(forTimeInterval: self.engine.hold != nil ? 1 : 2) } }
     }
 
     private func bind(_ fd: Int32, _ port: UInt16) -> Bool {
@@ -69,6 +69,7 @@ final class Lan: Transport {
             pkts.append(packet(1, C.groupTag(secret, C.window())))
         }
         if let inv = engine.inviteOpen() { pkts.append(packet(2, C.inviteTag(inv.key))) }
+        if let h = engine.hold { pkts.append(packet(3, Data([engine.holdFlag()]) + h.sid)) }   // 0.4.21: pairing screen open
         for p in pkts {
             for dest in [Lan.mcast, "255.255.255.255"] {
                 var a = sockaddr_in()
@@ -101,7 +102,9 @@ final class Lan: Transport {
             var ipbuf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
             inet_ntop(AF_INET, &from.sin_addr, &ipbuf, socklen_t(INET_ADDRSTRLEN))
             let ip = String(cString: ipbuf)
-            if typ == 2 {
+            if typ == 3 {
+                engine.holdSeen(instance: Data(buf[15..<19]), ip: ip, port: port, flag: tag[tag.startIndex], sid: tag.dropFirst())
+            } else if typ == 2 {
                 lock.lock(); let ws = waiters; lock.unlock()
                 for w in ws where w.0 == tag { w.1(ip, port) }
             } else if typ == 1, let secret = engine.groupSecret(), engine.store.bool("enabled") {
@@ -170,6 +173,8 @@ final class Lan: Transport {
     }
 
     func findInvite(_ ikey: Data, timeout: TimeInterval) -> Pipe? { findInvite(ikey, timeout: timeout, address: nil) }
+
+    func dial(_ ip: String, _ port: UInt16) -> Pipe? { TcpPipe.connect(ip, port) }
 
     func findInvite(_ ikey: Data, timeout: TimeInterval, address: (String, UInt16)?) -> Pipe? {
         if let a = address { return TcpPipe.connect(a.0, a.1) }

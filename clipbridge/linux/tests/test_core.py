@@ -649,3 +649,84 @@ def test_offers_survive_a_restart():
         e._prune_offers()
         e2 = Engine(Store(st, "a", "linux"), FakeClip(), UI())
         assert list(e2._offers) == ["abc"]
+
+
+def test_pairing_by_holding_keys():
+    tmp = tempfile.mkdtemp()
+    a, ca, ua, la = make("hold-a", tmp)
+    b, cb, ub, lb = make("hold-b", tmp)
+    c, cc, uc, lc = make("hold-c", tmp)
+    try:
+        out = {}
+
+        def release(e, name, keys, ms):
+            e.hold_release(keys, ms, lambda r, n: out.__setitem__(name, (r, n)))
+
+        # nothing happens unless the pairing screen is open on both
+        release(a, "a", [0x21, 0x24], 2000)
+        assert out["a"][0] == "refused"
+        a.open_hold(); b.open_hold()
+        assert wait(lambda: len(a.hold_ready()) == 1 and len(b.hold_ready()) == 1)
+        # a third machine on its pairing screen: refused, so nobody can wait there to slip in
+        c.open_hold()
+        assert wait(lambda: len(a.hold_ready()) == 2)
+        out.clear(); release(a, "a", [0x21, 0x24], 2000)
+        assert out["a"][0] == "refused" and "2 other machines" in out["a"][1]
+        c.close_hold()
+        assert wait(lambda: len(a.hold_ready()) == 1, 8)
+        # Shift and friends don't count
+        out.clear(); release(a, "a", [0x2A, 0x21], 2000)
+        assert out["a"][0] == "refused"
+        # different keys: a miss on both, and a try used
+        out.clear()
+        release(a, "a", [0x21, 0x24], 2000); release(b, "b", [0x21, 0x25], 2010)
+        assert wait(lambda: "a" in out and "b" in out, 12), out
+        assert out["a"][0] == "miss" and out["b"][0] == "miss" and "2 tries left" in out["a"][1], out
+        # same keys, hold times 250 ms apart and across a step boundary: paired
+        out.clear()
+        release(a, "a", [0x24, 0x21], 2380); release(b, "b", [0x21, 0x24], 2130)
+        assert wait(lambda: "a" in out and "b" in out, 12), out
+        assert out["a"][0] == "paired" and out["b"][0] == "paired", out
+        assert a.group and b.group and a.group["id"] == b.group["id"]
+        assert a.hold is None and b.hold is None, "the pairing screen closes once paired"
+        assert wait(lambda: a.has_session(b.me["id"]) and b.has_session(a.me["id"]))
+        # three misses close the pairing screen
+        c.open_hold(); a.open_hold()
+        assert wait(lambda: len(c.hold_ready()) == 1 and len(a.hold_ready()) == 1)
+        for n in range(3):
+            out.clear()
+            release(a, "a", [0x10, 0x11], 1500); release(c, "c", [0x10, 0x12], 1500)
+            assert wait(lambda: "a" in out and "c" in out, 12), out
+        assert out["c"][0] == "closed" and c.hold is None
+    finally:
+        for l in (la, lb, lc):
+            l.close()
+
+
+def test_hold_secret():
+    from clipbridge import hold as H
+    # holds less than a step apart always share a candidate; keys are order-free
+    for d in range(500, 4000, 7):
+        for e in (d - 290, d + 290, d):
+            if e >= 500:
+                assert set(H.candidates([0x21, 0x24], d)) & set(H.candidates([0x24, 0x21], e))
+    x, y = H.Speke(b"pw"), H.Speke(b"pw")
+    assert x.shared(y.pub) == y.shared(x.pub)
+    assert H.Speke(b"pw").shared(H.Speke(b"other").pub) != H.Speke(b"other").shared(H.Speke(b"pw").pub)
+    for bad in (b"\x00" * 256, (H.P - 1).to_bytes(256, "big"), b"\x01" * 255):
+        try:
+            x.shared(bad); assert False
+        except ValueError:
+            pass
+
+
+def test_hold_tracker():
+    from clipbridge import hold as H
+    t = H.Tracker()
+    t.key_down(0x21, 0.0); t.key_down(0x24, 0.05); t.key_down(0x24, 0.5)    # auto-repeat ignored
+    assert t.key_up(0x24, 2.05) == ([0x21, 0x24], 2000)
+    assert t.key_up(0x21, 2.06) is None
+    t.key_down(0x21, 3.0); t.key_down(0x24, 3.0); t.key_down(0x25, 3.1)       # a third key spoils it
+    assert t.key_up(0x25, 4.0) is None and t.key_up(0x21, 4.0) is None and t.key_up(0x24, 4.0) is None
+    t.key_down(0x10, 5.0); t.key_down(0x11, 5.2)
+    assert t.key_up(0x10, 6.2) == ([0x10, 0x11], 1000)

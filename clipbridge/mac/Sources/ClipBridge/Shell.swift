@@ -359,6 +359,12 @@ final class Shell: NSObject, EngineUI, NSMenuDelegate {
         ble = Ble(engine: engine)
         portmap = PortMapper(engine: engine, port: lan.tcpPort)
         engine.portmap = portmap
+        // 0.4.21: after sleep every link is dead though nothing says so yet: drop them so they are made again at once
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: nil) { [weak self] _ in
+            guard let self else { return }
+            let e = self.engine
+            spawn { Thread.sleep(forTimeInterval: 1); e.woke() }       // a moment for the network to come back
+        }
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: nil) { [weak self] _ in
             self?.portmap.remove()                      // take the router forward away on quit
         }
@@ -594,6 +600,7 @@ final class Shell: NSObject, EngineUI, NSMenuDelegate {
         }
         if let t = e.activeTransfer() { out.append(mi("Cancel Transfer", #selector(cancelTransfer), rep: t.id)) }
         out.append(mi("Pause ClipBridge", #selector(togglePause), on: e.store.bool("paused")))
+        out.append(mi("Pair by Holding Keys…", #selector(pairByHolding)))
         out.append(mi("Add a Machine…", #selector(addMachine)))
         out.append(sub("Send By", [("auto", "Fastest Connection"), ("network", "Network Only"), ("bluetooth", "Bluetooth Only")].map {
             mi($0.1, #selector(setRoute(_:)), on: e.routeMode == $0.0, rep: $0.0) }))
@@ -657,6 +664,23 @@ final class Shell: NSObject, EngineUI, NSMenuDelegate {
     @objc private func setLevel(_ s: NSMenuItem) { engine.store.set("display_level", s.tag); dirty = true }
     @objc private func quit() { NSApp.terminate(nil) }
     @objc private func cancelTransfer(_ s: NSMenuItem) { if let id = s.representedObject as? String { engine.cancelTransfer(id) } }
+
+    private var holdWindow: HoldWindow?
+
+    /// 0.4.21: the pairing screen. Like Add a Machine, it asks for Touch ID or the password first.
+    @objc private func pairByHolding() {
+        let open = { DispatchQueue.main.async {
+            if let w = self.holdWindow, w.isOpen { w.front(); return }
+            self.holdWindow = HoldWindow(engine: self.engine) { [weak self] in self?.dirty = true }
+        } }
+        let ctx = LAContext()
+        var err: NSError?
+        if ctx.canEvaluatePolicy(.deviceOwnerAuthentication, error: &err) {
+            ctx.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "pair a machine with ClipBridge") { ok, _ in if ok { open() } }
+        } else {
+            open()
+        }
+    }
 
     @objc private func addMachine() {
         let ctx = LAContext()
@@ -999,5 +1023,95 @@ final class SpeedWindow: NSObject {
                 self.refresh()
             }
         }
+    }
+}
+
+
+/// 0.4.21: the pairing screen for pairing by holding keys. It reads keys only while it is in front, so it needs no
+/// keyboard permission.
+final class HoldWindow: NSObject, NSWindowDelegate {
+    private let engine: Engine
+    private let changed: () -> Void
+    private let win: NSWindow
+    private let ready = NSTextField(labelWithString: "")
+    private let result = NSTextField(wrappingLabelWithString: "")
+    private let tracker = Hold.Tracker()
+    private var monitor: Any?
+    private var timer: Timer?
+    private(set) var isOpen = true
+
+    init(engine: Engine, changed: @escaping () -> Void) {
+        self.engine = engine
+        self.changed = changed
+        win = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 440, height: 230), styleMask: [.titled, .closable],
+                       backing: .buffered, defer: false)
+        super.init()
+        win.title = "Pair by Holding Keys"
+        win.isReleasedWhenClosed = false
+        win.delegate = self
+        let head = NSTextField(labelWithString: "Open this screen on both machines.")
+        head.font = .boldSystemFont(ofSize: 14)
+        let steps = NSTextField(wrappingLabelWithString: "Put two fingers on any two letter keys, say F and J. Press them on both "
+            + "machines at the same moment, hold for a second or two, then let go of both together.")
+        ready.textColor = .secondaryLabelColor
+        result.font = .boldSystemFont(ofSize: 13)
+        let stack = NSStackView(views: [head, steps, ready, result])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 12
+        stack.edgeInsets = NSEdgeInsets(top: 20, left: 20, bottom: 20, right: 20)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        let v = NSView()
+        v.addSubview(stack)
+        NSLayoutConstraint.activate([stack.leadingAnchor.constraint(equalTo: v.leadingAnchor), stack.trailingAnchor.constraint(equalTo: v.trailingAnchor),
+                                     stack.topAnchor.constraint(equalTo: v.topAnchor), steps.widthAnchor.constraint(equalToConstant: 400),
+                                     result.widthAnchor.constraint(equalToConstant: 400)])
+        win.contentView = v
+        engine.openHold()
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self] ev in
+            guard let self, ev.window === self.win else { return ev }
+            let code = Hold.scan(mac: ev.keyCode)
+            if ev.type == .keyDown { self.tracker.keyDown(code, ev.timestamp) }
+            else if let got = self.tracker.keyUp(code, ev.timestamp) { self.release(got.0, got.1) }
+            return nil                                       // swallowed: no beep
+        }
+        timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.tick() }
+        tick()
+        win.center()
+        front()
+    }
+
+    func front() {
+        NSApp.activate(ignoringOtherApps: true)
+        win.makeKeyAndOrderFront(nil)
+    }
+
+    private func tick() {
+        let n = engine.holdReady().count
+        ready.stringValue = n == 0 ? "Waiting for the other machine to open its pairing screen…"
+            : n == 1 ? "1 other machine is ready." : "\(n) other machines are ready: close all but one."
+    }
+
+    private func release(_ keys: [Int], _ ms: Int) {
+        result.stringValue = "Pairing…"
+        engine.holdRelease(keys: keys, ms: ms) { [weak self] r, note in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.result.stringValue = r == "paired" ? "Paired with \(note)." : note
+                self.changed()
+                if r == "paired" || r == "closed" {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + (r == "paired" ? 1.5 : 2.5)) { self.win.close() }
+                }
+            }
+        }
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        isOpen = false
+        timer?.invalidate()
+        if let m = monitor { NSEvent.removeMonitor(m) }
+        monitor = nil
+        engine.closeHold()
+        changed()
     }
 }

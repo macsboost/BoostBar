@@ -2,12 +2,14 @@
 of its own; transports hand it Pipes and the shell hands it a clipboard. The Swift and C# cores follow the
 same structure."""
 import hashlib
+import hmac
 import json
 import os
 import threading
 import time
 
 from . import crypto as C
+from . import hold as H
 from . import transfer as X
 from . import proto as P
 
@@ -309,6 +311,7 @@ class Engine:
         self._speed_in = {}           # speed tests another machine sends us: id -> bytes so far
         self._speed_stop = set()      # speed tests another machine asked us to stop sending
         self.invite = None            # {"code", "key", "until", "tries"}
+        self.hold = None              # 0.4.21: the pairing screen is open (pairing by holding keys); see open_hold
         self.portmap = None           # set by the network transport: portmap.PortMapper, the router forward
         self._where_sent = None       # the last `where` note sent, to send again only when it changes
         self.transports = []          # objects with invite_changed(), group_changed(), find_invite(...)
@@ -551,6 +554,178 @@ class Engine:
                 pass
         self.ui.state_changed()
 
+    # ---- pairing by holding keys (0.4.21) ------------------------------------------------------------------
+    def open_hold(self):
+        """The pairing screen opened: tell machines nearby, and allow TRIES tries."""
+        self.hold = {"sid": os.urandom(7), "tries": H.TRIES, "peers": {}, "attempt": None, "busy": False}
+        self._invite_changed()
+
+    def close_hold(self):
+        self.hold = None
+        self._invite_changed()
+
+    def hold_flag(self) -> int:
+        """1 when this machine is in a group with other machines (it then brings the other one in)."""
+        return 1 if len(self.members(include_me=True)) >= 2 else 0
+
+    def hold_seen(self, instance: bytes, ip, port, flag: int, sid: bytes):
+        """A beacon from a machine whose pairing screen is open (the network transport calls this)."""
+        h = self.hold
+        if h is None:
+            return
+        new = instance not in h["peers"]
+        h["peers"][instance] = {"addr": (ip, port), "flag": flag, "sid": sid, "at": time.time()}
+        if new:
+            self.ui.state_changed()
+
+    def hold_ready(self) -> list:
+        """The other machines on their pairing screen right now."""
+        h = self.hold
+        if h is None:
+            return []
+        return [p for p in h["peers"].values() if time.time() - p["at"] < H.READY_SECS]
+
+    def hold_release(self, keys, dur_ms, done):
+        """The two keys were let go. `done(result, note)` is called once, from another thread, with result
+        'paired', 'miss' (note says how many tries are left), 'closed' (no tries left) or 'refused' (nothing tried)."""
+        h = self.hold
+        keys = sorted(set(keys))
+        if h is None:
+            return done("refused", "The pairing screen is closed.")
+        if h["busy"]:
+            return
+        if len(keys) != 2 or not set(keys) <= H.KEYS:
+            return done("refused", "Use two letter, number or punctuation keys.")
+        if dur_ms < H.MIN_MS:
+            return done("refused", "Hold the keys a little longer, then let go together.")
+        ready = self.hold_ready()
+        if not ready:
+            return done("refused", "No other machine is on its pairing screen.")
+        if len(ready) > 1:
+            return done("refused", f"{len(ready)} other machines are on their pairing screen: close all but one.")
+        peer, mine = ready[0], self.hold_flag()
+        if peer["flag"] and mine:
+            return done("refused", "Both machines are already in a group with other machines.")
+        inviter = bool(mine) if mine != peer["flag"] else h["sid"] > peer["sid"]
+        cands = H.candidates(keys, dur_ms)
+        att = {"cands": cands, "at": time.time(), "used": False}
+        h["attempt"], h["busy"] = att, True
+
+        def finish(ok, why):
+            h["busy"] = False
+            h["attempt"] = None
+            if ok:
+                self.close_hold()
+                return done("paired", why)
+            self._log(what="hold pairing", note=f"no match: {why}")
+            h["tries"] -= 1
+            if h["tries"] <= 0:
+                self.close_hold()
+                return done("closed", "Didn't pair. Open the pairing screen again to start over.")
+            left = h["tries"]
+            done("miss", f"Didn't match: press the same two keys on both and let go together. "
+                         f"{left} {'try' if left == 1 else 'tries'} left.")
+
+        def joiner():
+            pipe = None
+            end = time.time() + H.WAIT_SECS
+            while pipe is None and time.time() < end:
+                for t in self.transports:
+                    dial = getattr(t, "dial", None)
+                    pipe = dial(peer["addr"]) if dial else None
+                    if pipe:
+                        break
+                if pipe is None:
+                    time.sleep(0.3)
+            if pipe is None:
+                return finish(False, "the other machine didn't answer")
+            try:
+                ikey = self._hold_join(pipe, cands)
+            except Exception as e:
+                pipe.close()
+                return finish(False, str(e))
+            if self.join_with_pipe(pipe, ikey, lambda sas, p: None):
+                g = self.group
+                names = [m.get("name") for m in (g or {}).get("members", {}).values() if m["id"] != self.me["id"]]
+                return finish(True, ", ".join(n for n in names if n) or "the other machine")
+            finish(False, "joining failed")
+
+        def inviter_wait():
+            time.sleep(H.WAIT_SECS + 1)
+            if h.get("attempt") is att and not att["used"]:
+                finish(False, "the other machine didn't connect")
+        if inviter:
+            if not self.group:
+                self.create_group()
+            att["finish"] = finish
+            threading.Thread(target=inviter_wait, daemon=True).start()
+        else:
+            threading.Thread(target=joiner, daemon=True).start()
+
+    def _hold_join(self, pipe, cands) -> bytes:
+        mine = [H.Speke(c) for c in cands]
+        pipe.send(b"\x41" + mine[0].pub + mine[1].pub)
+        r = P._expect(pipe, 0x42, 2 * H.SIZE + 64)
+        their = [r[:H.SIZE], r[H.SIZE:2 * H.SIZE]]
+        tags = r[2 * H.SIZE:]
+        tr = mine[0].pub + mine[1].pub + their[0] + their[1]
+        for i in range(2):
+            for j in range(2):
+                k = H.key(tr, i, j, mine[i].shared(their[j]))
+                if hmac.compare_digest(H.tag(k, b"V"), tags[(2 * i + j) * 16:(2 * i + j + 1) * 16]):
+                    pipe.send(b"\x43" + bytes([i, j]) + H.tag(k, b"J"))
+                    return H.invite_key(k)
+        try:
+            pipe.send(b"\x44")
+        except Exception:
+            pass
+        raise P.ProtoError("the keys or the timing didn't match")
+
+    def handle_hold_pipe(self, pipe):
+        """Inviter side of pairing by holding keys: a pipe whose first frame is 0x41."""
+        h, end = self.hold, time.time() + H.WAIT_SECS
+        att = h and h.get("attempt")
+        while h is not None and (att is None or "finish" not in att) and time.time() < end:
+            time.sleep(0.05)                                # our own keys may go up a moment after theirs
+            att = h.get("attempt")
+        if h is None or not att or "finish" not in att or att["used"]:
+            pipe.close()
+            return
+        att["used"] = True
+        try:
+            r = P._expect(pipe, 0x41, 2 * H.SIZE)
+            their = [r[:H.SIZE], r[H.SIZE:]]
+            mine = [H.Speke(c) for c in att["cands"]]
+            tr = their[0] + their[1] + mine[0].pub + mine[1].pub
+            ks = {(i, j): H.key(tr, i, j, mine[j].shared(their[i])) for i in range(2) for j in range(2)}
+            pipe.send(b"\x42" + mine[0].pub + mine[1].pub + b"".join(H.tag(ks[(i, j)], b"V")
+                                                                       for i in range(2) for j in range(2)))
+            r = pipe.recv(P.HS_TIMEOUT)
+            if r[:1] != b"\x43" or len(r) != 19 or (r[1], r[2]) not in ks \
+                    or not hmac.compare_digest(r[3:], H.tag(ks[(r[1], r[2])], b"J")):
+                raise P.ProtoError("the keys or the timing didn't match")
+            hs = P.PairingInviter(pipe, H.invite_key(ks[(r[1], r[2])]), self.me, self.store.sign)
+            hs.start()
+            self._admit(hs, pipe)
+        except Exception as e:
+            pipe.close()
+            return att["finish"](False, str(e))
+        pipe.close()
+        att["finish"](True, hs.peer.get("name") or "the other machine")
+
+    def _admit(self, hs, pipe):
+        with self.lock:
+            g = self.group
+            g["members"][hs.peer["id"]] = hs.peer
+            g["removed"].pop(hs.peer["id"], None)
+            self.store.set("group", g)
+        b = self._bundle()
+        b["secret"] = g["secret"]
+        hs.approve(b)
+        self._log(what="member added", src=pipe.kind, note=hs.peer["name"])
+        self._broadcast_members()
+        self._group_changed()
+
     def handle_pairing_pipe(self, pipe: P.Pipe):
         """Inviter side: a pipe whose first frame is 0x21. Blocks until done."""
         inv = self.invite_open()
@@ -579,18 +754,8 @@ class Engine:
         done.wait(INVITE_SECONDS + 60)
         try:
             if answer.get("ok"):
-                with self.lock:
-                    g = self.group
-                    g["members"][hs.peer["id"]] = hs.peer
-                    g["removed"].pop(hs.peer["id"], None)
-                    self.store.set("group", g)
-                b = self._bundle()
-                b["secret"] = g["secret"]
-                hs.approve(b)
+                self._admit(hs, pipe)
                 self.cancel_invite()
-                self._log(what="member added", src=pipe.kind, note=hs.peer["name"])
-                self._broadcast_members()
-                self._group_changed()
             else:
                 hs.decline()
         finally:
@@ -662,6 +827,9 @@ class Engine:
             if first[:1] == b"\x21":
                 orig.pairing = True              # pairing has its own limit (five wrong tries close the invitation)
                 return self.handle_pairing_pipe(replay)
+            if first[:1] == b"\x41":
+                orig.pairing = True              # pairing by holding keys: three tries per pairing screen
+                return self.handle_hold_pipe(replay)
             pipe = replay
         secret = self.group_secret()
         if secret is None:
@@ -784,16 +952,16 @@ class Engine:
             time.sleep(2.5)
             now = time.time()
             with self.lock:
-                ble = [x for ss in self.sessions.values() for x in ss if x.kind == "bluetooth"]
+                ble = [x for ss in self.sessions.values() for x in ss]   # 0.4.21: network links too (sleep kills them)
             for s in ble:
                 quiet = now - s.last_recv
                 done = getattr(s, "ping_done", 0.0)
                 sending_ping = s.last_ping > done and s.last_ping > s.last_recv
                 if quiet > self.STUCK_AFTER or (quiet > self.DEAD_AFTER and not sending_ping):
-                    self._log(what="bluetooth", peer=s.peer_id, note=f"no answer for {quiet:.0f} s, reconnecting ({s.counters()})")
+                    self._log(what=s.kind, peer=s.peer_id, note=f"no answer for {quiet:.0f} s, reconnecting ({s.counters()})")
                     s.close()
                 elif done > s.last_recv and now - done > self.ONE_WAY_AFTER:
-                    self._log(what="bluetooth", peer=s.peer_id,
+                    self._log(what=s.kind, peer=s.peer_id,
                               note=f"one-way link: no answer to a ping sent {now - done:.0f} s ago, reconnecting ({s.counters()})")
                     s.close()
                 elif quiet > self.KEEPALIVE_AFTER and now - s.last_ping > self.KEEPALIVE_AFTER:

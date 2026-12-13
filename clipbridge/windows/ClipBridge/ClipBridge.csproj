@@ -26,6 +26,7 @@
     <Reference Include="System.Web.Extensions" />
     <Reference Include="System.Security" />
     <Reference Include="System.Net.Http" />
+    <Reference Include="System.Numerics" />
   </ItemGroup>
   <ItemGroup>
     <EmbeddedResource Include="..\..\vectors\v1.json" LogicalName="v1.json" />

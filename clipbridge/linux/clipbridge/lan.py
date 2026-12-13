@@ -1,6 +1,7 @@
 """Local network transport: a small UDP beacon so members find each other, and TCP for the data.
 Beacon (19 bytes, every 2 s, to multicast 239.255.77.66 and broadcast, port 47866):
-  "CBR1" | type (1 group, 2 invite) | tag (8) | tcp port (u16 BE) | instance (4)"""
+  "CBR1" | type (1 group, 2 invite, 3 pairing screen open) | tag (8) | tcp port (u16 BE) | instance (4)
+For type 3 the tag is: in a group with other machines (1 byte, 0 or 1) | pairing screen id (7 random bytes)."""
 import os
 import socket
 import struct
@@ -79,6 +80,9 @@ class Lan:
         inv = self.e.invite_open()
         if inv:
             pkts.append(self._packet(2, C.invite_tag(inv["key"])))
+        h = self.e.hold
+        if h is not None:
+            pkts.append(self._packet(3, bytes([self.e.hold_flag()]) + h["sid"]))
         for p in pkts:
             for dest in ([MCAST] if self.loop else [MCAST, "255.255.255.255"]):
                 try:
@@ -89,7 +93,14 @@ class Lan:
     def _beacon(self):
         while not self.stop:
             self._send_beacons()
-            time.sleep(INTERVAL)
+            time.sleep(1.0 if self.e.hold is not None else INTERVAL)   # quicker while a pairing screen is open
+
+    def dial(self, addr):
+        """Pairing by holding keys: a connection to a machine whose pairing screen is open, or None."""
+        try:
+            return P.TcpPipe(socket.create_connection(tuple(addr), timeout=3))
+        except OSError:
+            return None
 
     def _listen(self):
         while not self.stop:
@@ -101,7 +112,9 @@ class Lan:
                 continue
             typ, tag = data[4], data[5:13]
             (port,) = struct.unpack(">H", data[13:15])
-            if typ == 2:
+            if typ == 3:
+                self.e.hold_seen(data[15:19], ip, port, tag[0], tag[1:])
+            elif typ == 2:
                 for w in list(self.waiters):
                     if w[0] == tag:
                         w[1](ip, port)

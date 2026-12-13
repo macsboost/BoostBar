@@ -101,6 +101,66 @@ def icon_file(cache, state, step=None, direction="send", green=False):
 
 
 
+class HoldWindow:
+    """The pairing screen for pairing by holding keys (0.4.21). It reads keys only while it is in front."""
+
+    def __init__(self, shell):
+        from . import hold as H
+        self.shell, self.e, self.H = shell, shell.e, H
+        self.tracker = H.Tracker()
+        self.win = Gtk.Window(title="Pair by holding keys")
+        self.win.set_default_size(460, 220)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin=20)
+        self.win.add(box)
+        steps = Gtk.Label(xalign=0)
+        steps.set_line_wrap(True)
+        steps.set_markup("<b>Open this screen on both machines.</b>\n\nPut two fingers on any two letter keys, say F and "
+                         "J. Press them on both machines at the same moment, hold for a second or two, then let go "
+                         "of both together.")
+        box.pack_start(steps, False, False, 0)
+        self.ready = Gtk.Label(xalign=0)
+        box.pack_start(self.ready, False, False, 0)
+        self.result = Gtk.Label(xalign=0)
+        self.result.set_line_wrap(True)
+        box.pack_start(self.result, False, False, 0)
+        self.win.connect("key-press-event", self._down)
+        self.win.connect("key-release-event", self._up)
+        self.win.connect("destroy", lambda *a: self.e.close_hold())
+        self.e.open_hold()
+        self.win.show_all()
+        GLib.timeout_add(500, self._tick)
+
+    def _tick(self):
+        if self.win.get_window() is None:
+            return False
+        n = len(self.e.hold_ready())
+        self.ready.set_text("Waiting for the other machine to open its pairing screen..." if n == 0 else
+                            "1 other machine is ready." if n == 1 else f"{n} other machines are ready: close all but one.")
+        return True
+
+    def _down(self, w, ev):
+        self.tracker.key_down(ev.hardware_keycode - 8, time.monotonic())     # X keycodes are evdev numbers + 8
+        return True
+
+    def _up(self, w, ev):
+        got = self.tracker.key_up(ev.hardware_keycode - 8, time.monotonic())
+        if got:
+            self.result.set_text("Pairing...")
+            self.e.hold_release(got[0], got[1], lambda r, n: GLib.idle_add(self._done, r, n))
+        return True
+
+    def _done(self, result, note):
+        if result == "paired":
+            self.result.set_markup(f"<b>Paired with {GLib.markup_escape_text(note)}.</b>")
+            GLib.timeout_add(1500, lambda: self.win.destroy() or False)
+        else:
+            self.result.set_text(note)
+            if result == "closed":
+                GLib.timeout_add(2500, lambda: self.win.destroy() or False)
+        self.shell.state_changed()
+        return False
+
+
 RECEIVE_ROOT = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "clipbridge", "received")
 
 
@@ -423,7 +483,8 @@ class Shell:
 
         row = Gtk.Box(spacing=6)
         box.pack_start(row, False, False, 0)
-        for label, fn in (("Add a machine", self._add), ("Join a group", self._join), ("Leave group", self._leave)):
+        for label, fn in (("Pair by holding keys", self._hold), ("Add a machine", self._add), ("Join a group", self._join),
+                          ("Leave group", self._leave)):
             b = Gtk.Button(label=label)
             b.connect("clicked", fn)
             row.pack_start(b, False, False, 0)
@@ -673,6 +734,9 @@ class Shell:
         d.run()
         d.destroy()
         return False
+
+    def _hold(self, *a):
+        HoldWindow(self).win.present()
 
     def _add(self, *a):
         self.e.start_invite()

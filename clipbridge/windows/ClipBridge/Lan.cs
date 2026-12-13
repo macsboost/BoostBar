@@ -1,5 +1,5 @@
 // Local network transport: UDP beacon plus TCP. Mirrors clipbridge/linux/clipbridge/lan.py.
-// Beacon (19 bytes): "CBR1" | type (1 group, 2 invite) | tag (8) | tcp port (u16 BE) | instance (4)
+// Beacon (19 bytes): "CBR1" | type (1 group, 2 invite, 3 pairing screen open) | tag (8) | tcp port (u16 BE) | instance (4)
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -43,7 +43,7 @@ namespace ClipBridge
             e.Transports.Add(this);
             T.Spawn(AcceptLoop);
             T.Spawn(ListenLoop);
-            T.Spawn(() => { while (true) { SendBeacons(); Thread.Sleep(2000); } });
+            T.Spawn(() => { while (true) { SendBeacons(); Thread.Sleep(e.HoldOpen != null ? 1000 : 2000); } });
         }
 
         public void GroupChanged() => SendBeacons();
@@ -58,6 +58,8 @@ namespace ClipBridge
             if (secret != null && e.Store.Bool("enabled")) pkts.Add(Packet(1, C.GroupTag(secret, C.Window())));
             var inv = e.InviteOpen();
             if (inv != null) pkts.Add(Packet(2, C.InviteTag(inv.Key)));
+            var h = e.HoldOpen;
+            if (h != null) pkts.Add(Packet(3, C.Cat(new[] { e.HoldFlag() }, h.Sid)));     // 0.4.21: pairing screen open
             foreach (var p in pkts)
                 foreach (var dest in new[] { Mcast, "255.255.255.255" })
                     try { lock (udp) udp.SendTo(p, new IPEndPoint(IPAddress.Parse(dest), Port)); } catch { }
@@ -74,7 +76,8 @@ namespace ClipBridge
                 if (n != 19 || buf[0] != 'C' || buf[1] != 'B' || buf[2] != 'R' || buf[3] != '1' || C.Eq(C.Sub(buf, 15, 4), instance)) continue;
                 byte typ = buf[4]; var tag = C.Sub(buf, 5, 8); int port = buf[13] << 8 | buf[14];
                 var ip = ((IPEndPoint)from).Address.ToString();
-                if (typ == 2)
+                if (typ == 3) e.HoldSeen(C.Sub(buf, 15, 4), ip, port, tag[0], C.Sub(tag, 1));
+                else if (typ == 2)
                 {
                     List<Tuple<byte[], Action<string, int>>> ws; lock (waiters) ws = waiters.ToList();
                     foreach (var w in ws) if (C.Eq(w.Item1, tag)) w.Item2(ip, port);
@@ -144,6 +147,9 @@ namespace ClipBridge
         }
 
         public Pipe FindInvite(byte[] ikey, double timeout) => FindInvite(ikey, timeout, null);
+
+        /// Pairing by holding keys: a connection to a machine whose pairing screen is open, or null.
+        public Pipe Dial(string ip, int port) { try { return TcpPipe.Connect(ip, port, 3000); } catch { return null; } }
 
         public Pipe FindInvite(byte[] ikey, double timeout, string address)
         {

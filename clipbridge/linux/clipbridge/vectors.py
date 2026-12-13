@@ -25,6 +25,18 @@ def build() -> dict:
     v["member_id"] = {"A": idA, "B": idB}
     v["tags"] = {"group_secret": secret.hex(), "window": 5912345,
                  "group_tag": C.group_tag(secret, 5912345).hex(), "group_ble_uuid": C.group_ble_uuid(secret, 5912345)}
+    from . import hold as Hd
+    pw = Hd.candidates([0x24, 0x21], 2140)
+    sj, sv = Hd.Speke(pw[0], C.sha256(b"hold J")), Hd.Speke(pw[0], C.sha256(b"hold V"))
+    z = sj.shared(sv.pub)
+    tr = C.sha256(b"transcript")
+    hk = Hd.key(tr, 1, 0, z)
+    v["hold"] = {"keys": [0x24, 0x21], "ms": 2140, "pw0": pw[0].decode(), "pw1": pw[1].decode(),
+                 "mac_f": Hd.MAC_KEYS[0x03], "mac_j": Hd.MAC_KEYS[0x26],
+                 "gen": Hd.to_bytes(Hd.generator(pw[0])).hex(), "privJ": C.sha256(b"hold J").hex(),
+                 "privV": C.sha256(b"hold V").hex(), "pubJ": sj.pub.hex(), "pubV": sv.pub.hex(), "z": z.hex(),
+                 "transcript": tr.hex(), "key": hk.hex(), "tagV": Hd.tag(hk, b"V").hex(), "tagJ": Hd.tag(hk, b"J").hex(),
+                 "invite_key": Hd.invite_key(hk).hex()}
     ik = C.invite_key("abcd-2345")
     v["invite"] = {"code_typed": "abcd-2345", "code": C.normalize_code("abcd-2345"), "key": ik.hex(),
                    "tag": C.invite_tag(ik).hex(), "ble_uuid": C.invite_ble_uuid(ik)}
@@ -118,6 +130,22 @@ def check(v: dict) -> list:
         bad.append("open_from")
     hp = v["http"]
     eq("http message", C.http_sig_message(hp["method"], hp["path"], hp["time"], H(hp["body"])).decode(), hp["message"])
+    from . import hold as Hd
+    hv = v["hold"]
+    pw = Hd.candidates(hv["keys"], hv["ms"])
+    eq("hold pw0", pw[0].decode(), hv["pw0"])
+    eq("hold pw1", pw[1].decode(), hv["pw1"])
+    eq("hold mac keys", [Hd.MAC_KEYS[0x03], Hd.MAC_KEYS[0x26]], [hv["mac_f"], hv["mac_j"]])
+    eq("hold gen", Hd.to_bytes(Hd.generator(pw[0])).hex(), hv["gen"])
+    sj, sv = Hd.Speke(pw[0], H(hv["privJ"])), Hd.Speke(pw[0], H(hv["privV"]))
+    eq("hold pubJ", sj.pub.hex(), hv["pubJ"])
+    eq("hold pubV", sv.pub.hex(), hv["pubV"])
+    eq("hold z", sj.shared(sv.pub).hex(), hv["z"])
+    eq("hold z other side", sv.shared(sj.pub).hex(), hv["z"])
+    hk = Hd.key(H(hv["transcript"]), 1, 0, H(hv["z"]))
+    eq("hold key", hk.hex(), hv["key"])
+    eq("hold tags", Hd.tag(hk, b"V").hex() + Hd.tag(hk, b"J").hex(), hv["tagV"] + hv["tagJ"])
+    eq("hold invite key", Hd.invite_key(hk).hex(), hv["invite_key"])
     sm = v["summary"]
     eq("summary", C.text_summary(sm["text"]), {k: sm[k] for k in ("chars", "words", "lines")})
     return bad

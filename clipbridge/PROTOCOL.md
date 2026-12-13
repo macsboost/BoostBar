@@ -205,6 +205,45 @@ J -> V   27                                                               receiv
 An invitation lasts 120 s and admits one machine. The commitment stops a machine in the middle from choosing its
 key to make the numbers match.
 
+## 6a. Pairing by holding keys (0.4.21; types 0x41 to 0x44)
+
+Both machines open their pairing screen. While it is open each sends a network beacon of type 3 every second whose
+tag is `in a group with other machines (1 byte, 0 or 1) ‖ screen id (7 random bytes)`. A machine counts another as
+ready for 5 s after its last type 3 beacon.
+
+On the screen the person presses the same two keys on both machines at once, holds them, and lets go of both
+together. Keys are named by position: PC scan codes (set 1), which Linux's evdev numbers share for these keys; a Mac
+maps its virtual key codes to them (`MAC_KEYS` in hold.py). Only letters, digits, punctuation and the space bar count
+(48 keys). The hold runs from the moment both keys are down to the moment the first of them goes up. A third key
+spoils it. Holds under 500 ms don't count.
+
+Nothing is tried unless exactly one other machine is ready. If one machine is in a group with others it is the
+inviter (V) and the other the joiner (J); if both are, it is refused; if neither, the larger screen id is V (and makes
+a group). Each side turns its hold into two candidate secrets:
+
+```
+step = ms div 300; near = step - 1 if ms mod 300 < 150 else step + 1
+pw_k = "CB1 hold 1|" ‖ hex2(lower key) ‖ "+" ‖ hex2(higher key) ‖ "|" ‖ decimal(step or near)     (k = 0, 1)
+```
+
+Two holds less than 300 ms apart always share a candidate. The check is SPEKE in the RFC 3526 2048-bit MODP group:
+`g(pw) = (int(SHA-512("CB1 speke" ‖ 00 ‖ pw) ‖ … ‖ SHA-512("CB1 speke" ‖ 04 ‖ pw)) mod p)² mod p`. A private exponent
+is 32 random bytes with the low bit set; public values are 256 bytes big-endian and must lie in [2, p-2].
+
+```
+J -> V   41 ‖ AJ0 ‖ AJ1                                   AJk = g(pwJk)^aJk
+V -> J   42 ‖ AV0 ‖ AV1 ‖ tagV(0,0) ‖ tagV(0,1) ‖ tagV(1,0) ‖ tagV(1,1)
+J -> V   43 ‖ i ‖ j ‖ tagJ(i,j)      for the first (i, j) whose tagV is right; otherwise 44 and both report a miss
+T = AJ0 ‖ AJ1 ‖ AV0 ‖ AV1;  Z(i,j) = AVj^aJi = AJi^aVj (equal only when pwJi = pwVj)
+K(i,j) = SHA-256("CB1 hold" ‖ T ‖ i ‖ j ‖ Z(i,j));  tagX = first 16 bytes of HMAC(K, "CB1 hold " ‖ "V" or "J")
+invite_key = hkdf(K(i,j), salt = "", info = "CB1 hold invite", 32)
+```
+
+Then section 6 runs on the same connection with that invite key, and V approves at once (no number to compare).
+Someone in the middle has to guess the keys and the hold before either side answers, and gets one guess per try.
+Each pairing screen allows three tries; a miss uses one on both sides, and the screen closes after the third. The
+joiner dials over the network; V waits up to 4 s for its own keys to go up. Network only in 0.4.21.
+
 ## 7. Sealed messages (type 0x31): no longer used
 
 Up to 0.4.10 copies and member lists could go through the biz-cord relay as sealed messages. 0.4.11 removed the
