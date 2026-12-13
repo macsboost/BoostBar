@@ -106,7 +106,10 @@ namespace BoostBar
         public Segment? Dragging;
 
         // layout
-        const float Pad = 3, DotWidth = 6, GraphWidth = 30, LinkIconWidth = 13, IconWidth = 20, GaugeWidth = 27, LabelWidth = 7;
+        const float Pad = 3, DotWidth = 6, GraphWidth = 30, LinkIconWidth = 13, IconWidth = 20, GaugeWidth = 27;
+        public const float LabelWidth = 7;
+        /// The space you see between neighbouring pieces, the same for every pair.
+        public const float PieceGap = 4;
         static readonly float[] LedDiameters = { 7, 11, 15 };
         static readonly SizeF[] EyeSizes = { new SizeF(9, 13), new SizeF(12, 17), new SizeF(15, 20) };
         public RectangleF NetworkRect, BatteryRect, DiskRect, EyesRect, CpuRect, MemoryRect, BoostRect, AlertRect, GpuRect, ThermalRect, WeatherRect, LightsRect;
@@ -194,6 +197,66 @@ namespace BoostBar
 
         static float CpuBarPitch(int cores) => cores > 12 ? 2 : cores > 8 ? 3 : 4;
 
+        /// How much each piece leaves empty inside its own column on the left and right, as it is drawn now (negative:
+        /// a backdrop or a gauge's dome reaches past it). Measured with `BoostBar.exe --measure-ink`, which CI runs on
+        /// every build and which fails if a gap in its sample strips strays from PieceGap.
+        (float L, float R) Air(Segment seg)
+        {
+            (float L, float R) a;
+            // the backdrop sits behind every meter: the gauges' domes and the charts' panels reach past their columns
+            var gauge = CpuBackdrop != 0 ? (-1.25f, -1.25f) : (0.5f, 0.5f);
+            var chart = CpuBackdrop != 0 ? (-1.5f, -1.5f) : (0.5f, 1.5f);
+            switch (seg)
+            {
+                case Segment.Eyes: a = SantaWanted(SantaMode) ? (-1.5f, 3f) : (0f, 0f); break;   // the pom keeps a little room to swing
+                case Segment.Network: a = NetDisplay == 3 ? (0.5f, 0.5f) : NetDisplay == 1 ? (0f, 0f) : (0f, 0.25f); break;
+                case Segment.Battery: a = (1f, 0.75f); break;
+                case Segment.Disks: a = (0.25f, 1.25f); break;
+                case Segment.Cpu: a = CpuStyle == 2 ? (0.5f, 0.5f) : CpuStyle == 1 ? chart : gauge; break;
+                case Segment.Gpu: a = GpuStyle == 2 ? (0.5f, 0.5f) : GpuStyle == 1 ? gauge : chart; break;
+                case Segment.Memory: a = MemoryStyle == 2 ? (0.5f, 0.5f) : MemoryStyle == 1 ? gauge : chart; break;
+                case Segment.Thermal: a = (0.75f, 0.75f); break;
+                case Segment.Boost: a = (0.5f, 0.5f); break;
+                case Segment.Weather: a = (1f, 2f); break;
+                case Segment.ClipBridge: a = (3.5f, 2.75f); break;
+                case Segment.Lights: a = (0.5f, 0.5f); break;
+                default: a = (0f, 0f); break;
+            }
+            if (VerticalLabels && seg != Segment.Eyes && seg != Segment.Lights) a.L = LabelAir(LabelOf(seg));   // the stacked label comes first
+            return a;
+        }
+
+        string LabelOf(Segment seg)
+        {
+            switch (seg)
+            {
+                case Segment.Network: return "NET";
+                case Segment.Battery: return "BAT";
+                case Segment.Disks: return "HDD";
+                case Segment.Cpu: return "CPU";
+                case Segment.Gpu: return "GPU";
+                case Segment.Memory: return "MEM";
+                case Segment.Thermal: return "TMP";
+                case Segment.Weather: return "WX";
+                case Segment.ClipBridge: return "CLP";
+                case Segment.Boost: return BoostLabel;
+                default: return "";
+            }
+        }
+
+        /// The air beside a stacked label, as measured: its widest letter sets it (W and M fill the column).
+        static float LabelAir(string text)
+        {
+            switch (text)
+            {
+                case "CPU": case "CLP": return 1.25f;
+                case "NET": case "HDD": case "BAT": return 1f;
+                case "MEM": case "TMP": return 0.25f;
+                case "WX": return 0f;
+                default: return text.IndexOfAny(new[] { 'W', 'M' }) >= 0 ? 0f : 0.75f;    // the boost gauge's own labels
+            }
+        }
+
         /// Lays out the segments and returns the total width needed.
         public float Layout()
         {
@@ -207,7 +270,13 @@ namespace BoostBar
 
             var first = true;
             Segment? prev = null;
-            void Gap(float w = 4) { if (!first) x += w; first = false; }
+            // every pair of neighbours gets the same space you can see (PieceGap), whatever each piece leaves empty
+            // inside its own column (see Air); each piece starts on a whole point, so it stays sharp
+            void Gap(Segment seg)
+            {
+                if (!first && prev.HasValue) x = (float)Math.Round(x + Math.Max(-4, PieceGap - Air(prev.Value).R - Air(seg).L));   // a column with a lot of air can overlap its neighbour's
+                first = false;
+            }
             void Label(string text)
             {
                 if (!VerticalLabels) return;
@@ -222,7 +291,7 @@ namespace BoostBar
                 {
                     case Segment.Eyes:
                         if (!ShowEyes) break;
-                        Gap();
+                        Gap(Segment.Eyes);
                         var e = EyeDims;
                         // lashes need a little room: beside the outer corners, and above (the eyes sit a touch lower and shorter)
                         var lp = Lashes == 0 ? 0f : (float)Math.Ceiling(e.Width * (Lashes == 2 ? 0.36f : 0.2f));
@@ -243,7 +312,7 @@ namespace BoostBar
                         break;
                     case Segment.Network:
                         if (!ShowNetwork) break;
-                        Gap(); Label("NET");
+                        Gap(Segment.Network); Label("NET");
                         if (NetRows.Count >= 2)
                         {
                             var start = x;
@@ -265,13 +334,13 @@ namespace BoostBar
                         break;
                     case Segment.Battery:
                         if (!ShowsBattery) break;
-                        Gap(3); Label("BAT");
+                        Gap(Segment.Battery); Label("BAT");
                         BatteryRect = new RectangleF(x, 0, BatteryTextWidth, h);
                         x = BatteryRect.Right;
                         break;
                     case Segment.Cpu:
                         if (!ShowCPU) break;
-                        Gap(prev == Segment.Disks ? 6 : 4); Label("CPU");
+                        Gap(Segment.Cpu); Label("CPU");
                         var n = Math.Max(CpuCores.Length, 1);
                         var w = CpuStyle == 1 ? n * CpuBarPitch(n) + 1 : CpuStyle == 2 ? 6 : GaugeWidth;
                         CpuRect = new RectangleF(x, 0, w, h);
@@ -279,14 +348,14 @@ namespace BoostBar
                         break;
                     case Segment.Gpu:
                         if (!ShowGPU) break;
-                        Gap(prev == Segment.Disks ? 6 : 5); Label("GPU");
+                        Gap(Segment.Gpu); Label("GPU");
                         var gn = Math.Max(CpuCores.Length, Environment.ProcessorCount);
                         GpuRect = new RectangleF(x, 0, GpuStyle == 1 ? GaugeWidth : GpuStyle == 2 ? 6 : Math.Max(24, gn * CpuBarPitch(gn) + 1), h);
                         x = GpuRect.Right;
                         break;
                     case Segment.Memory:
                         if (!ShowMemory) break;
-                        Gap(prev == Segment.Disks ? 6 : 5); Label("MEM");
+                        Gap(Segment.Memory); Label("MEM");
                         var cn = Math.Max(CpuCores.Length, Environment.ProcessorCount);
                         var mw = MemoryStyle == 1 ? GaugeWidth : MemoryStyle == 2 ? 6 : Math.Max(24, cn * CpuBarPitch(cn) + 1);
                         MemoryRect = new RectangleF(x, 0, mw, h);
@@ -294,14 +363,14 @@ namespace BoostBar
                         break;
                     case Segment.Thermal:
                         if (!ShowThermal) break;
-                        Gap(prev == Segment.Disks ? 6 : 5); Label("TMP");
+                        Gap(Segment.Thermal); Label("TMP");
                         var tw = Math.Max(Math.Max(Measure(ThermalTop, TextFont), Measure(ThermalBottom, SmallHeavy)), Measure("88°", TextFont));
                         ThermalRect = new RectangleF(x, 0, (ThermalSpark.Length > 0 ? SparkWidth + 3 : 0) + (float)Math.Ceiling(tw) + 1, h);
                         x = ThermalRect.Right;
                         break;
                     case Segment.Lights:
                         if (!ShowLights) break;
-                        Gap(5);
+                        Gap(Segment.Lights);
                         {
                             // the two plates sit shoulder to shoulder (each plate is narrower than its column)
                             var sw = LightSwitchArt.Width;
@@ -314,26 +383,26 @@ namespace BoostBar
                         break;
                     case Segment.ClipBridge:
                         if (!ShowClip) break;
-                        Gap(5); Label("CLP");
+                        Gap(Segment.ClipBridge); Label("CLP");
                         ClipRect = new RectangleF(x, 0, 18, h);
                         x = ClipRect.Right;
                         break;
                     case Segment.Weather:
                         if (!ShowWeather) break;
-                        Gap(prev == Segment.Disks ? 6 : 5); Label("WX");
+                        Gap(Segment.Weather); Label("WX");
                         var ww = Math.Max(Measure(WeatherText, WeatherFont), Measure("88°", WeatherFont));
                         WeatherRect = new RectangleF(x, 0, WeatherGlyphWidth + 2 + (float)Math.Ceiling(ww) + 1, h);
                         x = WeatherRect.Right;
                         break;
                     case Segment.Boost:
                         if (!ShowBoost) break;
-                        Gap(prev == Segment.Disks ? 6 : 5); Label(BoostLabel);
+                        Gap(Segment.Boost); Label(BoostLabel);
                         BoostRect = new RectangleF(x, 0, GaugeWidth, h);
                         x = BoostRect.Right;
                         break;
                     case Segment.Disks:
                         if (!ShowsDisks) break;
-                        Gap(prev == Segment.Cpu || prev == Segment.Gpu || prev == Segment.Memory || prev == Segment.Boost ? 6 : 2); Label("HDD");
+                        Gap(Segment.Disks); Label("HDD");
                         var dia = LedDiameters[Math.Min(Math.Max(LedSize, 0), 2)];
                         var cell = dia + 2;
                         var rows = LedSize == 0 && Leds.Count > 1 ? 2 : 1;

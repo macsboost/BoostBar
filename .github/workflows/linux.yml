@@ -49,6 +49,9 @@ jobs:
       - name: ClipBridge self-test (the shared test messages, through the cores BoostBar installs)
         run: boostbar --clipbridge-selftest
 
+      - name: Spacing between the pieces (the air inside each piece, and the gaps you see in two sample bars)
+        run: boostbar --measure-ink
+
       - name: Snapshots (the bar, tray icon, weather icons, a chart, and the Settings pages)
         run: |
           boostbar --snapshot snapshots
