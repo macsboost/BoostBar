@@ -802,10 +802,15 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
                     v.showClip = true; v.clipLink = look.0; v.clipGlow = look.1; v.clipBar = look.2
                     let w = v.layoutSegments(height: CGFloat(barH))
                     v.frame = NSRect(x: 0, y: 0, width: w, height: CGFloat(barH))
-                    guard let one = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { continue }
+                    // a clear picture of its own at 3x (the caching rep comes back opaque white off screen)
+                    guard let one = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(ceil(w)) * 3, pixelsHigh: barH * 3, bitsPerSample: 8,
+                                                     samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+                                                     bytesPerRow: 0, bitsPerPixel: 0) else { continue }
+                    one.size = v.bounds.size
                     v.cacheDisplay(in: v.bounds, to: one)
                     NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = ctx
-                    one.draw(in: NSRect(x: CGFloat(k * cellW) + (CGFloat(cellW) - w) / 2, y: 0, width: w, height: CGFloat(barH)))
+                    one.draw(in: NSRect(x: CGFloat(k * cellW) + (CGFloat(cellW) - w) / 2, y: 0, width: w, height: CGFloat(barH)),
+                             from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
                     NSGraphicsContext.restoreGraphicsState()
                 }
                 if let png = rep.representation(using: .png, properties: [:]) {
