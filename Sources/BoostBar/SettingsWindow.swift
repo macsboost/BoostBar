@@ -782,6 +782,37 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             }
         }
         #if !APPSTORE
+        // the paperclip's looks: linked by network (white), Bluetooth alone (blue), a copy to paste (green), mid-transfer
+        do {
+            let looks: [(String?, Bool, (Double, String, String, Double)?)] = [("network", false, nil), ("bluetooth", false, nil),
+                                                                               ("network", true, nil), ("network", false, (0.45, "recv", "active", 2_400_000))]
+            let barH = 24, cellW = 80
+            if let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: cellW * looks.count * 3, pixelsHigh: barH * 3, bitsPerSample: 8,
+                                          samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
+               let ctx = NSGraphicsContext(bitmapImageRep: rep) {
+                rep.size = NSSize(width: cellW * looks.count, height: barH)
+                NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = ctx
+                NSColor(white: 0.13, alpha: 1).setFill(); NSRect(x: 0, y: 0, width: cellW * looks.count, height: barH).fill()
+                NSGraphicsContext.restoreGraphicsState()
+                for (k, look) in looks.enumerated() {
+                    let v = StatusGraphView(frame: .zero)
+                    v.appearance = NSAppearance(named: .darkAqua)
+                    v.showNetwork = false; v.showBattery = false; v.showDisks = false; v.showEyes = false; v.showCPU = false
+                    v.showGPU = false; v.showMemory = false; v.showThermal = false; v.showBoost = false; v.showWeather = false; v.showLights = false
+                    v.showClip = true; v.clipLink = look.0; v.clipGlow = look.1; v.clipBar = look.2
+                    let w = v.layoutSegments(height: CGFloat(barH))
+                    v.frame = NSRect(x: 0, y: 0, width: w, height: CGFloat(barH))
+                    guard let one = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { continue }
+                    v.cacheDisplay(in: v.bounds, to: one)
+                    NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = ctx
+                    one.draw(in: NSRect(x: CGFloat(k * cellW) + (CGFloat(cellW) - w) / 2, y: 0, width: w, height: CGFloat(barH)))
+                    NSGraphicsContext.restoreGraphicsState()
+                }
+                if let png = rep.representation(using: .png, properties: [:]) {
+                    try? png.write(to: URL(fileURLWithPath: dir).appendingPathComponent("clip_states.png"))
+                }
+            }
+        }
         // ClipBridge's radar sweep, with no machines: the beam and its wake
         do {
             let v = ClipRadarSweepSnapshot(frame: NSRect(x: 0, y: 0, width: 240, height: 240))

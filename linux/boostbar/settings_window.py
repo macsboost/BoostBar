@@ -488,6 +488,15 @@ class SettingsWindow(Gtk.Window):
             row.pack_start(bt, False, False, 0)
             buttons.append(bt)
         b.pack_start(row, False, False, 0)
+        self.check(b, 'Enable Bluetooth', 'clipbridge_bluetooth')
+        self.note(b, 'Off: ClipBridge doesn\'t use Bluetooth at all, and copies go over the network only.')
+        self.check(b, 'Pop up a transfer\'s progress', 'clipbridge_popup_transfers')
+        self.note(b, 'A transfer that takes more than a moment opens the paperclip\'s hover by itself, with a pie of its '
+                     'progress, its speed and the time left. It closes a couple of seconds after the transfer ends.')
+        self.check(b, 'Show transfer progress in the bar', 'clipbridge_progress_in_bar')
+        self.note(b, 'A small bar beside the paperclip, filling left to right, with the speed under it. The paperclip '
+                     'rests white while another machine is linked by the network, and blue when the only links are '
+                     'Bluetooth; a copy from another machine turns it green while it\'s ready to paste.')
         self.note(b, 'Pairing, the machines in your group, what gets sent and how are all in ClipBridge\'s own window. '
                      'Click the paperclip in the bar to open it. A copy from another machine turns the paperclip green '
                      'while it\'s ready to paste. While the ClipBridge Beta app is running, ClipBridge here stays off; '

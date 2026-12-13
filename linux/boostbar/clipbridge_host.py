@@ -104,8 +104,19 @@ def paperclip(cr, x, top, rgba, slashed=False):
         cr.stroke()
 
 
-def transfer_bar(cr, x, mid, fraction, direction, bad, ink=(1, 1, 1)):
-    """A transfer's bar beside the clip, as on the Mac: a 26 by 8 frame filling from the sending side."""
+BAR_W, BAR_GAP = 38, 3       # the transfer bar beside the clip, and the gap between them (as on the Mac)
+
+
+def rate_text(bps):
+    """A transfer's speed, short: "640 kB/s", "12.4 MB/s"."""
+    v = max(0.0, bps or 0.0)
+    if v >= 1e6:
+        return ('%.0f MB/s' if v >= 1e8 else '%.1f MB/s') % (v / 1e6)
+    return '%.0f kB/s' % (v / 1e3)
+
+
+def transfer_bar(cr, x, mid, fraction, rate, bad, ink=(1, 1, 1)):
+    """A transfer's bar beside the clip, as on the Mac: in the upper half, filling left to right, the speed under it."""
     def rr(x0, y0, w, h, r):
         cr.new_sub_path()
         cr.arc(x0 + w - r, y0 + r, r, -math.pi / 2, 0)
@@ -113,16 +124,23 @@ def transfer_bar(cr, x, mid, fraction, direction, bad, ink=(1, 1, 1)):
         cr.arc(x0 + r, y0 + h - r, r, math.pi / 2, math.pi)
         cr.arc(x0 + r, y0 + r, r, math.pi, 3 * math.pi / 2)
         cr.close_path()
-    fx, fy = x + 11, mid - 4
-    rr(fx + 0.5, fy + 0.5, 25, 7, 2)
+    fx, fy = x + 8 + BAR_GAP, mid - 7
+    rr(fx + 0.5, fy + 0.5, BAR_W - 1, 5, 2)
     cr.set_source_rgba(1.0, 0.23, 0.19, 1) if bad else cr.set_source_rgba(*ink, 0.6)
     cr.set_line_width(1)
     cr.stroke()
-    w = 23 * max(0.0, min(1.0, fraction))
-    if w >= 2:
-        rr(fx + 1.5 if direction == 'send' else fx + 24.5 - w, fy + 1.5, w, 5, 1)
+    w = (BAR_W - 3) * max(0.0, min(1.0, fraction))
+    if w >= 1:
+        rr(fx + 1.5, fy + 1.5, w, 3, 1)
         cr.set_source_rgb(1.0, 0.23, 0.19) if bad else cr.set_source_rgb(0.21, 0.52, 0.89)
         cr.fill()
+    s = rate_text(rate)
+    cr.select_font_face('Sans', 0, 1)
+    cr.set_font_size(7.5)
+    ext = cr.text_extents(s)
+    cr.move_to(fx + (BAR_W - ext.x_advance) / 2, mid + 7)
+    cr.set_source_rgba(1.0, 0.23, 0.19, 1) if bad else cr.set_source_rgba(*ink, 0.85)
+    cr.show_text(s)
 
 
 class ClipBridgeHost:
@@ -136,8 +154,10 @@ class ClipBridgeHost:
         self.lock = None
         self.radar = None
         self.dir = None
+        self.auto_shown = False         # the hover was opened by a transfer, not the pointer
         self.apply()
         GLib.timeout_add_seconds(5, self._poll)
+        GLib.timeout_add(200, self._tick)
 
     # -- on and off -------------------------------------------------------------------------------------------
 
@@ -206,14 +226,18 @@ class ClipBridgeHost:
         self.dir = beta_dir() if os.path.exists(os.path.join(beta_dir(), 'state.json')) else own_dir()
         store = Store(os.path.join(self.dir, 'state.json'), '%s on %s' % (getpass.getuser(), socket.gethostname()), 'linux')
         store.set('enabled', True)                      # BoostBar may have quit while it was switched off
+        store.set('bluetooth', bool(self.p['clipbridge_bluetooth']))   # read by the Bluetooth transport
 
         def transports(engine):
             lan = Lan(engine)
-            try:
-                from clipbridge.ble import Ble
-                ble = Ble(engine)
-            except Exception as ex:
-                ble = type('NoBle', (), {'ok': False, 'note': 'Bluetooth not available: %s' % ex})()
+            if not host.p['clipbridge_bluetooth']:        # off: not even made
+                ble = type('NoBle', (), {'ok': False, 'note': 'off in Settings'})()
+            else:
+                try:
+                    from clipbridge.ble import Ble
+                    ble = Ble(engine)
+                except Exception as ex:
+                    ble = type('NoBle', (), {'ok': False, 'note': 'Bluetooth not available: %s' % ex})()
             engine.portmap = PortMapper(engine, lan.tcp_port)
             return lan, ble
 
@@ -227,6 +251,19 @@ class ClipBridgeHost:
             def state_changed(self):
                 Shell.state_changed(self)
                 GLib.idle_add(host._changed)
+
+        class QuietNotice:
+            """The paste notice, except for transfers while the hover's pie shows them (Settings > ClipBridge)."""
+            def __init__(self, inner):
+                self.inner = inner
+
+            def show(self, frm, title, detail=None, transfer=None):
+                if transfer is not None and host.p['clipbridge_popup_transfers']:
+                    return
+                self.inner.show(frm, title, detail, transfer)
+
+            def __getattr__(self, k):
+                return getattr(self.inner, k)
 
         class HoverRadar(Radar):
             """The radar, drawn into BoostBar's hover rather than a widget of its own."""
@@ -248,6 +285,8 @@ class ClipBridgeHost:
         try:
             self.shell = EmbeddedShell(store, self.dir, transports)
             self.shell.win.set_title('ClipBridge')
+            if getattr(self.shell.clip, 'notice', None) is not None:
+                self.shell.clip.notice = QuietNotice(self.shell.clip.notice)
             self.radar = HoverRadar(self.shell.e)
         except Exception as ex:
             self.error = 'ClipBridge did not start: %s' % ex
@@ -281,22 +320,108 @@ class ClipBridgeHost:
         return self.shell.e.status() if self.running else 'off'
 
     def transfer(self):
-        return self.shell._recent() if self.running else None
+        """The transfer the bar shows, when Settings has progress in the bar on."""
+        if not self.running or not self.p['clipbridge_progress_in_bar']:
+            return None
+        return self.shell._recent()
+
+    def link(self):
+        """'network' if any machine is linked by the network, 'bluetooth' if the only links are Bluetooth, else None."""
+        if not self.running:
+            return None
+        kinds = self.shell.e.link_kinds()               # (id, name, by Bluetooth, by network)
+        return 'network' if any(k[3] for k in kinds) else 'bluetooth' if any(k[2] for k in kinds) else None
 
     def draw(self, cr, x, y, w, h):
-        """The paperclip at the left of its piece, upright and 18 points tall like the Mac's; a transfer's bar beside it."""
+        """The paperclip at the left of its piece, upright and 18 points tall like the Mac's: white while another
+        machine is linked by the network, blue when the only links are Bluetooth, dim with none, green while a copy
+        from another machine is ready to paste. With progress in the bar on, a transfer's bar beside it, filling left
+        to right, with the speed under it."""
         st = self.status()
         tr = self.transfer()
         green = bool(self.running and self.shell.clip and self.shell.clip.holds_remote)
-        rgba = (0.20, 0.78, 0.35, 1) if green else (0.92, 0.92, 0.92, 1 if st == 'ready' else 0.45)
+        if green:
+            rgba = (0.20, 0.78, 0.35, 1)
+        elif st != 'ready':
+            rgba = (0.92, 0.92, 0.92, 0.45)
+        elif self.link() == 'bluetooth':
+            rgba = (0.24, 0.76, 1.0, 1)
+        else:
+            rgba = (0.92, 0.92, 0.92, 1)
         mid = y + h / 2
         paperclip(cr, x, mid - 9, rgba, slashed=st == 'paused')
         if tr is not None:
-            transfer_bar(cr, x, mid, tr.fraction, tr.direction, getattr(tr, 'state', '') in ('failed', 'cancelled'))
+            state = getattr(tr, 'state', '')
+            rate = tr.rate() if state == 'active' else tr.avg_rate()
+            transfer_bar(cr, x, mid, tr.fraction, rate, state in ('failed', 'cancelled'))
 
     def piece_width(self):
-        """8 points of clip; with a transfer going, its bar beside it."""
-        return 8 + (29 if self.transfer() is not None else 0)
+        """8 points of clip; with a transfer going (and progress in the bar on), its bar beside it."""
+        return 8 + (BAR_GAP + BAR_W if self.transfer() is not None else 0)
+
+    def set_bluetooth(self, on):
+        """Off: the transport stops advertising and scanning, and the Bluetooth links are closed (network only)."""
+        self.p['clipbridge_bluetooth'] = bool(on)
+        if not self.running:
+            return
+        e = self.shell.e
+        e.store.set('bluetooth', bool(on))
+        if on and type(getattr(self.shell, 'ble', None)).__name__ == 'NoBle':
+            try:
+                from clipbridge.ble import Ble
+                self.shell.ble = Ble(e)
+            except Exception as ex:
+                print('BoostBar: Bluetooth did not start:', ex)
+        ble = getattr(self.shell, 'ble', None)
+        for name in ('group_changed', 'sync'):
+            f = getattr(ble, name, None)
+            if callable(f):
+                try:
+                    f()
+                except Exception:
+                    pass
+                break
+        if not on:
+            with e.lock:
+                links = [s for ss in e.sessions.values() for s in ss if s.kind == 'bluetooth']
+            for s in links:
+                try:
+                    s.pipe.close()
+                except Exception:
+                    pass
+        self._changed()
+
+    def _pop_transfer(self):
+        """The transfer that opens the hover by itself: running for more than half a second, or one that did and
+        ended in the last 2.5 s (so its pie is seen to finish)."""
+        if not self.running or not self.p['clipbridge_popup_transfers']:
+            return None
+        import time as _t
+        e = self.shell.e
+        t = e.active_transfer()
+        if t is not None:
+            return t if _t.time() - t.started > 0.5 else None
+        for t in list(e.transfers.values()):
+            if t.finished and _t.time() - t.finished < 2.5 and t.finished - t.started > 0.5:
+                return t
+        return None
+
+    def _tick(self):
+        """Five times a second: open the hover for a transfer that takes a while, let it go after, and lay the bar out
+        again when the piece's width or look changes."""
+        pop = self._pop_transfer() is not None
+        app = self.app
+        popup, bar = getattr(app, 'popup', None), getattr(app, 'bar', None)
+        if popup is not None and bar is not None and self.shows_piece:
+            if pop and not self.auto_shown:
+                if not popup.get_visible() or popup.piece == 'clipbridge':
+                    self.auto_shown = True
+                    popup.show_for('clipbridge', bar)
+            elif not pop and self.auto_shown:
+                self.auto_shown = False
+                if popup.get_visible() and popup.piece == 'clipbridge' and not getattr(bar, 'pointer_on', lambda k: False)('clipbridge'):
+                    popup.hide_now()
+        return True
 
     def headline(self):
         if self.error:

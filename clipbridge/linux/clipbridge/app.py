@@ -183,7 +183,7 @@ class Radar(Gtk.DrawingArea):
                 h = ((h ^ b) * 16777619) & 0xFFFFFFFF
             a = (h % 3600) / 3600 * 2 * math.pi
             away = link is None
-            col = self.AMBER if kind != "member" else self.GREEN if link == "bluetooth" else self.BLUE
+            col = self.AMBER if kind != "member" else self.BLUE if link == "bluetooth" else self.GREEN   # Bluetooth alone blue, network green
             cap = 0.22 if (self.pairing and kind == "member") else 1.0
             out.append((key, label, a, rad, col, cap, away))
         return out

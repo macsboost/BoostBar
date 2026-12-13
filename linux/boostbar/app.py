@@ -580,6 +580,10 @@ class App(Gtk.Application):
     def on_pref(self, key):
         if key == 'clipbridge_enabled':
             self.clipbridge.apply()
+        if key == 'clipbridge_bluetooth':
+            self.clipbridge.set_bluetooth(self.prefs[key])
+        if key == 'clipbridge_progress_in_bar':
+            self.bar.relayout()
         if key.startswith('show_') or key in ('bar_scale', 'lights_on'):
             self.bar.relayout()
         if key == 'updates_per_second':

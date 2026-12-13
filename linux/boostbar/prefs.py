@@ -77,6 +77,9 @@ DEFAULTS = {
     # ClipBridge: copy on one machine, paste on another (off until turned on in Settings > ClipBridge)
     'clipbridge_enabled': False,
     'show_clipbridge': True,      # the paperclip at the right end of the bar, while ClipBridge is on
+    'clipbridge_bluetooth': True,          # Enable Bluetooth: off, ClipBridge doesn't use it at all
+    'clipbridge_popup_transfers': True,    # a transfer that takes a while opens the paperclip's hover with its pie
+    'clipbridge_progress_in_bar': False,   # a transfer's bar and speed beside the paperclip
     # the GNOME Shell extension has shown BoostBar in the top bar at least once
     'top_bar_seen': False,
 }
