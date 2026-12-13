@@ -172,6 +172,8 @@ jobs:
 
       - name: Install GNOME Shell, BoostBar's needs and test tools
         run: |
+          # the runner's Microsoft package source isn't needed here, and when it refuses (403) apt-get update fails
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources
           sudo apt-get update -q
           sudo apt-get install -y -q gnome-shell gnome-shell-extension-prefs dbus-x11 xvfb imagemagick \
             python3-gi python3-gi-cairo python3-cairo gir1.2-gtk-3.0 gir1.2-ayatanaappindicator3-0.1 zip

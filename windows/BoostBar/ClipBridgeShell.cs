@@ -664,7 +664,9 @@ namespace ClipBridge
                     if (cover <= 0) continue;
                     var phi = -Math.Atan2(dy, dx);
                     if (phi < 0) phi += 2 * Math.PI;
-                    var a = TrailAlpha(phi) * cover;
+                    // a touch of noise (under one step of 256) keeps the slow fade from showing as bands
+                    uint h = unchecked((uint)(x * 73856093 ^ y * 19349663) * 2654435761u);
+                    var a = Math.Min(1, Math.Max(0, TrailAlpha(phi) * cover + ((h >> 24) / 255.0 - 0.5) / 255));
                     int A = (int)(a * 255), r = (int)(Blue.R * a), g = (int)(Blue.G * a), b = (int)(Blue.B * a);   // premultiplied
                     px[y * n + x] = (A << 24) | (r << 16) | (g << 8) | b;
                 }

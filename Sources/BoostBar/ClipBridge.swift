@@ -846,7 +846,10 @@ final class ClipRadar {
                 guard cover > 0 else { continue }
                 var phi = -atan2(dy, dx)
                 if phi < 0 { phi += 2 * .pi }
-                let a = Self.trailAlpha(phi) * cover
+                // a touch of noise (under one step of 256) keeps the slow fade from showing as bands
+                let h = UInt32(truncatingIfNeeded: x &* 73856093 ^ y &* 19349663) &* 2654435761
+                let dither = (CGFloat(h >> 24) / 255 - 0.5) / 255
+                let a = min(1, max(0, Self.trailAlpha(phi) * cover + dither))
                 let i = (y * n + x) * 4
                 data[i] = UInt8(rgb.0 * a * 255); data[i + 1] = UInt8(rgb.1 * a * 255); data[i + 2] = UInt8(rgb.2 * a * 255)
                 data[i + 3] = UInt8(a * 255)
@@ -944,7 +947,11 @@ final class ClipRadar {
 final class ClipRadarSweepSnapshot: NSView {
     override var isFlipped: Bool { true }
     private let radar = ClipRadar()
-    override func draw(_ dirtyRect: NSRect) { radar.drawSweep(in: bounds, angle: -0.9) }
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor(white: 0.125, alpha: 1).setFill()       // the hover panel's dark background
+        bounds.fill()
+        radar.drawSweep(in: bounds, angle: -0.9)
+    }
 }
 
 /// The radar as a view of its own (the pairing screen's), redrawn 30 times a second while it is on screen.

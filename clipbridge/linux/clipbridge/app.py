@@ -152,7 +152,9 @@ class Radar(Gtk.DrawingArea):
                 phi = -math.atan2(dy, dx)
                 if phi < 0:
                     phi += 2 * math.pi
-                a = lookup[int(phi / (2 * math.pi) * 4096)] * min(1.0, cover)
+                # a touch of noise (under one step of 256) keeps the slow fade from showing as bands
+                h = ((x * 73856093 ^ y * 19349663) * 2654435761) & 0xFFFFFFFF
+                a = min(1.0, max(0.0, lookup[int(phi / (2 * math.pi) * 4096)] * min(1.0, cover) + ((h >> 24) / 255 - 0.5) / 255))
                 i = row + x * 4               # cairo's ARGB32 is premultiplied, blue first in memory on little-endian
                 buf[i], buf[i + 1], buf[i + 2], buf[i + 3] = int(b0 * a), int(g0 * a), int(r0 * a), int(255 * a)
         data = surf.get_data()
