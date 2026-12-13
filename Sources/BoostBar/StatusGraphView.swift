@@ -526,8 +526,31 @@ final class StatusGraphView: NSView {
         case .clipbridge: a = (0.25, clipBar == nil ? 0.25 : -0.5)
         case .lights: a = (1, 0)
         }
-        if labelled { a.l = 0.75 }          // the stacked label comes first, with its own bit of air
+        if labelled { a.l = labelAir(labelText(seg)) }     // the stacked label comes first
         return a
+    }
+
+    private func labelText(_ seg: Segment) -> String {
+        switch seg {
+        case .network: return "NET"
+        case .battery: return "BAT"
+        case .disks: return "HDD"
+        case .cpu: return "CPU"
+        case .gpu: return "GPU"
+        case .memory: return "MEM"
+        case .thermal: return "TMP"
+        case .boost: return boostLabel
+        case .weather: return "WX"
+        case .clipbridge: return "CLP"
+        case .eyes, .lights: return ""
+        }
+    }
+
+    /// The stacked label's letters are centred in its column: the widest one sets the air beside it.
+    private func labelAir(_ text: String) -> CGFloat {
+        let attrs: [NSAttributedString.Key: Any] = [.font: Self.labelFont]
+        let widest = text.map { NSAttributedString(string: String($0), attributes: attrs).size().width }.max() ?? 0
+        return (Self.labelWidth - widest) / 2 - 0.25
     }
 
     /// Lays out the segments and returns the total width the status item needs.
@@ -553,9 +576,9 @@ final class StatusGraphView: NSView {
         var prev: Segment?
         var segStart = x
         // every pair of neighbours gets the same space you can see (Self.pieceGap), whatever each piece leaves empty
-        // inside its own column (see air(_:)); rounded to half points so the pieces stay sharp
+        // inside its own column (see air(_:)); each piece starts on a whole point, so it stays sharp
         func gap(_ seg: Segment) {
-            if !first, let p = prev { x += max(1, ((Self.pieceGap - air(p).r - air(seg).l) * 2).rounded() / 2) }
+            if !first, let p = prev { x = (x + max(1, Self.pieceGap - air(p).r - air(seg).l)).rounded() }
             first = false; segStart = x
         }
         // squeezed past the slim bars: the leftmost pieces give way, one per step (the last one always stays)

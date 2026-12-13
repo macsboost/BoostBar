@@ -76,6 +76,8 @@ enum InkMeasure {
             ("clipbridge sending", { $0.showClip = true; $0.clipBar = (0.4, "send", "active") }),
             ("weather sun", { $0.showWeather = true; $0.weatherSymbol = "sun.max.fill"; $0.weatherText = "72°" }),
             ("label CPU gauge", { $0.showCPU = true; $0.verticalLabels = true }),
+            ("label weather", { $0.showWeather = true; $0.verticalLabels = true }),
+            ("label memory", { $0.showMemory = true; $0.verticalLabels = true }),
             ("lights", { $0.showLights = true; $0.showLightSwitch = true }),
             ("lights+snow", { $0.showLights = true; $0.showLightSwitch = true; $0.showSnowSwitch = true }),
         ]
@@ -114,7 +116,7 @@ enum InkMeasure {
             print("GAPS " + gaps.joined(separator: ", "))
             // every gap but the eyes' (the Santa hat's pom keeps room to swing) should be the bar's even gap
             let off = zip(bar.extents, bar.extents.dropFirst()).enumerated().filter { i, pair in
-                pair.0.seg != .eyes && abs(gapValues[i] - StatusGraphView.pieceGap) > 0.5
+                pair.0.seg != .eyes && abs(gapValues[i] - StatusGraphView.pieceGap) > 0.75
             }
             if !off.isEmpty { print("FAIL spacing: \(off.map { "\($0.1.0.seg.rawValue)|\($0.1.1.seg.rawValue) \(gapValues[$0.0])" })"); exit(1) }
             print("PASS spacing")
