@@ -127,13 +127,51 @@ namespace ClipBridge
         DateTime? endedAt;
         bool hovering;
         readonly Timer timer = new Timer { Interval = 100 };
-        Rectangle CloseRect => new Rectangle(Width - 26, 6, 18, 18);
+        // 0.4.20: laid out for the screen's scaling (the app is per-monitor DPI aware: fonts grow with it, so every
+        // size here does too), measured from the fonts, never clipped
+        float S => DeviceDpi / 96f;
+        int P(float v) => (int)Math.Round(v * S);
+        Rectangle CloseRect => new Rectangle(Width - P(26), P(8), P(18), P(18));
+        Font bold, norm, small;
+        int fontDpi;
+        void Fonts()
+        {
+            if (fontDpi == DeviceDpi && bold != null) return;
+            bold?.Dispose(); norm?.Dispose(); small?.Dispose();
+            // point sizes, for this screen's DPI: WinForms fonts are made at the system DPI, so scale by the difference
+            float k = DeviceDpi / (float)SysDpi;
+            bold = new Font("Segoe UI Semibold", 10f * k); norm = new Font("Segoe UI", 9.5f * k); small = new Font("Segoe UI", 9f * k);
+            fontDpi = DeviceDpi;
+        }
+        static int SysDpi { get { using (var g = Graphics.FromHwnd(IntPtr.Zero)) return (int)g.DpiX; } }
+        int LineH(Font f) => TextRenderer.MeasureText("Ag", f, new Size(int.MaxValue, int.MaxValue), TextFormatFlags.NoPadding).Height;
+
+        /// The rows, top to bottom, and the height they need.
+        int Layout(out int yHead, out int yTitle, out int yDetail, out int yBar, out int yLine, out int yNote)
+        {
+            Fonts();
+            int y = P(10);
+            yHead = y; y += LineH(bold) + P(3);
+            yTitle = y; y += LineH(norm) + P(2);
+            yDetail = -1; if (info?.Detail != null) { yDetail = y; y += LineH(small) + P(2); }
+            yBar = yLine = yNote = -1;
+            var t = info?.Transfer;
+            if (t != null)
+            {
+                y += P(6); yBar = y; y += P(6) + P(6);
+                yLine = y; y += LineH(small);
+                string note = null; lock (t.Peers) note = t.Peers.Values.Select(p => p.Note).FirstOrDefault(n => n != null);
+                if (note != null && t.State == "active") { y += P(2); yNote = y; y += LineH(small); }
+            }
+            y += P(10);
+            return info?.Thumb != null ? Math.Max(y, P(76)) : y;
+        }
 
         public NoticeForm(Engine e)
         {
             engine = e;
             FormBorderStyle = FormBorderStyle.None; ShowInTaskbar = false; TopMost = true; StartPosition = FormStartPosition.Manual;
-            DoubleBuffered = true; BackColor = SystemColors.Window; Width = 360; Height = 80;
+            DoubleBuffered = true; BackColor = SystemColors.Window; Width = 380; Height = 80;
             timer.Tick += (s, a) => Step();
             MouseEnter += (s, a) => hovering = true;
             MouseLeave += (s, a) => hovering = false;
@@ -177,53 +215,111 @@ namespace ClipBridge
             double hold = t == null ? 1.5 : t.State == "done" ? 2 : 5;
             if (endedAt.HasValue && (DateTime.UtcNow - endedAt.Value).TotalSeconds > hold && !hovering) { Close2(); return; }
             if (engine.PasteNotice == "slow" && t != null && t.State == "active" && (DateTime.UtcNow - shownAt).TotalSeconds < 1) return;
-            int h = 62 + (info.Detail != null ? 18 : 0) + (t != null ? 38 : 0);
-            if (info.Thumb != null) h = Math.Max(h, 78);
+            int h = Layout(out _, out _, out _, out _, out _, out _);
             var wa = Screen.PrimaryScreen.WorkingArea;
-            Bounds = new Rectangle(wa.Right - Width - 12, wa.Bottom - h - 12, Width, h);
+            int w = P(380);
+            Bounds = new Rectangle(wa.Right - w - P(12), wa.Bottom - h - P(12), w, h);
             if (!Visible) Show();
             Invalidate();
         }
 
         protected override void OnPaint(PaintEventArgs e)
         {
-            var g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias; g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+            var g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias;
             using (var pen = new Pen(SystemColors.ControlDark)) g.DrawRectangle(pen, 0, 0, Width - 1, Height - 1);
             if (info == null) return;
-            int x = 12;
-            if (info.Thumb != null) { g.DrawImage(info.Thumb, new Rectangle(10, 10, 56, 56)); x = 76; }
+            Layout(out int yHead, out int yTitle, out int yDetail, out int yBar, out int yLine, out int yNote);
+            int x = P(14);
+            if (info.Thumb != null) { g.DrawImage(info.Thumb, new Rectangle(P(10), P(10), P(56), P(56))); x = P(76); }
+            int right = Width - P(14);
             var t = info.Transfer; var state = t?.State ?? "done";
-            var head = t == null ? "Ready to paste from " + info.From : state == "active" ? "Pasting from " + info.From : state == "done" ? "Pasted from " + info.From : "Paste stopped";
-            var w = Width - x - 34;
-            var fmt = new StringFormat { Trimming = StringTrimming.EllipsisPath, FormatFlags = StringFormatFlags.NoWrap };
-            using (var bold = new Font("Segoe UI", 9.5f, FontStyle.Bold))
-            using (var norm = new Font("Segoe UI", 9.5f))
-            using (var small = new Font("Segoe UI", 8.5f))
-            {
-                g.DrawString(head, bold, SystemBrushes.WindowText, new RectangleF(x, 8, w, 18), fmt);
-                g.DrawString(info.Title, norm, SystemBrushes.WindowText, new RectangleF(x, 27, w, 18), fmt);
-                int y = 46;
-                if (info.Detail != null) { g.DrawString(info.Detail, small, SystemBrushes.GrayText, new RectangleF(x, y, w, 16), fmt); y += 18; }
-                var c = CloseRect;
-                using (var p = new Pen(SystemColors.GrayText, 1.5f)) { g.DrawLine(p, c.Left + 5, c.Top + 5, c.Right - 5, c.Bottom - 5); g.DrawLine(p, c.Right - 5, c.Top + 5, c.Left + 5, c.Bottom - 5); }
-                double frac = t?.Fraction ?? 1;
-                var bar = new Rectangle(x, y + 2, Width - x - 14, 6);
-                using (var b = new SolidBrush(Color.FromArgb(40, 0, 0, 0))) g.FillRectangle(b, bar);
+            var head = t == null ? "Ready to paste from " + info.From : state == "active" ? "Pasting from " + info.From
+                     : state == "done" ? "Pasted from " + info.From : state == "cancelled" ? "Paste cancelled" : "Paste stopped";
+            const TextFormatFlags One = TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding;
+            var fg = SystemColors.WindowText; var grey = SystemColors.GrayText;
+
+            // the head leaves room for the ×
+            TextRenderer.DrawText(g, head, bold, new Rectangle(x, yHead, CloseRect.Left - P(6) - x, LineH(bold)), fg, One | TextFormatFlags.EndEllipsis);
+
+            // the name shortened in its middle (its ending and extension stay), the size kept whole on the right
+            string name = info.Title ?? "", size = "";
+            int cut = name.LastIndexOf(", ", StringComparison.Ordinal);
+            if (cut > 0) { size = name.Substring(cut + 2); name = name.Substring(0, cut); }
+            int sw = size.Length > 0 ? TextRenderer.MeasureText(g, size, norm, Size.Empty, One).Width : 0;
+            int nameW = right - x - (sw > 0 ? sw + P(10) : 0);
+            TextRenderer.DrawText(g, Middle(g, name, norm, nameW, One), norm, new Rectangle(x, yTitle, nameW, LineH(norm)), fg, One);
+            if (sw > 0) TextRenderer.DrawText(g, size, norm, new Rectangle(right - sw, yTitle, sw, LineH(norm)), grey, One);
+            if (yDetail >= 0) TextRenderer.DrawText(g, info.Detail, small, new Rectangle(x, yDetail, right - x, LineH(small)), grey, One | TextFormatFlags.EndEllipsis);
+
+            var c = CloseRect;
+            using (var p = new Pen(grey, 1.5f * S)) { int m = P(5); g.DrawLine(p, c.Left + m, c.Top + m, c.Right - m, c.Bottom - m); g.DrawLine(p, c.Right - m, c.Top + m, c.Left + m, c.Bottom - m); }
+            if (t == null) return;
+
+            double frac = Math.Max(0, Math.Min(1, t.Fraction));
+            var bar = new Rectangle(x, yBar, right - x, P(6));
+            using (var b = new SolidBrush(Color.FromArgb(40, 0, 0, 0))) FillRound(g, b, bar);
+            if (frac > 0)
                 using (var b = new SolidBrush(state == "failed" || state == "cancelled" ? Color.IndianRed : SystemColors.Highlight))
-                    g.FillRectangle(b, new Rectangle(bar.X, bar.Y, Math.Max(6, (int)(bar.Width * frac)), bar.Height));
-                if (t == null) return;
-                string line;
-                if (state == "active")
-                {
-                    line = $"{Art.Human(t.DoneBytes)} of {Art.Human(t.TotalBytes)}  ·  {Art.Human(t.Rate())}/s";
-                    var left = t.SecondsLeft(); if (left.HasValue) line += $"  ·  about {Math.Round(left.Value):0} s left";
-                }
-                else if (state == "done") line = $"Done: {Art.Human(t.DoneBytes)} in {Math.Max(1, (t.Finished ?? T.Now()) - t.Started):0} s";
-                else line = state == "cancelled" ? "Cancelled" : "Stopped";
-                g.DrawString(line, small, SystemBrushes.GrayText, new RectangleF(x, y + 12, w + 20, 16), fmt);
+                    FillRound(g, b, new Rectangle(bar.X, bar.Y, Math.Max(bar.Height, (int)(bar.Width * frac)), bar.Height));
+
+            // amounts on the left, speed and time left on the right
+            string left, rightText = "";
+            if (state == "active")
+            {
+                left = $"{Art.Human(t.DoneBytes)} of {Art.Human(t.TotalBytes)}";
+                double rate = t.Rate();
+                var secs = t.SecondsLeft();
+                if (rate > 0) rightText = $"{Art.Human(rate)}/s";
+                if (secs.HasValue) rightText += (rightText.Length > 0 ? "  \u00b7  " : "") + Left(secs.Value);
+            }
+            else if (state == "done") left = $"Done: {Art.Human(t.DoneBytes)} in {Math.Max(1, (t.Finished ?? T.Now()) - t.Started):0} s";
+            else left = state == "cancelled" ? "Cancelled" : "Stopped";
+            int rw = rightText.Length > 0 ? TextRenderer.MeasureText(g, rightText, small, Size.Empty, One).Width : 0;
+            TextRenderer.DrawText(g, left, small, new Rectangle(x, yLine, right - x - (rw > 0 ? rw + P(10) : 0), LineH(small)), grey, One | TextFormatFlags.EndEllipsis);
+            if (rw > 0) TextRenderer.DrawText(g, rightText, small, new Rectangle(right - rw, yLine, rw, LineH(small)), grey, One);
+            if (yNote >= 0)
+            {
                 string note; lock (t.Peers) note = t.Peers.Values.Select(p => p.Note).FirstOrDefault(n => n != null);
-                if (note != null && state == "active") g.DrawString(note, small, Brushes.DarkOrange, new RectangleF(x, y + 28, w + 20, 16), fmt);
+                if (note != null) TextRenderer.DrawText(g, note, small, new Rectangle(x, yNote, right - x, LineH(small)), Color.DarkOrange, One | TextFormatFlags.EndEllipsis);
             }
         }
+
+        static string Left(double s)
+        {
+            if (s < 1) return "almost done";
+            if (s < 60) return $"about {Math.Round(s):0} s left";
+            if (s < 3600) return $"about {Math.Round(s / 60):0} min left";
+            return $"about {s / 3600:0.#} h left";
+        }
+
+        /// Shortens text in its middle to fit, so a file name keeps its ending and extension.
+        static string Middle(Graphics g, string s, Font f, int width, TextFormatFlags flags)
+        {
+            if (width <= 0 || TextRenderer.MeasureText(g, s, f, Size.Empty, flags).Width <= width) return s;
+            int lo = 0, hi = s.Length;
+            string best = "\u2026";
+            while (lo <= hi)
+            {
+                int keep = (lo + hi) / 2;
+                int head = (keep + 1) / 2, tail = keep - head;
+                string tryS = s.Substring(0, head) + "\u2026" + s.Substring(s.Length - tail);
+                if (TextRenderer.MeasureText(g, tryS, f, Size.Empty, flags).Width <= width) { best = tryS; lo = keep + 1; } else hi = keep - 1;
+            }
+            return best;
+        }
+
+        static void FillRound(Graphics g, Brush b, Rectangle r)
+        {
+            int d = r.Height;
+            using (var path = new GraphicsPath())
+            {
+                path.AddArc(r.X, r.Y, d, d, 90, 180);
+                path.AddArc(r.Right - d, r.Y, d, d, 270, 180);
+                path.CloseFigure();
+                g.FillPath(b, path);
+            }
+        }
+
+        protected override void OnDpiChanged(DpiChangedEventArgs e) { base.OnDpiChanged(e); fontDpi = 0; }
     }
 }
