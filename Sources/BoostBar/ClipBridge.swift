@@ -144,7 +144,7 @@ final class ClipBridgeHost: NSObject, EngineUI {
         t.tolerance = 0.02
         RunLoop.main.add(t, forMode: .common)
         timer = t
-        apply()
+        DispatchQueue.main.async { self.apply() }       // once the app has finished starting
     }
 
     /// Starts, quiets or wakes ClipBridge to match the switch and whether the beta app is running.
