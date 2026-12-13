@@ -34,7 +34,7 @@ enum InkMeasure {
         v.cacheDisplay(in: v.bounds, to: rep)
         var cols = [Bool](repeating: false, count: rep.pixelsWide)
         for x in 0..<rep.pixelsWide {
-            for y in 0..<rep.pixelsHigh where (rep.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0.2 { cols[x] = true; break }
+            for y in 0..<rep.pixelsHigh where (rep.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0.05 { cols[x] = true; break }
         }
         return (w, cols)
     }
@@ -46,6 +46,9 @@ enum InkMeasure {
             ("eyes+santa", { $0.showEyes = true; $0.santaMode = 1 }),
             ("network graph", { $0.showNetwork = true }),
             ("network slim", { $0.showNetwork = true; $0.netDisplay = 3 }),
+            ("network plate", { $0.showNetwork = true; $0.netPlate = .init(level: -0.6, tint: nil) }),
+            ("network numbers", { $0.showNetwork = true; $0.netDisplay = 2 }),
+            ("network graph only", { $0.showNetwork = true; $0.netDisplay = 1 }),
             ("battery", { $0.showBattery = true }),
             ("disk small", { $0.showDisks = true; $0.ledSize = 0 }),
             ("disk medium", { $0.showDisks = true; $0.ledSize = 1 }),
@@ -56,13 +59,23 @@ enum InkMeasure {
             ("cpu slim", { $0.showCPU = true; $0.cpuStyle = 2 }),
             ("gpu chart", { $0.showGPU = true; $0.gpuStyle = 0 }),
             ("gpu slim", { $0.showGPU = true; $0.gpuStyle = 2 }),
+            ("gpu chart plate", { $0.showGPU = true; $0.gpuStyle = 0; $0.gpuPlate = .init(level: -0.6, tint: nil) }),
+            ("gpu gauge", { $0.showGPU = true; $0.gpuStyle = 1 }),
+            ("gpu gauge dome", { $0.showGPU = true; $0.gpuStyle = 1; $0.gpuPlate = .init(level: -0.6, tint: nil) }),
             ("memory chart", { $0.showMemory = true; $0.memoryStyle = 0 }),
             ("memory slim", { $0.showMemory = true; $0.memoryStyle = 2 }),
+            ("memory chart plate", { $0.showMemory = true; $0.memoryStyle = 0; $0.memPlate = .init(level: -0.6, tint: nil) }),
+            ("memory gauge", { $0.showMemory = true; $0.memoryStyle = 1 }),
+            ("memory gauge dome", { $0.showMemory = true; $0.memoryStyle = 1; $0.memPlate = .init(level: -0.6, tint: nil) }),
+            ("cpu bars plate", { $0.showCPU = true; $0.cpuStyle = 1; $0.cpuPlate = .init(level: -0.6, tint: nil) }),
             ("thermal", { $0.showThermal = true }),
             ("boost", { $0.showBoost = true }),
             ("boost dome", { $0.showBoost = true; $0.boostPlate = .init(level: -0.6, tint: nil) }),
             ("weather", { $0.showWeather = true }),
             ("clipbridge", { $0.showClip = true }),
+            ("clipbridge sending", { $0.showClip = true; $0.clipBar = (0.4, "send", "active") }),
+            ("weather sun", { $0.showWeather = true; $0.weatherSymbol = "sun.max.fill"; $0.weatherText = "72°" }),
+            ("label CPU gauge", { $0.showCPU = true; $0.verticalLabels = true }),
             ("lights", { $0.showLights = true; $0.showLightSwitch = true }),
             ("lights+snow", { $0.showLights = true; $0.showLightSwitch = true; $0.showSnowSwitch = true }),
         ]
