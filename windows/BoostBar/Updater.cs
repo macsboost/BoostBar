@@ -304,8 +304,9 @@ namespace BoostBar
                 var body = new Label { Text = notes.Replace("\n", "\r\n"), AutoSize = true, MaximumSize = new System.Drawing.Size(TextWidth - 20, 0), Margin = new Padding(0) };
                 var holder = new Panel { AutoScroll = true, Width = TextWidth, Margin = new Padding(0, 12, 0, 0), Padding = new Padding(0, 0, 4, 0) };
                 holder.Controls.Add(body);
-                holder.Height = Math.Min(body.PreferredSize.Height + 2, 12 * Font.Height);
                 col.Controls.Add(holder);
+                // sized once the window has its font and DPI scale: all of the notes, up to about 12 lines
+                Load += (o, e) => holder.Height = Math.Min(body.PreferredSize.Height + 2, 12 * Font.Height);
             }
             else col.Controls.Add(new Panel { Width = TextWidth, Height = 4, Margin = new Padding(0) });
             col.Controls.Add(auto);
