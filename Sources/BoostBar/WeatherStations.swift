@@ -80,6 +80,9 @@ struct TempestState {
             reading.pressureHPa = ob[6].double
             reading.tempC = ob[7].double
             reading.humidity = ob[8].double
+            reading.uvIndex = ob[10].double
+            reading.solarWm2 = ob[11].double
+            if ob.array.count > 16 { reading.batteryV = ob[16].double }
             if let c = reading.tempC { reading.feelsC = WeatherMath.feelsLike(tempC: c, humidity: reading.humidity, windMS: reading.windMS) }
             let minutes = max(1, ob[17].double ?? 1)
             if let mm = ob[12].double {

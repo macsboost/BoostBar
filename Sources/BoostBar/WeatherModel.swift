@@ -90,6 +90,9 @@ struct WeatherNow {
     var pressureHPa: Double?
     var rainRateMMH: Double?
     var rainTodayMM: Double?
+    var uvIndex: Double?            // stations that measure sunlight (a Tempest)
+    var solarWm2: Double?
+    var batteryV: Double?           // the station's own battery, where it reports one
     var sky: SkyCondition = .unknown
     var isDay = true
     var observedAt: Date?
