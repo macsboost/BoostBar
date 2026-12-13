@@ -23,6 +23,8 @@ struct HoverContent {
         var draw: (NSRect) -> Void
     }
     var custom: Custom?
+    /// The panel's width (ClipBridge's transfer panel is narrower).
+    var width: CGFloat = 400
 }
 
 /// Floating, non-activating HUD panel anchored under a status-bar segment.
@@ -79,9 +81,10 @@ final class HoverPanel {
         // a line came or went (the top apps, measured a second later): grow or shrink, keeping the top edge
         let size = HoverChartView.preferredSize(for: content)
         var f = panel.frame
-        if abs(f.height - size.height) > 0.5 {
+        if abs(f.height - size.height) > 0.5 || abs(f.width - size.width) > 0.5 {
             f.origin.y += f.height - size.height
-            f.size.height = size.height
+            f.origin.x += (f.width - size.width) / 2       // a narrower or wider face stays centred under its piece
+            f.size = size
             panel.setFrame(f, display: true)
             chart.frame = NSRect(origin: .zero, size: size)
         }
@@ -98,12 +101,11 @@ final class HoverPanel {
 final class HoverChartView: NSView {
     var content: HoverContent?
 
-    private static let width: CGFloat = 400
     private static let chartHeight: CGFloat = 120
     private static let lineHeight: CGFloat = 16
 
     static func preferredSize(for c: HoverContent) -> NSSize {
-        NSSize(width: width, height: 14 + 20 + CGFloat(c.lines.count) * lineHeight + (c.showsChart ? 10 + chartHeight + 34 : 0)
+        NSSize(width: c.width, height: 14 + 20 + CGFloat(c.lines.count) * lineHeight + (c.showsChart ? 10 + chartHeight + 34 : 0)
                                      + (c.custom.map { 8 + $0.height } ?? 0) + 12)
     }
 

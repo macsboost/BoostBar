@@ -85,6 +85,9 @@ jobs:
       - name: Self-test (updater version comparison and notes)
         run: dist/BoostBar.app/Contents/MacOS/BoostBar --selftest
 
+      - name: ClipBridge self-test (shared test messages and a loopback sync)
+        run: dist/BoostBar.app/Contents/MacOS/BoostBar --clipbridge-selftest
+
       - name: About window snapshot (layout check, printed into the log)
         continue-on-error: true
         run: |

@@ -24,7 +24,9 @@ class SettingsWindow(Gtk.Window):
         nb.append_page(self.page_lights(), Gtk.Label(label='Lights'))
         nb.append_page(self.page_alerts(), Gtk.Label(label='Alerts'))
         nb.append_page(self.page_awake(), Gtk.Label(label='Keep Awake'))
+        nb.append_page(self.page_clipbridge(), Gtk.Label(label='ClipBridge'))
         nb.append_page(self.page_general(), Gtk.Label(label='General'))
+        self.nb = nb
         self.add(nb)
         self.show_all()
 
@@ -458,6 +460,49 @@ class SettingsWindow(Gtk.Window):
         c = dict(self.p['corners'] or {})
         c[corner] = None if action == 'none' else action
         self.p['corners'] = c
+
+    def show_page(self, title):
+        for i in range(self.nb.get_n_pages()):
+            if self.nb.get_tab_label_text(self.nb.get_nth_page(i)) == title:
+                self.nb.set_current_page(i)
+
+    def page_clipbridge(self):
+        """ClipBridge: the switch here; the rest of its settings are in its own window (click the paperclip)."""
+        b = self.box()
+        cb = self.app.clipbridge
+        self.header(b, 'ClipBridge')
+        on = self.check(b, 'Enable ClipBridge', 'clipbridge_enabled')
+        self.note(b, 'Copy on one of your machines and paste on another: Macs, Windows PCs and Linux machines running '
+                     'ClipBridge. Copies go straight between your own machines, over your network or by Bluetooth, '
+                     'encrypted. No server carries them.')
+        show = self.check(b, 'Show the paperclip in the bar', 'show_clipbridge')
+        status = Gtk.Label(xalign=0)
+        status.set_line_wrap(True)
+        status.set_max_width_chars(52)
+        b.pack_start(status, False, False, 0)
+        row = Gtk.Box(spacing=8)
+        buttons = []
+        for text, fn in (('ClipBridge Settings…', cb.open), ('Add a Machine…', cb.add_machine), ('Speed Test…', cb.speed_test)):
+            bt = Gtk.Button(label=text)
+            bt.connect('clicked', lambda w, f=fn: f())
+            row.pack_start(bt, False, False, 0)
+            buttons.append(bt)
+        b.pack_start(row, False, False, 0)
+        self.note(b, 'Pairing, the machines in your group, what gets sent and how are all in ClipBridge\'s own window. '
+                     'Click the paperclip in the bar to open it. A copy from another machine turns the paperclip green '
+                     'while it\'s ready to paste. While the ClipBridge Beta app is running, ClipBridge here stays off; '
+                     'it uses the beta\'s group, so nothing has to be paired again.')
+
+        def refresh():
+            status.set_text(cb.headline())
+            show.set_sensitive(on.get_active())
+            for bt in buttons:
+                bt.set_sensitive(cb.running)
+            return True
+        refresh()
+        src = GLib.timeout_add(1000, refresh)
+        self.connect('destroy', lambda *a: GLib.source_remove(src))
+        return b
 
     def page_general(self):
         b = self.box()

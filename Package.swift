@@ -1,13 +1,19 @@
 // swift-tools-version:5.9
 import PackageDescription
 
+/// ClipBridge's core files (see clipbridge/PROTOCOL.md).
+let clipBridgeCore = ["Ble", "Clipboard", "Crypto", "Engine", "Files", "Hold", "Lan", "PortMap", "Proto", "Store", "Vectors"]
+
 let package = Package(
     name: "BoostBar",
     platforms: [.macOS(.v13)],
     targets: [
         .executableTarget(
             name: "BoostBar",
-            path: "Sources/BoostBar",
+            // BoostBar's own sources, plus ClipBridge's cores (unchanged, from clipbridge/mac): the beta's shell and
+            // entry point stay out, since BoostBar is ClipBridge's shell here.
+            path: ".",
+            sources: ["Sources/BoostBar"] + clipBridgeCore.map { "clipbridge/mac/Sources/ClipBridge/\($0).swift" },
             linkerSettings: [
                 .linkedFramework("AppKit"),
                 .linkedFramework("IOKit"),
@@ -18,6 +24,9 @@ let package = Package(
                 .linkedFramework("CoreWLAN"),
                 .linkedFramework("CoreLocation"),
                 .linkedFramework("MapKit"),
+                .linkedFramework("CoreBluetooth"),
+                .linkedFramework("LocalAuthentication"),
+                .linkedFramework("Security"),
             ]
         )
     ]

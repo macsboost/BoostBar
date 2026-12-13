@@ -279,6 +279,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         graphView.onLightsClick = { [weak self] in self?.hideHover(); self?.toggleLights() }
         graphView.onSnowClick = { [weak self] in self?.hideHover(); self?.toggleSnowMenu() }
+        #if !APPSTORE
+        // ClipBridge: the paperclip piece opens its Settings tab; its look and hover follow ClipBridge's state
+        graphView.onClipClick = { [weak self] in self?.hideHover(); self?.settingsWindow.show(tab: "ClipBridge") }
+        let clipBridge = ClipBridgeHost.shared
+        clipBridge.relayout = { [weak self] in self?.refreshStatus() }
+        clipBridge.redraw = { [weak self] in
+            guard let self else { return }
+            self.syncClip()
+            self.graphView.setNeedsDisplay(self.graphView.clipRect)
+        }
+        clipBridge.anchor = { [weak self] in
+            guard let self, self.graphView.showClip else { return nil }
+            return self.graphView.screenRect(for: .clipbridge)
+        }
+        clipBridge.hoverFrame = { [weak self] in
+            guard let self, self.hoverTarget == .clipbridge, HoverPanel.shared.isVisible, let c = clipBridge.hoverContent() else { return }
+            HoverPanel.shared.update(c)
+        }
+        clipBridge.setUp()
+        #endif
         LightsController.shared.reading = { [weak self] m in self?.reading(BoostMetric(rawValue: m) ?? Prefs.boostMetric) ?? 0 }
         LightsController.shared.weatherSnow = { [weak self] in
             guard Prefs.showWeather, let c = self?.weather.current else { return 0 }
@@ -447,6 +467,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         sleep.allow()
         #if !APPSTORE
+        ClipBridgeHost.shared.willTerminate()
         scroll.stop()
         #endif
     }
@@ -551,6 +572,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if Prefs.showMemory, memory.total > 0 { parts.append("memory \(percent(Double(memory.used) / Double(memory.total)))") }
         if graphView.showThermal, let t = thermal.cpu { parts.append("temperature \(Self.deg(t))") }
         if Prefs.showWeather { let t = weather.tile; parts.append("weather \(t.text)" + (t.reason.isEmpty ? "" : ", \(t.reason)")) }
+        #if !APPSTORE
+        if graphView.showClip {
+            let cb = ClipBridgeHost.shared
+            parts.append("ClipBridge " + (cb.pieceGlow ? "copy ready to paste" : cb.pieceState == "alone" ? "no machine linked" : cb.pieceState)
+                         + (cb.pieceBar.map { ", transfer \(Int($0.fraction * 100)) percent" } ?? ""))
+        }
+        #endif
         let value = parts.joined(separator: ", ")
         guard value != lastAccessibilityValue else { return }
         lastAccessibilityValue = value
@@ -712,6 +740,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         graphView.pirate = Prefs.pirate
         graphView.lashes = Prefs.lashes
         graphView.santaMode = Prefs.santaHat
+        syncClip()
         graphView.showLights = LightPrefs.enabled || LightPrefs.snowOwnSwitch
         graphView.showLightSwitch = LightPrefs.enabled
         graphView.showSnowSwitch = LightPrefs.snowOwnSwitch
@@ -746,7 +775,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // the room beside the notch is measured by the fit check (see runFitCheck), not on every tick
         if split || Prefs.fitBar { if graphView.splitBudget == nil { updateBudget() } } else { graphView.splitBudget = nil }
         let slots = split ? graphView.slots(totalWidth: width) : []
-        let layoutKey = "\(split)|\(graphView.isDragging)|\(graphView.compact)|\(slots.map { "\($0.id):\($0.spans)" }.joined(separator: ","))|\(width)|\(graphView.networkRect)|\(graphView.batteryRect)|\(graphView.diskRect)|\(graphView.eyesRect)|\(graphView.cpuRect)|\(graphView.gpuRect)|\(graphView.memoryRect)|\(graphView.thermalRect)|\(graphView.boostRect)|\(graphView.weatherRect)|\(graphView.alertRect)|\(Prefs.netUnit.rawValue)|pin=\(pinEligible)|join=\(graphView.joinWhole)|left=\(graphView.leftSet.map(\.rawValue).sorted())"
+        let layoutKey = "\(split)|\(graphView.isDragging)|\(graphView.compact)|\(slots.map { "\($0.id):\($0.spans)" }.joined(separator: ","))|\(width)|\(graphView.networkRect)|\(graphView.batteryRect)|\(graphView.diskRect)|\(graphView.eyesRect)|\(graphView.cpuRect)|\(graphView.gpuRect)|\(graphView.memoryRect)|\(graphView.thermalRect)|\(graphView.boostRect)|\(graphView.weatherRect)|\(graphView.clipRect)|\(graphView.alertRect)|\(Prefs.netUnit.rawValue)|pin=\(pinEligible)|join=\(graphView.joinWhole)|left=\(graphView.leftSet.map(\.rawValue).sorted())"
         if layoutKey != lastLayoutKey {
             lastLayoutKey = layoutKey
             if split { showSplit(slots, width: width, height: h) } else { showSingle(width: width) }
@@ -1357,9 +1386,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if t == .weather { weather.hoverBegan() } else { weather.hoverEnded() }
         guard !menuIsOpen, hoverTarget == t, let c = hoverContent(for: t), let anchor = graphView.screenRect(for: t) else { return }
         HoverPanel.shared.show(c, below: anchor)
+        #if !APPSTORE
+        ClipBridgeHost.shared.hoverOpen = t == .clipbridge      // its radar sweeps while it is open
+        #endif
     }
 
     private func hideHover() {
+        #if !APPSTORE
+        ClipBridgeHost.shared.hoverOpen = false
+        #endif
         hoverTimer?.invalidate()
         hoverTarget = nil
         peek.resetCPU()
@@ -1554,6 +1589,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .weather:
             return weather.hoverContent()
 
+        case .clipbridge:
+            #if APPSTORE
+            return nil
+            #else
+            return ClipBridgeHost.shared.hoverContent()
+            #endif
+
         case .lightSwitch, .snowSwitch:
             let s = Self.switchHover(snow: t == .snowSwitch, level: LightsController.shared.snowLevel)
             var c = HoverContent(title: s.title, lines: s.lines,
@@ -1712,7 +1754,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .boost: return Prefs.showBoost
         case .weather: return Prefs.showWeather
         case .lights: return LightPrefs.enabled || LightPrefs.snowOwnSwitch
+        case .clipbridge:
+            #if APPSTORE
+            return false
+            #else
+            return ClipBridgeHost.shared.showsPiece
+            #endif
         }
+    }
+
+    /// ClipBridge's paperclip piece: shown, its state, the green of a copy ready to paste, and a transfer's bar.
+    private func syncClip() {
+        #if !APPSTORE
+        let cb = ClipBridgeHost.shared
+        graphView.showClip = cb.showsPiece
+        graphView.clipState = cb.pieceState
+        graphView.clipGlow = cb.pieceGlow
+        graphView.clipBar = cb.pieceBar
+        #endif
     }
 
     /// Whether this Mac shares any temperature or fan reading (Settings ▸ System).

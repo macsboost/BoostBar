@@ -15,6 +15,26 @@ if let i = CommandLine.arguments.firstIndex(of: "--snapshot-lights"), i + 1 < Co
     LightsSelfTest.snapshot(to: CommandLine.arguments[i + 1])
 }
 
+// `BoostBar --clipbridge-selftest [vectors.json]`: check ClipBridge's shared test messages (clipbridge/vectors/v1.json,
+// which every ClipBridge must reproduce) and a loopback sync between two cores, and exit.
+if let i = CommandLine.arguments.firstIndex(of: "--clipbridge-selftest") {
+    let a = CommandLine.arguments
+    let url = i + 1 < a.count && !a[i + 1].hasPrefix("--") ? URL(fileURLWithPath: a[i + 1])
+        : Bundle.main.url(forResource: "ClipBridgeVectors", withExtension: "json")
+    var failed = false
+    if let u = url, let d = try? Data(contentsOf: u), let v = try? jsonDict(d) {
+        let bad = Vectors.check(v)
+        print(bad.isEmpty ? "PASS vectors" : "FAIL vectors: " + bad.joined(separator: ", "))
+        failed = !bad.isEmpty
+    } else {
+        print("FAIL vectors: ClipBridgeVectors.json not found")
+        failed = true
+    }
+    let bad = Vectors.loopback()
+    print(bad.isEmpty ? "PASS loopback" : "FAIL loopback: " + bad.joined(separator: ", "))
+    exit(failed || !bad.isEmpty ? 1 : 0)
+}
+
 let app = NSApplication.shared
 let delegate = AppDelegate()
 app.delegate = delegate

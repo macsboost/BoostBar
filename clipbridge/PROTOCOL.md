@@ -1,0 +1,390 @@
+# ClipBridge protocol, version 1
+
+The same protocol runs over TCP (the local network, or another network through a forwarded port) and over
+Bluetooth. Since 0.4.11 there is no relay: no server carries clipboard data or helps machines find each other.
+Three cores implement
+it: Python (`linux/clipbridge`, the reference), Swift (`mac`) and C# (`windows`). All three must reproduce
+`vectors/v1.json`; each app has a `--selftest` that checks it.
+
+## 1. Primitives
+
+| Thing | Definition |
+|---|---|
+| Curve | NIST P-256. Public keys are the 65-byte uncompressed form (`04 ‖ X ‖ Y`). |
+| `dh(priv, pub)` | SHA-256 of the 32-byte shared X coordinate. (This is what .NET Framework can produce.) |
+| `hkdf(ikm, salt, info, n)` | HKDF-SHA-256. |
+| `seal(key, counter, plain, aad)` | AES-256-GCM. Nonce = 4 zero bytes ‖ counter as 8 bytes big-endian. Output = ciphertext ‖ 16-byte tag. |
+| Signatures | ECDSA P-256 with SHA-256, as raw `r ‖ s` (64 bytes). |
+| Text encodings | base64 with padding; hex in lower case; JSON without extra whitespace is not required (JSON is never signed). |
+
+## 2. Identity and group
+
+- A member has two P-256 keys: a signing key and an agreement key.
+- `member_id` = first 16 bytes of `SHA-256(sign_pub ‖ agree_pub)`, as 32 hex characters.
+- Member entry (JSON): `{"id","sign_pub","agree_pub","name","platform","added"}` (keys base64, `added` in ms).
+- A group is `group_id` (16 random bytes, hex), `group_secret` (32 random bytes), a map of member entries and a
+  map of removed ids to the time of removal. Any member may add or remove. Removal wins over addition.
+
+## 3. Finding each other
+
+Time windows are 300 s: `w = floor(unix_seconds / 300)`. A receiver accepts tags for `w-1`, `w` and `w+1`.
+
+- Group tag = first 8 bytes of `HMAC-SHA-256(group_secret, "CB1 tag" ‖ u64be(w))`.
+- Invite code: 8 characters from `ABCDEFGHJKMNPQRSTVWXYZ23456789`. Typed codes are upper-cased and every other
+  character is dropped. `invite_key = hkdf(code, "CB1 invite", "", 32)`. Invite tag = first 8 bytes of
+  `HMAC(invite_key, "tag")`.
+- Bluetooth service ids: group = first 16 bytes of `HMAC(group_secret, "CB1 ble" ‖ u64be(0))` (version 1 does not
+  rotate this id, because the id is also the GATT service id and changing it would drop live connections);
+  invite = first 16 bytes of `HMAC(invite_key, "ble")`; written as a UUID.
+
+### Local network beacon
+UDP, 19 bytes, every 2 s and on change, to multicast `239.255.77.66` and to broadcast, port `47866`:
+
+`"CBR1" ‖ type (1 group, 2 invite) ‖ tag (8) ‖ TCP port (u16 BE) ‖ instance (4 random bytes, to ignore our own)`
+
+A member connects by TCP to the sender of a matching group beacon. A joiner connects to the sender of a matching
+invite beacon. Each app listens for TCP on 47866 if free, else any port.
+
+### Bluetooth
+A machine that can advertise publishes one GATT service per id it answers to (its group id, and the invite id
+while an invitation is open) and advertises those ids. Each service has two characteristics:
+- `c1b0b001-7a3c-4c1b-9b1d-626f6f737462`: write without response, and write (central to peripheral)
+- `c1b0b002-7a3c-4c1b-9b1d-626f6f737462`: notify (peripheral to central)
+
+Since 0.4.3 data goes without a reply per piece: the central writes without response and the peripheral notifies,
+each waiting only for room in its system's send queue, so several pieces travel in each connection event. The
+radio's link layer still acknowledges and resends every packet, and a missing or damaged piece breaks the next
+frame's seal, which closes the link.
+
+Since 0.4.4 every piece starts with a 1-byte piece number, counting from 0 in each direction of each pipe and
+wrapping at 255; the rest of the piece is the stream. A receiver that sees a number other than the next one closes
+the link at once and logs which piece was missing. Every 32nd piece (8th before 0.4.5) a central writes is a write with response:
+writes are handled in order, so its reply means the peripheral has taken everything before it, and the central
+never runs more than 32 pieces (about 16 KB) ahead (Windows reports a write without response as done when it is only queued). (0.4.2 and earlier wrote with response and indicated: one piece per round
+trip, about 1.4 KB/s between a Mac and a PC.) Each direction is a byte stream of frames
+(section 4), cut into pieces of at most MTU - 3 bytes. The central first sends the one-byte frame `00` (a knock,
+discarded by the peripheral) to open the pipe. The knock is written on its own, as the 5 bytes
+`00 00 00 00 01 00` (piece number 0, then the frame; `00 00 00 01 00` before 0.4.4); a peripheral that receives exactly those bytes closes any pipe it still holds for that central and
+service and starts a fresh one, so leftovers from an earlier connection can never swallow the new one's frames. For a group id the central is the initiator. For an invite id the
+joiner always speaks first, whichever end is the central: a joiner both scans for the invite id and advertises
+it, so an inviter that cannot advertise can connect to the joiner instead. A new subscription to the
+notify characteristic starts a new pipe; unsubscribing or disconnecting ends it. No system pairing or bonding.
+Every machine scans for its group id (and, while joining, the invite id). Invitations are dialed at once. For the
+group id the transport asks the core before each connection, and the core holds back:
+- while the wait after the last link to that device runs: 1 s after a link that lasted 10 s or more, otherwise
+  2, 4, 8, 16, then 30 s after each short one in a row;
+- while a Bluetooth link to that member (known from an earlier link to the device) was heard from in the last 20 s;
+- for 20 s after first seeing the device, when the other side is the preferred central: a Mac lets a Windows or
+  Linux machine connect to it (only Windows can ask for a faster connection), otherwise the member with the
+  smaller id connects. The member's system comes from `os` in `hello`.
+A Windows central asks Windows 11 for its throughput-optimized connection parameters and logs the connection
+interval and PHY it gets. A Mac peripheral asks macOS for low connection latency for each central that subscribes,
+and again when a trace starts (0.4.6; macOS otherwise renegotiates the link to about 60 ms).
+The request is granted on a fresh link (at once, or within a second of asking again), but a link that comes up at
+60 ms stays there however often it is asked, which is about 4 times slower (0.4.7 tests). So the Windows central
+asks again while the interval is above 20 ms at 1, 5 and 35 s after connecting, and if it is still above 20 ms
+after that, closes the link for a fresh one once nothing larger than 200 bytes has gone either way for 10 s and no
+trace is running, at most once per 5 minutes per machine (0.4.8). When the Mac connects to a Windows machine
+instead, Windows cannot ask, the link runs at 60 ms and Windows' notifications back up until the Mac's
+acknowledged writes time out: one more reason Windows connects.
+- A device not yet known to be a member is not dialed while this machine runs a Bluetooth speed test, and a
+  connection to one that is still being set up is given up once every member is linked or such a test starts
+  (0.4.8): each pending connection takes radio time from the links in use.
+- Speed test results for Bluetooth grade the link from the ping, about one connection interval on every system:
+  fast under 30 ms, ok up to 50 ms, slow above.
+
+## 4. Pipes and frames
+
+A pipe is an ordered, reliable message channel. On TCP and Bluetooth a frame is `u32be length ‖ body`, at most
+1 MiB. The first byte of the body is the type.
+
+## 5. Member session (types 0x01 to 0x03, then 0x10)
+
+```
+I -> R   01 ‖ eI (65) ‖ nI (16)
+R -> I   02 ‖ eR (65) ‖ nR (16)
+th = SHA-256("CB1 session" ‖ eI ‖ nI ‖ eR ‖ nR)
+kI ‖ kR = hkdf(dh(e, e'), salt = group_secret, info = th, 64)        kI protects I -> R, kR protects R -> I
+I -> R   03 ‖ seal(kI, 0, {"id", "sig": sign("CB1 auth I" ‖ th)})
+R -> I   03 ‖ seal(kR, 0, {"id", "sig": sign("CB1 auth R" ‖ th)})
+```
+
+Each side checks that `id` is a current member (not removed, not itself) and that the signature verifies with
+that member's signing key; otherwise it closes. A machine without the group secret cannot get past the 03 frame.
+
+After that every frame is `10 ‖ seal(k, n, payload)` with `n` counting from 1 in each direction. The payload is
+`"J" ‖ JSON` (a control message) or `"C" ‖ transfer id (8) ‖ data` (a piece of a copy).
+
+If two members connect to each other at the same time on the same path, both keep the connection started by the
+member with the smaller id and close the other. On Bluetooth instead: an existing link not heard from for 10 s is
+replaced by the new one; otherwise the link made by the preferred central (above) stays, and between two made the
+same way the older one stays.
+
+### Control messages
+| `t` | Fields | Meaning |
+|---|---|---|
+| `members` | `group_id`, `members` (entries), `removed` (id to ms) | Sent first on every session and on every change. Merge: add unknown entries whose id matches their keys; add unknown removals. A member that finds itself removed leaves the group. |
+| `where` | `lan`, `pub` | 0.4.11, sent after `hello` on every link (network and Bluetooth) and again when this machine's addresses change: where members can reach it over TCP. `lan`: up to 8 `"ip:port"` on its local networks; `pub`: `"ip:port"` forwarded on its router to its listening port, or null (section 8). A member with no network connection to the sender dials those addresses, the local ones first, and again every 30 s; it keeps the last note it got, so it can dial them after the two have parted. |
+| `hello` | `ctr`, `origin`, `port`, `os` | `os` is `mac`, `windows` or `linux` (0.4.3 and later). The newest copy this side has applied. The receiver raises its own copy counter to at least `ctr` (0.4.9: a member that just joined starts at 0, and before this its copies were dropped as old everywhere until it saw a newer copy). If the receiver holds a newer copy younger than 10 s it sends it (0.4.21; before, younger than its keep time, so a restarted machine got a copy made minutes earlier). `port` is the sender's TCP listening port: a member that accepted the connection records that address so it does not dial the same member again while this connection lives. |
+| `start` | `id` (16 hex), `ctr`, `origin`, `kind`, `size`, `sha256`, `ts` (ms), and for text `chars`, `words`, `lines`, or for a picture `mime`, `width`, `height` | A copy begins. |
+| `end` | `id` | All pieces sent. |
+| `cancel` | `id` | Either side stops a transfer. |
+| `ack` | `id`, `what`, `ctr` | The receiver finished (`applied`, `dropped as echo`, `dropped as old`, `dropped as repeat`). `ctr` (0.4.9) is the newest copy counter the receiver has applied; the sender raises its own counter to at least that, so its next copy is never dropped as old. |
+| `probe` / `probe_ack` | `n`, `pad`, `want` | Round trip (ping), and the Bluetooth speed estimate at connect. The receiver answers `probe_ack` with the same `n` and a `pad` of `want` bytes (at most 64 KB). Timing a large `pad` measures sending; timing a large `want` measures receiving. |
+| `speed` | `id` (16 hex), `dir` ("up" or "down"), `size` (at most 16 MB), `piece` | Speed test. "up": the tester then sends `size` bytes as pieces (`C` payloads with this `id` as the transfer id), and the receiver answers each piece with `speed_got`. "down": the receiver sends `size` bytes as pieces of `piece` bytes and the tester counts them. Speed-test pieces are never treated as copies. |
+| `speed_got` | `id`, `bytes` | Bytes of an "up" test received so far. |
+| `speed_stop` | `id` | The tester gave up (stopped, or falling back to a smaller size): stop sending and forget the test. |
+| `ble_role` | `central`, `secs` | For testing (0.4.7): which member connects over Bluetooth on this pair, a member id of either side, or `""` for automatic; `secs` 0 means until changed, at most 3600. Both sides apply it at once: the link in the wrong role is closed, the side that should connect dials without backoff, and the other side does not dial while it lasts. The speed window's "Test both roles" uses it for 180 s. |
+| `trace` | `secs` (0 to 300) | Turn the receiver's Bluetooth trace on for `secs` seconds, or off with 0. A Bluetooth speed test turns it on at both ends for the length of the test. |
+
+### Copy rules
+- Only the member where the copy happened sends it, to every member it can reach. Receivers never forward (the
+  `hello` catch-up above is the one exception, and the ordering rule makes it loop-free).
+- Order is `(ctr, origin)`. A new local copy takes `ctr = max(seen) + 1`, where seen includes the counters in `hello` and `ack`. A receiver applies a copy only if it is
+  greater than the newest it has applied and `ts` is within the keep time; it writes the clipboard only after the
+  whole copy arrived and the SHA-256 matches.
+- Keep time: each member keeps the newest copy in memory for 2 minutes by default, as Apple's own clipboard sync
+  does (0.4.11; settable to 5 or 15 minutes, stored as `keep_time` so every machine started again at 2) so that a member that wakes, unlocks or reconnects inside that time still
+  gets it. Once written to a machine's clipboard a copy can be pasted any number of times; ClipBridge never
+  clears the clipboard.
+- After writing text with hash H to the clipboard, a member ignores a clipboard change with hash H for 1.5 s (its
+  own write), and for the keep time when the platform marks the change as coming from another device (Apple, Windows
+  cloud clipboard).
+- A copy with the same SHA-256 as the newest copy a member has, from a different origin, within 30 s of it, is
+  taken as seen (it updates the order) but not written again (`dropped as repeat`, 0.4.8): Apple's Universal
+  Clipboard put the content on another Mac, whose ClipBridge sent it on as a new copy. The same content copied
+  again on purpose comes from the same origin and is written as usual.
+- A new local copy cancels this member's older outgoing transfer.
+- Writing to the clipboard never undoes a copy the user just made: an incoming copy is written only while no
+  local clipboard change is still being read; if one is, the write waits, and is made only if that change turns
+  out not to be a new copy (an echo, a password, or nothing readable). A machine also skips the write when the
+  clipboard changed since it last looked.
+- A frame that fails part-way through being sent ends the connection: the receiver could never find the next
+  frame boundary, so continuing would jam the link silently. The connection is then made again.
+- Bluetooth keepalive: a Bluetooth link that has been silent for 10 s is sent a `probe`. If 5 s after that probe
+  actually went out nothing has arrived, the link only works one way: it is closed and made again. One silent for
+  40 s is closed too (120 s while the probe is still waiting behind a long send). The log records the bytes it
+  carried each way.
+- A member that accepts a connection does not dial back the same member while that connection lives (the `port`
+  in `hello`), so a pair of members keeps one connection per path instead of replacing it every few seconds.
+- Kinds: `text` (UTF-8) and `image` with `mime` `image/png` or `image/jpeg`, the bytes as copied. A receiver
+  refuses any other kind or format with `cancel`. A machine that copies a picture in another format (TIFF, HEIC,
+  a Windows bitmap) converts it to PNG, or to JPEG if the PNG would pass the 128 MB network limit. When a copy holds
+  both text and a picture, the text is sent.
+- A picture can come back re-encoded through Apple's or Windows' own clipboard sync, so a member also ignores,
+  for the keep time, a picture from another device with the same width and height as one it just wrote.
+- Limits, the same for text and pictures: network 128 MB by default, and each user may raise what their machine
+  sends to 256 MB, 512 MB or 1 GB (every member accepts up to 1 GB on the network); Bluetooth 4 MB.
+- Path: by default the fastest connected path (network, then Bluetooth). A user may fix their
+  machine to one path; members not reachable on it are then skipped.
+- Speed test (a tester's choice, not part of syncing): a ping, then sending, then receiving. Network: 10 MB each
+  way in 256 KB pieces; if after 2 s the 10 MB would take longer than 20 s, it stops and tests 1 MB instead.
+  Bluetooth: 256 KB each way in 4 KB pieces, falling back to 64 KB past 60 s. It is not run when the Bluetooth
+  link to that member was made 3 or more times in the last minute. The `probe`
+  message still measures a Bluetooth link's speed, for the log and the time-left estimate.
+- Piece sizes: 32 KB on the network, 2 KB on Bluetooth.
+
+## 6. Pairing (types 0x21 to 0x27)
+
+J is the joiner (initiator), V the member that opened the invitation.
+
+```
+J -> V   21 ‖ commit (32) ‖ proof (32)          commit = SHA-256(eJ ‖ nJ), proof = HMAC(invite_key, "CB1 pair" ‖ commit)
+V -> J   22 ‖ eV (65) ‖ nV (16)                 only if the proof is right; five wrong proofs close the invitation
+J -> V   23 ‖ eJ (65) ‖ nJ (16)                 V checks the commit
+th = SHA-256("CB1 pairing" ‖ commit ‖ eV ‖ nV ‖ eJ ‖ nJ)
+kJ ‖ kV = hkdf(dh(e, e'), salt = invite_key, info = th, 64)
+J -> V   24 ‖ seal(kJ, 0, entry of J + {"sig": sign("CB1 pair J" ‖ th)})
+V -> J   24 ‖ seal(kV, 0, entry of V + {"sig": sign("CB1 pair V" ‖ th)})
+number = u32be(SHA-256("CB1 sas" ‖ th ‖ sign_pub_J ‖ sign_pub_V)[0..4]) mod 1,000,000     shown on both as 6 digits
+V -> J   25 ‖ seal(kV, 1, {"group_id","secret","members","removed"})    after the owner presses Approve
+         26                                                               declined
+J -> V   27                                                               received
+```
+
+An invitation lasts 120 s and admits one machine. The commitment stops a machine in the middle from choosing its
+key to make the numbers match.
+
+## 6a. Pairing by holding keys (0.4.21; types 0x41 to 0x44)
+
+Both machines open their pairing screen. While it is open each sends a network beacon of type 3 every second whose
+tag is `in a group with other machines (1 byte, 0 or 1) ‖ screen id (7 random bytes)`. A machine counts another as
+ready for 5 s after its last type 3 beacon.
+
+On the screen the person presses the same two keys on both machines at once, holds them, and lets go of both
+together. Keys are named by position: PC scan codes (set 1), which Linux's evdev numbers share for these keys; a Mac
+maps its virtual key codes to them (`MAC_KEYS` in hold.py). Only letters, digits, punctuation and the space bar count
+(48 keys). The hold runs from the moment both keys are down to the moment the first of them goes up. A third key
+spoils it. Holds under 500 ms don't count.
+
+Nothing is tried unless exactly one other machine is ready. If one machine is in a group with others it is the
+inviter (V) and the other the joiner (J); if both are, it is refused; if neither, the larger screen id is V (and makes
+a group). Each side turns its hold into two candidate secrets:
+
+```
+step = ms div 300; near = step - 1 if ms mod 300 < 150 else step + 1
+pw_k = "CB1 hold 1|" ‖ hex2(lower key) ‖ "+" ‖ hex2(higher key) ‖ "|" ‖ decimal(step or near)     (k = 0, 1)
+```
+
+Two holds less than 300 ms apart always share a candidate. The check is SPEKE in the RFC 3526 2048-bit MODP group:
+`g(pw) = (int(SHA-512("CB1 speke" ‖ 00 ‖ pw) ‖ … ‖ SHA-512("CB1 speke" ‖ 04 ‖ pw)) mod p)² mod p`. A private exponent
+is 32 random bytes with the low bit set; public values are 256 bytes big-endian and must lie in [2, p-2].
+
+```
+J -> V   41 ‖ AJ0 ‖ AJ1                                   AJk = g(pwJk)^aJk
+V -> J   42 ‖ AV0 ‖ AV1 ‖ tagV(0,0) ‖ tagV(0,1) ‖ tagV(1,0) ‖ tagV(1,1)
+J -> V   43 ‖ i ‖ j ‖ tagJ(i,j)      for the first (i, j) whose tagV is right; otherwise 44 and both report a miss
+T = AJ0 ‖ AJ1 ‖ AV0 ‖ AV1;  Z(i,j) = AVj^aJi = AJi^aVj (equal only when pwJi = pwVj)
+K(i,j) = SHA-256("CB1 hold" ‖ T ‖ i ‖ j ‖ Z(i,j));  tagX = first 16 bytes of HMAC(K, "CB1 hold " ‖ "V" or "J")
+invite_key = hkdf(K(i,j), salt = "", info = "CB1 hold invite", 32)
+```
+
+Then section 6 runs on the same connection with that invite key, and V approves at once (no number to compare).
+Someone in the middle has to guess the keys and the hold before either side answers, and gets one guess per try.
+Each pairing screen allows three tries; a miss uses one on both sides, and the screen closes after the third. The
+joiner connects over the network and Bluetooth at once and keeps whichever connection comes first; V waits up to
+4 s (12 s when the other machine was seen only over Bluetooth) for it.
+
+Over Bluetooth, while the pairing screen is open a machine advertises the service id
+`prefix ‖ in a group with others (1 byte) ‖ screen id (7 bytes)`, prefix = first 8 bytes of SHA-256("CB1 hold ble"),
+first among its ids, and scans for every advertisement so it sees the others' ids. Once the keys are up both sides
+switch to the pair id, first 16 bytes of SHA-256("CB1 hold pair" ‖ lower screen id ‖ higher screen id), and treat it
+like an invitation id (section 3): both advertise and scan for it, the joiner speaks first whichever end connected.
+
+## 7. Sealed messages (type 0x31): no longer used
+
+Up to 0.4.10 copies and member lists could go through the biz-cord relay as sealed messages. 0.4.11 removed the
+relay; `crypto.seal` stays only for the test vectors.
+
+## 8. Reachable from other networks
+
+A machine asks its router to forward its TCP listening port (47866, or the one it got) to itself, so members on
+other networks can connect to it directly. Only one machine of a pair needs this: the other dials out.
+
+- UPnP IGD first: SSDP `M-SEARCH` to 239.255.255.250:1900 for the WANIPConnection or WANPPPConnection service,
+  `GetExternalIPAddress`, then `AddPortMapping` for TCP, description `ClipBridge`, lease 3600 s (0 if the router
+  only takes permanent leases), trying external ports 47866 to 47875 while the router answers 718 (taken).
+  Then NAT-PMP (RFC 6886) on the default gateway, UDP 5351, with the same lease.
+- Renewed every 30 minutes, looked at again when the setting changes, and removed when the app quits.
+- If the router's public address is private (10/8, 172.16/12, 192.168/16) or in the provider's shared range
+  (100.64/10), the forward cannot be reached from outside (a second router, or carrier-grade NAT): the menu says
+  so and `pub` stays null.
+- Member addresses travel only in the `where` note, sealed inside member sessions.
+- The listening port refuses an address for 10 minutes once 5 connections from it in 10 minutes did not become a
+  member session (pairing attempts excepted; they have their own limit of five wrong tries).
+- A setting turns it off ("Reachable from other networks", on by default).
+
+## 9. Copied files and folders (0.4.14, folders 0.4.15)
+
+A small copy of files has `kind` `"files"`. Its data is one bundle:
+
+| Bytes | Content |
+|---|---|
+| 4 | `CBF1` |
+| 4 | manifest length, big-endian |
+| n | manifest, JSON: `{"files":[{"name":"Project/src/a.c","size":12345,"mtime":1765560000000}],"dirs":["Project","Project/src"]}` (`mtime` in ms) |
+| … | each file's bytes, in manifest order |
+
+`name` is a path relative to the copy, with `/` between parts; `dirs` lists every folder (parents first), so empty
+folders arrive too. The `start` message carries `count` (number of files) and the same number in `lines`.
+
+A receiver makes every path part safe: `<>:"|?*` and control characters become `_`, trailing dots and spaces go,
+an empty part, `.` or `..` becomes `_`, and Windows device names get a `_` in front. It refuses a manifest that
+names the same place twice (ignoring case) or puts a file inside a file, and a bundle whose sizes don't add up.
+Links are not followed or sent, and `.DS_Store` is left out.
+
+Sent at once when the files total at most 8 MB (and at most 500 files); over Bluetooth at most 1 MB. Anything
+bigger is offered instead (section 11).
+
+Received files are kept in a cache folder (Mac `~/Library/Caches/ClipBridge/Received`, Windows
+`%LOCALAPPDATA%\ClipBridge\Received`, Linux `~/.cache/clipbridge/received`) and put on the clipboard as files, so
+they paste wherever the user pastes. They are deleted when the keep time runs out (and the clipboard emptied if it
+still holds them), and at start.
+
+`ble_role` with `"central": ""` and `"after_test": true` ends a Bluetooth speed test: the receiver also sets its own
+testing role setting back to automatic.
+
+## 10. Formatted text (0.4.15)
+
+A text copy that also had formatting has `kind` `"rich"`. Its data is one bundle:
+
+| Bytes | Content |
+|---|---|
+| 4 | `CBR1` |
+| 4 | manifest length, big-endian |
+| n | manifest, JSON: `{"parts":[{"type":"text/plain","size":9},{"type":"text/html","size":40},{"type":"text/rtf","size":60}]}` |
+| … | each part's bytes, in order |
+
+`text/plain` (UTF-8) is always first. `text/html` is the page or fragment as UTF-8, without the Windows clipboard
+header; `text/rtf` is the RTF as copied. The `start` message carries the plain text's `chars`, `words`, `lines`,
+and `tsha`, the SHA-256 of the plain text: a copy with the same `tsha` (or a `text` copy with that `sha256`) is the
+same text, for recognising echoes and repeats.
+
+Formatting is left out (the copy goes as `text`) when HTML and RTF together exceed 2 MB or the user has switched
+it off. Over Bluetooth a bundle above 32 KB goes as its plain text: same `id`, `ctr` and `origin`, `kind` `"text"`,
+`sha256` equal to `tsha`. `image/gif` is also an accepted picture type from 0.4.15.
+
+## 11. Files sent when pasted (0.4.15; resumable from 0.4.16)
+
+A bigger copy of files (over 8 MB or 500 files, up to 64 GB and 20,000 files) has `kind` `"offer"`. Its data is
+only the manifest of section 9; `start` carries `count`, `lines` and `total` (bytes of all files). It is sent on
+network sessions only. The receiver puts the files on its clipboard without their data (a pasteboard promise on the
+Mac, Explorer's virtual files on Windows; the Linux app fetches at once) and fetches them when they are pasted.
+
+An offer can be started for 15 minutes after the copy; while a fetch makes progress it stays available, and it
+stays available for 15 minutes after the last progress. The machine that copied the files keeps its offers on disk,
+so it still serves them after a restart.
+
+A fetch is made of attempts. Each attempt, on the network session to the offer's `origin`:
+
+| Message | Direction | Meaning |
+|---|---|---|
+| `{"t":"fetch","id":<copy id>,"fid":<16 hex>,"need":[[i,have,sha],…]}` | receiver → origin | send these files of the offer: file `i` (manifest order), of which the receiver already has the first `have` bytes, whose SHA-256 is `sha` (null when `have` is 0) |
+| `{"t":"fstart","fid":…}` | origin → receiver | the attempt begins |
+| `{"t":"ffile","fid":…,"i":…,"off":…}` then chunk frames (id: the 8 bytes of `fid`, up to 256 KB each) | origin → receiver | file `i` from byte `off` to its end |
+| `{"t":"fdone","fid":…,"i":…,"sha256":…}` | origin → receiver | file `i` complete; the hash is of the whole file |
+| `{"t":"fsame","fid":…,"i":…}` | origin → receiver | the receiver already has all of file `i` (its hash matched) |
+| `{"t":"fskip","fid":…,"i":…,"note":…}` | origin → receiver | file `i` won't come: it changed since it was copied (size, date or the receiver's part no longer match) or can't be read |
+| `{"t":"fend","fid":…}` | origin → receiver | every file asked for has been answered |
+| `{"t":"fcancel","fid":…,"note":…}` | either | stopped: refused (`no longer available`, `only sent over the network`), cancelled, or given up |
+
+The receiver checks each file's hash when it is complete; a mismatch starts that file again (once). An attempt that
+ends early (connection lost, 30 s with nothing arriving) is followed by a new attempt with a new `fid` as soon as a
+network session is back, asking only for what is still missing. The fetch gives up after 15 minutes without
+progress. Without disk space for what remains, it pauses. Files received lately (and parts of files) are kept for
+15 minutes and reused when the same files (same name, size and date) are offered again; the sender's check of the
+part's hash decides.
+
+Both machines keep the computer from idle sleep while a fetch runs.
+
+## 12. Names the disk refuses (0.4.16)
+
+Received names are kept exactly as sent (only `""`, `.`, `..` and NUL are replaced). Each file and folder is first
+written under its exact name. When the disk refuses it (a character or name Windows can't hold, a name too long,
+or a name it treats as the same as one already written, such as `Report.txt` and `report.txt`), that file, or that
+folder with everything in it, goes into a .zip in the same place, holding the exact name and date. The zip is
+named after the original with `<>:"/\|?*` and control characters as `_`, trailing dots and spaces removed, a `_`
+before a Windows device name, shortened (whole characters, then `…`) past 240 bytes, then `.zip`, with ` (2)` and
+so on when taken. The zip has no compression, UTF-8 names, and ZIP64 when needed.
+
+On Windows the virtual-file list Explorer receives applies the same rule ahead of time: every path part must be a
+name Windows can hold, unique (ignoring case) in its folder, and the path shorter than 260 characters.
+
+## 13. Macs that share Apple's clipboard (0.4.16)
+
+Macs signed in to one Apple Account pass copies to each other through Universal Clipboard. ClipBridge learns which
+Macs these are and sends such a set one copy between them.
+
+* **Learning.** When a Mac's clipboard gets a copy marked as coming from another Apple device and it matches a copy
+  ClipBridge recently brought (by hash, plain-text hash, picture size, or top-level file names), the Mac records
+  that it shares Apple's clipboard with the Mac the copy came from (the Mac it was copied on, or the only other Mac
+  in the group), with how long Apple took. Members tell each other with
+  `{"t":"apple_pairs","pairs":{"<id>|<id>":{"seen","delay","misses","at"}}}`, on connecting and on every change.
+  A pair counts while seen within the last hour and missed fewer than 2 times in a row.
+* **Sending** text, formatted text, pictures and small files (not offers): for each set of linked Macs, the sender
+  sends the copy to one (itself when it is in the set, else the one with the best connection) and to each other Mac
+  `{"t":"expect","id","ctr","origin","kind","keys":[…],"via":<mid>}`.
+* A Mac that gets an `expect` keeps its keys, so when Apple's clipboard brings the copy it is recognised (not sent on
+  as a new copy), and answers `{"t":"expect_ok","id"}`.
+* The sender waits, after the chosen Mac has the copy, about twice the learned delay (2 to 8 s). A Mac that hasn't
+  answered gets the copy directly, and the pair's misses go up.

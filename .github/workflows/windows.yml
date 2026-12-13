@@ -8,6 +8,8 @@ on:
     tags: ["v*"]
     paths:
       - "windows/**"
+      - "clipbridge/windows/**"
+      - "clipbridge/vectors/**"
       - "Saver/src/**"
       - "Saver/watercraft/**"
       - "Saver/thumbs/**"
@@ -18,7 +20,7 @@ on:
       - "VERSION"
       - ".github/workflows/windows.yml"
   pull_request:
-    paths: ["windows/**", "Saver/watercraft/**", "tools/build_watercraft.py", ".github/workflows/windows.yml"]
+    paths: ["windows/**", "clipbridge/windows/**", "clipbridge/vectors/**", "Saver/watercraft/**", "tools/build_watercraft.py", ".github/workflows/windows.yml"]
   workflow_dispatch:
 
 permissions:
@@ -67,6 +69,14 @@ jobs:
           if (-not $p.WaitForExit(60000)) { $p.Kill(); throw "self-test timed out" }
           Get-Content selftest.txt
           if ($p.ExitCode -ne 0) { throw "self-test failed" }
+
+      - name: ClipBridge self-test (shared test messages and a loopback sync)
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath build/win/app/BoostBar.exe -ArgumentList "--clipbridge-selftest", "$PWD\clipbridge-selftest.txt" -PassThru
+          if (-not $p.WaitForExit(120000)) { $p.Kill(); throw "ClipBridge self-test timed out" }
+          Get-Content clipbridge-selftest.txt
+          if ($p.ExitCode -ne 0) { throw "ClipBridge self-test failed" }
 
       - name: Render snapshots
         shell: pwsh

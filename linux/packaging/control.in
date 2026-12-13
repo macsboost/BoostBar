@@ -4,7 +4,7 @@ Architecture: @ARCH@
 Maintainer: Mac McAlpine <macsboost@users.noreply.github.com>
 Installed-Size: @SIZE@
 Depends: python3 (>= 3.9), python3-gi, python3-gi-cairo, python3-cairo, gir1.2-gtk-3.0
-Recommends: gir1.2-ayatanaappindicator3-0.1 | gir1.2-appindicator3-0.1, gir1.2-webkit2-4.1 | gir1.2-webkit2-4.0, gir1.2-secret-1
+Recommends: gir1.2-ayatanaappindicator3-0.1 | gir1.2-appindicator3-0.1, gir1.2-webkit2-4.1 | gir1.2-webkit2-4.0, gir1.2-secret-1, python3-cryptography, bluez
 Suggests: gnome-shell (>= 46), gnome-shell-extension-appindicator, x11-xserver-utils
 Section: utils
 Priority: optional
@@ -14,7 +14,8 @@ Description: system monitor bar with googly eyes (beta)
  activity, battery, CPU, GPU, memory, CPU temperature and the weather, with
  googly eyes that watch the pointer. Point at a piece for its chart; click
  the bar or the tray icon for the menu. It also has alerts, keep awake, hot
- corners, screen saver controls and holiday lights. On GNOME 46 a Shell
+ corners, screen saver controls, holiday lights and ClipBridge (copy on one
+ machine, paste on another; off until turned on). On GNOME 46 a Shell
  extension (off until turned on) shows it in the top bar.
  .
  This is the beta of the Linux edition of the macOS and Windows app.

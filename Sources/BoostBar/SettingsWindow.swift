@@ -47,7 +47,7 @@ private final class IndentRow: NSStackView {}
 
 /// One settings tab: titled cards of controls, each control with a refresher that re-reads its state.
 private final class Pane: NSViewController {
-    static let width: CGFloat = 830      // wide enough for every tab in the toolbar, and for the widest slider rows
+    static let width: CGFloat = 900      // wide enough for every tab in the toolbar, and for the widest slider rows
     private static let margin: CGFloat = 24
     private static let cardPad: CGFloat = 14
     private static let labelWidth: CGFloat = 124
@@ -820,7 +820,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
         let symbols: [String: String] = [
             "General": "gearshape", "Menu Bar": "menubar.rectangle", "CPU & GPU": "gauge.with.needle", "System": "memorychip",
             "Network & Disks": "network", "Weather": "cloud.sun", "Alerts": "bell.badge", "Eyes": "eyes", "Screen Saver": "airplane",
-            Self.sleepTab: "moon.zzz", "Lights": "lightbulb",
+            Self.sleepTab: "moon.zzz", "Lights": "lightbulb", "ClipBridge": "paperclip",
         ]
         tabs.onSelect = { [weak self] in self?.fit(animated: true) }
         for p in panes {
@@ -1324,6 +1324,80 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             p.check("Show over full-screen apps too", get: { LightPrefs.overFullScreen }, set: { LightPrefs.overFullScreen = $0; changed() })
             p.note("Patterns after Dave Plummer's NightDriverStrip LED effects (Dave's Garage).")
         })
+        #if !APPSTORE
+        // ClipBridge: copy on one machine, paste on another (see ClipBridge.swift). Every setting is here; none in the menu.
+        list.append(Pane(title: "ClipBridge", symbol: "paperclip") { p in
+            let cb = ClipBridgeHost.shared
+            let on = { cb.running }
+            p.header("ClipBridge")
+            p.check("Enable ClipBridge", get: { ClipBridgeHost.enabled }, set: { cb.setEnabled($0); app.applySettings(); p.refresh() })
+            p.note("Copy on one of your machines and paste on another: Macs, Windows PCs and Linux machines running ClipBridge. Copies go straight between your own machines, over your network or by Bluetooth, encrypted. No server carries them.", indent: true)
+            p.check("Show the paperclip in the menu bar", indent: true, get: { ClipBridgeHost.showInBar },
+                    set: { ClipBridgeHost.showInBar = $0; cb.apply() }, enabled: { ClipBridgeHost.enabled })
+            p.label(indent: true) { cb.running ? "" : cb.statusText }
+
+            p.header("Status", visible: on)
+            p.label { cb.statusText }
+            p.check("Pause ClipBridge", get: { cb.engine?.store.bool("paused") ?? false }, set: { cb.engine?.store.set("paused", $0) })
+            p.buttons([p.makeButton("Add a Machine…") { cb.addMachine() }, p.makeButton("Speed Test…") { cb.speedTest() }])
+
+            p.header("Machines", visible: on)
+            let rows = NSStackView()
+            rows.orientation = .vertical
+            rows.alignment = .leading
+            rows.spacing = 6
+            var shownKey = ""
+            p.addRow(rows) {
+                guard cb.machinesKey != shownKey else { return }
+                shownKey = cb.machinesKey
+                rows.arrangedSubviews.forEach { $0.removeFromSuperview() }
+                let list = cb.machines
+                if list.isEmpty {
+                    let t = NSTextField(labelWithString: cb.inGroup ? "No other machines in the group yet." : "No machines yet. Choose Add a Machine above.")
+                    t.textColor = .secondaryLabelColor
+                    rows.addArrangedSubview(t)
+                }
+                for m in list {
+                    let l = NSTextField(labelWithString: m.line)
+                    l.lineBreakMode = .byTruncatingTail
+                    l.widthAnchor.constraint(equalToConstant: 420).isActive = true
+                    let id = m.id
+                    rows.addArrangedSubview(p.row([l, p.makeButton("Remove…") { cb.removeMember(id: id) }]))
+                }
+                if cb.inGroup { rows.addArrangedSubview(p.makeButton("Leave Group…") { cb.leaveGroup() }) }
+            }
+
+            p.header("Copying", visible: on)
+            p.check("Send formatting with text", get: { !(cb.engine?.plainOnly ?? false) }, set: { cb.engine?.store.set("plain_only", !$0) })
+            let keeps = [120, 300, 900]
+            p.popup("Keep copies for", items: ["2 minutes (like Apple's own sync)", "5 minutes", "15 minutes"],
+                    get: { keeps.firstIndex(of: Int(cb.engine?.keepSeconds ?? 120)) ?? 0 }, set: { cb.engine?.store.set("keep_time", keeps[$0]) })
+            let notices = ["every", "slow", "off"]
+            p.popup("Notice", items: ["Every copy and paste", "Only transfers over 1 second", "Off"],
+                    get: { notices.firstIndex(of: cb.engine?.pasteNotice ?? "every") ?? 0 }, set: { cb.engine?.store.set("paste_notice", notices[$0]) })
+            p.note("A copy from another machine turns the paperclip green while it's ready to paste.")
+
+            p.header("Big Files", visible: on)
+            let sizes = Limits.networkChoicesMB
+            p.popup("Send right away", items: sizes.map { "up to " + ($0 == 1024 ? "1 GB" : "\($0) MB") },
+                    get: { sizes.firstIndex { $0 * 1024 * 1024 == cb.engine?.networkLimit } ?? 0 }, set: { cb.engine?.store.set("network_limit_mb", sizes[$0]) })
+            p.check("No size limit for files sent when pasted", get: { cb.engine?.unlimitedFiles ?? false }, set: { cb.engine?.store.set("unlimited_files", $0) })
+            p.note("Small copies travel as soon as you copy. Bigger files wait on this Mac until you paste them on another machine.")
+
+            p.header("Connection", visible: on)
+            let routes = ["auto", "network", "bluetooth"]
+            p.popup("Send by", items: ["Fastest connection", "Network only", "Bluetooth only"],
+                    get: { routes.firstIndex(of: cb.engine?.routeMode ?? "auto") ?? 0 }, set: { cb.engine?.store.set("route_mode", routes[$0]) })
+            p.check("Reachable from other networks", get: { cb.engine?.reachableEnabled ?? true }, set: { cb.engine?.setReachable($0) })
+            p.note("Asks your router to forward a port to this Mac, so your other machines can reach it from another network.")
+
+            p.header("Troubleshooting", visible: on)
+            p.buttons([p.makeButton("Show Log…") { cb.showLog() }, p.makeButton("Export Log…") { cb.exportLog() }])
+            p.check("Show content in the log", get: { cb.engine?.showContent ?? false }, set: { cb.engine?.showContent = $0 })
+            p.check("Watch only (log copies, send nothing)", get: { cb.engine?.watchOnly ?? false }, set: { cb.engine?.watchOnly = $0 })
+            p.check("Bluetooth trace for 5 minutes", get: { cb.engine?.tracing ?? false }, set: { _ in cb.engine?.traceToggle() })
+        })
+        #endif
         list.append(Pane(title: "Screen Saver", symbol: "airplane") { p in
             var current = BundledSaver.all[min(SettingsWindow.initialSaver, BundledSaver.all.count - 1)]
             var o: SaverOptions { SaverConfig.options(for: current.scene) }

@@ -32,6 +32,7 @@ cp "$BIN_DIR/BoostBar" "$APP/Contents/MacOS/BoostBar"
 sed -e "s/__VERSION__/$VERSION/" -e "s/__BUILD__/$BUILD/" Resources/Info.plist > "$APP/Contents/Info.plist"
 cp Resources/SupportBanner.jpg "$APP/Contents/Resources/"
 cp Resources/RadarWindow.html "$APP/Contents/Resources/"     # the radar window (Weather piece ▸ click)
+cp clipbridge/vectors/v1.json "$APP/Contents/Resources/ClipBridgeVectors.json"   # BoostBar --clipbridge-selftest
 cp LICENSE THIRD-PARTY-NOTICES.txt "$APP/Contents/Resources/"   # About ▸ Licenses opens these
 
 # App icon (.icns) from the 1024 px master

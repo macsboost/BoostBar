@@ -74,6 +74,9 @@ DEFAULTS = {
     'weather_lightning_mi': 10,
     'weather_pop': 60,            # chance of rain in the coming hour, %
     'weather_cycle': False,       # alternate an urgent reading with the temperature
+    # ClipBridge: copy on one machine, paste on another (off until turned on in Settings > ClipBridge)
+    'clipbridge_enabled': False,
+    'show_clipbridge': True,      # the paperclip at the right end of the bar, while ClipBridge is on
     # the GNOME Shell extension has shown BoostBar in the top bar at least once
     'top_bar_seen': False,
 }

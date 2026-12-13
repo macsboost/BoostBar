@@ -1,0 +1,1145 @@
+"""ClipBridge Beta for Linux: tray paperclip, one window, GTK 3. The window stands in for the hover chart,
+because tray icons on Linux have no hover."""
+import json
+import math
+import os
+import subprocess
+import threading
+import time
+
+import gi
+gi.require_version("Gtk", "3.0")
+gi.require_version("GdkPixbuf", "2.0")
+from gi.repository import Gdk, GdkPixbuf, GLib, Gtk  # noqa: E402
+import cairo  # noqa: E402
+
+from . import crypto as C  # noqa: E402
+from .engine import (NETWORK_CHOICES_MB, OFFER_WINDOW, Engine, describe, human, parse_manifest,  # noqa: E402
+                     top_level, unpack_bundle)
+from .transfer import place_bundle  # noqa: E402
+
+try:
+    gi.require_version("AyatanaAppIndicator3", "0.1")
+    from gi.repository import AyatanaAppIndicator3 as AppIndicator
+except Exception:
+    try:
+        gi.require_version("AppIndicator3", "0.1")
+        from gi.repository import AppIndicator3 as AppIndicator
+    except Exception:
+        AppIndicator = None
+
+LEVELS = ["Nothing in the bar", "Paperclip and bar", "Paperclip, bar and time left", "Also open the chart by itself"]
+
+
+def human(n):
+    n = float(n)
+    for unit in ("bytes", "KB", "MB"):
+        if n < 1024 or unit == "MB":
+            return f"{n:.0f} {unit}" if unit == "bytes" else f"{n:.1f} {unit}"
+        n /= 1024
+
+
+def ago(t):
+    d = max(0, time.time() - t)
+    when = time.strftime("%-I:%M %p", time.localtime(t))
+    if d < 60:
+        return f"just now, {when}"
+    if d < 3600:
+        return f"{int(d // 60)} min ago, {when}"
+    return when
+
+
+def draw_paperclip(ctx, size, state, fraction=None, direction="send", green=False):
+    """state: ready | alone | paused. fraction: None, or 0..1 for the transfer bar under the clip. green: the clipboard
+    holds a copy from another machine (0.4.20)."""
+    s = size / 24.0
+    ctx.scale(s, s)
+    alpha = 1.0 if green else {"ready": 1.0, "alone": 0.45, "paused": 0.45}.get(state, 1.0)
+    if green:
+        ctx.set_source_rgba(0.24, 0.82, 0.35, alpha)
+    else:
+        ctx.set_source_rgba(0.92, 0.92, 0.92, alpha)
+    ctx.set_line_width(1.8)
+    ctx.set_line_cap(cairo.LINE_CAP_ROUND)
+    ctx.save()
+    ctx.translate(12, 10.5)
+    ctx.rotate(math.radians(35))
+    ctx.translate(-12, -11)
+    ctx.move_to(8, 7)
+    ctx.line_to(8, 15.5)
+    ctx.arc_negative(12, 15.5, 4, math.pi, 0)
+    ctx.line_to(16, 5.5)
+    ctx.arc_negative(13.25, 5.5, 2.75, 0, math.pi)
+    ctx.line_to(10.5, 14.5)
+    ctx.arc_negative(12, 14.5, 1.5, math.pi, 0)
+    ctx.line_to(13.5, 8)
+    ctx.stroke()
+    ctx.restore()
+    if state == "paused":
+        ctx.set_source_rgba(0.95, 0.3, 0.3, 1)
+        ctx.move_to(4, 20)
+        ctx.line_to(20, 3)
+        ctx.stroke()
+    if fraction is not None:
+        ctx.set_source_rgba(1, 1, 1, 0.25)
+        ctx.rectangle(2, 21, 20, 2.5)
+        ctx.fill()
+        ctx.set_source_rgba(0.25, 0.75, 1.0, 1)
+        w = 20 * max(0.0, min(1.0, fraction))
+        ctx.rectangle(2 if direction == "send" else 22 - w, 21, w, 2.5)
+        ctx.fill()
+
+
+def icon_file(cache, state, step=None, direction="send", green=False):
+    name = f"clip-{state}" + ("-green" if green else "") + (f"-{direction}-{step}" if step is not None else "")
+    path = os.path.join(cache, name + ".png")
+    if not os.path.exists(path):
+        surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, 48, 48)
+        draw_paperclip(cairo.Context(surf), 48, state, None if step is None else step / 10.0, direction, green)
+        surf.write_to_png(path)
+    return path
+
+
+
+class Radar(Gtk.DrawingArea):
+    """0.4.21: the radar from the Mac and Windows hover panels: the machines in range with a phosphor sweep and the
+    last transfer's stats; while a transfer runs, a pie of its progress with where it comes from and its stats."""
+    BLUE, GREEN, AMBER = (0.24, 0.76, 1.0), (0.24, 0.82, 0.35), (1.0, 0.72, 0.2)
+
+    def __init__(self, engine, pairing=False):
+        super().__init__()
+        self.e, self.angle, self.lit, self.last = engine, 0.0, {}, time.monotonic()
+        self.pairing = pairing                       # the pairing screen: machines in range bright, members dim
+        self.set_size_request(380, 230 if pairing else 300)
+        self.connect("draw", self._draw)
+        GLib.timeout_add(33, self._step)
+
+    def _transfer(self):
+        if self.pairing:
+            return None
+        t = self.e.active_transfer()
+        if t:
+            return t
+        done = [x for x in self.e.transfers.values() if x.finished and time.time() - x.finished < 3
+                and x.finished - x.started > 0.3]
+        return max(done, key=lambda x: x.finished) if done else None
+
+    def _blips(self):
+        """(key, label, angle, radius, colour, alpha cap, away). The angle is fixed by the key; the distance from
+        the middle is the ping or the signal strength."""
+        out = []
+        for key, label, rad, kind, link in self.e.radar(self.pairing):
+            h = 2166136261
+            for b in key.encode():
+                h = ((h ^ b) * 16777619) & 0xFFFFFFFF
+            a = (h % 3600) / 3600 * 2 * math.pi
+            away = link is None
+            col = self.AMBER if kind != "member" else self.GREEN if link == "bluetooth" else self.BLUE
+            cap = 0.22 if (self.pairing and kind == "member") else 1.0
+            out.append((key, label, a, rad, col, cap, away))
+        return out
+
+    def _step(self):
+        if not self.get_mapped():
+            self.last = time.monotonic()
+            return True
+        now = time.monotonic()
+        dt = min(0.1, now - self.last)
+        self.last = now
+        if self._transfer() is None:
+            a0 = self.angle
+            self.angle += dt * 2 * math.pi / 3
+            for mid, _, a, _, _, _, away in self._blips():
+                if not away and ((a - a0) % (2 * math.pi)) <= self.angle - a0:
+                    self.lit[mid] = now
+        self.queue_draw()
+        return True
+
+    def _stats(self, t):
+        e = self.e
+        if t:
+            via = " + ".join(sorted({"Bluetooth" if p.get("path") == "bluetooth" else "network" for p in t.peers.values()})) or "network"
+            rows = [("Size", f"{human(t.done_bytes)} of {human(t.total_bytes)}")]
+            if t.state == "active":
+                left = t.seconds_left()
+                rows += [("Speed", f"{human(t.rate())}/s"),
+                         ("Left", "working it out" if left is None else "almost done" if left < 1 else f"{round(left)} s")]
+            else:
+                rows += [("Speed", f"avg {human(t.avg_rate())}/s"), ("Took", f"{max(0.1, (t.finished or time.time()) - t.started):.1f} s")]
+            return rows + [("Via", via)]
+        lc = e.last_copy
+        if not lc:
+            return [("Last transfer", "none yet")]
+        who = ", ".join(e.name_of(p) for p in lc["peers"]) or "nobody"
+        d = max(0, time.time() - lc["at"])
+        ago = "just now" if d < 60 else f"{int(d // 60)} min ago" if d < 3600 else f"{int(d // 3600)} h ago"
+        rows = [("Last transfer", f"{'from' if lc['direction'] == 'received' else 'to'} {who}, {ago}"),
+                ("What", describe(lc["kind"], lc["size"], lc))]
+        if lc.get("secs"):
+            rows += [("Took", f"{lc['secs']:.2f} s by " + " + ".join("Bluetooth" if p == "bluetooth" else "network" for p in lc["paths"])),
+                     ("Speed", f"{human(lc['rate'])}/s")]
+        return rows
+
+    def _text(self, cr, x, y, s, size=11, alpha=1.0, bold=False, right=None):
+        cr.select_font_face("Sans", 0, 1 if bold else 0)
+        cr.set_font_size(size)
+        w = cr.text_extents(s).x_advance
+        cr.set_source_rgba(1, 1, 1, alpha)
+        cr.move_to(right - w if right is not None else x, y)
+        cr.show_text(s)
+        return w
+
+    def _draw(self, w, cr):
+        W, Ht = self.get_allocated_width(), self.get_allocated_height()
+        cr.set_source_rgb(32 / 255, 32 / 255, 36 / 255)
+        cr.rectangle(0, 0, W, Ht)
+        cr.fill()
+        t = self._transfer()
+        if t:
+            cx, cy, R = 52, 56, 34
+            cr.set_source_rgba(1, 1, 1, 0.12)
+            cr.arc(cx, cy, R, 0, 2 * math.pi)
+            cr.fill()
+            f = max(0.0, min(1.0, t.fraction))
+            if f > 0:
+                cr.set_source_rgba(*((0.86, 0.36, 0.36) if t.state in ("failed", "cancelled") else self.BLUE), 0.9)
+                cr.move_to(cx, cy)
+                cr.arc(cx, cy, R, -math.pi / 2, -math.pi / 2 + f * 2 * math.pi)
+                cr.close_path()
+                cr.fill()
+            pct = f"{round(f * 100)}%"
+            cr.select_font_face("Sans", 0, 1)
+            cr.set_font_size(13)
+            self._text(cr, cx - cr.text_extents(pct).x_advance / 2, cy + 5, pct, 13, bold=True)
+            who = ", ".join(sorted(self.e.name_of(p) for p in t.peers)) or "another machine"
+            verb = ("Sending to" if t.state == "active" else "Sent to") if t.direction == "send" else \
+                ("Pasting from" if t.state == "active" else "Pasted from" if t.state == "done" else "Paste from")
+            self._text(cr, 104, 24, f"{verb} {who}", 13, bold=True)
+            self._text(cr, 104, 42, describe(t.kind, t.size, t.summary), 11, 0.6)
+            y = 62
+            for k, v in self._stats(t):
+                self._text(cr, 104, y, k, 11, 0.45)
+                self._text(cr, 0, y, v, 11, 0.85, right=W - 12)
+                y += 17
+            return
+        cx, cy = W / 2, (Ht / 2 if self.pairing else 110)
+        R = min(96, Ht / 2 - 8)
+        cr.set_source_rgba(1, 1, 1, 0.13)
+        cr.set_line_width(1)
+        for k in (0.34, 0.68, 1.0):
+            cr.arc(cx, cy, R * k, 0, 2 * math.pi)
+            cr.stroke()
+        cr.move_to(cx - R, cy); cr.line_to(cx + R, cy); cr.move_to(cx, cy - R); cr.line_to(cx, cy + R)
+        cr.stroke()
+        steps, span = 48, math.radians(300) / 48            # phosphor: the wake fades over about 2.5 s
+        for i in range(steps - 1, -1, -1):
+            age = i * span / (2 * math.pi / 3)
+            a = 0.55 * math.exp(-age * 1.1)
+            if a < 0.01:
+                continue
+            cr.set_source_rgba(*self.BLUE, a)
+            cr.move_to(cx, cy)
+            cr.arc(cx, cy, R, self.angle - (i + 1) * span, self.angle - i * span + 0.01)
+            cr.close_path()
+            cr.fill()
+        cr.set_source_rgba(0.59, 0.88, 1, 0.95)
+        cr.set_line_width(1.5)
+        cr.move_to(cx, cy)
+        cr.line_to(cx + R * math.cos(self.angle), cy + R * math.sin(self.angle))
+        cr.stroke()
+        cr.set_source_rgb(1, 1, 1)
+        cr.arc(cx, cy, 3.5, 0, 2 * math.pi)
+        cr.fill()
+        now = time.monotonic()
+        for mid, name, a, r, col, cap, away in self._blips():
+            x, y = cx + R * r * math.cos(a), cy + R * r * math.sin(a)
+            age = now - self.lit.get(mid, -99)
+            k = (0.25 if away else max(0.2, 1 - age / 2.6)) * cap
+            cr.set_source_rgba(*((1, 1, 1) if away else col), k)
+            cr.arc(x, y, 4.5, 0, 2 * math.pi)
+            cr.fill()
+            if not away and age < 0.4 and cap == 1.0:
+                cr.set_source_rgba(*col, 0.5 * (1 - age / 0.4))
+                cr.arc(x, y, 4.5 + age * 22, 0, 2 * math.pi)
+                cr.stroke()
+            label = f"{name}: away" if away else name
+            cr.set_font_size(11)
+            lw = cr.text_extents(label).x_advance
+            self._text(cr, x + 8 if x + 8 + lw < W - 4 else x - 8 - lw, y + 4, label, 11,
+                       (0.4 if away else 0.45 + 0.5 * k) * (0.6 if cap < 1 else 1))
+        if self.pairing:
+            return
+        y = cy + R + 22
+        for k_, v in self._stats(None):
+            self._text(cr, 16, y, k_, 11, 0.45)
+            self._text(cr, 0, y, v, 11, 0.85, right=W - 16)
+            y += 17
+
+
+class HoldWindow:
+    """The pairing screen for pairing by holding keys (0.4.21). It reads keys only while it is in front."""
+
+    def __init__(self, shell):
+        from . import hold as H
+        self.shell, self.e, self.H = shell, shell.e, H
+        self.tracker = H.Tracker()
+        self.win = Gtk.Window(title="Add a machine")
+        self.win.set_default_size(460, 520)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin=20)
+        self.win.add(box)
+        steps = Gtk.Label(xalign=0)
+        steps.set_line_wrap(True)
+        steps.set_markup("<b>Open this screen on both machines.</b>\n\nPut two fingers on any two letter keys, say F and "
+                         "J. Press them on both machines at the same moment, hold for a second or two, then let go "
+                         "of both together.")
+        box.pack_start(steps, False, False, 0)
+        self.radar = Radar(self.e, pairing=True)        # 0.4.21: what's in range: pairing screens and codes bright
+        box.pack_start(self.radar, False, False, 0)
+        self.ready = Gtk.Label(xalign=0)
+        box.pack_start(self.ready, False, False, 0)
+        self.result = Gtk.Label(xalign=0)
+        self.result.set_line_wrap(True)
+        box.pack_start(self.result, False, False, 0)
+        other = Gtk.Label(label="Machines not side by side? Use a code instead:", xalign=0)
+        other.get_style_context().add_class("dim-label")
+        box.pack_start(other, False, False, 0)
+        codes = Gtk.Box(spacing=8)
+        for label, fn in (("Show a code", lambda b: shell._add()), ("Type a code...", lambda b: shell._join())):
+            b = Gtk.Button(label=label)
+            b.connect("clicked", fn)
+            codes.pack_start(b, False, False, 0)
+        box.pack_start(codes, False, False, 0)
+        self.win.connect("key-press-event", self._down)
+        self.win.connect("key-release-event", self._up)
+        self.win.connect("destroy", lambda *a: self.e.close_hold())
+        self.e.open_hold()
+        self.win.show_all()
+        GLib.timeout_add(500, self._tick)
+
+    def _tick(self):
+        if self.win.get_window() is None:
+            return False
+        n = len(self.e.hold_ready())
+        t = ("Waiting for the other machine to open its pairing screen..." if n == 0 else
+             "1 other machine is ready." if n == 1 else f"{n} other machines are ready: close all but one.")
+        inv = self.e.invite_open()
+        if inv:
+            t += f"\nYour code: {inv['code'][:4]} {inv['code'][4:]} ({int(inv['until'] - time.time())} s left). Type it on the other machine."
+        self.ready.set_text(t)
+        return True
+
+    def _down(self, w, ev):
+        self.tracker.key_down(ev.hardware_keycode - 8, time.monotonic())     # X keycodes are evdev numbers + 8
+        return True
+
+    def _up(self, w, ev):
+        got = self.tracker.key_up(ev.hardware_keycode - 8, time.monotonic())
+        if got:
+            self.result.set_text("Pairing...")
+            self.e.hold_release(got[0], got[1], lambda r, n: GLib.idle_add(self._done, r, n))
+        return True
+
+    def _done(self, result, note):
+        if result == "paired":
+            self.result.set_markup(f"<b>Paired with {GLib.markup_escape_text(note)}.</b>")
+            GLib.timeout_add(1500, lambda: self.win.destroy() or False)
+        else:
+            self.result.set_text(note)
+            if result == "closed":
+                GLib.timeout_add(2500, lambda: self.win.destroy() or False)
+        self.shell.state_changed()
+        return False
+
+
+RECEIVE_ROOT = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "clipbridge", "received")
+
+
+def clean_received(older_than):
+    """Removes received files kept longer than `older_than` seconds (0 at start: everything from before)."""
+    import shutil
+    try:
+        for e in os.listdir(RECEIVE_ROOT):
+            p = os.path.join(RECEIVE_ROOT, e)
+            if e.startswith("20") and time.time() - os.path.getmtime(p) >= older_than:
+                shutil.rmtree(p, ignore_errors=True)
+    except OSError:
+        pass
+
+
+def only_placeholders(t):
+    """True for text made only of object placeholders (U+FFFC) and white space."""
+    return all(c == "\ufffc" or c.isspace() for c in t)
+
+
+def files_title(tops, files, size):
+    if not tops:
+        return f"{files} files, {human(size)}"
+    return tops[0] + (f" + {len(tops) - 1} more" if len(tops) > 1 else "") + ", " + human(size)
+
+
+class Notice:
+    """0.4.18: the notice in the top right corner: what arrived, from where, and a live bar for files being fetched."""
+
+    def __init__(self, engine):
+        self.e = engine
+        self.w = Gtk.Window(type=Gtk.WindowType.POPUP)
+        self.w.set_default_size(340, 60)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+        box.set_border_width(10)
+        self.head, self.title, self.detail, self.line = (Gtk.Label(xalign=0) for _ in range(4))
+        for l in (self.head, self.title, self.detail, self.line):
+            l.set_ellipsize(3)                  # Pango.EllipsizeMode.END
+            box.pack_start(l, False, False, 0)
+        self.bar = Gtk.ProgressBar()
+        box.pack_start(self.bar, False, False, 2)
+        self.w.add(box)
+        self.tr, self.shown, self.ended = None, 0.0, None
+
+    def show(self, frm, title, detail=None, transfer=None):
+        mode = self.e.paste_notice()
+        if mode == "off" or (mode == "slow" and transfer is None):
+            return
+        self.frm, self.tr, self.shown, self.ended = frm, transfer, time.time(), None
+        self.head.set_markup(f"<b>{GLib.markup_escape_text(('Getting files from ' if transfer else 'Ready to paste from ') + frm)}</b>")
+        self.title.set_text(title)
+        self.detail.set_text(detail or "")
+        self.detail.set_visible(bool(detail))
+        GLib.timeout_add(100, self._step)
+        self._step()
+
+    def _step(self):
+        t = self.tr
+        if t is not None and t.state != "active" and self.ended is None:
+            self.ended = time.time()
+            if self.e.paste_notice() == "slow" and not self.w.get_visible():
+                return False
+        elif t is None and self.ended is None:
+            self.ended = self.shown
+        hold = 1.5 if t is None else (2 if t.state == "done" else 5)
+        if self.ended and time.time() - self.ended > hold:
+            self.w.hide()
+            return False
+        if self.e.paste_notice() == "slow" and t is not None and t.state == "active" and time.time() - self.shown < 1:
+            return True
+        self.bar.set_fraction(t.fraction if t else 1.0)
+        if t is None:
+            self.line.set_visible(False)
+        else:
+            self.line.set_visible(True)
+            if t.state == "active":
+                left = t.seconds_left()
+                note = next((p.get("note") for p in t.peers.values() if p.get("note")), None)
+                self.line.set_text(f"{human(t.done_bytes)} of {human(t.total_bytes)} · {human(t.rate())}/s"
+                                   + (f" · about {left:.0f} s left" if left else "") + (f" · {note}" if note else ""))
+            else:
+                self.line.set_text(f"Done: {human(t.done_bytes)}" if t.state == "done" else "Stopped")
+        scr = self.w.get_screen()
+        self.w.move(scr.get_width() - 360, 36)
+        self.w.show_all()
+        self.detail.set_visible(bool(self.detail.get_text()))
+        self.line.set_visible(t is not None)
+        return True
+
+class Clipboard:
+    """GTK clipboard watcher. A password manager's hint marks a copy as secret. Text wins over a picture when
+    both are offered."""
+
+    def __init__(self):
+        self.cb = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
+        self.engine = None
+        self.count = 0
+        self.ignore_until = 0.0
+        self.holds_remote = False           # 0.4.20: a copy from another machine is on the clipboard (green paperclip)
+        self.cb.connect("owner-change", self._changed)
+        clean_received(0)                   # 0.4.14: received files from before a restart are gone
+        self.from_name = "another machine"
+        self.notice = None                  # 0.4.18: set by the shell; GTK from Python can't see a paste, so the notice
+                                            # says when a copy is ready to paste, and shows fetches as they run
+
+    def will_write(self, meta, name):
+        self.from_name = name or "another machine"
+
+    def _tell(self, title, detail=None, transfer=None):
+        # 0.4.20: the notice says what arrived as it lands, and shows a fetch while it runs
+        if self.notice:
+            GLib.idle_add(lambda: (self.notice.show(self.from_name, title, detail, transfer), False)[1])
+
+    def _text_title(self, kind, text):
+        detail = None
+        if self.engine and self.engine.show_content:
+            line = next((l.strip() for l in text.splitlines() if l.strip()), "")
+            detail = (line[:79] + "\u2026") if len(line) > 80 else (line or None)
+        return f"{kind}, {len(text):,} {'character' if len(text) == 1 else 'characters'}", detail
+
+    def _changed(self, *a):
+        self.count += 1
+        n = self.count
+        if time.time() < self.ignore_until:
+            return                      # our own write
+        self.holds_remote = False       # 0.4.20: something else is on the clipboard now: the paperclip isn't green
+        secret = self.cb.wait_is_target_available(Gdk.Atom.intern("x-kde-passwordManagerHint", False))
+
+        def got_text(cb, text):
+            # 0.4.13: text that is only object placeholders (U+FFFC) or white space, copied with a picture, means
+            # the picture was copied: send the picture
+            if text is not None and not secret and only_placeholders(text) and self.cb.wait_is_image_available():
+                self.cb.request_image(got_image)
+                return
+            if text is not None and not secret:
+                # 0.4.15: the copy's formatting goes along when it has any
+                html = rtf = None
+                try:
+                    for target, kind in (("text/html", "html"), ("text/rtf", "rtf"), ("application/rtf", "rtf")):
+                        a = Gdk.Atom.intern(target, False)
+                        if self.cb.wait_is_target_available(a):
+                            sel = self.cb.wait_for_contents(a)
+                            d = bytes(sel.get_data()) if sel is not None else b""
+                            if d[:2] in (b"\xff\xfe", b"\xfe\xff"):
+                                d = d.decode("utf-16").encode("utf-8")
+                            if d and kind == "html":
+                                html = html or d
+                            elif d:
+                                rtf = rtf or d
+                except Exception:
+                    html = rtf = None
+                threading.Thread(target=self.engine.clipboard_rich, args=(text, html, rtf, False, "this machine", n),
+                                 daemon=True).start()
+            elif text is not None or secret:
+                threading.Thread(target=self.engine.clipboard_changed, args=(text, bool(secret), "this machine", n),
+                                 daemon=True).start()
+            elif self.cb.wait_is_image_available():
+                self.cb.request_image(got_image)
+
+        def got_image(cb, pixbuf):
+            if pixbuf is None:
+                return
+            ok, data = pixbuf.save_to_bufferv("png", [], [])
+            if ok:
+                threading.Thread(target=self.engine.clipboard_image, daemon=True,
+                                 args=(bytes(data), "image/png", pixbuf.get_width(), pixbuf.get_height(), "this machine", n)).start()
+        def got_uris(cb, uris):
+            # 0.4.14: files copied in the file manager
+            paths = [GLib.filename_from_uri(u)[0] for u in (uris or []) if u.startswith("file://")]
+            if not paths:
+                return self.cb.request_text(got_text)
+            threading.Thread(target=self.engine.clipboard_paths, args=(paths, "this machine", n), daemon=True).start()
+
+        if self.engine:
+            if not secret and self.cb.wait_is_uris_available():
+                self.cb.request_uris(got_uris)
+            else:
+                self.cb.request_text(got_text)
+
+    def write_text(self, text, kind="Text"):
+        self._tell(*self._text_title(kind, text))
+
+        def go():
+            self.ignore_until = time.time() + 0.5
+            self.holds_remote = True
+            self.cb.set_text(text, -1)
+            self.cb.store()
+            return False
+        GLib.idle_add(go)
+
+    def write_rich(self, text, html, rtf):
+        """0.4.15: formatted text. This Linux app pastes it as plain text (it still sends formatting it copies)."""
+        self.write_text(text, "Formatted text")
+
+    def _receive_dir(self):
+        keep = self.engine.keep_seconds() if self.engine else 120
+        clean_received(keep)
+        d = os.path.join(RECEIVE_ROOT, time.strftime("%Y-%m-%d %H.%M.%S"))
+        n = 2
+        while os.path.exists(d):
+            d = os.path.join(RECEIVE_ROOT, time.strftime("%Y-%m-%d %H.%M.%S") + f" {n}"); n += 1
+        os.makedirs(d, exist_ok=True)
+        return d, keep
+
+    def _put_files(self, paths, d, keep):
+        """Puts received files on the clipboard as files (text/uri-list through wl-copy or xclip, which the file
+        manager pastes), or as their paths when neither is installed. They are removed when the keep time runs out."""
+        threading.Timer(keep, lambda: (__import__("shutil").rmtree(d, ignore_errors=True),
+                                       self.engine and self.engine._log(what="files removed",
+                                                                         note=f"received files no longer kept (after {keep:.0f} s)"))).start()
+        if not paths:
+            return
+        uris = "\r\n".join(GLib.filename_to_uri(p, None) for p in paths) + "\r\n"
+        self.ignore_until = time.time() + 1.0
+        self.holds_remote = True
+        self.wgen = gen = getattr(self, "wgen", 0) + 1
+        threading.Timer(keep, lambda: self.wgen == gen and setattr(self, "holds_remote", False)).start()
+        for cmd in (["wl-copy", "--type", "text/uri-list"], ["xclip", "-selection", "clipboard", "-t", "text/uri-list"]):
+            try:
+                subprocess.run(cmd, input=uris.encode(), timeout=3, check=True,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                return
+            except Exception:
+                continue
+        self.write_text("\n".join(paths))
+
+    def write_files(self, bundle):
+        """Received files and folders: kept ready under their exact names (a .zip for any the disk refuses) and put
+        on the clipboard as files."""
+        u = unpack_bundle(bundle)
+        if not u:
+            return
+        d, keep = self._receive_dir()
+        tops, zipped = place_bundle(d, *u)
+        self._tell(files_title([os.path.basename(t) for t in tops], len(u[0]), sum(len(x) for _, x, _ in u[0])))
+        if zipped and self.engine:
+            self.engine._log(what="note", note="kept in a .zip (the disk refused the name): " +
+                             "; ".join(f"{o} -> {os.path.basename(z)}" for o, z in zipped))
+        self._put_files(tops, d, keep)
+
+    def write_offer(self, meta, manifest):
+        """0.4.15: files another machine sends when pasted. This Linux app can't wait for the paste, so it fetches
+        them at once and then puts them on the clipboard."""
+        def go():
+            d, _ = self._receive_dir()
+            man = parse_manifest(manifest)
+            title = files_title(top_level(*man), len(man[0]), sum(z for _, z, _ in man[0])) if man else "files"
+            self._tell(title)
+            paths, why = self.engine.fetch_offer(meta, manifest, d, started=lambda tr: self._tell(title, None, tr))
+            # kept 15 minutes either way: a part that arrived is used again if the same files are copied again
+            self._put_files(paths or [], d, OFFER_WINDOW)
+        threading.Thread(target=go, daemon=True).start()
+
+    def write_image(self, data, mime):
+        fmt = {"image/png": "PNG", "image/jpeg": "JPEG", "image/gif": "GIF"}.get(mime, "Picture")
+        self._tell(f"{fmt}, {human(len(data))}")
+
+        def go():
+            try:
+                loader = GdkPixbuf.PixbufLoader()
+                loader.write(data)
+                loader.close()
+                self.ignore_until = time.time() + 0.5
+                self.holds_remote = True
+                self.cb.set_image(loader.get_pixbuf())
+                self.cb.store()
+            except Exception as ex:
+                self.engine._log(what="failed", note=f"could not put the picture on the clipboard: {ex}")
+            return False
+        GLib.idle_add(go)
+
+
+class Shell:
+    def __init__(self, store, config_dir, transports):
+        self.cache = os.path.join(config_dir, "icons")
+        os.makedirs(self.cache, exist_ok=True)
+        self.clip = Clipboard()
+        self.e = Engine(store, self.clip, self, log_path=os.path.join(config_dir, "log.jsonl"))
+        self.clip.engine = self.e
+        self.clip.notice = Notice(self.e)
+        self.lan, self.ble = transports(self.e)
+        self._dirty = True
+        self._last_icon = None
+        self._build_window()
+        self._build_tray()
+        GLib.timeout_add(100, self._tick)
+
+    # ---- engine callbacks (any thread) -------------------------------------------------------------------
+    def state_changed(self): self._dirty = True
+    def transfer(self, t): self._dirty = True
+    def removed_from_group(self): GLib.idle_add(self._info, "This machine was removed from the group.")
+
+    def log(self, line):
+        GLib.idle_add(self._append_log, line)
+
+    def join_request(self, peer, sas, respond):
+        def ask():
+            d = Gtk.MessageDialog(transient_for=self.win, modal=True, message_type=Gtk.MessageType.QUESTION,
+                                  buttons=Gtk.ButtonsType.NONE,
+                                  text=f"{peer['name']} wants to join")
+            d.format_secondary_text(f"Check that it shows the same number:\n\n{sas[:3]} {sas[3:]}")
+            d.add_buttons("Don't allow", Gtk.ResponseType.NO, "Approve", Gtk.ResponseType.YES)
+            self.win.present()
+            ok = d.run() == Gtk.ResponseType.YES
+            d.destroy()
+            respond(ok)
+            return False
+        GLib.idle_add(ask)
+
+    # ---- window ------------------------------------------------------------------------------------------
+    def _build_window(self):
+        """0.4.21: the radar, then every setting in titled cards (everyday first, troubleshooting last): the same
+        layout as the Mac and Windows settings windows and ClipBridge's tab in BoostBar."""
+        w = self.win = Gtk.Window(title="ClipBridge Beta")
+        w.set_default_size(520, 760)
+        w.connect("delete-event", lambda *a: w.hide() or True)
+        sw = Gtk.ScrolledWindow()
+        w.add(sw)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin=16)
+        sw.add(box)
+        self.radar = Radar(self.e)
+        box.pack_start(self.radar, False, False, 0)
+
+        def card(title, *items):
+            f = Gtk.Frame()
+            lab = Gtk.Label()
+            lab.set_markup(f"<b>{title}</b>")
+            f.set_label_widget(lab)
+            inner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin=10)
+            for it in items:
+                inner.pack_start(it, False, False, 0)
+            f.add(inner)
+            box.pack_start(f, False, False, 4)
+
+        def row(*items):
+            r = Gtk.Box(spacing=8)
+            for it in items:
+                r.pack_start(it, False, False, 0)
+            return r
+
+        def check(label, on, fn):
+            c = Gtk.CheckButton(label=label)
+            c.set_active(bool(on))
+            c.connect("toggled", lambda b: fn(b.get_active()))
+            return c
+
+        def pick(label, items, current, fn):
+            c = Gtk.ComboBoxText()
+            for key, text in items:
+                c.append(str(key), text)
+            c.set_active_id(str(current))
+            c.connect("changed", lambda x: x.get_active_id() and fn(x.get_active_id()))
+            return row(Gtk.Label(label=label), c), c
+
+        def button(label, fn):
+            b = Gtk.Button(label=label)
+            b.connect("clicked", fn)
+            return b
+
+        def note(text):
+            l = Gtk.Label(label=text, xalign=0)
+            l.set_line_wrap(True)
+            l.get_style_context().add_class("dim-label")
+            return l
+
+        e = self.e
+        self.status = Gtk.Label(xalign=0)
+        self.status.set_line_wrap(True)
+        self.pause = check("Pause ClipBridge", e.store.get("paused"), lambda on: (e.store.set("paused", on), self.state_changed()))
+        card("Status", self.status, self.pause,
+             row(button("Add a machine...", self._hold), button("Speed test...", self._speed_test)))
+        self.machines = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        self._machines_key = None
+        card("Machines", self.machines)
+        keep, _ = pick("Keep copies for", ((120, "2 minutes (like Apple's own sync)"), (300, "5 minutes"), (900, "15 minutes")),
+                       e.keep_seconds(), lambda v: e.store.set("keep_time", int(v)))
+        notice, _ = pick("Notice", (("every", "Every copy and paste"), ("slow", "Only transfers over 1 second"), ("off", "Off")),
+                         e.paste_notice(), lambda v: e.store.set("paste_notice", v))
+        card("Copying", check("Send formatting with text", not e.plain_only(), lambda on: e.store.set("plain_only", not on)),
+             keep, notice, note("A copy from another machine turns the paperclip green while it's ready to paste."))
+        net, _ = pick("Send right away up to", [(mb, "1 GB" if mb == 1024 else f"{mb} MB") for mb in NETWORK_CHOICES_MB],
+                      e.network_limit() // (1024 * 1024), lambda v: e.store.set("network_limit_mb", int(v)))
+        card("Big files", net, check("No size limit for files sent when pasted", e.unlimited_files(),
+                                     lambda on: e.store.set("unlimited_files", on)),
+             note("Small copies travel as soon as you copy. This Linux machine fetches bigger files as soon as they're "
+                  "offered, since it can't wait for the paste."))
+        route, _ = pick("Send by", (("auto", "Fastest connection"), ("network", "Network only"), ("bluetooth", "Bluetooth only")),
+                        e.route_mode(), lambda v: (e.store.set("route_mode", v), self.state_changed()))
+        self.reach = check("Reachable from other networks", e.reachable_enabled(),
+                           lambda on: (e.set_reachable(on), self.state_changed()))
+        self.reach.set_tooltip_text("Asks your router to forward a port to this machine, so members on other networks "
+                                    "can connect straight to it. Only group members can use the connection.")
+        card("Connection", route, self.reach)
+        level, _ = pick("Show in the tray", [(i + 1, t) for i, t in enumerate(LEVELS)], int(e.store.get("display_level", 2)),
+                        lambda v: (e.store.set("display_level", int(v)), self.state_changed()))
+        card("Tray", level)
+        trace = button("Bluetooth trace for 5 minutes", lambda b: (
+            e.trace_toggle(), b.set_label("Stop the Bluetooth trace" if e.tracing() else "Bluetooth trace for 5 minutes")))
+        logsw = Gtk.ScrolledWindow()
+        logsw.set_size_request(-1, 180)
+        self.logview = Gtk.TextView(editable=False, monospace=True)
+        logsw.add(self.logview)
+        exp = Gtk.Expander(label="Log")
+        exp.add(logsw)
+        card("Troubleshooting", row(button("Export log...", self._export), trace),
+             check("Show content in the log", e.show_content, lambda on: setattr(e, "show_content", on)),
+             check("Watch only (log copies, send nothing)", e.watch_only, lambda on: setattr(e, "watch_only", on)), exp)
+        sw.show_all()
+
+    def _refresh_machines(self):
+        e = self.e
+        kinds = e.link_kinds()
+        key = (tuple(kinds), bool(e.group))
+        if key == self._machines_key:
+            return
+        self._machines_key = key
+        for c in self.machines.get_children():
+            self.machines.remove(c)
+        if not kinds:
+            l = Gtk.Label(label="No machines yet. Choose Add a machine above." if not e.group
+                          else "No other machines in the group yet.", xalign=0)
+            self.machines.pack_start(l, False, False, 0)
+        for mid, name, ble, net in kinds:
+            how = "not linked" if not (ble or net) else "linked by " + " and ".join(
+                x for x, on in (("network", net), ("Bluetooth", ble)) if on)
+            r = Gtk.Box(spacing=8)
+            lab = Gtk.Label(label=f"{name}: {how}", xalign=0)
+            lab.set_ellipsize(3)
+            r.pack_start(lab, True, True, 0)
+            b = Gtk.Button(label="Remove...")
+            b.connect("clicked", lambda _b, m=mid: self._remove(m))
+            r.pack_start(b, False, False, 0)
+            self.machines.pack_start(r, False, False, 0)
+        if e.group:
+            b = Gtk.Button(label="Leave group...")
+            b.connect("clicked", self._leave)
+            self.machines.pack_start(b, False, False, 0)
+        self.machines.show_all()
+
+    def _remove(self, mid):
+        d = Gtk.MessageDialog(transient_for=self.win, modal=True, message_type=Gtk.MessageType.QUESTION,
+                              buttons=Gtk.ButtonsType.OK_CANCEL, text=f"Remove {self.e.name_of(mid)} from the group?")
+        d.format_secondary_text("It will be refused by every other machine from now on.")
+        ok = d.run() == Gtk.ResponseType.OK
+        d.destroy()
+        if ok:
+            threading.Thread(target=self.e.remove_member, args=(mid,), daemon=True).start()
+
+    def _build_tray(self):
+        self.ind = None
+        if AppIndicator is None:
+            self.win.present()
+            return
+        self.ind = AppIndicator.Indicator.new("clipbridge-beta", icon_file(self.cache, "alone"),
+                                              AppIndicator.IndicatorCategory.APPLICATION_STATUS)
+        self.ind.set_status(AppIndicator.IndicatorStatus.ACTIVE)
+        m = Gtk.Menu()
+        for label, fn in (("ClipBridge settings...", lambda *a: self.win.present()),
+                          ("Add a machine...", lambda *a: self._hold()),
+                          ("Pause / resume", lambda *a: self.pause.set_active(not self.pause.get_active())),
+                          ("Quit", lambda *a: Gtk.main_quit())):
+            it = Gtk.MenuItem(label=label)
+            it.connect("activate", fn)
+            m.append(it)
+        m.show_all()
+        self.ind.set_menu(m)
+
+    # ---- refresh -----------------------------------------------------------------------------------------
+    def _tick(self):
+        tr = self.e.active_transfer()
+        green = bool(self.clip and self.clip.holds_remote)
+        if green != getattr(self, "_green", False):
+            self._green = green
+            self._dirty = True
+        if tr or self._dirty:
+            self._dirty = False
+            self._refresh(tr)
+        return True
+
+    def _recent(self):
+        """The transfer to show: the active one, or one that ended within the last second."""
+        tr = self.e.active_transfer()
+        if tr:
+            return tr
+        done = [t for t in self.e.transfers.values() if t.finished and time.time() - t.finished < 1.0
+                and (t.finished - t.started) > 0.3]
+        return max(done, key=lambda t: t.finished) if done else None
+
+    def _refresh(self, tr):
+        e = self.e
+        st = e.status()
+        level = int(e.store.get("display_level", 2))
+        show = self._recent()
+        if show and (time.time() - show.started) < 0.3 and show.state == "active":
+            show = None                      # the bar only appears for transfers longer than a third of a second
+        if self.ind:
+            if level == 1 or st == "off":
+                self.ind.set_status(AppIndicator.IndicatorStatus.PASSIVE)
+            else:
+                self.ind.set_status(AppIndicator.IndicatorStatus.ACTIVE)
+                state = {"ready": "ready", "alone": "alone", "paused": "paused"}[st]
+                green = bool(self.clip and self.clip.holds_remote)
+                icon = (icon_file(self.cache, state, int(show.fraction * 10), show.direction, green) if show
+                        else icon_file(self.cache, state, green=green))
+                if icon != self._last_icon:
+                    self._last_icon = icon
+                    self.ind.set_icon_full(icon, "ClipBridge")
+                left = show.seconds_left() if show and show.state == "active" else None
+                self.ind.set_label(f"{int(left)}s" if (level >= 3 and left is not None) else "", "")
+            if level == 4 and tr and (time.time() - tr.started) > 0.3 and not self.win.get_visible():
+                self._auto_opened = True
+                self.win.show()
+            elif getattr(self, "_auto_opened", False) and not tr and not show:
+                self._auto_opened = False
+                self.win.hide()
+        head = {"off": "Off: no machines yet. Choose Add a machine to pair one.",
+                "paused": "Paused: copies stay on this machine.", "alone": "On. No other machine is reachable right now.",
+                "ready": "On."}[st]
+        inv = e.invite_open()
+        if inv:
+            head += f"\nInvite code: {inv['code'][:4]} {inv['code'][4:]}   ({int(inv['until'] - time.time())} s left)"
+        if e.reachable_enabled():
+            head += f"\nReachable from other networks: {e.reach_status()[1]}"
+        if self.ble is not None and not getattr(self.ble, "ok", False):
+            head += f"\n{self.ble.note}"
+        self.status.set_text(head)
+        self._refresh_machines()
+
+    def _draw_chart(self, area, ctx):
+        tr = self.e.active_transfer()
+        w, h = area.get_allocated_width(), area.get_allocated_height()
+        ctx.set_source_rgb(0.1, 0.1, 0.12)
+        ctx.paint()
+        if not tr or len(tr.samples) < 2:
+            return
+        pts, prev = [], tr.samples[0]
+        for s in tr.samples[1:]:
+            if s[0] - prev[0] >= 0.25:
+                pts.append((s[0], (s[1] - prev[1]) / (s[0] - prev[0])))
+                prev = s
+        if not pts:
+            return
+        top = max(r for _, r in pts) or 1
+        span = max(pts[-1][0], 1.0)
+        ctx.set_source_rgb(0.25, 0.75, 1.0)
+        ctx.set_line_width(2)
+        for i, (t, r) in enumerate(pts):
+            x, y = t / span * (w - 8) + 4, h - 6 - r / top * (h - 24)
+            ctx.line_to(x, y) if i else ctx.move_to(x, y)
+        ctx.stroke()
+        ctx.set_source_rgb(0.8, 0.8, 0.8)
+        ctx.move_to(6, 14)
+        ctx.show_text(f"peak {human(top)}/s")
+
+    def _append_log(self, line):
+        buf = self.logview.get_buffer()
+        keys = ("what", "src", "kind", "peer_name", "size", "sha", "ctr", "clip_counter", "secs", "rate", "to", "note", "content")
+        text = line["time"][11:] + "  " + "  ".join(f"{k}={line[k]}" for k in keys if k in line)
+        buf.insert(buf.get_end_iter(), text + "\n")
+        if buf.get_line_count() > 400:
+            buf.delete(buf.get_start_iter(), buf.get_iter_at_line(100))
+        return False
+
+    # ---- actions -----------------------------------------------------------------------------------------
+    def _info(self, text):
+        d = Gtk.MessageDialog(transient_for=self.win, modal=True, message_type=Gtk.MessageType.INFO,
+                              buttons=Gtk.ButtonsType.OK, text=text)
+        d.run()
+        d.destroy()
+        return False
+
+    def _hold(self, *a):
+        HoldWindow(self).win.present()
+
+    def _add(self, *a):
+        self.e.start_invite()
+        self.win.present()
+
+    def _leave(self, *a):
+        self.e.leave_group()
+
+    def _join(self, *a):
+        d = Gtk.Dialog(title="Join a group", transient_for=self.win, modal=True)
+        d.add_buttons("Cancel", Gtk.ResponseType.CANCEL, "Join", Gtk.ResponseType.OK)
+        code = Gtk.Entry(placeholder_text="Invite code from the other machine")
+        addr = Gtk.Entry(placeholder_text="Optional: its IP address")
+        for x in (code, addr):
+            d.get_content_area().pack_start(x, False, False, 6)
+        d.show_all()
+        ok = d.run() == Gtk.ResponseType.OK
+        c, ip = code.get_text(), addr.get_text().strip()
+        d.destroy()
+        if not ok or len(C.normalize_code(c)) != 8:
+            return
+        number = {}
+
+        def show_sas(sas, peer):
+            number["d"] = True
+            GLib.idle_add(self.status.set_text, f"Joining {peer['name']}. Check the number on that machine: {sas[:3]} {sas[3:]}\nWaiting for Approve there.")
+
+        def run():
+            if ip:
+                pipe = self.lan.find_invite(C.invite_key(c), 5, address=(ip, 47866))
+                res = "not found" if pipe is None else ("ok" if self.e.join_with_pipe(pipe, C.invite_key(c), show_sas) else "failed")
+            else:
+                res = self.e.join(c, show_sas)
+            msg = {"ok": "Joined.", "failed": "Joining did not complete (declined, timed out, or the numbers did not match).",
+                   "not found": "No machine with that code was found. If both machines are on the same network, "
+                                "this network may block machines from talking to each other."}[res]
+            GLib.idle_add(self._info, msg)
+            self.state_changed()
+        threading.Thread(target=run, daemon=True).start()
+
+    def _speed_test(self, *a):
+        SpeedWindow(self).win.present()
+
+    def _export(self, *a):
+        path = os.path.expanduser(f"~/clipbridge-log-{self.e.me['name'].replace(' ', '_')}-{time.strftime('%Y%m%d-%H%M%S')}.jsonl")
+        with open(path, "w") as f:
+            for line in self.e.log_lines:
+                f.write(json.dumps(line) + "\n")
+        self._info(f"Saved {path}")
+
+
+def rate_text(v):
+    if not v:
+        return "-"
+    return f"{v / 1048576:.2f} MB/s" if v >= 1048576 else f"{v / 1024:.1f} KB/s"
+
+
+class SpeedWindow:
+    """Live speed test: choose a machine, test the network or Bluetooth link, watch it run."""
+
+    def __init__(self, shell):
+        self.sh, self.e = shell, shell.e
+        self.running = False
+        self.stop = False
+        w = self.win = Gtk.Window(title="ClipBridge Speed Test", transient_for=shell.win)
+        w.set_default_size(520, 360)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin=12)
+        w.add(box)
+        row = Gtk.Box(spacing=6)
+        box.pack_start(row, False, False, 0)
+        row.pack_start(Gtk.Label(label="Machine"), False, False, 0)
+        self.who = Gtk.ComboBoxText()
+        for m in self.e.members():
+            self.who.append(m["id"], m["name"])
+        self.who.set_active(0)
+        self.who.connect("changed", lambda *_: self._links())
+        row.pack_start(self.who, True, True, 0)
+        row = Gtk.Box(spacing=6)
+        box.pack_start(row, False, False, 0)
+        self.net = Gtk.Button(label="Test network (10 MB)")
+        self.net.connect("clicked", lambda *_: self._start("network"))
+        self.ble = Gtk.Button(label="Test Bluetooth (256 KB)")
+        self.ble.connect("clicked", lambda *_: self._start("bluetooth"))
+        self.both = Gtk.Button(label="Test both roles")
+        self.both.set_tooltip_text("Bluetooth test with the current side connecting, then with the other side connecting")
+        self.both.connect("clicked", lambda *_: self._both())
+        self.halt = Gtk.Button(label="Stop")
+        self.halt.connect("clicked", lambda *_: setattr(self, "stop", True))
+        for x in (self.net, self.ble, self.both, self.halt):
+            row.pack_start(x, False, False, 0)
+        row = Gtk.Box(spacing=6)
+        box.pack_start(row, False, False, 0)
+        row.pack_start(Gtk.Label(label="Bluetooth role (testing)"), False, False, 0)
+        self.role = Gtk.ComboBoxText()
+        for k, v in (("auto", "Automatic"), ("me", "This machine connects"), ("other", "The other machine connects")):
+            self.role.append(k, v)
+        self.role.set_active_id(self.e.ble_role_setting())
+        self.role.connect("changed", lambda c: threading.Thread(
+            target=self.e.set_ble_role_setting, args=(c.get_active_id(),), daemon=True).start())
+        row.pack_start(self.role, False, False, 0)
+        self.links = Gtk.Label(xalign=0)
+        self.status = Gtk.Label(xalign=0)
+        self.bar = Gtk.ProgressBar()
+        self.live = Gtk.Label(xalign=0)
+        self.live.set_markup("<big> </big>")
+        for x in (self.links, self.status, self.bar, self.live):
+            box.pack_start(x, False, False, 0)
+        sw = Gtk.ScrolledWindow()
+        self.results = Gtk.TextView(editable=False)
+        sw.add(self.results)
+        box.pack_start(sw, True, True, 0)
+        box.show_all()
+        self._links()
+        GLib.timeout_add(500, self._tick)
+
+    def _mid(self):
+        return self.who.get_active_id()
+
+    def _links(self):
+        mid = self._mid()
+        if not mid:
+            self.links.set_text("No other machine in the group yet.")
+            self.net.set_sensitive(False)
+            self.ble.set_sensitive(False)
+            self.both.set_sensitive(False)
+            return
+        net, ble = self.e.has_session(mid, "network"), self.e.has_session(mid, "bluetooth")
+        self.links.set_text(f"Network: {'connected' if net else 'not connected'}     "
+                            f"Bluetooth: {'connected' if ble else 'not connected'}     "
+                            f"Copies go by: {(self.e.route(mid) or 'nothing').capitalize()}")
+        self.net.set_sensitive(net and not self.running)
+        self.ble.set_sensitive(ble and not self.running)
+        self.both.set_sensitive(ble and not self.running)
+        self.halt.set_sensitive(self.running)
+
+    def _tick(self):
+        if not self.win.get_visible():
+            return False
+        if not self.running:
+            self._links()
+        return True
+
+    def _both(self):
+        mid = self._mid()
+        if not mid or self.running:
+            return
+        self.running, self.stop = True, False
+        self._links()
+
+        def progress(phase, done, total, rate, elapsed, note):
+            GLib.idle_add(lambda: (self.status.set_text(f"Bluetooth: {phase} {done // 1024} of {total // 1024} KB"
+                                                        + (f"  ({note})" if note else "")),
+                                   self.bar.set_fraction(done / total if total else 0),
+                                   self.live.set_markup(f"<big><b>{rate_text(rate)}</b></big>"), False)[-1])
+
+        def run():
+            out = self.e.speed_test_both_roles(mid, progress, lambda: self.stop)
+            name = self.e.name_of(mid)
+            lines = [f"{time.strftime('%H:%M:%S')}  Bluetooth, both roles:"]
+            for who, r in out:
+                lines.append(f"    {who}: " + (f"ping {r['ping_ms']:.0f} ms, to {name} {rate_text(r.get('up'))}, "
+                                                f"from {name} {rate_text(r.get('down'))}" if r and r.get("ping_ms")
+                                                else (self.e.last_speed_note or "not tested")))
+
+            def done():
+                buf = self.results.get_buffer()
+                buf.insert(buf.get_end_iter(), "\n".join(lines) + "\n")
+                self.status.set_text("Stopped." if self.stop else "Done.")
+                self.running = False
+                self._links()
+                return False
+            GLib.idle_add(done)
+        threading.Thread(target=run, daemon=True).start()
+
+    def _start(self, kind):
+        mid = self._mid()
+        if not mid or self.running:
+            return
+        self.running, self.stop = True, False
+        self._links()
+        name = self.e.name_of(mid)
+        words = {"ping": "Round trip", "up": "Sending", "down": "Receiving"}
+
+        def progress(phase, done, total, rate, elapsed, note):
+            def show():
+                if phase == "ping":
+                    self.status.set_text(f"{kind.capitalize()} to {name}: {note}")
+                    self.bar.set_fraction(0)
+                    return False
+                self.status.set_text(f"{kind.capitalize()} to {name}: {words[phase]} {done / 1048576:.2f} of "
+                                     f"{total / 1048576:.2f} MB, {elapsed:.1f} s" + (f"  ({note})" if note else ""))
+                self.bar.set_fraction(done / total if total else 0)
+                self.live.set_markup(f"<big><b>{words[phase]} {rate_text(rate)}</b></big>")
+                return False
+            GLib.idle_add(show)
+
+        def run():
+            r = self.e.speed_test(mid, kind, progress, lambda: self.stop)
+            if r is None:
+                line = f"{kind.capitalize()} to {name}: " + (self.e.last_speed_note or f"not connected by {kind}.")
+            else:
+                sz = lambda d: f"{r.get(d + '_size', 0) / 1048576:g} MB" if r.get(d + '_size', 0) >= 1048576 else f"{r.get(d + '_size', 0) // 1024} KB"
+                line = (f"{time.strftime('%H:%M:%S')}  {kind.capitalize()} to {name}: "
+                        f"ping {r['ping_ms']:.0f} ms, " if r["ping_ms"] else f"{time.strftime('%H:%M:%S')}  {kind.capitalize()} to {name}: ping failed, ")
+                line += f"sending {rate_text(r.get('up'))} ({sz('up')}), receiving {rate_text(r.get('down'))} ({sz('down')})"
+                if r["fallback"]:
+                    line += ". Slow link: tested with the smaller size."
+                if kind == "bluetooth" and r.get("up"):
+                    line += f" A 4 MB copy would take about {4 * 1048576 / r['up']:.0f} s."
+
+            def done():
+                buf = self.results.get_buffer()
+                buf.insert(buf.get_end_iter(), line + "\n")
+                self.status.set_text("Stopped." if self.stop else "Done.")
+                self.running = False
+                self._links()
+                return False
+            GLib.idle_add(done)
+        threading.Thread(target=run, daemon=True).start()

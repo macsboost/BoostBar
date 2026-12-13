@@ -374,6 +374,8 @@ def snapshot_ui(out):
     app.indicator = app.status_icon = None
     app.check_updates = lambda u: None
     app.about = lambda: None
+    from . import clipbridge_host
+    app.clipbridge = clipbridge_host.ClipBridgeHost(app)      # off, as on a fresh install
     from .settings_window import SettingsWindow
     win = SettingsWindow(app)
     nb = win.get_child()
@@ -425,6 +427,9 @@ def snapshot_radar(out):
 def run(argv):
     if '--selftest' in argv:
         return selftest()
+    if '--clipbridge-selftest' in argv:
+        from . import clipbridge_host
+        return clipbridge_host.selftest()
     if '--snapshot' in argv:
         return snapshot(argv[argv.index('--snapshot') + 1])
     if '--snapshot-radar' in argv:

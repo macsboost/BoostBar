@@ -5,11 +5,11 @@ import AppKit
 ///                                ▼ 340 KB/s   OUT   ● ●   ← disk LEDs
 final class StatusGraphView: NSView {
     enum AwakeState { case normal, keepAwake, lidAwake }
-    enum Target: Equatable { case network(String?), battery, disk(String), cpu, gpu, memory, thermal, boost, alerts, weather, lightSwitch, snowSwitch }
+    enum Target: Equatable { case network(String?), battery, disk(String), cpu, gpu, memory, thermal, boost, alerts, weather, lightSwitch, snowSwitch, clipbridge }
 
     /// The reorderable pieces of the status item.
-    enum Segment: String, CaseIterable { case eyes, network, battery, disks, cpu, gpu, memory, thermal, boost, weather, lights }
-    static let defaultOrder: [Segment] = [.eyes, .network, .battery, .cpu, .gpu, .memory, .disks, .weather, .boost, .thermal, .lights]
+    enum Segment: String, CaseIterable { case eyes, network, battery, disks, cpu, gpu, memory, thermal, boost, weather, clipbridge, lights }
+    static let defaultOrder: [Segment] = [.eyes, .network, .battery, .cpu, .gpu, .memory, .disks, .weather, .boost, .thermal, .clipbridge, .lights]
 
     /// Left-to-right order of the segments (drag one to change it).
     var order: [Segment] = StatusGraphView.defaultOrder
@@ -159,6 +159,7 @@ final class StatusGraphView: NSView {
         case .boost: return showBoost
         case .weather: return showWeather
         case .lights: return showLights
+        case .clipbridge: return showClip
         }
     }
     /// How many pieces are switched on (squeezed out or not).
@@ -180,6 +181,16 @@ final class StatusGraphView: NSView {
     private(set) var lightSwitchRect = NSRect.zero
     private(set) var snowSwitchRect = NSRect.zero
     var onLightsClick: (() -> Void)?
+    /// ClipBridge's paperclip: shown, how it looks, and what a click does (opens its Settings tab).
+    var showClip = false
+    /// "ready", "alone" (no other machine linked), "paused" or "off".
+    var clipState = "ready"
+    /// Green while the clipboard holds a copy from another machine.
+    var clipGlow = false
+    /// During a transfer: how far along, "send" or "recv", and "active", "done", "failed" or "cancelled".
+    var clipBar: (fraction: Double, direction: String, state: String)?
+    private(set) var clipRect = NSRect.zero
+    var onClipClick: (() -> Void)?
     var onSnowClick: (() -> Void)?
     var onDragBegan: (() -> Void)?
     var onReorder: (([Segment]) -> Void)?
@@ -456,7 +467,7 @@ final class StatusGraphView: NSView {
 
     private var showsBattery: Bool { showBattery && battery != nil }
     private var showsDisks: Bool { showDisks && !leds.isEmpty }
-    private var showsAnything: Bool { showNetwork || showsBattery || showsDisks || showEyes || showCPU || showGPU || showMemory || showThermal || showBoost || showWeather || showLights }
+    private var showsAnything: Bool { showNetwork || showsBattery || showsDisks || showEyes || showCPU || showGPU || showMemory || showThermal || showBoost || showWeather || showLights || showClip }
 
     /// Segment rects in this view's coordinates.
     private(set) var networkRect = NSRect.zero
@@ -488,7 +499,7 @@ final class StatusGraphView: NSView {
     func layoutSegments(height h: CGFloat) -> CGFloat {
         laidOutHeight = h
         var x = Self.pad
-        alertRect = .zero; memoryRect = .zero; thermalRect = .zero; boostRect = .zero; weatherRect = .zero; lightsRect = .zero; lightSwitchRect = .zero; snowSwitchRect = .zero
+        alertRect = .zero; memoryRect = .zero; thermalRect = .zero; boostRect = .zero; weatherRect = .zero; clipRect = .zero; lightsRect = .zero; lightSwitchRect = .zero; snowSwitchRect = .zero
         if alertBadge {
             alertRect = NSRect(x: x, y: 0, width: Self.badgeWidth, height: h)
             x += Self.badgeWidth + 1
@@ -610,6 +621,13 @@ final class StatusGraphView: NSView {
                     lightsRect = lightSwitchRect.union(snowSwitchRect)
                     x = lightsRect.maxX
                 }
+            case .clipbridge:
+                if showClip {
+                    gap(4)
+                    label("CLP")
+                    clipRect = NSRect(x: x, y: 0, width: 16 + (clipBar == nil ? 0 : 29), height: h)
+                    x = clipRect.maxX
+                }
             case .weather:
                 if showWeather {
                     // the glyph has air of its own in its column, so less of a gap than the gauges need
@@ -662,6 +680,7 @@ final class StatusGraphView: NSView {
         if thermalRect.insetBy(dx: -2, dy: 0).contains(p) { return .thermal }
         if boostRect.insetBy(dx: -2, dy: 0).contains(p) { return .boost }
         if weatherRect.insetBy(dx: -2, dy: 0).contains(p) { return .weather }
+        if clipRect.insetBy(dx: -2, dy: 0).contains(p) { return .clipbridge }
         if alertRect.insetBy(dx: -2, dy: 0).contains(p) { return .alerts }
         if diskRect.insetBy(dx: -2, dy: 0).contains(p) {
             // nearest LED to the pointer
@@ -686,6 +705,7 @@ final class StatusGraphView: NSView {
         case .alerts: r = alertRect
         case .lightSwitch: r = lightSwitchRect
         case .snowSwitch: r = snowSwitchRect
+        case .clipbridge: r = clipRect
         case .disk(let k): r = ledRects.first(where: { $0.key == k })?.rect.insetBy(dx: -4, dy: -8) ?? diskRect
         }
         guard !r.isEmpty else { return nil }
@@ -705,6 +725,7 @@ final class StatusGraphView: NSView {
         case .boost: return boostRect
         case .weather: return weatherRect
         case .lights: return lightsRect
+        case .clipbridge: return clipRect
         }
     }
 
@@ -760,6 +781,7 @@ final class StatusGraphView: NSView {
     private func click(_ seg: Segment?, at p: NSPoint? = nil) {
         if seg == .eyes, let open = onEyesClick { open(); return }
         if seg == .weather, let open = onWeatherClick { open(); return }
+        if seg == .clipbridge, let open = onClipClick { open(); return }
         if seg == .lights {
             let which = p.flatMap(switchAt) ?? (showLightSwitch ? .lightSwitch : .snowSwitch)
             if which == .snowSwitch, let flip = onSnowClick { flip(); return }
@@ -997,6 +1019,7 @@ final class StatusGraphView: NSView {
         if showThermal, vis(thermalRect) { drawThermal(in: thermalRect, label: label, font: font) }
         if showBoost, vis(boostRect) { drawGauge(in: boostRect, value: boostLevel, plate: boostPlate, name: boostLabel) }
         if showWeather, vis(weatherRect) { drawWeather(in: weatherRect, label: label) }
+        if showClip, vis(clipRect) { drawClip(in: clipRect, label: label) }
         if showLights, vis(lightsRect) {
             if !lightSwitchRect.isEmpty { LightSwitchArt.draw(in: lightSwitchRect, on: lightsOn, decorator: lightsDecorator) }
             if !snowSwitchRect.isEmpty { LightSwitchArt.draw(in: snowSwitchRect, on: snowOn, decorator: lightsDecorator, snow: true) }
@@ -1706,6 +1729,25 @@ final class StatusGraphView: NSView {
     }
 
     /// The glyph, tinted like the text; the reading beside it; a dot at the glyph's shoulder when more is going on.
+    /// ClipBridge's paperclip, standing upright (green while a copy from another machine is ready to paste, dim with no
+    /// machine linked, struck through while paused), then during a transfer a bar that fills left to right when sending
+    /// and right to left when receiving.
+    private func drawClip(in r: NSRect, label: NSColor) {
+        let color = clipGlow ? NSColor.systemGreen : (clipState == "ready" ? label : label.withAlphaComponent(0.45))
+        ClipArt.paperclip(at: NSPoint(x: r.minX - 1, y: (r.height - 18) / 2), color: color, slashed: clipState == "paused")
+        guard let b = clipBar else { return }
+        let bad = b.state == "failed" || b.state == "cancelled"
+        let f = NSRect(x: r.minX + 17, y: r.midY - 4, width: 26, height: 8)
+        (bad ? NSColor.systemRed : label.withAlphaComponent(0.6)).setStroke()
+        let frame = NSBezierPath(roundedRect: f, xRadius: 2, yRadius: 2)
+        frame.lineWidth = 1
+        frame.stroke()
+        let w = (f.width - 3) * CGFloat(max(0, min(1, b.fraction)))
+        let x = b.direction == "send" ? f.minX + 1.5 : f.maxX - 1.5 - w
+        (bad ? NSColor.systemRed : NSColor.controlAccentColor).setFill()
+        NSBezierPath(roundedRect: NSRect(x: x, y: f.minY + 1.5, width: w, height: f.height - 3), xRadius: 1, yRadius: 1).fill()
+    }
+
     private func drawWeather(in r: NSRect, label: NSColor) {
         let fade: CGFloat = weatherDim ? 0.45 : 1
         let color = (weatherTint ?? label).withAlphaComponent(fade)
