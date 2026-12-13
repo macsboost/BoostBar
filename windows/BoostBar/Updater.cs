@@ -270,30 +270,55 @@ namespace BoostBar
         public static void Alert(string title, string text) => MessageBox.Show(text, title, MessageBoxButtons.OK, MessageBoxIcon.Information);
     }
 
-    /// "BoostBar x.y.z is available" with Install / Release Notes / Later and an auto-update checkbox.
+    /// "BoostBar x.y.z is available" with Install / Release Notes / Later and an auto-update checkbox. Laid out like the
+    /// Mac's: the title, the version you have, the notes as wrapped text (scrolling only when they're long), the box,
+    /// then the buttons along the bottom with Install on the right. The window fits what it holds.
     class UpdatePrompt : Form
     {
-        readonly CheckBox auto = new CheckBox { Text = "Install future updates automatically", AutoSize = true };
+        readonly CheckBox auto = new CheckBox { Text = "Install future updates automatically", AutoSize = true, Margin = new Padding(0, 14, 0, 0) };
         public bool AutoFromNowOn => auto.Checked;
+        const int TextWidth = 440;
 
         public UpdatePrompt(string version, string notes)
         {
             Text = "BoostBar Update";
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = MinimizeBox = false;
+            ShowInTaskbar = true;
             StartPosition = FormStartPosition.CenterScreen;
-            AutoScaleMode = AutoScaleMode.Dpi;
             Font = new System.Drawing.Font("Segoe UI", 9.5f);
+            AutoScaleMode = AutoScaleMode.Dpi;
             TopMost = true;
-            ClientSize = new System.Drawing.Size(460, 300);
-            var title = new Label { Text = "BoostBar " + version + " is available", Font = new System.Drawing.Font("Segoe UI Semibold", 12f), AutoSize = true, Left = 16, Top = 14 };
-            var sub = new Label { Text = "You have " + Updater.CurrentVersion + ".", AutoSize = true, Left = 16, Top = 44 };
-            var box = new TextBox { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Left = 16, Top = 70, Width = 428, Height = 140, Text = notes.Replace("\n", "\r\n") };
-            auto.Left = 16; auto.Top = 220;
-            var install = new Button { Text = "Install && Relaunch", DialogResult = DialogResult.Yes, Left = 254, Top = 254, Width = 190, Height = 32 };
-            var page = new Button { Text = "Release Notes", DialogResult = DialogResult.Retry, Left = 130, Top = 254, Width = 116, Height = 32 };
-            var later = new Button { Text = "Later", DialogResult = DialogResult.Cancel, Left = 16, Top = 254, Width = 100, Height = 32 };
-            Controls.AddRange(new Control[] { title, sub, box, auto, install, page, later });
+            AutoSize = true;
+            AutoSizeMode = AutoSizeMode.GrowAndShrink;
+            Padding = new Padding(20, 16, 20, 16);
+
+            var col = new TableLayoutPanel { ColumnCount = 1, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Dock = DockStyle.Fill };
+            var title = new Label { Text = "BoostBar " + version + " is available", Font = new System.Drawing.Font("Segoe UI Semibold", 13f), AutoSize = true, Margin = new Padding(0) };
+            var sub = new Label { Text = "You have " + Updater.CurrentVersion + ".", AutoSize = true, ForeColor = System.Drawing.SystemColors.GrayText, Margin = new Padding(0, 4, 0, 0) };
+            col.Controls.Add(title);
+            col.Controls.Add(sub);
+            if (!string.IsNullOrWhiteSpace(notes))
+            {
+                // the notes wrap to the window's width; a long set scrolls in a box no taller than about 12 lines
+                var body = new Label { Text = notes.Replace("\n", "\r\n"), AutoSize = true, MaximumSize = new System.Drawing.Size(TextWidth - 20, 0), Margin = new Padding(0) };
+                var holder = new Panel { AutoScroll = true, Width = TextWidth, Margin = new Padding(0, 12, 0, 0), Padding = new Padding(0, 0, 4, 0) };
+                holder.Controls.Add(body);
+                col.Controls.Add(holder);
+                // sized once the window has its font and DPI scale: all of the notes, up to about 12 lines
+                Load += (o, e) => holder.Height = Math.Min(body.PreferredSize.Height + 2, 12 * Font.Height);
+            }
+            else col.Controls.Add(new Panel { Width = TextWidth, Height = 4, Margin = new Padding(0) });
+            col.Controls.Add(auto);
+
+            var buttons = new FlowLayoutPanel { FlowDirection = FlowDirection.RightToLeft, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Width = TextWidth, Dock = DockStyle.Fill, Margin = new Padding(0, 16, 0, 0), WrapContents = false };
+            var install = new Button { Text = "Install && Relaunch", DialogResult = DialogResult.Yes, AutoSize = true, MinimumSize = new System.Drawing.Size(150, 32), Margin = new Padding(8, 0, 0, 0) };
+            var page = new Button { Text = "Release Notes", DialogResult = DialogResult.Retry, AutoSize = true, MinimumSize = new System.Drawing.Size(112, 32), Margin = new Padding(8, 0, 0, 0) };
+            var later = new Button { Text = "Later", DialogResult = DialogResult.Cancel, AutoSize = true, MinimumSize = new System.Drawing.Size(88, 32), Margin = new Padding(0) };
+            buttons.Controls.AddRange(new Control[] { install, page, later });
+            col.Controls.Add(buttons);
+            col.MinimumSize = new System.Drawing.Size(TextWidth, 0);
+            Controls.Add(col);
             AcceptButton = install; CancelButton = later;
         }
     }

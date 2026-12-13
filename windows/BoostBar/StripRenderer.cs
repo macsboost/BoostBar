@@ -218,7 +218,7 @@ namespace BoostBar
                 case Segment.Thermal: a = (0.75f, 0.75f); break;
                 case Segment.Boost: a = (0.5f, 0.5f); break;
                 case Segment.Weather: a = (1f, 2f); break;
-                case Segment.ClipBridge: a = (3.5f, 2.75f); break;
+                case Segment.ClipBridge: a = (0.25f, ClipBar.HasValue ? -0.5f : 0.25f); break;
                 case Segment.Lights: a = (0.5f, 0.5f); break;
                 default: a = (0f, 0f); break;
             }
@@ -384,7 +384,7 @@ namespace BoostBar
                     case Segment.ClipBridge:
                         if (!ShowClip) break;
                         Gap(Segment.ClipBridge); Label("CLP");
-                        ClipRect = new RectangleF(x, 0, 18, h);
+                        ClipRect = new RectangleF(x, 0, 8 + (ClipBar.HasValue ? 29 : 0), h);   // the clip's ink is 8 wide; a transfer's bar sits beside it
                         x = ClipRect.Right;
                         break;
                     case Segment.Weather:
@@ -1025,24 +1025,40 @@ namespace BoostBar
         /// The glyph, tinted like the text; the reading beside it; a dot at the glyph's shoulder when more is going on.
         /// ClipBridge's paperclip (the beta's tray icon): green while a copy from another machine is ready to paste, dim with
         /// no machine linked, struck through while paused, and during a transfer the bar filling inside the icon.
+        /// The paperclip standing upright, as on the Mac: drawn on a 24-point grid into an 18-point box whose 5 points of
+        /// air on the left are left out, so the ink starts at the piece's left edge. A transfer's bar sits to its right.
         void DrawClip(Graphics g, RectangleF r, Color ink)
         {
-            const int px = 72;                                     // drawn large, then scaled into the band
-            using (var bmp = global::ClipBridge.Art.Paperclip(px, ClipState, ClipBar, ClipDirection, ClipFailed, Color.FromArgb(255, ink), ClipGlow))
+            var color = ClipGlow ? Palette.SystemGreen : ClipState == "ready" ? ink : Color.FromArgb((int)(ink.A * 0.45), ink);
+            var st = g.Save();
+            g.TranslateTransform(r.X - 5, (BandHeight - 18) / 2f);
+            g.ScaleTransform(18f / 24f, 18f / 24f);
+            g.TranslateTransform(0, 0.9f);                       // the clip spans 2.75 to 19.5 on the grid: centre it in the box
+            using (var pen = new Pen(color, 1.8f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
+            using (var path = new GraphicsPath())
             {
-                var k = Math.Min(r.Width, BandHeight) / (float)px;
-                var st = g.Save();
-                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                var size = px * k;
-                var cm = new System.Drawing.Imaging.ColorMatrix { Matrix33 = ink.A / 255f };
-                using (var ia = new System.Drawing.Imaging.ImageAttributes())
-                {
-                    ia.SetColorMatrix(cm);
-                    g.DrawImage(bmp, new Rectangle((int)Math.Round(r.X + (r.Width - size) / 2), (int)Math.Round((BandHeight - size) / 2), (int)Math.Round(size), (int)Math.Round(size)),
-                                0, 0, px, px, GraphicsUnit.Pixel, ia);
-                }
-                g.Restore(st);
+                path.AddLine(8, 7, 8, 15.5f);                     // the long outer loop, then the inner one
+                path.AddArc(8, 11.5f, 8, 8, 180, -180);
+                path.AddLine(16, 15.5f, 16, 5.5f);
+                path.AddArc(10.5f, 2.75f, 5.5f, 5.5f, 0, -180);
+                path.AddLine(10.5f, 5.5f, 10.5f, 14.5f);
+                path.AddArc(10.5f, 13f, 3, 3, 180, -180);
+                path.AddLine(13.5f, 14.5f, 13.5f, 8);
+                g.DrawPath(pen, path);
             }
+            g.Restore(st);
+            if (ClipState == "paused")
+                using (var pen = new Pen(Color.FromArgb(255, 59, 48), 1.6f))
+                    g.DrawLine(pen, r.X - 1, (BandHeight - 18) / 2f + 16, r.X + 9, (BandHeight - 18) / 2f + 2);
+            if (!ClipBar.HasValue) return;
+            var bad = ClipFailed;
+            var f = new RectangleF(r.X + 11, BandHeight / 2f - 4, 26, 8);
+            using (var pen = new Pen(bad ? Color.FromArgb(255, 59, 48) : Color.FromArgb((int)(ink.A * 0.6), ink), 1))
+            using (var frame = RoundRect(f, 2)) g.DrawPath(pen, frame);
+            var w = (f.Width - 3) * (float)Math.Max(0, Math.Min(1, ClipBar.Value));
+            var bx = ClipDirection == "send" ? f.X + 1.5f : f.Right - 1.5f - w;
+            if (w >= 2)
+                using (var b = new SolidBrush(bad ? Color.FromArgb(255, 59, 48) : Color.FromArgb(0, 120, 215))) FillRound(g, b, new RectangleF(bx, f.Y + 1.5f, w, f.Height - 3), 1);
         }
 
         void DrawWeather(Graphics g, RectangleF r, Color ink)

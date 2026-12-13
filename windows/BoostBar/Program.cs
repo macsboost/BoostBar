@@ -133,6 +133,9 @@ namespace BoostBar
                 s.AlertBadge = variant == 2;
                 if (variant == 2 && !light) { s.CpuStyle = 2; s.GpuBarColor = Color.FromArgb(10, 132, 255); s.MemBarColor = Color.FromArgb(191, 90, 242); }
                 s.LitKeys.Add("a");
+                s.ShowClip = true; s.ShowLights = true;                 // the paperclip (mid-transfer in the second) and the light switch
+                if (variant == 1) { s.ClipBar = 0.45; s.ClipDirection = "send"; }
+                if (variant == 2) s.ClipState = "paused";
                 if (variant < 2) { s.SantaMode = 1; s.SantaSwing = variant == 1 ? -0.9f : 0; }   // the Santa hat on the eyes: at rest, and with the pom swung over them
                 if (variant == 1)
                 {
@@ -264,6 +267,15 @@ namespace BoostBar
                 }
             }
             catch (Exception e) { File.WriteAllText(Path.Combine(dir, "weather_hover_error.txt"), e.ToString()); }
+            try
+            {
+                using (var u = new UpdatePrompt("1.3.175", "The radar window's right column: the next 24 hours of temperature and rain chance always, and your weather station's live readings in place of Now while it's reporting. The paperclip stands upright on Windows and Linux, like the Mac's."))
+                {
+                    u.Show(); Application.DoEvents();
+                    using (var bmp = new Bitmap(u.Width, u.Height)) { u.DrawToBitmap(bmp, new Rectangle(0, 0, u.Width, u.Height)); bmp.Save(Path.Combine(dir, "update.png")); }
+                }
+            }
+            catch (Exception e) { File.WriteAllText(Path.Combine(dir, "update_error.txt"), e.ToString()); }
             try { using (var f = new SettingsForm(true)) f.Snapshot(dir); } catch (Exception e) { File.WriteAllText(Path.Combine(dir, "settings_error.txt"), e.ToString()); }
             try
             {
