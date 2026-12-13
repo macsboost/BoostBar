@@ -119,6 +119,14 @@ jobs:
           Get-Content clipbridge-selftest.txt
           if ($p.ExitCode -ne 0) { throw "ClipBridge self-test failed" }
 
+      - name: Spacing between the pieces (the air inside each piece, and the gaps you see in two sample strips)
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath build/win/app/BoostBar.exe -ArgumentList "--measure-ink", "$PWD\measure-ink.txt" -PassThru
+          if (-not $p.WaitForExit(60000)) { $p.Kill(); throw "measure-ink timed out" }
+          Get-Content measure-ink.txt
+          if ($p.ExitCode -ne 0) { throw "the gaps between pieces aren't even" }
+
       - name: Render snapshots
         shell: pwsh
         run: |

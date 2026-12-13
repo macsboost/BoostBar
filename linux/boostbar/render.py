@@ -87,6 +87,7 @@ class Strip:
     LABELS = {'network': 'NET', 'cpu': 'CPU', 'gpu': 'GPU', 'memory': 'MEM'}
     PAD = 5
     GAP = 6
+    PIECE_GAP = 4       # the space you see between neighbouring pieces, the same for every pair
 
     def __init__(self, state):
         self.s = state          # the App (monitors, prefs, eyes state)

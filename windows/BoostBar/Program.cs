@@ -42,6 +42,9 @@ namespace BoostBar
             var lightsSnap = Array.IndexOf(args, "--snapshot-lights");
             if (lightsSnap >= 0 && lightsSnap + 1 < args.Length) return LightsSelfTest.Snapshot(args[lightsSnap + 1]);
 
+            var ink = Array.IndexOf(args, "--measure-ink");
+            if (ink >= 0 && ink + 1 < args.Length) return InkMeasure.Run(args[ink + 1]);
+
             var snap = Array.IndexOf(args, "--snapshot");
             if (snap >= 0 && snap + 1 < args.Length) return Snapshot(args[snap + 1]);
 

@@ -106,7 +106,10 @@ namespace BoostBar
         public Segment? Dragging;
 
         // layout
-        const float Pad = 3, DotWidth = 6, GraphWidth = 30, LinkIconWidth = 13, IconWidth = 20, GaugeWidth = 27, LabelWidth = 7;
+        const float Pad = 3, DotWidth = 6, GraphWidth = 30, LinkIconWidth = 13, IconWidth = 20, GaugeWidth = 27;
+        public const float LabelWidth = 7;
+        /// The space you see between neighbouring pieces, the same for every pair.
+        public const float PieceGap = 4;
         static readonly float[] LedDiameters = { 7, 11, 15 };
         static readonly SizeF[] EyeSizes = { new SizeF(9, 13), new SizeF(12, 17), new SizeF(15, 20) };
         public RectangleF NetworkRect, BatteryRect, DiskRect, EyesRect, CpuRect, MemoryRect, BoostRect, AlertRect, GpuRect, ThermalRect, WeatherRect, LightsRect;

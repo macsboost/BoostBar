@@ -424,12 +424,94 @@ def snapshot_radar(out):
     return 0 if r.frames and w.days else 1
 
 
+def measure_ink():
+    """`boostbar --measure-ink`: each piece drawn alone, with how much empty space it leaves inside its column on each
+    side ("air"); then two sample bars, with the space you see between each pair of neighbours. 1 if a gap strays from
+    Strip.PIECE_GAP (CI checks it)."""
+    import cairo
+    from . import render
+    Z = 4
+
+    def ink(st, keys):
+        strip = render.Strip(st)
+        strip.visible = lambda: list(keys)
+        w = strip.layout()
+        surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, int(w * Z) + 4, int(render.H * Z))
+        cr = cairo.Context(surf)
+        cr.scale(Z, Z)
+        strip.draw(cr, plate=False)
+        surf.flush()
+        data, stride = surf.get_data(), surf.get_stride()
+        cols = [any(data[y * stride + x * 4 + 3] > 12 for y in range(surf.get_height())) for x in range(surf.get_width())]
+        return strip, cols
+
+    def fake(**prefs):
+        st = _Fake()
+        st.keep_awake.on = True
+        st.eyes.hat = False
+        st.prefs.update(stacked_labels=False)
+        st.prefs.update(prefs)
+        return st
+
+    cases = [('eyes', 'eyes', {}), ('eyes+santa', 'eyes', {'_hat': True}), ('awake', 'awake', {}),
+             ('network graph', 'network', {'network_style': 'graph'}), ('network slim', 'network', {'network_style': 'slim'}),
+             ('network text', 'network', {'network_style': 'text'}), ('disk', 'disk', {}), ('battery', 'battery', {}),
+             ('cpu graph', 'cpu', {'cpu_style': 'graph'}), ('cpu slim', 'cpu', {'cpu_style': 'slim'}),
+             ('gpu graph', 'gpu', {'gpu_style': 'graph'}), ('gpu slim', 'gpu', {'gpu_style': 'slim'}),
+             ('memory bar', 'memory', {'memory_style': 'bar'}), ('memory slim', 'memory', {'memory_style': 'slim'}),
+             ('temperature', 'temperature', {}), ('gauge', 'gauge', {}), ('weather', 'weather', {}), ('lights', 'lights', {}),
+             ('label network', 'network', {'stacked_labels': True}), ('label cpu', 'cpu', {'stacked_labels': True}),
+             ('label gpu slim', 'gpu', {'stacked_labels': True, 'gpu_style': 'slim'}),
+             ('label memory slim', 'memory', {'stacked_labels': True, 'memory_style': 'slim'})]
+    print('AIR piece: column start..end, ink start..end, air left / right (points)')
+    for name, k, pr in cases:
+        hat = pr.pop('_hat', False)
+        st = fake(**pr)
+        st.eyes.hat = hat
+        strip, cols = ink(st, [k])
+        _, x0, w = strip.pieces[0]
+        on = [i for i, c in enumerate(cols) if c]
+        if not on:
+            print('AIR %s: nothing drawn' % name)
+            continue
+        il, ir = on[0] / Z, (on[-1] + 1) / Z
+        print('AIR %s: %.2f..%.2f ink %.2f..%.2f air %.2f / %.2f' % (name, x0, x0 + w, il, ir, il - x0, x0 + w - ir))
+    bad = False
+    for pr, keys in (({'network_style': 'graph', 'gpu_style': 'slim', 'memory_style': 'slim', '_hat': True},
+                      ['eyes', 'awake', 'network', 'gpu', 'memory', 'battery', 'weather', 'disk', 'gauge', 'lights']),
+                     ({'stacked_labels': True, 'cpu_style': 'graph', 'memory_style': 'bar', 'network_style': 'slim'},
+                      ['network', 'disk', 'cpu', 'memory', 'temperature', 'weather', 'lights'])):
+        hat = pr.pop('_hat', False)
+        st = fake(**pr)
+        st.eyes.hat = hat
+        strip, cols = ink(st, keys)
+        gaps = []
+        for (pk, px, pw), (nk, nx, nw) in zip(strip.pieces, strip.pieces[1:]):
+            x = int((px + pw + nx) / 2 * Z)
+            while x > 0 and cols[x]:
+                x -= 1
+            while x > 0 and not cols[x]:
+                x -= 1
+            y = x + 1
+            while y < len(cols) - 1 and not cols[y]:
+                y += 1
+            g = (y - x - 1) / Z
+            gaps.append('%s|%s %.2f' % (pk, nk, g))
+            if pk != 'eyes' and abs(g - render.Strip.PIECE_GAP) > 0.75:
+                bad = True
+        print('GAPS ' + ', '.join(gaps))
+    print('FAIL spacing' if bad else 'PASS spacing')
+    return 1 if bad else 0
+
+
 def run(argv):
     if '--selftest' in argv:
         return selftest()
     if '--clipbridge-selftest' in argv:
         from . import clipbridge_host
         return clipbridge_host.selftest()
+    if '--measure-ink' in argv:
+        return measure_ink()
     if '--snapshot' in argv:
         return snapshot(argv[argv.index('--snapshot') + 1])
     if '--snapshot-radar' in argv:
