@@ -449,6 +449,7 @@ def measure_ink():
         st = _Fake()
         st.keep_awake.on = True
         st.eyes.hat = False
+        st.alerts.active = []             # the alert dot sits in the corner, over the first piece
         st.prefs.update(stacked_labels=False)
         st.prefs.update(prefs)
         return st

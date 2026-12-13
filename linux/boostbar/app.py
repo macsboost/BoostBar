@@ -846,7 +846,7 @@ class App(Gtk.Application):
         self.check_alerts()
         self.update_mood()
         self.lights.retime()
-        if self.strip.visible() != before:
+        if self.strip.visible() != before or ('weather' in before and self.strip.weather_label() != getattr(self.strip, '_weather_label', None)):
             self.bar.relayout()
         self.update_tray()
         if self.menu.get_visible():

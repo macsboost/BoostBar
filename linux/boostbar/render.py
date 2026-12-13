@@ -100,7 +100,27 @@ class Strip:
     def labelled(self, k):
         return k in self.LABELS and bool(self.s.prefs['stacked_labels'])
 
+    def weather_label(self):
+        """What the weather piece shows now (it is as wide as that; the bar is laid out again when it changes)."""
+        wx = self.s.weather
+        if not wx.configured:
+            return 'Set place'
+        tile = wx.tile() if hasattr(wx, 'tile') else None
+        if tile is None:
+            return wx.text
+        # it alternates an urgent reading with the temperature: wide enough for either
+        return max(tile.text, tile.base_text or '', key=len) if tile.rung != 'baseline' else tile.text
+
     def piece_width(self, k):
+        if k == 'weather':
+            surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, 1, 1)
+            cr = cairo.Context(surf)
+            cr.select_font_face('Sans', cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
+            cr.set_font_size(11)
+            label = self.weather_label()
+            if label == 'Set place':
+                return 40
+            return 19 + math.ceil(cr.text_extents(label).x_advance)
         st = self.style(k)
         w = self.WIDTHS.get('%s.%s' % (k, st), self.WIDTHS[k])
         return w + (LABEL_W if self.labelled(k) else 0)
@@ -138,14 +158,32 @@ class Strip:
             out.append(k)
         return out
 
+    # How much each piece leaves empty inside its own column on the left and right, as drawn (negative: it reaches
+    # past it). Measured with `boostbar --measure-ink`, which CI runs and which fails if a gap in its sample bars
+    # strays from PIECE_GAP.
+    AIR = {'eyes': (0, 1.5), 'awake': (0, 0.5), 'network': (0, -0.5), 'network.slim': (0, 0), 'network.text': (0, 6),
+           'disk': (0, 1.75), 'battery': (0, -0.25), 'cpu': (0, 0), 'gpu': (0, 0), 'memory': (0, 0),
+           'temperature': (0, 0.75), 'gauge': (0, 0.75), 'weather': (0, 0), 'lights': (0, 3.5), 'clipbridge': (0, 0)}
+    LABEL_AIR = 0
+
+    def air(self, k):
+        st = self.style(k)
+        a = self.AIR.get('%s.%s' % (k, st), self.AIR.get(k, (0, 0)))
+        return (self.LABEL_AIR if self.labelled(k) else a[0]), a[1]
+
     def layout(self):
         x = self.PAD
         self.pieces = []
+        prev = None
         for k in self.visible():
+            if prev is not None:      # the same space you can see between every pair of neighbours
+                x = round(x + max(1, self.PIECE_GAP - self.air(prev)[1] - self.air(k)[0]))
             w = self.piece_width(k)
             self.pieces.append((k, x, w))
-            x += w + self.GAP
-        self.width = max(40, x - self.GAP + self.PAD)
+            x += w
+            prev = k
+        self.width = max(40, x + self.PAD)
+        self._weather_label = self.weather_label() if 'weather' in [p[0] for p in self.pieces] else None
         return self.width
 
     def _lab(self, cr, k, x, y, h):
@@ -157,7 +195,7 @@ class Strip:
 
     def piece_at(self, x):
         for k, px, w in self.pieces:
-            if px - self.GAP / 2 <= x <= px + w + self.GAP / 2:
+            if px - self.PIECE_GAP / 2 <= x <= px + w + self.PIECE_GAP / 2:
                 return k
         return None
 
