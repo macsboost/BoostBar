@@ -612,7 +612,8 @@ final class StatusGraphView: NSView {
                 }
             case .lights:
                 if showLights {
-                    gap(5)
+                    // the plate has a point of air in its column, and the paperclip's ink reaches its edge
+                    gap(prev == .clipbridge ? 3 : 5)
                     // the two plates sit shoulder to shoulder (each plate is a point narrower than its column)
                     let w = LightSwitchArt.width
                     lightSwitchRect = showLightSwitch ? NSRect(x: x, y: 0, width: w, height: h) : .zero
