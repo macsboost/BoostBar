@@ -33,6 +33,7 @@ button.primary{background:#238636;border-color:#2ea043}
 .card{background:#11161d;border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin-top:12px}
 .card canvas{display:block;width:100%}
 #fc{height:118px}
+#fcCard .row{margin-top:6px}
 .sthead{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px}
 .sthead b{font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .pill{font-size:11px;color:var(--dim);white-space:nowrap;display:flex;align-items:center;gap:5px}
@@ -60,14 +61,13 @@ button.primary{background:#238636;border-color:#2ea043}
   <span id="time">Loading radar…</span>
 </div>
 <div id="side">
-  <h2>Now</h2>
-  <div class="big" id="now">…</div>
-  <div class="row" id="nowSub"></div>
-  <div class="row" id="rain"></div>
-
-  <div class="card" id="fcCard" hidden><canvas id="fc" aria-label="The next 24 hours: temperature and chance of rain"></canvas></div>
-
-  <div class="card" id="stationBox" hidden>
+  <!-- with a station feeding the app its card takes the top; otherwise "Now" from the forecast does -->
+  <div id="nowBox">
+    <h2>Now</h2>
+    <div class="big" id="now">…</div>
+    <div class="row" id="nowSub"></div>
+  </div>
+  <div class="card" id="stationBox" style="margin-top:0" hidden>
     <div class="sthead"><b id="stationName">Your weather station</b><span class="pill" id="stationAge"></span></div>
     <div class="sttop">
       <div><div class="big" id="stTemp">…</div><div class="row" id="stFeels"></div></div>
@@ -75,6 +75,13 @@ button.primary{background:#238636;border-color:#2ea043}
     </div>
     <canvas id="stWindChart" hidden aria-label="Wind over the last hour"></canvas>
     <div class="tiles" id="stTiles"></div>
+  </div>
+
+  <!-- the forecast always shows -->
+  <div class="card" id="fcCard">
+    <canvas id="fc" aria-label="The next 24 hours: temperature and chance of rain"></canvas>
+    <div class="row" id="fcWait">Loading the forecast…</div>
+    <div class="row" id="rain"></div>
   </div>
 
   <h2>Warnings</h2>
@@ -267,7 +274,7 @@ async function loadRainTiming() {
     const p = w.minutely_15.precipitation, wet = v => v >= 0.1, nowWet = c.precipitation > 0;
     const k = p.findIndex(v => nowWet ? !wet(v) : wet(v));
     $('rain').textContent = nowWet ? (k >= 0 ? 'Rain ending in about ' + (k * 15) + ' min' : 'Rain for the next 4 hours') : (k < 0 ? 'No rain in the next 4 hours' : k === 0 ? 'Rain starting now' : 'Rain in about ' + (k * 15) + ' min');
-  } catch (e) { $('rain').textContent = ''; }
+  } catch (e) { $('rain').textContent = ''; $('fcWait').textContent = 'The forecast is unavailable right now.'; }
 }
 
 // ---- readings from the app (forecast provider, overlaid by the station when there is one)
@@ -291,8 +298,9 @@ function canvasFor(c) {
 function rr(g, x, y, w, h, r) { g.beginPath(); g.roundRect ? g.roundRect(x, y, w, h, r) : g.rect(x, y, w, h); }
 function drawForecast() {
   const hours = (cfg.hours && cfg.hours.length > 1) ? cfg.hours : fallbackHours;
-  $('fcCard').hidden = !(hours && hours.length > 1);
-  if ($('fcCard').hidden) return;
+  const have = !!(hours && hours.length > 1);
+  $('fc').hidden = !have; $('fcWait').hidden = have;
+  if (!have) return;
   const [g, W0, H0] = canvasFor($('fc'));
   const plot = {x: 6, y: 16, w: W0 - 12, h: H0 - 32}, step = plot.w / (hours.length - 1);
   const small = '500 9px ui-monospace, SFMono-Regular, Menlo, monospace', dim = 'rgba(255,255,255,.6)';
@@ -381,8 +389,8 @@ function drawWindChart(list) {
 let lastStation = null;
 function setStation(s) {
   lastStation = s;
-  if (!s) { $('stationBox').hidden = true; return; }
-  $('stationBox').hidden = false;
+  $('stationBox').hidden = !s; $('nowBox').hidden = !!s;
+  if (!s) return;
   $('stationName').textContent = s.name || 'Your weather station';
   const age = s.heardSecondsAgo, live = age != null && age < 90;
   $('stationAge').className = 'pill' + (live ? ' live' : '');
