@@ -176,7 +176,7 @@ def selftest():
     st = _Fake()
     strip = render.Strip(st)
     w_slim = strip.layout()
-    expect([k for k, _, _ in strip.pieces] == ['eyes', 'awake', 'network', 'disk', 'battery', 'cpu', 'gpu', 'memory', 'temperature', 'gauge', 'weather', 'lights'],
+    expect([k for k, _, _ in strip.pieces] == ['eyes', 'awake', 'network', 'disk', 'battery', 'cpu', 'gpu', 'memory', 'temperature', 'gauge', 'weather', 'clipbridge', 'lights'],
            'bar order: %s' % [k for k, _, _ in strip.pieces])
     st.prefs.update(order=['weather', 'cpu', 'eyes'] + [k for k in st.prefs['order'] if k not in ('weather', 'cpu', 'eyes')], memory_style='bar', stacked_labels=False)
     w_bar = strip.layout()
