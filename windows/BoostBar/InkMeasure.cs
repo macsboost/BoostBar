@@ -81,6 +81,8 @@ namespace BoostBar
                 ("cpu slim", s => { s.ShowCPU = true; s.CpuStyle = 2; }),
                 ("gpu chart", s => { s.ShowGPU = true; s.GpuStyle = 0; }),
                 ("gpu gauge", s => { s.ShowGPU = true; s.GpuStyle = 1; }),
+                ("gpu gauge backdrop", s => { s.ShowGPU = true; s.GpuStyle = 1; s.CpuBackdrop = -0.6; }),
+                ("memory chart backdrop", s => { s.ShowMemory = true; s.MemoryStyle = 0; s.CpuBackdrop = -0.6; }),
                 ("gpu slim", s => { s.ShowGPU = true; s.GpuStyle = 2; }),
                 ("memory chart", s => { s.ShowMemory = true; s.MemoryStyle = 0; }),
                 ("memory gauge", s => { s.ShowMemory = true; s.MemoryStyle = 1; }),

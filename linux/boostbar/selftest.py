@@ -450,6 +450,15 @@ def measure_ink():
         st.keep_awake.on = True
         st.eyes.hat = False
         st.alerts.active = []             # the alert dot sits in the corner, over the first piece
+        from .clipbridge_host import paperclip
+
+        class Clip:                       # ClipBridge's paperclip as the bar draws it
+            shows_piece = True
+
+            def draw(self, cr, x, y, w, h):
+                cr.translate(x + (w - h) / 2, y)
+                paperclip(cr, h, 0.9)
+        st.clipbridge = Clip()
         st.prefs.update(stacked_labels=False)
         st.prefs.update(prefs)
         return st
@@ -460,7 +469,7 @@ def measure_ink():
              ('cpu graph', 'cpu', {'cpu_style': 'graph'}), ('cpu slim', 'cpu', {'cpu_style': 'slim'}),
              ('gpu graph', 'gpu', {'gpu_style': 'graph'}), ('gpu slim', 'gpu', {'gpu_style': 'slim'}),
              ('memory bar', 'memory', {'memory_style': 'bar'}), ('memory slim', 'memory', {'memory_style': 'slim'}),
-             ('temperature', 'temperature', {}), ('gauge', 'gauge', {}), ('weather', 'weather', {}), ('lights', 'lights', {}),
+             ('temperature', 'temperature', {}), ('gauge', 'gauge', {}), ('weather', 'weather', {}), ('lights', 'lights', {}), ('clipbridge', 'clipbridge', {}),
              ('label network', 'network', {'stacked_labels': True}), ('label cpu', 'cpu', {'stacked_labels': True}),
              ('label gpu slim', 'gpu', {'stacked_labels': True, 'gpu_style': 'slim'}),
              ('label memory slim', 'memory', {'stacked_labels': True, 'memory_style': 'slim'})]
@@ -479,7 +488,7 @@ def measure_ink():
         print('AIR %s: %.2f..%.2f ink %.2f..%.2f air %.2f / %.2f' % (name, x0, x0 + w, il, ir, il - x0, x0 + w - ir))
     bad = False
     for pr, keys in (({'network_style': 'graph', 'gpu_style': 'slim', 'memory_style': 'slim', '_hat': True},
-                      ['eyes', 'awake', 'network', 'gpu', 'memory', 'battery', 'weather', 'disk', 'gauge', 'lights']),
+                      ['eyes', 'awake', 'network', 'gpu', 'memory', 'battery', 'weather', 'clipbridge', 'disk', 'gauge', 'lights']),
                      ({'stacked_labels': True, 'cpu_style': 'graph', 'memory_style': 'bar', 'network_style': 'slim'},
                       ['network', 'disk', 'cpu', 'memory', 'temperature', 'weather', 'lights'])):
         hat = pr.pop('_hat', False)

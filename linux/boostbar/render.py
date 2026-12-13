@@ -161,15 +161,15 @@ class Strip:
     # How much each piece leaves empty inside its own column on the left and right, as drawn (negative: it reaches
     # past it). Measured with `boostbar --measure-ink`, which CI runs and which fails if a gap in its sample bars
     # strays from PIECE_GAP.
-    AIR = {'eyes': (0, 1.5), 'awake': (0, 0.5), 'network': (0, -0.5), 'network.slim': (0, 0), 'network.text': (0, 6),
-           'disk': (0, 1.75), 'battery': (0, -0.25), 'cpu': (0, 0), 'gpu': (0, 0), 'memory': (0, 0),
-           'temperature': (0, 0.75), 'gauge': (0, 0.75), 'weather': (0, 0), 'lights': (0, 3.5), 'clipbridge': (0, 0)}
-    LABEL_AIR = 0
+    AIR = {'eyes': (1.5, 1.5), 'eyes.hat': (-0.5, 1.5), 'awake': (1, 0.5), 'network': (-0.5, -0.5), 'network.slim': (0, 0),
+           'network.text': (1.5, 6), 'disk': (1.75, 1.75), 'battery': (0, 0.25), 'cpu': (0, 0), 'gpu': (0, 0), 'memory': (0, 0),
+           'temperature': (0, 0.75), 'gauge': (0.75, 0.75), 'weather': (0.5, 1.75), 'lights': (3.5, 3.5), 'clipbridge': (4.5, 4.5)}
+    LABEL_AIR = {'NET': 0.5, 'CPU': 0.75, 'GPU': 0.5, 'MEM': 0.25}     # set by each label's widest letter
 
     def air(self, k):
-        st = self.style(k)
+        st = 'hat' if k == 'eyes' and getattr(self.s.eyes, 'hat', False) else self.style(k)
         a = self.AIR.get('%s.%s' % (k, st), self.AIR.get(k, (0, 0)))
-        return (self.LABEL_AIR if self.labelled(k) else a[0]), a[1]
+        return (self.LABEL_AIR.get(self.LABELS[k], 0.5) if self.labelled(k) else a[0]), a[1]
 
     def layout(self):
         x = self.PAD
@@ -177,7 +177,7 @@ class Strip:
         prev = None
         for k in self.visible():
             if prev is not None:      # the same space you can see between every pair of neighbours
-                x = round(x + max(1, self.PIECE_GAP - self.air(prev)[1] - self.air(k)[0]))
+                x = round(x + max(-4, self.PIECE_GAP - self.air(prev)[1] - self.air(k)[0]))
             w = self.piece_width(k)
             self.pieces.append((k, x, w))
             x += w

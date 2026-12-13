@@ -203,16 +203,18 @@ namespace BoostBar
         (float L, float R) Air(Segment seg)
         {
             (float L, float R) a;
+            // the backdrop sits behind every meter: the gauges' domes and the charts' panels reach past their columns
             var gauge = CpuBackdrop != 0 ? (-1.25f, -1.25f) : (0.5f, 0.5f);
+            var chart = CpuBackdrop != 0 ? (-1.5f, -1.5f) : (0.5f, 1.5f);
             switch (seg)
             {
                 case Segment.Eyes: a = SantaWanted(SantaMode) ? (-1.5f, 3f) : (0f, 0f); break;   // the pom keeps a little room to swing
                 case Segment.Network: a = NetDisplay == 3 ? (0.5f, 0.5f) : NetDisplay == 1 ? (0f, 0f) : (0f, 0.25f); break;
                 case Segment.Battery: a = (1f, 0.75f); break;
                 case Segment.Disks: a = (0.25f, 1.25f); break;
-                case Segment.Cpu: a = CpuStyle == 2 ? (0.5f, 0.5f) : CpuStyle == 1 ? (CpuBackdrop != 0 ? (-1.5f, -1.5f) : (0.5f, 1.5f)) : gauge; break;
-                case Segment.Gpu: a = GpuStyle == 2 || GpuStyle == 1 ? (0.5f, 0.5f) : (0.5f, 1.5f); break;
-                case Segment.Memory: a = MemoryStyle == 2 || MemoryStyle == 1 ? (0.5f, 0.5f) : (0.5f, 1.5f); break;
+                case Segment.Cpu: a = CpuStyle == 2 ? (0.5f, 0.5f) : CpuStyle == 1 ? chart : gauge; break;
+                case Segment.Gpu: a = GpuStyle == 2 ? (0.5f, 0.5f) : GpuStyle == 1 ? gauge : chart; break;
+                case Segment.Memory: a = MemoryStyle == 2 ? (0.5f, 0.5f) : MemoryStyle == 1 ? gauge : chart; break;
                 case Segment.Thermal: a = (0.75f, 0.75f); break;
                 case Segment.Boost: a = (0.5f, 0.5f); break;
                 case Segment.Weather: a = (1f, 2f); break;
@@ -272,7 +274,7 @@ namespace BoostBar
             // inside its own column (see Air); each piece starts on a whole point, so it stays sharp
             void Gap(Segment seg)
             {
-                if (!first && prev.HasValue) x = (float)Math.Round(x + Math.Max(1, PieceGap - Air(prev.Value).R - Air(seg).L));
+                if (!first && prev.HasValue) x = (float)Math.Round(x + Math.Max(-4, PieceGap - Air(prev.Value).R - Air(seg).L));   // a column with a lot of air can overlap its neighbour's
                 first = false;
             }
             void Label(string text)
