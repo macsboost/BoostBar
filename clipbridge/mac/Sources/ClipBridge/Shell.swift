@@ -609,6 +609,7 @@ final class Shell: NSObject, EngineUI, NSMenuDelegate {
         set.append(.separator())
         set.append(mi("Reachable from Other Networks", #selector(toggleReachable), on: e.reachableEnabled))
         set.append(mi("Send Formatting with Text", #selector(toggleFormatting), on: !e.plainOnly))
+        set.append(mi("No Limit on Files Sent When Pasted", #selector(toggleUnlimited), on: e.unlimitedFiles))
         set.append(sub("Notice", [("every", "Every Copy and Paste"), ("slow", "Only Transfers Over 1 Second"), ("off", "Off")].map {
             mi($0.1, #selector(setPasteNotice(_:)), on: e.pasteNotice == $0.0, rep: $0.0) }))
         set.append(sub("Keep Copies Available For", [(120, "2 Minutes (like Apple's own sync)"), (300, "5 Minutes"), (900, "15 Minutes")].map {
@@ -639,6 +640,7 @@ final class Shell: NSObject, EngineUI, NSMenuDelegate {
 
     @objc private func setPasteNotice(_ s: NSMenuItem) { engine.store.set("paste_notice", (s.representedObject as? String) ?? "every") }
     @objc private func toggleFormatting() { engine.store.set("plain_only", !engine.plainOnly) }
+    @objc private func toggleUnlimited() { engine.store.set("unlimited_files", !engine.unlimitedFiles) }
     @objc private func togglePause() { engine.store.set("paused", !engine.store.bool("paused")); dirty = true }
     @objc private func toggleWatch() { engine.watchOnly.toggle(); dirty = true }
     @objc private func toggleContent() { engine.showContent.toggle() }

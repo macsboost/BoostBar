@@ -22,7 +22,7 @@ enum Limits {
     static let eagerRemote = 256 * 1024 * 1024      // files from an iPhone are read at once: Apple's copy of them doesn't last
     static let offerMax = 64 * 1024 * 1024 * 1024   // most that one paste may fetch
     static let offerFileCount = 20000
-    static let manifestMax = 16 * 1024 * 1024
+    static let manifestMax = 64 * 1024 * 1024       // 0.4.20: room for a list of several hundred thousand files
     static let richMax = 2 * 1024 * 1024            // formatting (HTML and RTF together) beyond this is left out
     static let richBluetooth = 32 * 1024            // formatted text bigger than this goes as plain text over Bluetooth
     static let fetchStall: TimeInterval = 30        // a fetch attempt with nothing arriving for this long is tried again
@@ -1466,6 +1466,8 @@ final class Engine {
     }
 
     var plainOnly: Bool { store.bool("plain_only") }
+    /// 0.4.20: files sent when pasted, with no limit on their size or number (the receiving disk still has to fit them)
+    var unlimitedFiles: Bool { store.bool("unlimited_files") }
 
     /// 0.4.18: the paste notice: "every" paste (the default), only "slow" ones (a transfer still running after 1 s), or "off".
     var pasteNotice: String { let v = strv(store.get("paste_notice")); return ["every", "slow", "off"].contains(v) ? v : "every" }
@@ -1507,7 +1509,7 @@ final class Engine {
                   secret: false, source: source, extra: x, content: nil)
             return
         }
-        if total > Limits.offerMax || w.files.count > Limits.offerFileCount {
+        if !unlimitedFiles && (total > Limits.offerMax || w.files.count > Limits.offerFileCount) {
             x["note"] = "too much to copy: \(w.files.count) files, \(human(Double(total)))"
             clipboardChanged(nil, source: source, extra: x)
             return

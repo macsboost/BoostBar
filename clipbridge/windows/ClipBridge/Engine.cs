@@ -18,7 +18,7 @@ namespace ClipBridge
         public const int EagerFiles = 8 * 1024 * 1024;     // files up to this size in all are sent at once; more are sent when pasted
         public const int EagerFileCount = 500, OfferFileCount = 20000;
         public const long OfferMax = 64L * 1024 * 1024 * 1024;   // most that one paste may fetch
-        public const int ManifestMax = 16 * 1024 * 1024;
+        public const int ManifestMax = 64 * 1024 * 1024;     // 0.4.20: room for a list of several hundred thousand files
         public const int RichMax = 2 * 1024 * 1024;        // formatting (HTML and RTF together) beyond this is left out
         public const int RichBluetooth = 32 * 1024;        // formatted text bigger than this goes as plain text over Bluetooth
         public const double FetchStall = 30;               // a fetch attempt with nothing arriving for this long is tried again
@@ -1341,6 +1341,8 @@ namespace ClipBridge
         }
 
         public bool PlainOnly => Store.Bool("plain_only");
+        /// 0.4.20: files sent when pasted, with no limit on their size or number (the receiving disk still has to fit them)
+        public bool UnlimitedFiles => Store.Bool("unlimited_files");
 
         /// 0.4.18: the paste notice: "every" paste (the default), only "slow" ones (a transfer still running after 1 s), or "off".
         public string PasteNotice { get { var v = Store.Str("paste_notice"); return v == "slow" || v == "off" ? v : "every"; } }
@@ -1377,7 +1379,7 @@ namespace ClipBridge
                 Offer("files", FileBundle.PackFiles(loaded, w.Dirs), new D { ["count"] = loaded.Count, ["lines"] = loaded.Count }, false, source, x, null);
                 return;
             }
-            if (total > Limits.OfferMax || w.Files.Count > Limits.OfferFileCount)
+            if (!UnlimitedFiles && (total > Limits.OfferMax || w.Files.Count > Limits.OfferFileCount))
             {
                 x["note"] = $"too much to copy: {w.Files.Count} files, {Art.Human(total)}";
                 ClipboardChanged(null, false, source, x); return;

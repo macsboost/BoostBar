@@ -30,7 +30,7 @@ EAGER_FILES = 8 * 1024 * 1024           # files up to this size in all are sent 
 EAGER_FILE_COUNT = 500
 OFFER_MAX = 64 * 1024 ** 3              # most that one paste may fetch
 OFFER_FILE_COUNT = 20000
-MANIFEST_MAX = 16 * 1024 * 1024
+MANIFEST_MAX = 64 * 1024 * 1024         # 0.4.20: room for a list of several hundred thousand files
 RICH_MAX = 2 * 1024 * 1024              # formatting (HTML and RTF together) beyond this is left out
 RICH_BLUETOOTH = 32 * 1024              # formatted text bigger than this goes as plain text over Bluetooth
 FETCH_STALL = 30.0                      # a fetch attempt with nothing arriving for this long is tried again
@@ -1347,6 +1347,10 @@ class Engine:
     def plain_only(self):
         return bool(self.store.get("plain_only"))
 
+    def unlimited_files(self):
+        """0.4.20: files sent when pasted, with no limit on their size or number."""
+        return bool(self.store.get("unlimited_files"))
+
     def paste_notice(self):
         """0.4.18: "every" (the default), "slow" (only a transfer still running after 1 s) or "off"."""
         v = self.store.get("paste_notice")
@@ -1429,7 +1433,7 @@ class Engine:
                 self._log(what="note", src=source, note=note)
             return self._offer("files", pack_files(loaded, dirs), {"count": len(loaded), "lines": len(loaded)},
                                False, source, counter)
-        if total > OFFER_MAX or len(files) > OFFER_FILE_COUNT:
+        if not self.unlimited_files() and (total > OFFER_MAX or len(files) > OFFER_FILE_COUNT):
             self._finish_local()
             return self._log(what="seen", src=source, size=total, files=len(files), clip_counter=counter,
                              note=f"too much to copy: {len(files)} files, {human(total)}")

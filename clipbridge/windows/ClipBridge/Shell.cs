@@ -846,6 +846,7 @@ namespace ClipBridge
             m.Items.Add(new ToolStripSeparator());
             Add(m.Items, "Reachable from other networks", () => { Engine.SetReachable(!Engine.ReachableEnabled); dirty = true; }, Engine.ReachableEnabled);
             Add(m.Items, "Send formatting with text", () => Engine.Store.Set("plain_only", !Engine.PlainOnly), !Engine.PlainOnly);
+            Add(m.Items, "No limit on files sent when pasted", () => Engine.Store.Set("unlimited_files", !Engine.UnlimitedFiles), Engine.UnlimitedFiles);
             var pn = Add(m.Items, "Notice", () => { });
             foreach (var kv in new[] { Tuple.Create("every", "Every copy and paste"), Tuple.Create("slow", "Only transfers over 1 second"), Tuple.Create("off", "Off") })
             { var key = kv.Item1; Add(pn.DropDownItems, kv.Item2, () => Engine.Store.Set("paste_notice", key), Engine.PasteNotice == key); }
