@@ -781,6 +781,22 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
                 try? png.write(to: URL(fileURLWithPath: dir).appendingPathComponent("menubar_santa_\(dark ? "dark" : "light").png"))
             }
         }
+        #if !APPSTORE
+        // ClipBridge's radar sweep, with no machines: the beam and its wake
+        do {
+            let v = ClipRadarSweepSnapshot(frame: NSRect(x: 0, y: 0, width: 240, height: 240))
+            v.appearance = NSAppearance(named: .darkAqua)
+            let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 480, pixelsHigh: 480, bitsPerSample: 8, samplesPerPixel: 4,
+                                       hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)
+            if let rep {
+                rep.size = v.bounds.size
+                v.cacheDisplay(in: v.bounds, to: rep)
+                if let png = rep.representation(using: .png, properties: [:]) {
+                    try? png.write(to: URL(fileURLWithPath: dir).appendingPathComponent("radar_sweep.png"))
+                }
+            }
+        }
+        #endif
         // one pass per bundled screen saver (the App Store edition has none: a single pass)
         #if APPSTORE
         let saverScenes = [""]

@@ -269,6 +269,21 @@ namespace BoostBar
             catch (Exception e) { File.WriteAllText(Path.Combine(dir, "weather_hover_error.txt"), e.ToString()); }
             try
             {
+                // ClipBridge's radar sweep, with no machines: the beam and its wake
+                var rp = new global::ClipBridge.RadarPainter { Angle = -0.9 };
+                using (var bmp = new Bitmap(480, 480))
+                using (var g = Graphics.FromImage(bmp))
+                {
+                    g.Clear(Color.FromArgb(32, 32, 32));
+                    g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                    g.ScaleTransform(2, 2);
+                    rp.Paint(g, new RectangleF(0, 0, 240, 240));
+                    bmp.Save(Path.Combine(dir, "radar_sweep.png"), ImageFormat.Png);
+                }
+            }
+            catch (Exception e) { File.WriteAllText(Path.Combine(dir, "radar_sweep_error.txt"), e.ToString()); }
+            try
+            {
                 using (var u = new UpdatePrompt("1.3.175", "The radar window's right column: the next 24 hours of temperature and rain chance always, and your weather station's live readings in place of Now while it's reporting. The paperclip stands upright on Windows and Linux, like the Mac's."))
                 {
                     u.Show(); Application.DoEvents();

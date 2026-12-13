@@ -632,6 +632,49 @@ namespace ClipBridge
         readonly System.Diagnostics.Stopwatch clock = System.Diagnostics.Stopwatch.StartNew();
         readonly Dictionary<string, double> lit = new Dictionary<string, double>();
         double angle;
+        Bitmap trail; float trailR;
+        /// For the build's snapshots: the beam at a fixed angle.
+        public double Angle { get => angle; set => angle = value; }
+
+        /// How bright the beam's wake is, phi radians behind it: a bright edge right behind the beam, then a smooth fade
+        /// over about two and a half seconds (300 degrees at one turn in 3 s), easing out to nothing. Same as the Mac's.
+        static double TrailAlpha(double phi)
+        {
+            double end = 300 * Math.PI / 180, fade = 40 * Math.PI / 180;
+            if (phi > end) return 0;
+            var a = 0.55 * Math.Exp(-1.1 * phi / (2 * Math.PI / 3));
+            if (phi > end - fade) { var t = (end - phi) / fade; a *= t * t * (3 - 2 * t); }
+            return Math.Min(1, a + 0.3 * Math.Exp(-phi / (10 * Math.PI / 180)));
+        }
+
+        /// The whole wake as one picture, the beam pointing right, worked out pixel by pixel once per size and then turned
+        /// with the beam. Drawn as slices it showed a seam between each pair of slices.
+        Bitmap TrailImage(float R)
+        {
+            if (trail != null && trailR == R) return trail;
+            trail?.Dispose();
+            const float scale = 2;
+            int n = Math.Max(1, (int)Math.Ceiling(2 * R * scale));
+            var px = new int[n * n];
+            for (int y = 0; y < n; y++)
+                for (int x = 0; x < n; x++)
+                {
+                    double dx = (x + 0.5) / scale - R, dy = (y + 0.5) / scale - R;
+                    double cover = Math.Min(1, Math.Max(0, (R - Math.Sqrt(dx * dx + dy * dy)) * scale + 0.5));
+                    if (cover <= 0) continue;
+                    var phi = -Math.Atan2(dy, dx);
+                    if (phi < 0) phi += 2 * Math.PI;
+                    var a = TrailAlpha(phi) * cover;
+                    int A = (int)(a * 255), r = (int)(Blue.R * a), g = (int)(Blue.G * a), b = (int)(Blue.B * a);   // premultiplied
+                    px[y * n + x] = (A << 24) | (r << 16) | (g << 8) | b;
+                }
+            var bmp = new Bitmap(n, n, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+            var data = bmp.LockBits(new Rectangle(0, 0, n, n), System.Drawing.Imaging.ImageLockMode.WriteOnly, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+            for (int y = 0; y < n; y++) Marshal.Copy(px, y * n, data.Scan0 + y * data.Stride, n);
+            bmp.UnlockBits(data);
+            trail = bmp; trailR = R;
+            return bmp;
+        }
 
         sealed class Blip { public string Key, Label; public double A, R, Cap; public Color Color; public bool Away; }
 
@@ -671,16 +714,15 @@ namespace ClipBridge
                 foreach (var k in new[] { 0.34f, 0.68f, 1f }) g.DrawEllipse(p, cx - R * k, cy - R * k, 2 * R * k, 2 * R * k);
                 g.DrawLine(p, cx - R, cy, cx + R, cy); g.DrawLine(p, cx, cy - R, cx, cy + R);
             }
-            // phosphor: the beam's wake fades over about two and a half seconds
-            double deg = angle * 180 / Math.PI;
-            const int steps = 48; double span = 300.0 / steps;
-            for (int i = steps - 1; i >= 0; i--)
+            // phosphor: the beam's wake, one smooth picture turned to follow the beam
             {
-                double age = i * span / 120.0;                 // seconds behind the beam (120 degrees a second)
-                int alpha = (int)(140 * Math.Exp(-age * 1.1));
-                if (alpha < 2) continue;
-                using (var b = new SolidBrush(Color.FromArgb(alpha, Blue)))
-                    g.FillPie(b, cx - R, cy - R, 2 * R, 2 * R, (float)(deg - (i + 1) * span), (float)span + 0.6f);
+                var st = g.Save();
+                g.InterpolationMode = InterpolationMode.HighQualityBilinear;
+                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                g.TranslateTransform(cx, cy);
+                g.RotateTransform((float)(angle * 180 / Math.PI));
+                g.DrawImage(TrailImage(R), -R, -R, 2 * R, 2 * R);
+                g.Restore(st);
             }
             using (var p = new Pen(Color.FromArgb(242, 150, 225, 255), 1.5f)) g.DrawLine(p, cx, cy, cx + R * (float)Math.Cos(angle), cy + R * (float)Math.Sin(angle));
             g.FillEllipse(Brushes.White, cx - 3.5f, cy - 3.5f, 7, 7);
