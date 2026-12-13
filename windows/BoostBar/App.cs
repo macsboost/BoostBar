@@ -65,6 +65,7 @@ namespace BoostBar
             renderTimer.Start();
         }
         HoverTarget hoverTarget, pendingHover;
+        bool clipHoverAuto;          // the paperclip's hover was opened by a transfer, not the pointer
         HoverTarget.K? downSwitch;
 
         // CPU meter animation
@@ -139,6 +140,26 @@ namespace BoostBar
                 if (!hover.Visible || hoverTarget?.Kind != HoverTarget.K.ClipBridge) return;
                 var c = clipBridge.BuildHover();
                 if (c != null) hover.UpdateContent(c);
+            };
+            // a transfer that takes a while opens the paperclip's hover with its pie (Settings ▸ ClipBridge), and lets it
+            // go a moment after it ends unless the pointer is on the paperclip or the panel
+            clipBridge.AutoHover = open =>
+            {
+                if (!strip.ShowClip || strip.ClipRect.IsEmpty) return;
+                if (open)
+                {
+                    if (menuOpen || dragging || (hoverTarget != null && hoverTarget.Kind != HoverTarget.K.ClipBridge)) return;
+                    hoverTimer.Stop(); pendingHover = null;
+                    clipHoverAuto = true;
+                    ShowHover(new HoverTarget { Kind = HoverTarget.K.ClipBridge });
+                }
+                else if (clipHoverAuto)
+                {
+                    clipHoverAuto = false;
+                    var p = Cursor.Position;
+                    var onClip = PieceOnScreen(strip.ClipRect); onClip.Inflate(4, 4);
+                    if (hoverTarget?.Kind == HoverTarget.K.ClipBridge && !onClip.Contains(p) && !(hover.Visible && hover.Bounds.Contains(p))) HideHover();
+                }
             };
             clipBridge.SetUp();
 
@@ -763,8 +784,10 @@ namespace BoostBar
             strip.ShowClip = cb.ShowsPiece;
             strip.ClipState = cb.PieceState;
             strip.ClipGlow = cb.PieceGlow;
-            var t = cb.PieceTransfer();
+            strip.ClipLink = cb.PieceLink;
+            var t = ClipBridgeHost.ProgressInBar ? cb.PieceTransfer() : null;
             strip.ClipBar = t?.Fraction;
+            strip.ClipRate = t == null ? 0 : ClipBridgeHost.PieceRate(t);
             strip.ClipDirection = t?.Direction ?? "send";
             strip.ClipFailed = t != null && (t.State == "failed" || t.State == "cancelled");
         }

@@ -688,7 +688,7 @@ namespace ClipBridge
             {
                 uint h = 2166136261; foreach (var c in Encoding.UTF8.GetBytes(b.Key)) h = (h ^ c) * 16777619;
                 o.Add(new Blip { Key = b.Key, Label = b.Label, A = (h % 3600) / 3600.0 * 2 * Math.PI, R = b.Radius,
-                                 Color = b.Kind != "member" ? Amber : b.Link == "bluetooth" ? Green : Blue,
+                                 Color = b.Kind != "member" ? Amber : b.Link == "bluetooth" ? Blue : Green,     // Bluetooth alone blue, the network green
                                  Cap = Pairing && b.Kind == "member" ? 0.22 : 1, Away = b.Link == null });
             }
             return o;

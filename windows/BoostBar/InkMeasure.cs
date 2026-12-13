@@ -92,7 +92,7 @@ namespace BoostBar
                 ("weather cloud", s => { s.ShowWeather = true; }),
                 ("weather sun", s => { s.ShowWeather = true; s.WeatherGlyph = WeatherGlyph.Sun; s.WeatherText = "72°"; }),
                 ("clipbridge", s => { s.ShowClip = true; }),
-                ("clipbridge sending", s => { s.ShowClip = true; s.ClipBar = 0.45; }),
+                ("clipbridge sending", s => { s.ShowClip = true; s.ClipBar = 0.45; s.ClipRate = 2400000; }),
                 ("lights", s => { s.ShowLights = true; }),
                 ("lights+snow", s => { s.ShowLights = true; s.ShowSnowSwitch = true; }),
                 ("label cpu gauge", s => { s.ShowCPU = true; s.VerticalLabels = true; }),
