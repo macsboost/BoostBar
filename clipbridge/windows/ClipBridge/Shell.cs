@@ -147,10 +147,36 @@ namespace ClipBridge
         [DllImport("user32.dll")] static extern uint GetClipboardSequenceNumber();
         public Engine Engine;
         uint ignore, seen = GetClipboardSequenceNumber();
+        uint lastWrite;                            // the clipboard's number when ClipBridge last wrote a copy there
         uint ours;          // 0.4.18: the clipboard's sequence number when ClipBridge last put a copy there
 
         /// Whether the clipboard still holds a copy ClipBridge brought from another machine (the paperclip glows).
-        public bool HoldsRemote => ours != 0 && GetClipboardSequenceNumber() == ours;
+        /// 0.4.20: whether the clipboard holds a copy ClipBridge brought from another machine (the paperclip glows).
+        /// Asked of OLE first: Windows raises the clipboard's number each time it hands a copy of ours to a program that
+        /// reads it the old way (clipboard history, many apps), so the number alone said "not ours" after the first read.
+        public bool HoldsRemote => ours != 0 && ClipIsOurs();
+
+        bool ClipIsOurs()
+        {
+            try
+            {
+                if (live != null && LiveClip.OleIsCurrentClipboard(live) == 0) return true;
+                if (offer is VirtualFiles v && VirtualFiles.OleIsCurrentClipboard(v) == 0) return true;
+            }
+            catch { }
+            return ours != 0 && GetClipboardSequenceNumber() == ours;
+        }
+
+        /// True when the user copied something here that ClipBridge hasn't read yet: theirs wins, and the incoming copy
+        /// is not put on the clipboard (logged). A number raised only by handing out our own copy doesn't count.
+        bool TheirsWaiting(string what)
+        {
+            uint seq = GetClipboardSequenceNumber();
+            if (seq == seen) return false;
+            if (ClipIsOurs()) { ignore = seen = seq; if (ours != 0) ours = seq; return false; }
+            Engine?.Log(new D { ["what"] = "note", ["note"] = $"{what} not put on the clipboard: something newer was copied on this machine" });
+            return true;
+        }
 
         public ClipboardWatcher() { CleanReceived(0); var _ = Handle; AddClipboardFormatListener(Handle); }
         protected override void SetVisibleCore(bool value) => base.SetVisibleCore(false);
@@ -285,7 +311,7 @@ namespace ClipBridge
             {
                 BeginInvoke((Action)(() =>
                 {
-                    try { if (GetClipboardSequenceNumber() == seqAtWrite) { Clipboard.Clear(); ignore = seen = GetClipboardSequenceNumber(); ours = 0; } } catch { }
+                    try { if (GetClipboardSequenceNumber() == seqAtWrite || (seqAtWrite == lastWrite && ClipIsOurs())) { Clipboard.Clear(); ignore = seen = GetClipboardSequenceNumber(); ours = 0; } } catch { }
                 }));
             }
             catch { }
@@ -295,7 +321,7 @@ namespace ClipBridge
         void ClearIfOurs(uint seq)
         {
             if (seq == 0) return;
-            try { BeginInvoke((Action)(() => { try { if (GetClipboardSequenceNumber() == seq) { Clipboard.Clear(); ignore = seen = GetClipboardSequenceNumber(); ours = 0; } } catch { } })); } catch { }
+            try { BeginInvoke((Action)(() => { try { if (GetClipboardSequenceNumber() == seq || (seq == lastWrite && ClipIsOurs())) { Clipboard.Clear(); ignore = seen = GetClipboardSequenceNumber(); ours = 0; } } catch { } })); } catch { }
         }
 
         void ExpireLater(string dir, Func<uint> seqAtWrite, double keep)
@@ -340,7 +366,7 @@ namespace ClipBridge
             c.Log = n => Engine?.Log(new D { ["what"] = "clipboard asked", ["note"] = n });
             if (LiveClip.OleSetClipboard(c) != 0) return false;
             c.SetAt = DateTime.UtcNow;
-            ignore = seen = ours = GetClipboardSequenceNumber();
+            ignore = seen = ours = lastWrite = GetClipboardSequenceNumber();
             live = c;
             if (c.Info != null) Notify(c.Info);            // 0.4.20: the notice says what arrived, as it lands
             return true;
@@ -375,7 +401,7 @@ namespace ClipBridge
             {
                 try
                 {
-                    if (GetClipboardSequenceNumber() != seen) return;   // the user copied something we haven't read yet: theirs wins
+                    if (TheirsWaiting("the received files")) return;   // the user copied something we haven't read yet: theirs wins
                     var list = paths.Cast<string>().ToList();
                     var live = new LiveClip().Add(LiveClip.CfHdrop, () => LiveClip.Drop(list)).Add(LiveClip.Cf("Preferred DropEffect"), () => BitConverter.GetBytes(1));
                     Image thumb = null;
@@ -389,7 +415,7 @@ namespace ClipBridge
                         try { using (var ms = new MemoryStream(picData)) using (var img = Image.FromStream(ms)) obj.SetData(DataFormats.Bitmap, true, new Bitmap(img)); } catch { }
                     for (int i = 0; i < 5; i++)
                     {
-                        try { Clipboard.SetDataObject(obj, true, 3, 50); ignore = seen = ours = GetClipboardSequenceNumber(); wrote = seen; Notify(live.Info); return; }
+                        try { Clipboard.SetDataObject(obj, true, 3, 50); ignore = seen = ours = lastWrite = GetClipboardSequenceNumber(); wrote = seen; Notify(live.Info); return; }
                         catch { System.Threading.Thread.Sleep(40); }
                     }
                 }
@@ -404,7 +430,7 @@ namespace ClipBridge
             {
                 try
                 {
-                    if (GetClipboardSequenceNumber() != seen) return;   // the user copied something we haven't read yet: theirs wins
+                    if (TheirsWaiting("the formatted text")) return;   // the user copied something we haven't read yet: theirs wins
                     var live = new LiveClip().Add(LiveClip.CfUnicodeText, () => LiveClip.Text(r.Text));
                     if (r.Html != null && r.Html.Length > 0) live.Add(LiveClip.Cf(DataFormats.Html), () => CfHtml.Build(r.Html));
                     if (r.Rtf != null && r.Rtf.Length > 0) live.Add(LiveClip.Cf(DataFormats.Rtf), () => r.Rtf.Concat(new byte[] { 0 }).ToArray());
@@ -416,7 +442,7 @@ namespace ClipBridge
                     if (r.Rtf != null && r.Rtf.Length > 0) obj.SetData(DataFormats.Rtf, false, Encoding.Default.GetString(r.Rtf));
                     for (int i = 0; i < 5; i++)
                     {
-                        try { Clipboard.SetDataObject(obj, true, 3, 50); ignore = seen = ours = GetClipboardSequenceNumber(); Notify(live.Info); return; }
+                        try { Clipboard.SetDataObject(obj, true, 3, 50); ignore = seen = ours = lastWrite = GetClipboardSequenceNumber(); Notify(live.Info); return; }
                         catch { System.Threading.Thread.Sleep(40); }
                     }
                 }
@@ -440,14 +466,14 @@ namespace ClipBridge
             {
                 try
                 {
-                    if (GetClipboardSequenceNumber() != seen) { T.Spawn(() => Expire(dir, 0, keep)); return; }
+                    if (TheirsWaiting("the offered files")) { T.Spawn(() => Expire(dir, 0, keep)); return; }
                     var vf = new VirtualFiles(Engine, meta, manifest, dir);
                     var oinfo = new PasteInfo { From = From, Title = FilesTitle(FileBundle.TopLevel(man), man.Files.Count, man.Files.Sum(f => f.Size), new HashSet<string>(man.Dirs.Where(d => d.IndexOf('/') < 0))) };
                     vf.OnStarted = tr => Notify(new PasteInfo { From = oinfo.From, Title = oinfo.Title, Transfer = tr });
                     vf.SetAt = DateTime.UtcNow;
                     if (VirtualFiles.OleSetClipboard(vf) == 0)
                     {
-                        ignore = seen = ours = GetClipboardSequenceNumber();
+                        ignore = seen = ours = lastWrite = GetClipboardSequenceNumber();
                         offer = vf;
                         Notify(oinfo);                          // 0.4.20: what arrived; nothing moves until a paste
                         T.Spawn(() => WatchVirtual(vf, dir));
@@ -459,7 +485,7 @@ namespace ClipBridge
                     for (int i = 0; i < 5; i++)
                     {
                         // copy: false, so Windows asks this object for the files when they are pasted instead of now
-                        try { Clipboard.SetDataObject(o, false, 3, 50); ignore = seen = ours = GetClipboardSequenceNumber(); o.Seq = seen; o.SetAt = DateTime.UtcNow; offer = o; Notify(oinfo); break; }
+                        try { Clipboard.SetDataObject(o, false, 3, 50); ignore = seen = ours = lastWrite = GetClipboardSequenceNumber(); o.Seq = seen; o.SetAt = DateTime.UtcNow; offer = o; Notify(oinfo); break; }
                         catch { System.Threading.Thread.Sleep(40); }
                     }
                     T.Spawn(() =>
@@ -550,7 +576,7 @@ namespace ClipBridge
             {
                 try
                 {
-                    if (GetClipboardSequenceNumber() != seen) return;   // the user copied something we haven't read yet: theirs wins
+                    if (TheirsWaiting("the picture")) return;   // the user copied something we haven't read yet: theirs wins
                     var fmtName = mime == "image/png" ? "PNG" : mime == "image/gif" ? "GIF" : "JFIF";
                     int pw = 0, ph = 0; Image thumb = null;
                     try { using (var ms = new MemoryStream(data)) using (var im = Image.FromStream(ms)) { pw = im.Width; ph = im.Height; thumb = new Bitmap(im, 56, Math.Max(1, 56 * ph / Math.Max(1, pw))); } } catch { }
@@ -564,7 +590,7 @@ namespace ClipBridge
                     obj.SetData(mime == "image/png" ? "PNG" : mime == "image/gif" ? "GIF" : "JFIF", false, new MemoryStream(data));
                     for (int i = 0; i < 5; i++)
                     {
-                        try { Clipboard.SetDataObject(obj, true, 3, 50); ignore = seen = ours = GetClipboardSequenceNumber(); Notify(live.Info); return; }
+                        try { Clipboard.SetDataObject(obj, true, 3, 50); ignore = seen = ours = lastWrite = GetClipboardSequenceNumber(); Notify(live.Info); return; }
                         catch { System.Threading.Thread.Sleep(40); }
                     }
                 }
@@ -576,13 +602,13 @@ namespace ClipBridge
         {
             BeginInvoke((Action)(() =>
             {
-                if (GetClipboardSequenceNumber() != seen) return;   // the user copied something we haven't read yet: theirs wins
+                if (TheirsWaiting("the text")) return;   // the user copied something we haven't read yet: theirs wins
                 var live = new LiveClip().Add(LiveClip.CfUnicodeText, () => LiveClip.Text(s));
                 live.Info = TextInfo("Text", s);
                 if (PutLive(live)) return;
                 for (int i = 0; i < 5; i++)
                 {
-                    try { Clipboard.SetDataObject(s, true, 3, 50); ignore = seen = ours = GetClipboardSequenceNumber(); Notify(live.Info); return; }
+                    try { Clipboard.SetDataObject(s, true, 3, 50); ignore = seen = ours = lastWrite = GetClipboardSequenceNumber(); Notify(live.Info); return; }
                     catch { System.Threading.Thread.Sleep(40); }
                 }
             }));
