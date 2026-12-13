@@ -20,6 +20,7 @@ from . import alerts as alerts_mod, corners as corners_mod, dbus_api, lights as 
     power, prefs as prefs_mod, render, updater  # noqa: E402
 from .radar import Radar, width_for  # noqa: E402
 from . import radar_window  # noqa: E402
+from . import clipbridge_host  # noqa: E402
 
 
 def radar_width(span, w):
@@ -185,6 +186,8 @@ class BarWindow(Gtk.Window):
             piece = self.app.strip.piece_at(ev.x / self.scale)
             if piece == 'lights':
                 self.app.prefs['lights_on'] = not self.app.prefs['lights_on']   # the switch flips the lights
+            elif piece == 'clipbridge':
+                self.app.clipbridge.open()                                      # ClipBridge's window
             elif piece == 'weather' and radar_window.open_window(self.app.prefs, self.app.state.weather):
                 pass                                                            # the radar window
             else:
@@ -233,6 +236,9 @@ class Popup(Gtk.Window):
         _hours_chart(cr, x, y, w, h, hours, self.app.prefs['fahrenheit'])
 
     def size_for(self, piece):
+        if piece == 'clipbridge':
+            cb = self.app.clipbridge
+            return (404, 300 + 64) if cb.running else (290, 74)
         if piece != 'weather':
             return 270, 158
         days, radar = self.weather_extra()
@@ -294,6 +300,9 @@ class Popup(Gtk.Window):
     def content(self):
         s, p = self.app.state, self.piece
         hist = lambda h: list(h)
+        if p == 'clipbridge':
+            title, lines = self.app.clipbridge.hover()
+            return (title, lines, (), (), None)
         if p == 'network':
             n = s.network
             return ('Network', ['Upload  ' + monitors.fmt_bytes(n.up, True), 'Download  ' + monitors.fmt_bytes(n.down, True)],
@@ -367,6 +376,20 @@ class Popup(Gtk.Window):
         title, lines, series, colors, peak = self.content()
         render.text(cr, title, 12, 22, 13, bold=True)
         y = 40
+        if self.piece == 'clipbridge':           # the line can be long: wrap it to the panel
+            words, lines, cur = ' '.join(lines).split(), [], ''
+            for wd in words:
+                if len(cur) + len(wd) > (60 if self.W > 300 else 44):
+                    lines.append(cur)
+                    cur = wd
+                else:
+                    cur = (cur + ' ' + wd).strip()
+            lines.append(cur)
+            for l in lines[:2]:
+                render.text(cr, l, 12, y, 10.5, color=(1, 1, 1, 0.8))
+                y += 15
+            self.app.clipbridge.draw_radar(cr, 12, 60)
+            return True
         for l in lines:
             render.text(cr, l, 12, y, 10.5, color=(1.0, 0.75, 0.3, 1) if l.startswith('⚠') else (1, 1, 1, 0.8))
             y += 15
@@ -447,6 +470,8 @@ class App(Gtk.Application):
         self._disk_at, self._disk = 0.0, None
         self.state.sample()
         self.popup = Popup(self)
+        self.clipbridge = clipbridge_host.ClipBridgeHost(self)
+        self.state.clipbridge = self.clipbridge
         self.toast = corners_mod.Toast()
         self.lights = lights_mod.LightsOverlay(self)
         self.corners = corners_mod.HotCorners(self)
@@ -548,9 +573,13 @@ class App(Gtk.Application):
     def do_shutdown(self):
         if getattr(self, 'state', None) and self.state.keep_awake:
             self.state.keep_awake.stop()
+        if getattr(self, 'clipbridge', None) is not None:
+            self.clipbridge.stop()
         Gtk.Application.do_shutdown(self)
 
     def on_pref(self, key):
+        if key == 'clipbridge_enabled':
+            self.clipbridge.apply()
         if key.startswith('show_') or key in ('bar_scale', 'lights_on'):
             self.bar.relayout()
         if key == 'updates_per_second':
@@ -949,11 +978,13 @@ class App(Gtk.Application):
 
     # -- windows ------------------------------------------------------------------------------------------------
 
-    def open_settings(self):
+    def open_settings(self, page=None):
         from .settings_window import SettingsWindow
         if getattr(self, 'settings', None) is None:
             self.settings = SettingsWindow(self)
             self.settings.connect('destroy', lambda *a: setattr(self, 'settings', None))
+        if page:
+            self.settings.show_page(page)
         self.settings.present()
 
     def welcome(self):

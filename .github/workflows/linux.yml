@@ -7,11 +7,11 @@ name: Linux Build (beta)
 on:
   workflow_dispatch:
   pull_request:
-    paths: ["linux/**", ".github/workflows/linux.yml", "VERSION"]
+    paths: ["linux/**", "clipbridge/linux/**", "clipbridge/vectors/**", ".github/workflows/linux.yml", "VERSION"]
   push:
     branches: [main]
     tags: ["v*"]          # (path filters don't apply to tag pushes)
-    paths: ["linux/**", ".github/workflows/linux.yml", "VERSION"]
+    paths: ["linux/**", "clipbridge/linux/**", "clipbridge/vectors/**", ".github/workflows/linux.yml", "VERSION"]
 
 permissions:
   contents: write         # to add the .deb to an existing release
@@ -45,6 +45,9 @@ jobs:
 
       - name: Self-test
         run: boostbar --selftest
+
+      - name: ClipBridge self-test (the shared test messages, through the cores BoostBar installs)
+        run: boostbar --clipbridge-selftest
 
       - name: Snapshots (the bar, tray icon, weather icons, a chart, and the Settings pages)
         run: |
@@ -84,8 +87,22 @@ jobs:
           DISPLAY=:91 import -window root snapshots/smoke_lights.png || true
           T0=$(t); sleep 30; T1=$(t)
           echo "With the holiday lights animating, over 30 s: $(( (T1 - T0) * 1000 / HZ )) ms of CPU time"
-          kill "$PID"; kill "$CM" "$XV" || true
+          kill "$PID"
           echo "--- log"; cat "$RUNNER_TEMP/boostbar2.log"
+          # again with ClipBridge switched on: it starts inside BoostBar, puts its paperclip in the bar, keeps running
+          python3 - <<'PY'
+          import json, os
+          p = os.path.join(os.environ["XDG_CONFIG_HOME"], "boostbar", "settings.json")
+          s = json.load(open(p)); s.update(lights_on=False, clipbridge_enabled=True); json.dump(s, open(p, "w"))
+          PY
+          DISPLAY=:91 boostbar > "$RUNNER_TEMP/boostbar3.log" 2>&1 & PID=$!
+          sleep 12
+          if ! kill -0 "$PID" 2>/dev/null; then echo "::error::BoostBar with ClipBridge quit"; cat "$RUNNER_TEMP/boostbar3.log"; exit 1; fi
+          DISPLAY=:91 import -window root snapshots/smoke_clipbridge.png || true
+          kill "$PID"; kill "$CM" "$XV" || true
+          echo "--- log"; cat "$RUNNER_TEMP/boostbar3.log"
+          if grep -q "Traceback\|ClipBridge did not\|ClipBridge needs" "$RUNNER_TEMP/boostbar3.log"; then echo "::error::ClipBridge didn't start cleanly"; exit 1; fi
+          test -f "$XDG_CONFIG_HOME/boostbar/clipbridge/state.json" || { echo "::error::ClipBridge made no state"; exit 1; }
 
       - name: Install on clean Debian 12 and Ubuntu 22.04 (dependencies come from apt)
         run: |
@@ -93,7 +110,7 @@ jobs:
           for img in debian:12 ubuntu:22.04; do
             echo "=== $img"
             docker run --rm -v "$PWD/build/linux:/deb:ro" "$img" bash -c \
-              "for t in 1 2; do apt-get update -q >/dev/null && DEBIAN_FRONTEND=noninteractive apt-get install -y -q /deb/boostbar_*_amd64.deb >/dev/null && break; sleep 20; done; boostbar --version && boostbar --selftest"
+              "for t in 1 2; do apt-get update -q >/dev/null && DEBIAN_FRONTEND=noninteractive apt-get install -y -q /deb/boostbar_*_amd64.deb >/dev/null && break; sleep 20; done; boostbar --version && boostbar --selftest && boostbar --clipbridge-selftest"
           done
 
       - name: Attach the .deb to the GitHub release (a v* tag or main only; never creates a release)

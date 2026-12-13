@@ -83,7 +83,7 @@ class Strip:
     # widths without the stacked label; a style's own width is under "piece.style"
     WIDTHS = {'eyes': 34, 'awake': 14, 'network': 44, 'network.slim': 8, 'network.text': 34, 'disk': 12, 'battery': 46,
               'cpu': 34, 'cpu.slim': 7, 'gpu': 28, 'gpu.slim': 7, 'memory': 28, 'memory.slim': 7,
-              'temperature': 38, 'gauge': 30, 'weather': 52, 'lights': 16}
+              'temperature': 38, 'gauge': 30, 'weather': 52, 'lights': 16, 'clipbridge': 18}
     LABELS = {'network': 'NET', 'cpu': 'CPU', 'gpu': 'GPU', 'memory': 'MEM'}
     PAD = 5
     GAP = 6
@@ -112,7 +112,12 @@ class Strip:
             order.insert(order.index('eyes') + 1, 'awake')
         else:
             order.insert(0, 'awake')
-        for k in order + ['lights']:
+        for k in order + ['clipbridge', 'lights']:
+            if k == 'clipbridge':                  # ClipBridge's paperclip, while it is switched on
+                cb = getattr(s, 'clipbridge', None)
+                if cb is not None and cb.shows_piece:
+                    out.append(k)
+                continue
             if k == 'awake':
                 if s.keep_awake.on:
                     out.append(k)
@@ -207,6 +212,9 @@ class Strip:
         rounded(cr, tx + 1, ky, tw - 2, kh, 3.5)
         cr.set_source_rgb(1, 1, 1)
         cr.fill()
+
+    def draw_clipbridge(self, cr, x, y, w, h):
+        self.s.clipbridge.draw(cr, x, y, w, h)
 
     # -- the pieces ------------------------------------------------------------------------------------------
 

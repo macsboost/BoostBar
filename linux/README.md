@@ -92,6 +92,14 @@ The tray icon shows three little bars (CPU, memory, network) and, next to it, th
   and Windows patterns and colors (C9, mini or globe bulbs). Turn them on from the menu, Settings > Lights, or the
   switch at the end of the bar. They rest when nothing moves, slow down on battery and hold still when the
   desktop's animations are off.
+- **ClipBridge:** copy on one of your machines and paste on another: Macs, Windows PCs and Linux machines running
+  ClipBridge. Copies go straight between your own machines, over your network or by Bluetooth, encrypted. Off until
+  you turn it on in Settings > ClipBridge. Then a paperclip sits at the right end of the bar: point at it for the
+  radar of your machines and the last transfer, click it for ClipBridge's own window (pairing, the machines in your
+  group and every setting). It turns green while a copy from another machine is ready to paste. It needs
+  `python3-cryptography` (apt installs it with BoostBar) and uses Bluetooth through BlueZ when it's there. While the
+  standalone ClipBridge Beta app is running, ClipBridge in BoostBar stays off; it takes over the beta's group, so
+  nothing has to be paired again.
 
 ## GNOME top bar (beta)
 
