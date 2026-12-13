@@ -78,6 +78,9 @@ enum InkMeasure {
             ("label CPU gauge", { $0.showCPU = true; $0.verticalLabels = true }),
             ("label weather", { $0.showWeather = true; $0.verticalLabels = true }),
             ("label memory", { $0.showMemory = true; $0.verticalLabels = true }),
+            ("label disks", { $0.showDisks = true; $0.verticalLabels = true }),
+            ("label thermal", { $0.showThermal = true; $0.verticalLabels = true }),
+            ("label network", { $0.showNetwork = true; $0.verticalLabels = true }),
             ("lights", { $0.showLights = true; $0.showLightSwitch = true }),
             ("lights+snow", { $0.showLights = true; $0.showLightSwitch = true; $0.showSnowSwitch = true }),
         ]

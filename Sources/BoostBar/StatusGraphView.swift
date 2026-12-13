@@ -546,11 +546,19 @@ final class StatusGraphView: NSView {
         }
     }
 
-    /// The stacked label's letters are centred in its column: the widest one sets the air beside it.
+    /// The stacked label's letters are centred in its column (drawVerticalLabel): the air on its left is where the
+    /// leftmost ink of any letter falls, from the letters' own outlines.
     private func labelAir(_ text: String) -> CGFloat {
-        let attrs: [NSAttributedString.Key: Any] = [.font: Self.labelFont]
-        let widest = text.map { NSAttributedString(string: String($0), attributes: attrs).size().width }.max() ?? 0
-        return (Self.labelWidth - widest) / 2 - 0.25
+        let font = Self.labelFont, attrs: [NSAttributedString.Key: Any] = [.font: font]
+        var least = Self.labelWidth
+        for ch in text {
+            let w = NSAttributedString(string: String(ch), attributes: attrs).size().width
+            var u = Array(String(ch).utf16), g = [CGGlyph](repeating: 0, count: u.count)
+            guard CTFontGetGlyphsForCharacters(font as CTFont, &u, &g, u.count) else { continue }
+            let ink = CTFontGetBoundingRectsForGlyphs(font as CTFont, .horizontal, g, nil, 1)
+            least = min(least, (Self.labelWidth - w) / 2 + ink.minX)
+        }
+        return least
     }
 
     /// Lays out the segments and returns the total width the status item needs.
