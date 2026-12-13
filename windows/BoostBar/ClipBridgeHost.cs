@@ -562,7 +562,7 @@ namespace BoostBar
         {
             if (Engine == null) return;
             using (var d = new SaveFileDialog { FileName = $"clipbridge-log-{Engine.Me.Str("name").Replace(' ', '_')}-{DateTime.Now:yyyyMMdd-HHmmss}.jsonl", Filter = "Log (*.jsonl)|*.jsonl" })
-                if (d.ShowDialog() == DialogResult.OK) File.WriteAllText(d.FileName, string.Join("\n", Engine.LogSnapshot().Select(J.Write)) + "\n");
+                if (d.ShowDialog() == DialogResult.OK) File.WriteAllText(d.FileName, string.Join("\n", Engine.LogSnapshot().Select(global::ClipBridge.J.Write)) + "\n");
         }
 
         // ---- self-test ---------------------------------------------------------------------------------------
@@ -576,7 +576,7 @@ namespace BoostBar
                 using (var s = typeof(ClipBridgeHost).Assembly.GetManifestResourceStream("ClipBridgeVectors.json"))
                 using (var r = new StreamReader(s, Encoding.UTF8))
                 {
-                    var bad = Vectors.Check(J.Parse(r.ReadToEnd()));
+                    var bad = Vectors.Check(global::ClipBridge.J.Parse(r.ReadToEnd()));
                     o.Add(bad.Count == 0 ? "PASS vectors" : "FAIL vectors: " + string.Join(", ", bad)); failed |= bad.Count > 0;
                 }
                 var lb = Vectors.Loopback();
