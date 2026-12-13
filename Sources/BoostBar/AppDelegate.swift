@@ -287,7 +287,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         clipBridge.redraw = { [weak self] in
             guard let self else { return }
             self.syncClip()
-            self.graphView.setNeedsDisplay(self.graphView.clipRect)
+            self.graphView.setNeedsDisplay(self.graphView.clipRect.insetBy(dx: -2, dy: 0))   // the pause slash reaches a point past each side
         }
         clipBridge.anchor = { [weak self] in
             guard let self, self.graphView.showClip else { return nil }

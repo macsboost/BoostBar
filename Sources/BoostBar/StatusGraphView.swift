@@ -625,7 +625,7 @@ final class StatusGraphView: NSView {
                 if showClip {
                     gap(4)
                     label("CLP")
-                    clipRect = NSRect(x: x, y: 0, width: 16 + (clipBar == nil ? 0 : 29), height: h)
+                    clipRect = NSRect(x: x, y: 0, width: 8 + (clipBar == nil ? 0 : 29), height: h)   // the clip's own ink is 8 wide
                     x = clipRect.maxX
                 }
             case .weather:
@@ -1734,10 +1734,11 @@ final class StatusGraphView: NSView {
     /// and right to left when receiving.
     private func drawClip(in r: NSRect, label: NSColor) {
         let color = clipGlow ? NSColor.systemGreen : (clipState == "ready" ? label : label.withAlphaComponent(0.45))
-        ClipArt.paperclip(at: NSPoint(x: r.minX - 1, y: (r.height - 18) / 2), color: color, slashed: clipState == "paused")
+        // the clip's 18-point box has 5 points of air each side: start the ink at the piece's left edge
+        ClipArt.paperclip(at: NSPoint(x: r.minX - 5, y: (r.height - 18) / 2), color: color, slashed: clipState == "paused")
         guard let b = clipBar else { return }
         let bad = b.state == "failed" || b.state == "cancelled"
-        let f = NSRect(x: r.minX + 17, y: r.midY - 4, width: 26, height: 8)
+        let f = NSRect(x: r.minX + 11, y: r.midY - 4, width: 26, height: 8)
         (bad ? NSColor.systemRed : label.withAlphaComponent(0.6)).setStroke()
         let frame = NSBezierPath(roundedRect: f, xRadius: 2, yRadius: 2)
         frame.lineWidth = 1
