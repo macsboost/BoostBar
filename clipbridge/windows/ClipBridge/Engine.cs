@@ -18,6 +18,7 @@ namespace ClipBridge
         public const int EagerFiles = 8 * 1024 * 1024;     // files up to this size in all are sent at once; more are sent when pasted
         public const int EagerFileCount = 500, OfferFileCount = 20000;
         public const long OfferMax = 64L * 1024 * 1024 * 1024;   // most that one paste may fetch
+        public const double CatchUp = 10;     // 0.4.21: a copy this new is sent to a member that (re)connects (was the keep time)
         public const int ManifestMax = 64 * 1024 * 1024;     // 0.4.20: room for a list of several hundred thousand files
         public const int RichMax = 2 * 1024 * 1024;        // formatting (HTML and RTF together) beyond this is left out
         public const int RichBluetooth = 32 * 1024;        // formatted text bigger than this goes as plain text over Bluetooth
@@ -1253,7 +1254,7 @@ namespace ClipBridge
                         foreach (var tp in Transports.ToList()) (tp as Lan)?.PeerListening(s.Pipe.PeerIp, (int)m.Int("port"), s);
                     D lm; byte[] ld; double la;
                     lock (gate) { lm = latestMeta; ld = latestData; la = latestAt; }
-                    if (lm != null && T.Now() - la < KeepSeconds && ForPath(lm, ld, s.Kind, out var hm, out var hd)
+                    if (lm != null && T.Now() - la < Limits.CatchUp && ForPath(lm, ld, s.Kind, out var hm, out var hd)
                         && Cmp(lm.Int("ctr"), lm.Str("origin"), m.Int("ctr"), m.Str("origin")) > 0)
                         T.Spawn(() => SendToSession(s, hm, hd, null));
                     break;
@@ -2295,6 +2296,19 @@ namespace ClipBridge
                 Secs = tr != null && tr.Finished.HasValue ? tr.Finished.Value - tr.Started : 0, Rate = tr?.AvgRate() ?? 0,
             };
             UI?.StateChanged();
+        }
+
+        /// 0.4.21: each member and how it is linked now, for the hover panel's radar.
+        public List<Tuple<string, string, bool, bool>> LinkKinds()
+        {
+            var o = new List<Tuple<string, string, bool, bool>>();
+            foreach (var m in Members())
+            {
+                var id = m.Str("id"); List<Session> ss;
+                lock (gate) ss = sessions.TryGetValue(id, out var l) ? l.ToList() : new List<Session>();
+                o.Add(Tuple.Create(id, m.Str("name"), ss.Any(x => x.Kind == "bluetooth"), ss.Any(x => x.Kind == "network")));
+            }
+            return o;
         }
 
         public Transfer ActiveTransfer() { lock (gate) return transfers.Values.Where(t => t.State == "active").OrderByDescending(t => t.Started).FirstOrDefault(); }

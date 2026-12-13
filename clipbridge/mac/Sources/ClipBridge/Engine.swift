@@ -22,6 +22,7 @@ enum Limits {
     static let eagerRemote = 256 * 1024 * 1024      // files from an iPhone are read at once: Apple's copy of them doesn't last
     static let offerMax = 64 * 1024 * 1024 * 1024   // most that one paste may fetch
     static let offerFileCount = 20000
+    static let catchUp: TimeInterval = 10      // 0.4.21: a copy this new is sent to a member that (re)connects (was the keep time)
     static let manifestMax = 64 * 1024 * 1024       // 0.4.20: room for a list of several hundred thousand files
     static let richMax = 2 * 1024 * 1024            // formatting (HTML and RTF together) beyond this is left out
     static let richBluetooth = 32 * 1024            // formatted text bigger than this goes as plain text over Bluetooth
@@ -1390,7 +1391,7 @@ final class Engine {
                 for t in transports { (t as? Lan)?.peerListening(ip, UInt16(intv(m["port"])), s) }
             }
             lock.lock(); let lat = latest; lock.unlock()
-            if let lat = lat, now() - lat.at < keepSeconds, let fp = forPath(lat.meta, lat.data, s.kind),
+            if let lat = lat, now() - lat.at < Limits.catchUp, let fp = forPath(lat.meta, lat.data, s.kind),
                (intv(lat.meta["ctr"]), strv(lat.meta["origin"])) > (intv(m["ctr"]), strv(m["origin"])) {
                 spawn { self.sendToSession(s, fp.0, fp.1, nil) }
             }

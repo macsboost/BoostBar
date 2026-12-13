@@ -32,6 +32,7 @@ EAGER_FILES = 8 * 1024 * 1024           # files up to this size in all are sent 
 EAGER_FILE_COUNT = 500
 OFFER_MAX = 64 * 1024 ** 3              # most that one paste may fetch
 OFFER_FILE_COUNT = 20000
+CATCH_UP = 10.0                         # 0.4.21: a copy this new is sent to a member that (re)connects
 MANIFEST_MAX = 64 * 1024 * 1024         # 0.4.20: room for a list of several hundred thousand files
 RICH_MAX = 2 * 1024 * 1024              # formatting (HTML and RTF together) beyond this is left out
 RICH_BLUETOOTH = 32 * 1024              # formatted text bigger than this goes as plain text over Bluetooth
@@ -1278,7 +1279,7 @@ class Engine:
                         f(ip, int(m["port"]), s)
             lat = self.latest
             lm, ld = self._for_path(lat["meta"], lat["data"], s.kind) if lat else (None, b"")
-            if lat and lm and time.time() - lat["at"] < self.keep_seconds() and \
+            if lat and lm and time.time() - lat["at"] < CATCH_UP and \
                     (lat["meta"]["ctr"], lat["meta"]["origin"]) > (int(m.get("ctr", 0)), str(m.get("origin", ""))):
                 threading.Thread(target=self._send_to_session, args=(s, lm, ld, None), daemon=True).start()
         elif t == "start":
@@ -2577,6 +2578,16 @@ class Engine:
                           "secs": (tr.finished - tr.started) if tr and tr.finished else 0,
                           "rate": tr.avg_rate() if tr else 0}
         self.ui.state_changed()
+
+    def link_kinds(self):
+        """0.4.21: (id, name, linked by Bluetooth, linked by network) for each member, for the radar."""
+        out = []
+        for m in self.members():
+            with self.lock:
+                ss = list(self.sessions.get(m["id"], []))
+            out.append((m["id"], m.get("name") or m["id"][:8], any(x.kind == "bluetooth" for x in ss),
+                        any(x.kind == "network" for x in ss)))
+        return out
 
     def active_transfer(self):
         act = [t for t in self.transfers.values() if t.state == "active"]

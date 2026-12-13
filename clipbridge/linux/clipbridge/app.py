@@ -101,6 +101,171 @@ def icon_file(cache, state, step=None, direction="send", green=False):
 
 
 
+class Radar(Gtk.DrawingArea):
+    """0.4.21: the radar from the Mac and Windows hover panels: the machines in range with a phosphor sweep and the
+    last transfer's stats; while a transfer runs, a pie of its progress with where it comes from and its stats."""
+    BLUE, GREEN = (0.24, 0.76, 1.0), (0.24, 0.82, 0.35)
+
+    def __init__(self, engine):
+        super().__init__()
+        self.e, self.angle, self.lit, self.last = engine, 0.0, {}, time.monotonic()
+        self.trail = []                              # (angle, time) of recent beam positions
+        self.set_size_request(380, 300)
+        self.connect("draw", self._draw)
+        GLib.timeout_add(33, self._step)
+
+    def _transfer(self):
+        t = self.e.active_transfer()
+        if t:
+            return t
+        done = [x for x in self.e.transfers.values() if x.finished and time.time() - x.finished < 3
+                and x.finished - x.started > 0.3]
+        return max(done, key=lambda x: x.finished) if done else None
+
+    def _blips(self):
+        out = []
+        for mid, name, ble, net in self.e.link_kinds():
+            h = 2166136261
+            for b in mid.encode():
+                h = ((h ^ b) * 16777619) & 0xFFFFFFFF
+            a = (h % 3600) / 3600 * 2 * math.pi
+            out.append((mid, name, a, 0.34 if ble else 0.68 if net else 0.94, self.GREEN if ble else self.BLUE, not (ble or net)))
+        return out
+
+    def _step(self):
+        if not self.get_mapped():
+            self.last = time.monotonic()
+            return True
+        now = time.monotonic()
+        dt = min(0.1, now - self.last)
+        self.last = now
+        if self._transfer() is None:
+            a0 = self.angle
+            self.angle += dt * 2 * math.pi / 3
+            for mid, _, a, _, _, away in self._blips():
+                if not away and ((a - a0) % (2 * math.pi)) <= self.angle - a0:
+                    self.lit[mid] = now
+        self.queue_draw()
+        return True
+
+    def _stats(self, t):
+        e = self.e
+        if t:
+            via = " + ".join(sorted({"Bluetooth" if p.get("path") == "bluetooth" else "network" for p in t.peers.values()})) or "network"
+            rows = [("Size", f"{human(t.done_bytes)} of {human(t.total_bytes)}")]
+            if t.state == "active":
+                left = t.seconds_left()
+                rows += [("Speed", f"{human(t.rate())}/s"),
+                         ("Left", "working it out" if left is None else "almost done" if left < 1 else f"{round(left)} s")]
+            else:
+                rows += [("Speed", f"avg {human(t.avg_rate())}/s"), ("Took", f"{max(0.1, (t.finished or time.time()) - t.started):.1f} s")]
+            return rows + [("Via", via)]
+        lc = e.last_copy
+        if not lc:
+            return [("Last transfer", "none yet")]
+        who = ", ".join(e.name_of(p) for p in lc["peers"]) or "nobody"
+        d = max(0, time.time() - lc["at"])
+        ago = "just now" if d < 60 else f"{int(d // 60)} min ago" if d < 3600 else f"{int(d // 3600)} h ago"
+        rows = [("Last transfer", f"{'from' if lc['direction'] == 'received' else 'to'} {who}, {ago}"),
+                ("What", describe(lc["kind"], lc["size"], lc))]
+        if lc.get("secs"):
+            rows += [("Took", f"{lc['secs']:.2f} s by " + " + ".join("Bluetooth" if p == "bluetooth" else "network" for p in lc["paths"])),
+                     ("Speed", f"{human(lc['rate'])}/s")]
+        return rows
+
+    def _text(self, cr, x, y, s, size=11, alpha=1.0, bold=False, right=None):
+        cr.select_font_face("Sans", 0, 1 if bold else 0)
+        cr.set_font_size(size)
+        w = cr.text_extents(s).x_advance
+        cr.set_source_rgba(1, 1, 1, alpha)
+        cr.move_to(right - w if right is not None else x, y)
+        cr.show_text(s)
+        return w
+
+    def _draw(self, w, cr):
+        W, Ht = self.get_allocated_width(), self.get_allocated_height()
+        cr.set_source_rgb(32 / 255, 32 / 255, 36 / 255)
+        cr.rectangle(0, 0, W, Ht)
+        cr.fill()
+        t = self._transfer()
+        if t:
+            cx, cy, R = 52, 56, 34
+            cr.set_source_rgba(1, 1, 1, 0.12)
+            cr.arc(cx, cy, R, 0, 2 * math.pi)
+            cr.fill()
+            f = max(0.0, min(1.0, t.fraction))
+            if f > 0:
+                cr.set_source_rgba(*((0.86, 0.36, 0.36) if t.state in ("failed", "cancelled") else self.BLUE), 0.9)
+                cr.move_to(cx, cy)
+                cr.arc(cx, cy, R, -math.pi / 2, -math.pi / 2 + f * 2 * math.pi)
+                cr.close_path()
+                cr.fill()
+            pct = f"{round(f * 100)}%"
+            cr.select_font_face("Sans", 0, 1)
+            cr.set_font_size(13)
+            self._text(cr, cx - cr.text_extents(pct).x_advance / 2, cy + 5, pct, 13, bold=True)
+            who = ", ".join(sorted(self.e.name_of(p) for p in t.peers)) or "another machine"
+            verb = ("Sending to" if t.state == "active" else "Sent to") if t.direction == "send" else \
+                ("Pasting from" if t.state == "active" else "Pasted from" if t.state == "done" else "Paste from")
+            self._text(cr, 104, 24, f"{verb} {who}", 13, bold=True)
+            self._text(cr, 104, 42, describe(t.kind, t.size, t.summary), 11, 0.6)
+            y = 62
+            for k, v in self._stats(t):
+                self._text(cr, 104, y, k, 11, 0.45)
+                self._text(cr, 0, y, v, 11, 0.85, right=W - 12)
+                y += 17
+            return
+        cx, cy = W / 2, 110
+        R = 96
+        cr.set_source_rgba(1, 1, 1, 0.13)
+        cr.set_line_width(1)
+        for k in (0.34, 0.68, 1.0):
+            cr.arc(cx, cy, R * k, 0, 2 * math.pi)
+            cr.stroke()
+        cr.move_to(cx - R, cy); cr.line_to(cx + R, cy); cr.move_to(cx, cy - R); cr.line_to(cx, cy + R)
+        cr.stroke()
+        steps, span = 48, math.radians(300) / 48            # phosphor: the wake fades over about 2.5 s
+        for i in range(steps - 1, -1, -1):
+            age = i * span / (2 * math.pi / 3)
+            a = 0.55 * math.exp(-age * 1.1)
+            if a < 0.01:
+                continue
+            cr.set_source_rgba(*self.BLUE, a)
+            cr.move_to(cx, cy)
+            cr.arc(cx, cy, R, self.angle - (i + 1) * span, self.angle - i * span + 0.01)
+            cr.close_path()
+            cr.fill()
+        cr.set_source_rgba(0.59, 0.88, 1, 0.95)
+        cr.set_line_width(1.5)
+        cr.move_to(cx, cy)
+        cr.line_to(cx + R * math.cos(self.angle), cy + R * math.sin(self.angle))
+        cr.stroke()
+        cr.set_source_rgb(1, 1, 1)
+        cr.arc(cx, cy, 3.5, 0, 2 * math.pi)
+        cr.fill()
+        now = time.monotonic()
+        for mid, name, a, r, col, away in self._blips():
+            x, y = cx + R * r * math.cos(a), cy + R * r * math.sin(a)
+            age = now - self.lit.get(mid, -99)
+            k = 0.25 if away else max(0.2, 1 - age / 2.6)
+            cr.set_source_rgba(*((1, 1, 1) if away else col), k)
+            cr.arc(x, y, 4.5, 0, 2 * math.pi)
+            cr.fill()
+            if not away and age < 0.4:
+                cr.set_source_rgba(*col, 0.5 * (1 - age / 0.4))
+                cr.arc(x, y, 4.5 + age * 22, 0, 2 * math.pi)
+                cr.stroke()
+            label = f"{name}: away" if away else name
+            cr.set_font_size(11)
+            lw = cr.text_extents(label).x_advance
+            self._text(cr, x + 8 if x + 8 + lw < W - 4 else x - 8 - lw, y + 4, label, 11, 0.4 if away else 0.45 + 0.5 * k)
+        y = cy + R + 22
+        for k_, v in self._stats(None):
+            self._text(cr, 16, y, k_, 11, 0.45)
+            self._text(cr, 0, y, v, 11, 0.85, right=W - 16)
+            y += 17
+
+
 class HoldWindow:
     """The pairing screen for pairing by holding keys (0.4.21). It reads keys only while it is in front."""
 

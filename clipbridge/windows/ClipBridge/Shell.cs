@@ -609,57 +609,255 @@ namespace ClipBridge
         }
     }
 
+    /// The hover panel (0.4.21): BoostBar's look (dark, 400 wide, rounded, Segoe UI). A radar of the machines in range
+    /// with a phosphor sweep and the last transfer's stats; or, while a transfer runs, a small panel with a pie of its
+    /// progress, where it comes from and its stats.
     sealed class HoverForm : Form
     {
         public Shell Shell;
+        const int W = 400, CompactW = 320, RadarH = 190;
+        static readonly Font TitleFont = new Font("Segoe UI Semibold", 13f, GraphicsUnit.Pixel);
+        static readonly Font LineFont = new Font("Segoe UI", 11.5f, GraphicsUnit.Pixel);
+        static readonly Font SmallFont = new Font("Segoe UI", 11f, GraphicsUnit.Pixel);
+        static readonly Font PctFont = new Font("Segoe UI Semibold", 13f, GraphicsUnit.Pixel);
+        static readonly Color Blue = Color.FromArgb(62, 194, 255), Green = Color.FromArgb(60, 210, 90);
+        readonly Timer anim = new Timer { Interval = 33 };
+        readonly System.Diagnostics.Stopwatch clock = System.Diagnostics.Stopwatch.StartNew();
+        double angle, lastT;
+        readonly Dictionary<string, double> lit = new Dictionary<string, double>();
+        public bool Pinned;
+
         public HoverForm()
         {
             FormBorderStyle = FormBorderStyle.None; ShowInTaskbar = false; TopMost = true; StartPosition = FormStartPosition.Manual;
-            BackColor = Color.FromArgb(32, 32, 36); DoubleBuffered = true; Font = new Font("Segoe UI", 9f);
+            BackColor = Color.FromArgb(32, 32, 36); DoubleBuffered = true;
+            anim.Tick += (s, a) => Step();
+            VisibleChanged += (s, a) => { if (Visible) { lastT = clock.Elapsed.TotalSeconds; anim.Start(); } else anim.Stop(); };
         }
         protected override bool ShowWithoutActivation => true;
-        protected override CreateParams CreateParams { get { var p = base.CreateParams; p.ExStyle |= 0x08000000 | 0x80; return p; } }   // no activate, tool window
+        protected override CreateParams CreateParams
+        {
+            get { var p = base.CreateParams; p.ExStyle |= 0x08000000 | 0x80 | 0x20; p.ClassStyle |= 0x20000; return p; }   // no activate, tool window, click-through, drop shadow
+        }
+        [DllImport("gdi32.dll")] static extern IntPtr CreateRoundRectRgn(int l, int t, int r, int b, int w, int h);
+        float S => DeviceDpi / 96f;
+
+        /// The transfer running now, or one that ended in the last 3 s (so its final figures show for a moment).
+        Transfer Current()
+        {
+            var e = Shell.Engine; var t = e.ActiveTransfer();
+            if (t != null) return t;
+            return e.RecentTransfers().Where(x => x.Finished.HasValue && T.Now() - x.Finished.Value < 3 && x.Finished.Value - x.Started > 0.3)
+                .OrderByDescending(x => x.Finished.Value).FirstOrDefault();
+        }
 
         public Size Wanted()
         {
-            int chart = Shell.Engine.ActiveTransfer() == null ? 0 : 92;
-            return new Size(LogicalToDeviceUnits(420), LogicalToDeviceUnits(Shell.Lines().Count * 18 + 18 + chart));
+            if (Current() != null) return new Size((int)(CompactW * S), (int)(104 * S));
+            return new Size((int)(W * S), (int)((14 + 20 + 18 + 8 + RadarH + 10 + Stats(null).Count * 17 + 12 + (Pinned ? 16 : 0)) * S));
+        }
+
+        /// Sizes and rounds the panel; it stays centred on `anchorX`, its bottom edge at `bottom` (it grows upward).
+        public void Place(int anchorX, int bottom, Rectangle area)
+        {
+            var size = Wanted();
+            int x = Math.Max(area.Left + 6, Math.Min(anchorX - size.Width / 2, area.Right - size.Width - 6));
+            var b = new Rectangle(x, Math.Max(area.Top + 6, bottom - size.Height), size.Width, size.Height);
+            if (Bounds != b)
+            {
+                Bounds = b;
+                Region = Region.FromHrgn(CreateRoundRectRgn(0, 0, b.Width + 1, b.Height + 1, (int)(20 * S), (int)(20 * S)));
+            }
+        }
+
+        string Title(Transfer t)
+        {
+            var e = Shell.Engine;
+            if (t == null) return "ClipBridge";
+            List<string> who; lock (t.Peers) who = t.Peers.Keys.Select(e.NameOf).OrderBy(x => x).ToList();
+            var verb = t.Direction == "send" ? (t.State == "active" ? "Sending to" : "Sent to") : (t.State == "active" ? "Pasting from" : t.State == "done" ? "Pasted from" : "Paste from");
+            return verb + " " + (who.Count == 0 ? "another machine" : string.Join(", ", who)) + (t.State == "failed" ? ": stopped" : t.State == "cancelled" ? ": cancelled" : "");
+        }
+
+        string Subtitle(Transfer t)
+        {
+            var e = Shell.Engine;
+            if (t != null) { var n = Shell.NoticeInfo(); return n != null && n.Transfer == t ? n.Title : t.Describe(); }
+            string s;
+            var links = e.LinkKinds();
+            switch (e.Status())
+            {
+                case "off": s = "Off: no machines yet. Add one in Settings."; break;
+                case "paused": s = "Paused"; break;
+                default: s = $"On \u00b7 {links.Count(l => l.Item3 || l.Item4)} of {links.Count} {(links.Count == 1 ? "machine" : "machines")} linked"; break;
+            }
+            var inv = e.InviteOpen();
+            if (inv != null) s += $" \u00b7 code {inv.Code.Substring(0, 4)} {inv.Code.Substring(4)}";
+            return s;
+        }
+
+        List<Tuple<string, string>> Stats(Transfer t)
+        {
+            var e = Shell.Engine; var o = new List<Tuple<string, string>>();
+            if (t != null)
+            {
+                List<string> paths; lock (t.Peers) paths = t.Peers.Values.Select(p => p.Path == "bluetooth" ? "Bluetooth" : "network").Distinct().OrderBy(x => x).ToList();
+                o.Add(Tuple.Create("Size", $"{Art.Human(t.DoneBytes)} of {Art.Human(t.TotalBytes)}"));
+                if (t.State == "active")
+                {
+                    var left = t.SecondsLeft();
+                    o.Add(Tuple.Create("Speed", Art.Human(t.Rate()) + "/s"));
+                    o.Add(Tuple.Create("Left", left.HasValue ? (left.Value < 1 ? "almost done" : $"{Math.Round(left.Value):0} s") : "working it out"));
+                }
+                else
+                {
+                    o.Add(Tuple.Create("Speed", "avg " + Art.Human(t.AvgRate()) + "/s"));
+                    o.Add(Tuple.Create("Took", $"{Math.Max(0.1, (t.Finished ?? T.Now()) - t.Started):0.0} s"));
+                }
+                o.Add(Tuple.Create("Via", paths.Count == 0 ? "network" : string.Join(" + ", paths)));
+                return o;
+            }
+            var lc = e.Last;
+            if (lc == null) { o.Add(Tuple.Create("Last transfer", "none yet")); return o; }
+            var whoL = string.Join(", ", lc.Peers.Select(e.NameOf));
+            double d = Math.Max(0, T.Now() - lc.At);
+            var ago = d < 60 ? "just now" : d < 3600 ? $"{(int)(d / 60)} min ago" : $"{(int)(d / 3600)} h ago";
+            o.Add(Tuple.Create("Last transfer", $"{(lc.Direction == "received" ? "from" : "to")} {(whoL.Length == 0 ? "nobody" : whoL)}, {ago}"));
+            o.Add(Tuple.Create("What", lc.Describe()));
+            if (lc.Secs > 0)
+            {
+                o.Add(Tuple.Create("Took", $"{lc.Secs:0.00} s by " + string.Join(" + ", lc.Paths.Select(p => p == "bluetooth" ? "Bluetooth" : "network"))));
+                o.Add(Tuple.Create("Speed", Art.Human(lc.Rate) + "/s"));
+            }
+            return o;
+        }
+
+        void Step()
+        {
+            double now = clock.Elapsed.TotalSeconds, dt = Math.Min(0.1, now - lastT); lastT = now;
+            if (Current() == null)
+            {
+                double a0 = angle;
+                angle += dt * 2 * Math.PI / 3;                 // one turn in 3 s
+                foreach (var b in Blips())
+                {
+                    if (b.Item6) continue;
+                    double d = ((b.Item3 - a0) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI);
+                    if (d <= angle - a0) lit[b.Item1] = now;
+                }
+                if (angle > 2 * Math.PI * 1000) angle %= 2 * Math.PI;
+            }
+            Invalidate();
+        }
+
+        /// Where each machine sits: an angle fixed by its id, a ring by how it is linked (Bluetooth close, network
+        /// further out, not linked at the edge). Only the distance from the centre means anything.
+        List<Tuple<string, string, double, double, Color, bool>> Blips()
+        {
+            var o = new List<Tuple<string, string, double, double, Color, bool>>();
+            foreach (var m in Shell.Engine.LinkKinds())
+            {
+                uint h = 2166136261; foreach (var c in Encoding.UTF8.GetBytes(m.Item1)) h = (h ^ c) * 16777619;
+                double a = (h % 3600) / 3600.0 * 2 * Math.PI;
+                o.Add(Tuple.Create(m.Item1, m.Item2, a, m.Item3 ? 0.34 : m.Item4 ? 0.68 : 0.94, m.Item3 ? Green : Blue, !(m.Item3 || m.Item4)));
+            }
+            return o;
         }
 
         protected override void OnPaint(PaintEventArgs pe)
         {
-            var g = pe.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias;
-            float k = DeviceDpi / 96f; g.ScaleTransform(k, k);
-            float y = 9, W = Width / k;
-            var tr = Shell.Engine.ActiveTransfer();
-            if (tr != null)
+            var g = pe.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias; g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+            g.ScaleTransform(S, S);
+            float Wd = Width / S;
+            var t = Current();
+            if (t != null) { PaintCompact(g, t, Wd); return; }
+            using (var b = new SolidBrush(Color.White)) g.DrawString(Title(null), TitleFont, b, 16, 12);
+            using (var b = new SolidBrush(Color.FromArgb(153, 255, 255, 255))) g.DrawString(Subtitle(null), LineFont, b, 16, 34);
+            var r = new RectangleF(16, 60, Wd - 32, RadarH);
+            using (var b = new SolidBrush(Color.FromArgb(15, 255, 255, 255))) FillRound(g, b, r, 6);
+            float cx = r.X + r.Width / 2, cy = r.Y + r.Height / 2, R = Math.Min(r.Width, r.Height) / 2 - 6;
+            using (var p = new Pen(Color.FromArgb(34, 255, 255, 255), 1))
             {
-                var r = new RectangleF(10, y, W - 20, 62);
-                using (var b = new SolidBrush(Color.FromArgb(20, 20, 22))) g.FillRectangle(b, r);
-                var s = tr.SamplesCopy(); var pts = new List<PointF>(); var rates = new List<Tuple<double, double>>();
-                if (s.Count > 1)
-                {
-                    var prev = s[0];
-                    foreach (var x in s.Skip(1)) if (x.Item1 - prev.Item1 >= 0.25) { rates.Add(Tuple.Create(x.Item1, (x.Item2 - prev.Item2) / (x.Item1 - prev.Item1))); prev = x; }
-                }
-                if (rates.Count > 1)
-                {
-                    double top = Math.Max(1, rates.Max(p => p.Item2)), span = Math.Max(1, rates.Last().Item1);
-                    foreach (var p in rates) pts.Add(new PointF(r.Left + 3 + (float)(p.Item1 / span) * (r.Width - 6), r.Bottom - 3 - (float)(p.Item2 / top) * (r.Height - 10)));
-                    using (var pen = new Pen(Color.FromArgb(64, 190, 255), 1.6f)) g.DrawLines(pen, pts.ToArray());
-                    using (var f = new Font("Segoe UI", 7.5f)) g.DrawString($"peak {Art.Human(top)}/s", f, Brushes.Gray, r.Left + 3, r.Top + 1);
-                }
-                y += 68;
-                using (var b = new SolidBrush(Color.FromArgb(70, 70, 76))) g.FillRectangle(b, 10, y, W - 20, 8);
-                using (var b = new SolidBrush(Color.FromArgb(64, 190, 255))) g.FillRectangle(b, 10, y, (W - 20) * (float)tr.Fraction, 8);
-                y += 16;
+                foreach (var k in new[] { 0.34f, 0.68f, 1f }) g.DrawEllipse(p, cx - R * k, cy - R * k, 2 * R * k, 2 * R * k);
+                g.DrawLine(p, cx - R, cy, cx + R, cy); g.DrawLine(p, cx, cy - R, cx, cy + R);
             }
-            int i = 0;
-            foreach (var line in Shell.Lines())
+            // phosphor: the beam's wake fades over about two and a half seconds
+            double deg = angle * 180 / Math.PI;
+            const int steps = 48; double span = 300.0 / steps;
+            for (int i = steps - 1; i >= 0; i--)
             {
-                using (var f = new Font("Segoe UI", 9f, i == 0 ? FontStyle.Bold : FontStyle.Regular)) g.DrawString(line, f, Brushes.White, 10, y);
-                y += 18; i++;
+                double age = i * span / 120.0;                 // seconds behind the beam (120 degrees a second)
+                int alpha = (int)(140 * Math.Exp(-age * 1.1));
+                if (alpha < 2) continue;
+                using (var b = new SolidBrush(Color.FromArgb(alpha, Blue)))
+                    g.FillPie(b, cx - R, cy - R, 2 * R, 2 * R, (float)(deg - (i + 1) * span), (float)span + 0.6f);
             }
+            using (var p = new Pen(Color.FromArgb(242, 150, 225, 255), 1.5f)) g.DrawLine(p, cx, cy, cx + R * (float)Math.Cos(angle), cy + R * (float)Math.Sin(angle));
+            g.FillEllipse(Brushes.White, cx - 3.5f, cy - 3.5f, 7, 7);
+            using (var b = new SolidBrush(Color.FromArgb(140, 255, 255, 255))) g.DrawString("this PC", SmallFont, b, cx - 18, cy + 6);
+            double now = clock.Elapsed.TotalSeconds;
+            foreach (var bl in Blips())
+            {
+                float x = cx + R * (float)(bl.Item4 * Math.Cos(bl.Item3)), y = cy + R * (float)(bl.Item4 * Math.Sin(bl.Item3));
+                double age = lit.TryGetValue(bl.Item1, out var at) ? now - at : 99;
+                double k = bl.Item6 ? 0.25 : Math.Max(0.2, 1 - age / 2.6);
+                using (var b = new SolidBrush(Color.FromArgb((int)(255 * k), bl.Item6 ? Color.White : bl.Item5))) g.FillEllipse(b, x - 4.5f, y - 4.5f, 9, 9);
+                if (!bl.Item6 && age < 0.4)
+                {
+                    float gr = 4.5f + (float)age * 22;
+                    using (var p = new Pen(Color.FromArgb((int)(127 * (1 - age / 0.4)), bl.Item5))) g.DrawEllipse(p, x - gr, y - gr, 2 * gr, 2 * gr);
+                }
+                var label = bl.Item6 ? bl.Item2 + ": away" : bl.Item2;
+                var lw = g.MeasureString(label, SmallFont).Width;
+                float lx = x + 8 + lw > r.Right - 4 ? x - 8 - lw : x + 8;
+                using (var b = new SolidBrush(Color.FromArgb((int)(255 * (bl.Item6 ? 0.4 : 0.45 + 0.5 * k)), 255, 255, 255))) g.DrawString(label, SmallFont, b, lx, y - 8);
+            }
+            float yy = r.Bottom + 10;
+            DrawStats(g, Stats(null), 16, ref yy, Wd - 32);
+            if (Pinned) using (var b = new SolidBrush(Color.FromArgb(90, 255, 255, 255))) g.DrawString("Click the paperclip again to close", SmallFont, b, 16, yy + 2);
+        }
+
+        static void FillRound(Graphics g, Brush b, RectangleF r, float rad)
+        {
+            using (var p = new GraphicsPath())
+            {
+                p.AddArc(r.X, r.Y, 2 * rad, 2 * rad, 180, 90); p.AddArc(r.Right - 2 * rad, r.Y, 2 * rad, 2 * rad, 270, 90);
+                p.AddArc(r.Right - 2 * rad, r.Bottom - 2 * rad, 2 * rad, 2 * rad, 0, 90); p.AddArc(r.X, r.Bottom - 2 * rad, 2 * rad, 2 * rad, 90, 90);
+                p.CloseFigure(); g.FillPath(b, p);
+            }
+        }
+
+        static void DrawStats(Graphics g, List<Tuple<string, string>> rows, float x, ref float y, float width)
+        {
+            var fmt = new StringFormat(StringFormatFlags.NoWrap) { Trimming = StringTrimming.EllipsisCharacter, Alignment = StringAlignment.Far };
+            using (var lb = new SolidBrush(Color.FromArgb(115, 255, 255, 255)))
+            using (var vb = new SolidBrush(Color.FromArgb(217, 255, 255, 255)))
+                foreach (var row in rows)
+                {
+                    g.DrawString(row.Item1, SmallFont, lb, x, y);
+                    float lw = g.MeasureString(row.Item1, SmallFont).Width + 10;
+                    g.DrawString(row.Item2, SmallFont, vb, new RectangleF(x + lw, y, width - lw, 16), fmt);
+                    y += 17;
+                }
+        }
+
+        void PaintCompact(Graphics g, Transfer t, float Wd)
+        {
+            float cx = 12 + 40, cy = 104 / 2f, R = 34;
+            using (var b = new SolidBrush(Color.FromArgb(31, 255, 255, 255))) g.FillEllipse(b, cx - R, cy - R, 2 * R, 2 * R);
+            float f = (float)Math.Max(0, Math.Min(1, t.Fraction));
+            if (f > 0)
+                using (var b = new SolidBrush(t.State == "failed" || t.State == "cancelled" ? Color.IndianRed : Color.FromArgb(230, Blue)))
+                    g.FillPie(b, cx - R, cy - R, 2 * R, 2 * R, -90, Math.Max(0.5f, 360 * f));
+            var pct = $"{Math.Round(f * 100):0}%";
+            var ps = g.MeasureString(pct, PctFont);
+            g.DrawString(pct, PctFont, Brushes.White, cx - ps.Width / 2, cy - ps.Height / 2);
+            float x = 104, w = Wd - x - 12;
+            var fmt = new StringFormat(StringFormatFlags.NoWrap) { Trimming = StringTrimming.EllipsisCharacter };
+            g.DrawString(Title(t), TitleFont, Brushes.White, new RectangleF(x, 10, w, 18), fmt);
+            using (var b = new SolidBrush(Color.FromArgb(153, 255, 255, 255))) g.DrawString(Subtitle(t), LineFont, b, new RectangleF(x, 28, w, 16), fmt);
+            float y = 46;
+            DrawStats(g, Stats(t), x, ref y, w);
         }
     }
 
@@ -671,6 +869,37 @@ namespace ClipBridge
         bool lastGlow;
         readonly Lan lan; readonly Ble ble; readonly PortMapper portmap;
         readonly NotifyIcon icon = new NotifyIcon();
+        Point? hoverAnchor;
+
+        [StructLayout(LayoutKind.Sequential)] struct NotifyIconId { public int cbSize; public IntPtr hWnd; public uint uID; public Guid guidItem; }
+        [StructLayout(LayoutKind.Sequential)] struct Rect32 { public int Left, Top, Right, Bottom; }
+        [DllImport("shell32.dll")] static extern int Shell_NotifyIconGetRect(ref NotifyIconId id, out Rect32 rect);
+
+        /// The middle of the paperclip's top edge on screen (where the panel hangs from), or where the pointer is
+        /// when Windows won't say (the panel is then still placed once and held).
+        Point TrayAnchor()
+        {
+            try
+            {
+                var f = typeof(NotifyIcon).GetField("id", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+                var w = typeof(NotifyIcon).GetField("window", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+                var win = w?.GetValue(icon) as NativeWindow;
+                if (f != null && win != null)
+                {
+                    var nid = new NotifyIconId { cbSize = Marshal.SizeOf(typeof(NotifyIconId)), hWnd = win.Handle, uID = (uint)(int)f.GetValue(icon) };
+                    if (Shell_NotifyIconGetRect(ref nid, out var rc) == 0 && rc.Right > rc.Left)
+                    {
+                        var area = Screen.FromPoint(new Point(rc.Left, rc.Top)).WorkingArea;
+                        return new Point((rc.Left + rc.Right) / 2, Math.Min(rc.Top, area.Bottom));    // the overflow flyout counts too
+                    }
+                }
+            }
+            catch { }
+            var p = Cursor.Position; var ar = Screen.FromPoint(p).WorkingArea;
+            return new Point(p.X, ar.Bottom);
+        }
+
+        public PasteInfo NoticeInfo() => notice?.Current;
         readonly HoverForm hover = new HoverForm();
         readonly Timer timer = new Timer { Interval = 100 };
         readonly Control ui;
@@ -698,6 +927,7 @@ namespace ClipBridge
             icon.ContextMenuStrip = new ContextMenuStrip();
             icon.ContextMenuStrip.Opening += (s, a) => BuildMenu();
             icon.MouseMove += (s, a) => { lastHover = T.Now(); dirty = true; };
+            icon.MouseClick += (s, a) => { if (a.Button == MouseButtons.Left) { hover.Pinned = !hover.Pinned; dirty = true; } };   // 0.4.21: a click keeps the panel open
             timer.Tick += (s, a) => Tick();
             timer.Start();
             Engine.Log(new D { ["what"] = "started", ["note"] = "ClipBridge Beta " + Application.ProductVersion + ", " + Environment.OSVersion });
@@ -801,17 +1031,18 @@ namespace ClipBridge
                 ? $"ClipBridge: {(show.Direction == "send" ? "sending" : "receiving")} {show.Fraction * 100:0}%" + (level >= 3 && left.HasValue ? $", {left.Value:0} s left" : "")
                 : "ClipBridge: " + st;
             icon.Text = tip.Length > 63 ? tip.Substring(0, 63) : tip;
-            bool want = hovering || (level >= 4 && active != null && T.Now() - active.Started > 0.3);
+            bool want = hovering || hover.Pinned || (level >= 4 && active != null && T.Now() - active.Started > 0.3);
             if (want && !(icon.ContextMenuStrip?.Visible ?? false))
             {
-                var size = hover.Wanted();
-                var area = Screen.FromPoint(Cursor.Position).WorkingArea;
-                var at = hovering ? Cursor.Position : new Point(area.Right - size.Width - 12, area.Bottom);
-                hover.Bounds = new Rectangle(Math.Max(area.Left + 4, Math.Min(at.X - size.Width / 2, area.Right - size.Width - 4)), area.Bottom - size.Height - 8, size.Width, size.Height);
+                // 0.4.21: pinned like BoostBar's hover panels: centred on the paperclip, its bottom edge held still
+                if (!hover.Visible || hoverAnchor == null) hoverAnchor = TrayAnchor();
+                var a = hoverAnchor.Value;
+                var area = Screen.FromPoint(new Point(a.X, a.Y)).WorkingArea;
+                hover.Place(a.X, Math.Min(a.Y - 8, area.Bottom - 8), area);
                 if (!hover.Visible) hover.Show();
                 hover.Invalidate();
             }
-            else if (hover.Visible) hover.Hide();
+            else if (hover.Visible) { hover.Hide(); hoverAnchor = null; }
             var inv = Engine.InviteOpen();
             if (inv != null) Note($"Invite code\n\n{inv.Code.Substring(0, 4)} {inv.Code.Substring(4)}\n\n{(int)(inv.Until - T.Now())} s left. Type it on the other machine.", "invite");
             else if (noteKey == "invite") CloseNote();

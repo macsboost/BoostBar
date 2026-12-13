@@ -123,6 +123,7 @@ namespace ClipBridge
     {
         readonly Engine engine;
         PasteInfo info;
+        public PasteInfo Current => info;
         DateTime shownAt;
         DateTime? endedAt;
         bool hovering;

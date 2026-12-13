@@ -81,8 +81,8 @@ enum Art {
     }
 }
 
-/// The hover panel: a chart and progress during a transfer; otherwise each member's connection in depth and the last
-/// transfer. Shown on hover, and kept open by a left click on the paperclip.
+/// The hover panel (0.4.21): a radar of the machines in range and the last transfer, or a small panel with a pie of
+/// a transfer's progress. Shown on hover, and kept open by a left click on the paperclip.
 /// 0.4.18: the paste notice under the paperclip: what was pasted, from where, and for files sent when pasted, a live
 /// progress bar with a × to cancel.
 final class NoticeView: NSView {
@@ -168,163 +168,254 @@ final class HoverView: NSView {
     var pinned = false
     override var isFlipped: Bool { true }
 
-    enum Style { case title, header, line, dim }
+    // 0.4.21: BoostBar's hover look (dark HUD, 400 wide, 13 pt semibold title, dim lines). Two faces: the radar, with
+    // a phosphor sweep, the machines in range and the last transfer's stats; and, while a transfer runs, a small panel
+    // with a pie of its progress, where it comes from and its stats.
+    static let width: CGFloat = 400, compactWidth: CGFloat = 320
+    private static let radarH: CGFloat = 190
+    private var trail: CGContext?
+    private var angle: CGFloat = 0
+    private var lastFrame = Date()
+    private var lit: [String: Date] = [:]
+    private var timer: Timer?
 
-    /// The text rows, in order.
-    func rows() -> [(String, Style)] {
-        guard let sh = shell else { return [] }
+    /// The transfer running now, or one that ended in the last 3 s (so its final figures show for a moment).
+    private var transfer: Transfer? {
+        guard let e = shell?.engine else { return nil }
+        if let t = e.activeTransfer() { return t }
+        return e.recentTransfers().filter { t in
+            guard let f = t.finished else { return false }
+            return now() - f < 3 && f - t.started > 0.3
+        }.max { ($0.finished ?? 0) < ($1.finished ?? 0) }
+    }
+
+    /// The rows a status line and the menu use.
+    func lines() -> [String] { [title(), subtitle()] }
+
+    private func title() -> String {
+        guard let e = shell?.engine else { return "ClipBridge" }
+        if let t = transfer {
+            let who = t.peers.keys.map { e.nameOf($0) }.sorted().joined(separator: ", ")
+            let verb = t.direction == "send" ? (t.state == "active" ? "Sending to" : "Sent to")
+                : (t.state == "active" ? "Pasting from" : t.state == "done" ? "Pasted from" : "Paste from")
+            return "\(verb) \(who.isEmpty ? "another machine" : who)" + (t.state == "failed" ? ": stopped" : t.state == "cancelled" ? ": cancelled" : "")
+        }
+        return "ClipBridge"
+    }
+
+    private func subtitle() -> String {
+        guard let sh = shell else { return "" }
         let e = sh.engine
-        var out: [(String, Style)] = []
-        if let tr = e.activeTransfer() {
-            let who = tr.peers.map { "\(e.nameOf($0.key)) by \(pathName($0.value.path))" }.sorted().joined(separator: ", ")
-            out.append(("\(tr.direction == "send" ? "Sending to" : "Receiving from") \(who)", .title))
-            out.append((String(format: "%.0f%%  %@ of %@", tr.fraction * 100, human(Double(tr.doneBytes)), human(Double(tr.totalBytes)))
-                        + "   \(human(tr.rate()))/s now, \(human(tr.avgRate()))/s average", .line))
-            out.append((String(format: "%.0f s elapsed", now() - tr.started) + (tr.secondsLeft().map { String(format: ", %.0f s left", $0) } ?? ""), .line))
-            out.append((describe(kind: tr.kind, size: tr.size, mime: tr.mime, s: tr.summary), .dim))
-            if let n = tr.peers.values.compactMap({ $0.note }).first { out.append((n, .line)) }
+        if let t = transfer { return sh.transferTitle(t) }
+        var s: String
+        let info = e.linkInfo()
+        switch e.status() {
+        case "off": s = "Off: no machines yet. Add one in Settings."
+        case "paused": s = "Paused"
+        default:
+            let up = info.filter { !$0.links.isEmpty }.count
+            s = "On \u{00B7} \(up) of \(info.count) \(info.count == 1 ? "machine" : "machines") linked"
+        }
+        if let inv = e.inviteOpen() { s += " \u{00B7} code \(inv.code.prefix(4)) \(inv.code.suffix(4))" }
+        return s
+    }
+
+    private func stats() -> [(String, String)] {
+        guard let e = shell?.engine else { return [] }
+        if let t = transfer {
+            let via = Set(t.peers.values.map { $0.path == "bluetooth" ? "Bluetooth" : "network" }).sorted().joined(separator: " + ")
+            var out = [("Size", "\(human(Double(t.doneBytes))) of \(human(Double(t.totalBytes)))")]
+            if t.state == "active" {
+                out.append(("Speed", "\(human(t.rate()))/s"))
+                out.append(("Left", t.secondsLeft().map { $0 < 1 ? "almost done" : "\(Int($0.rounded())) s" } ?? "working it out"))
+            } else {
+                out.append(("Speed", "avg \(human(t.avgRate()))/s"))
+                out.append(("Took", String(format: "%.1f s", max(0.1, (t.finished ?? now()) - t.started))))
+            }
+            out.append(("Via", via.isEmpty ? "network" : via))
             return out
         }
-        let info = e.linkInfo()
-        let up = info.filter { !$0.links.isEmpty }.count
-        switch e.status() {
-        case "off": out.append(("ClipBridge is off: no group yet", .title))
-        case "paused": out.append(("ClipBridge is paused", .title))
-        default: out.append(("ClipBridge is on: \(up) of \(info.count) \(info.count == 1 ? "machine" : "machines") connected", .title))
+        guard let lc = e.lastCopy else { return [("Last transfer", "none yet")] }
+        let who = lc.peers.map { e.nameOf($0) }.joined(separator: ", ")
+        var out = [("Last transfer", "\(lc.direction == "received" ? "from" : "to") \(who.isEmpty ? "nobody" : who), \(shortAgo(lc.at))"),
+                   ("What", describe(kind: lc.kind, size: lc.size, mime: lc.mime, s: lc.summary))]
+        if lc.secs > 0 {
+            out.append(("Took", String(format: "%.2f s by %@", lc.secs, lc.paths.map { $0 == "bluetooth" ? "Bluetooth" : "network" }.joined(separator: " + "))))
+            out.append(("Speed", "\(human(lc.rate))/s"))
         }
-        if let inv = e.inviteOpen() {
-            out.append(("Invite code \(inv.code.prefix(4)) \(inv.code.suffix(4)), \(Int(inv.until - now())) s left", .line))
-        }
-
-        if !info.isEmpty {
-            out.append(("Connections", .header))
-            for m in info {
-                let os = ["mac": "Mac", "windows": "Windows", "linux": "Linux"][m.os ?? ""].map { " (\($0))" } ?? ""
-                guard !m.links.isEmpty else {
-                    out.append(("\(m.name)\(os): not connected", .line))
-                    if e.waitsForBle(m.id) { out.append(("    Bluetooth: waiting for it to connect to this Mac", .dim)) }
-                    continue
-                }
-                let heard = m.links.map { Date().timeIntervalSince($0.lastRecv) }.min() ?? 0
-                out.append(("\(m.name)\(os), heard \(Int(heard)) s ago", .line))
-                for l in m.links { out.append(("    " + linkText(l, e), .dim)) }
-                if !m.links.contains(where: { $0.kind == "bluetooth" }) && e.waitsForBle(m.id) {
-                    out.append(("    Bluetooth: waiting for it to connect to this Mac", .dim))
-                }
-            }
-        }
-
-        out.append(("Last transfer", .header))
-        if let lc = e.lastCopy {
-            let who = lc.peers.map { e.nameOf($0) }.joined(separator: ", ")
-            let verb = lc.direction == "received" ? "Received from" : "Sent to"
-            out.append(("\(verb) \(who.isEmpty ? "nobody" : who)" + (lc.paths.isEmpty ? "" : " by \(lc.paths.map(pathName).joined(separator: ", "))")
-                        + ", \(ago(lc.at))", .line))
-            out.append((describe(kind: lc.kind, size: lc.size, mime: lc.mime, s: lc.summary), .dim))
-            if lc.secs > 0 { out.append((String(format: "Took %.2f s, %@/s", lc.secs, human(lc.rate)), .dim)) }
-            if let t = e.recentTransfers().filter({ $0.finished != nil }).max(by: { ($0.finished ?? 0) < ($1.finished ?? 0) }) {
-                let results = t.peers.map { "\(e.nameOf($0.key)): \($0.value.state == "done" ? "delivered" : $0.value.state)"
-                    + ($0.value.note.map { " (\($0))" } ?? "") }.sorted()
-                if !results.isEmpty { out.append((results.joined(separator: ", "), .dim)) }
-            }
-        } else {
-            out.append(("None yet", .dim))
-        }
-
-        out.append(("This Mac", .header))
-        out.append(("Sending by " + (e.routeMode == "auto" ? "the fastest connection" : "\(pathName(e.routeMode)) only")
-                    + ", copies kept \(Int(e.keepSeconds / 60)) min", .line))
-        out.append(("Reachable from other networks: \(e.reachText)", .line))
-        out.append(("Bluetooth: \(sh.ble.note)", .line))
-        let linked = e.appleLinked().map { e.nameOf($0) }
-        if !linked.isEmpty { out.append(("Apple sync with: " + linked.joined(separator: ", "), .line)) }
-        if e.watchOnly { out.append(("Watch only: logging, sending nothing", .line)) }
         return out
     }
 
-    /// Plain lines, for the menu's status rows and the accessibility text.
-    func lines() -> [String] { rows().map { $0.0 } }
-
-    private func pathName(_ p: String) -> String { ["network": "network", "bluetooth": "Bluetooth"][p] ?? p }
-
-    /// One live link in depth: path, address, who connected, the last ping's round trip, traffic.
-    private func linkText(_ l: Session, _ e: Engine) -> String {
-        var t: String
-        if l.kind == "network" {
-            t = "Network" + (l.pipe.peerIP.map { " to \($0)" } ?? (l.remoteListen.map { " to \($0)" } ?? ""))
-        } else {
-            t = "Bluetooth, " + (l.initiator ? "this Mac connected" : "it connected to this Mac")
-        }
-        if let r = l.rttMs {
-            t += String(format: ", ping %.0f ms", r)
-            if l.kind == "bluetooth" { t += " (\(bleGrade(r)))" }
-        }
-        t += ", \(human(Double(l.recvBytes))) in, \(human(Double(l.sentBytes))) out"
-        return t
+    private func shortAgo(_ t: TimeInterval) -> String {
+        let d = max(0, now() - t)
+        return d < 60 ? "just now" : d < 3600 ? "\(Int(d / 60)) min ago" : "\(Int(d / 3600)) h ago"
     }
-
-    /// The same grades the speed test uses.
-    private func bleGrade(_ ms: Double) -> String { ms < 30 ? "fast" : ms <= 50 ? "ok" : "slow" }
 
     var wantedSize: NSSize {
-        let chart: CGFloat = shell?.engine.activeTransfer() == nil ? 0 : 84
-        let h = rows().reduce(CGFloat(0)) { $0 + ($1.1 == .header ? 22 : 17) }
-        return NSSize(width: 420, height: h + 20 + chart + (pinned ? 14 : 0))
+        if transfer != nil { return NSSize(width: Self.compactWidth, height: 104) }
+        let rows = CGFloat(stats().count)
+        return NSSize(width: Self.width, height: 14 + 20 + 18 + 8 + Self.radarH + 10 + rows * 17 + 12 + (pinned ? 16 : 0))
     }
 
-    override func draw(_ dirty: NSRect) {
-        NSColor.windowBackgroundColor.setFill()
-        NSBezierPath(roundedRect: bounds, xRadius: 8, yRadius: 8).fill()
-        var y: CGFloat = 10
-        if let tr = shell?.engine.activeTransfer() {
-            let r = NSRect(x: 10, y: y, width: bounds.width - 20, height: 60)
-            NSColor.black.withAlphaComponent(0.25).setFill()
-            NSBezierPath(roundedRect: r, xRadius: 4, yRadius: 4).fill()
-            let s = tr.samplesCopy()
-            var pts: [(Double, Double)] = []
-            if var prev = s.first {
-                for x in s.dropFirst() where x.0 - prev.0 >= 0.25 {
-                    pts.append((x.0, Double(x.1 - prev.1) / (x.0 - prev.0)))
-                    prev = x
-                }
-            }
-            if let top = pts.map({ $0.1 }).max(), top > 0, let span = pts.last?.0 {
-                let path = NSBezierPath()
-                for (i, p) in pts.enumerated() {
-                    let pt = NSPoint(x: r.minX + 3 + CGFloat(p.0 / max(span, 1)) * (r.width - 6),
-                                     y: r.maxY - 3 - CGFloat(p.1 / top) * (r.height - 8))
-                    if i == 0 { path.move(to: pt) } else { path.line(to: pt) }
-                }
-                NSColor.controlAccentColor.setStroke()
-                path.lineWidth = 1.5
-                path.stroke()
-                ("peak \(human(top))/s" as NSString).draw(at: NSPoint(x: r.minX + 4, y: r.minY + 2),
-                    withAttributes: [.font: NSFont.systemFont(ofSize: 9), .foregroundColor: NSColor.secondaryLabelColor])
-            }
-            y += 66
-            let bar = NSRect(x: 10, y: y, width: bounds.width - 20, height: 8)
-            NSColor.labelColor.withAlphaComponent(0.15).setFill()
-            NSBezierPath(roundedRect: bar, xRadius: 3, yRadius: 3).fill()
-            NSColor.controlAccentColor.setFill()
-            NSBezierPath(roundedRect: NSRect(x: bar.minX, y: bar.minY, width: bar.width * CGFloat(tr.fraction), height: 8), xRadius: 3, yRadius: 3).fill()
-            y += 18
+    // MARK: animation (only while the panel is on screen)
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if timer == nil {
+            timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30, repeats: true) { [weak self] _ in self?.step() }
         }
-        for (l, st) in rows() {
-            if st == .header { y += 5 }
-            let a: [NSAttributedString.Key: Any]
-            switch st {
-            case .title: a = [.font: NSFont.systemFont(ofSize: 12, weight: .semibold), .foregroundColor: NSColor.labelColor]
-            case .header: a = [.font: NSFont.systemFont(ofSize: 10, weight: .semibold), .foregroundColor: NSColor.secondaryLabelColor]
-            case .line: a = [.font: NSFont.systemFont(ofSize: 12), .foregroundColor: NSColor.labelColor]
-            case .dim: a = [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.secondaryLabelColor]
+    }
+
+    private func step() {
+        guard let w = window, w.isVisible else { lastFrame = Date(); return }
+        let dt = CGFloat(min(0.1, Date().timeIntervalSince(lastFrame)))
+        lastFrame = Date()
+        if transfer == nil { sweep(dt) }
+        needsDisplay = true
+    }
+
+    private var radarRect: NSRect { NSRect(x: 16, y: 14 + 20 + 18 + 8, width: bounds.width - 32, height: Self.radarH) }
+
+    /// Where a machine sits: an angle fixed by its id, and a ring by how it is linked (Bluetooth close, network
+    /// further out, not linked at the edge). Only the distance from the centre means anything.
+    private func blips() -> [(id: String, name: String, a: CGFloat, r: CGFloat, color: NSColor, away: Bool)] {
+        guard let e = shell?.engine else { return [] }
+        return e.linkInfo().map { m in
+            var h: UInt32 = 2166136261
+            for b in m.id.utf8 { h = (h ^ UInt32(b)) &* 16777619 }
+            let a = CGFloat(h % 3600) / 3600 * 2 * .pi
+            let ble = m.links.contains { $0.kind == "bluetooth" }, net = m.links.contains { $0.kind == "network" }
+            let r: CGFloat = ble ? 0.34 : net ? 0.68 : 0.94
+            let c = ble ? NSColor(srgbRed: 0.24, green: 0.82, blue: 0.35, alpha: 1) : NSColor(srgbRed: 0.24, green: 0.76, blue: 1, alpha: 1)
+            return (m.id, m.name, a, r, c, m.links.isEmpty)
+        }
+    }
+
+    private func sweep(_ dt: CGFloat) {
+        let r = radarRect
+        let scale = window?.backingScaleFactor ?? 2
+        let pw = Int(r.width * scale), ph = Int(r.height * scale)
+        if trail == nil || trail!.width != pw || trail!.height != ph {
+            trail = CGContext(data: nil, width: pw, height: ph, bitsPerComponent: 8, bytesPerRow: 0,
+                              space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            trail?.scaleBy(x: scale, y: scale)
+        }
+        guard let t = trail else { return }
+        // phosphor: what the beam lit fades over about two and a half seconds
+        t.setBlendMode(.destinationOut)
+        t.setFillColor(CGColor(gray: 0, alpha: min(1, dt * 1.1)))
+        t.fill(CGRect(x: 0, y: 0, width: r.width, height: r.height))
+        t.setBlendMode(.normal)
+        let a0 = angle
+        angle += dt * 2 * .pi / 3                       // one turn in 3 s
+        let c = CGPoint(x: r.width / 2, y: r.height / 2), R = min(r.width, r.height) / 2 - 6
+        // the bitmap's y runs up; the view's runs down: sweep clockwise on screen
+        t.move(to: c)
+        t.addArc(center: c, radius: R, startAngle: -a0, endAngle: -angle - 0.01, clockwise: true)
+        t.closePath()
+        t.setFillColor(CGColor(srgbRed: 0.24, green: 0.76, blue: 1, alpha: 0.55))
+        t.fillPath()
+        for b in blips() where !b.away {
+            let d = (b.a - a0).truncatingRemainder(dividingBy: 2 * .pi)
+            if (d < 0 ? d + 2 * .pi : d) <= angle - a0 { lit[b.id] = Date() }
+        }
+        if angle > 2 * .pi * 1000 { angle = angle.truncatingRemainder(dividingBy: 2 * .pi) }
+    }
+
+    // MARK: drawing
+    override func draw(_ dirty: NSRect) {
+        let white = NSColor.white, dim = NSColor.white.withAlphaComponent(0.6)
+        if let t = transfer { drawCompact(t); return }
+        (title() as NSString).draw(at: NSPoint(x: 16, y: 12), withAttributes: [.font: NSFont.systemFont(ofSize: 13, weight: .semibold), .foregroundColor: white])
+        (subtitle() as NSString).draw(at: NSPoint(x: 16, y: 34), withAttributes: [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: dim])
+        let r = radarRect
+        NSColor.white.withAlphaComponent(0.06).setFill()
+        NSBezierPath(roundedRect: r, xRadius: 6, yRadius: 6).fill()
+        let c = NSPoint(x: r.midX, y: r.midY), R = min(r.width, r.height) / 2 - 6
+        NSColor.white.withAlphaComponent(0.13).setStroke()
+        for k in [0.34, 0.68, 1.0] as [CGFloat] {
+            let p = NSBezierPath(ovalIn: NSRect(x: c.x - R * k, y: c.y - R * k, width: 2 * R * k, height: 2 * R * k)); p.lineWidth = 1; p.stroke()
+        }
+        let cross = NSBezierPath()
+        cross.move(to: NSPoint(x: c.x - R, y: c.y)); cross.line(to: NSPoint(x: c.x + R, y: c.y))
+        cross.move(to: NSPoint(x: c.x, y: c.y - R)); cross.line(to: NSPoint(x: c.x, y: c.y + R))
+        cross.lineWidth = 1; cross.stroke()
+        if let img = trail?.makeImage(), let ctx = NSGraphicsContext.current?.cgContext {
+            ctx.saveGState()
+            ctx.translateBy(x: r.minX, y: r.maxY); ctx.scaleBy(x: 1, y: -1)   // the bitmap is y-up
+            ctx.draw(img, in: CGRect(x: 0, y: 0, width: r.width, height: r.height))
+            ctx.restoreGState()
+        }
+        let beam = NSBezierPath()
+        beam.move(to: c); beam.line(to: NSPoint(x: c.x + R * cos(angle), y: c.y + R * sin(angle)))
+        NSColor(srgbRed: 0.59, green: 0.88, blue: 1, alpha: 0.95).setStroke()
+        beam.lineWidth = 1.5; beam.stroke()
+        NSColor.white.setFill()
+        NSBezierPath(ovalIn: NSRect(x: c.x - 3.5, y: c.y - 3.5, width: 7, height: 7)).fill()
+        let small: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 10), .foregroundColor: white.withAlphaComponent(0.55)]
+        ("this Mac" as NSString).draw(at: NSPoint(x: c.x - 18, y: c.y + 6), withAttributes: small)
+        for b in blips() {
+            let p = NSPoint(x: c.x + R * b.r * cos(b.a), y: c.y + R * b.r * sin(b.a))
+            let age = lit[b.id].map { Date().timeIntervalSince($0) } ?? 99
+            let k = b.away ? 0.25 : max(0.2, 1 - CGFloat(age) / 2.6)
+            (b.away ? NSColor.white : b.color).withAlphaComponent(k).setFill()
+            NSBezierPath(ovalIn: NSRect(x: p.x - 4.5, y: p.y - 4.5, width: 9, height: 9)).fill()
+            if !b.away && age < 0.4 {                       // a ring flares as the beam passes
+                let g = 4.5 + CGFloat(age) * 22
+                b.color.withAlphaComponent(0.5 * (1 - CGFloat(age) / 0.4)).setStroke()
+                NSBezierPath(ovalIn: NSRect(x: p.x - g, y: p.y - g, width: 2 * g, height: 2 * g)).stroke()
             }
-            ((st == .header ? l.uppercased() : l) as NSString).draw(at: NSPoint(x: 12, y: y), withAttributes: a)
+            let label = (b.away ? "\(b.name): away" : b.name) as NSString
+            let la: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: white.withAlphaComponent(b.away ? 0.4 : 0.45 + 0.5 * k)]
+            let lw = label.size(withAttributes: la).width
+            let lx = p.x + 8 + lw > r.maxX - 4 ? p.x - 8 - lw : p.x + 8
+            label.draw(at: NSPoint(x: lx, y: p.y - 7), withAttributes: la)
+        }
+        var y = r.maxY + 10
+        drawStats(stats(), x: 16, y: &y, width: bounds.width - 32)
+        if pinned {
+            ("Click the paperclip again to close" as NSString).draw(at: NSPoint(x: 16, y: y + 2), withAttributes: [
+                .font: NSFont.systemFont(ofSize: 10), .foregroundColor: white.withAlphaComponent(0.35)])
+        }
+    }
+
+    private func drawStats(_ rows: [(String, String)], x: CGFloat, y: inout CGFloat, width: CGFloat) {
+        let la: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.white.withAlphaComponent(0.45)]
+        let va: [NSAttributedString.Key: Any] = [.font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular), .foregroundColor: NSColor.white.withAlphaComponent(0.85)]
+        for (l, v) in rows {
+            (l as NSString).draw(at: NSPoint(x: x, y: y), withAttributes: la)
+            let s = v as NSString
+            let w = min(s.size(withAttributes: va).width, width - 90)
+            s.draw(with: NSRect(x: x + width - w, y: y, width: w, height: 16), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: va)
             y += 17
         }
-        if pinned {
-            ("Click the paperclip again to close" as NSString).draw(at: NSPoint(x: 12, y: y + 2), withAttributes: [
-                .font: NSFont.systemFont(ofSize: 10), .foregroundColor: NSColor.tertiaryLabelColor])
+    }
+
+    private func drawCompact(_ t: Transfer) {
+        let white = NSColor.white
+        let c = NSPoint(x: 12 + 40, y: bounds.midY), R: CGFloat = 34
+        NSColor.white.withAlphaComponent(0.12).setFill()
+        NSBezierPath(ovalIn: NSRect(x: c.x - R, y: c.y - R, width: 2 * R, height: 2 * R)).fill()
+        let f = CGFloat(max(0, min(1, t.fraction)))
+        if f > 0 {
+            let p = NSBezierPath()
+            p.move(to: c)
+            // flipped view: start at the top and go clockwise on screen
+            p.appendArc(withCenter: c, radius: R, startAngle: -90, endAngle: -90 + 360 * f, clockwise: false)
+            p.close()
+            (t.state == "failed" || t.state == "cancelled" ? NSColor.systemRed : NSColor(srgbRed: 0.24, green: 0.76, blue: 1, alpha: 0.9)).setFill()
+            p.fill()
         }
+        let pct = "\(Int((f * 100).rounded()))%" as NSString
+        let pa: [NSAttributedString.Key: Any] = [.font: NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .semibold), .foregroundColor: white]
+        let ps = pct.size(withAttributes: pa)
+        pct.draw(at: NSPoint(x: c.x - ps.width / 2, y: c.y - ps.height / 2), withAttributes: pa)
+        let x: CGFloat = 104, w = bounds.width - x - 12
+        let ta: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 13, weight: .semibold), .foregroundColor: white]
+        let sa: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: white.withAlphaComponent(0.6)]
+        (title() as NSString).draw(with: NSRect(x: x, y: 10, width: w, height: 18), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: ta)
+        (subtitle() as NSString).draw(with: NSRect(x: x, y: 28, width: w, height: 16), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: sa)
+        var y: CGFloat = 46
+        drawStats(stats(), x: x, y: &y, width: w)
     }
 }
 
@@ -385,7 +476,17 @@ final class Shell: NSObject, EngineUI, NSMenuDelegate {
         noticePanel.hasShadow = true
         noticePanel.level = .statusBar
         clip.onPaste = { [weak self] info in self?.showNotice(info) }
-        panel.contentView = hover
+        let fx = NSVisualEffectView()                    // 0.4.21: BoostBar's dark hover panel
+        fx.material = .hudWindow
+        fx.blendingMode = .behindWindow
+        fx.state = .active
+        fx.wantsLayer = true
+        fx.layer?.cornerRadius = 12
+        fx.layer?.masksToBounds = true
+        hover.autoresizingMask = [.width, .height]
+        fx.addSubview(hover)
+        panel.contentView = fx
+        panel.appearance = NSAppearance(named: .darkAqua)
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = true
@@ -428,6 +529,12 @@ final class Shell: NSObject, EngineUI, NSMenuDelegate {
             guard let f = t.finished else { return false }
             return now() - f < 1.0 && f - t.started > 0.3
         }.max { ($0.finished ?? 0) < ($1.finished ?? 0) }
+    }
+
+    /// What a transfer carries, for the hover panel: the paste notice's name for it when it has one.
+    func transferTitle(_ t: Transfer) -> String {
+        if let i = notice.info, i.transfer === t { return i.title }
+        return describe(kind: t.kind, size: t.size, mime: t.mime, s: t.summary)
     }
 
     // MARK: 0.4.18: the paste notice
@@ -598,39 +705,10 @@ final class Shell: NSObject, EngineUI, NSMenuDelegate {
             let who = lc.peers.map { e.nameOf($0) }.joined(separator: ", ")
             out.append(mi("Last: \(lc.direction == "received" ? "from" : "to") \(who.isEmpty ? "nobody" : who), \(ago(lc.at))", nil, indent: 1))
         }
-        if let t = e.activeTransfer() { out.append(mi("Cancel Transfer", #selector(cancelTransfer), rep: t.id)) }
+        // 0.4.21: four things here; every setting is in the Settings window (a tab of its own in BoostBar)
         out.append(mi("Pause ClipBridge", #selector(togglePause), on: e.store.bool("paused")))
-        out.append(mi("Pair by Holding Keys…", #selector(pairByHolding)))
-        out.append(mi("Add a Machine…", #selector(addMachine)))
-        out.append(sub("Send By", [("auto", "Fastest Connection"), ("network", "Network Only"), ("bluetooth", "Bluetooth Only")].map {
-            mi($0.1, #selector(setRoute(_:)), on: e.routeMode == $0.0, rep: $0.0) }))
-
-        var set: [NSMenuItem] = []
-        set.append(mi("Join a Group…", #selector(joinGroup)))
-        if e.group != nil {
-            set.append(sub("Machines in the Group", e.members().map { mi("Remove \(strv($0["name"]))…", #selector(removeMember(_:)), rep: strv($0["id"])) }
-                           + [.separator(), mi("Leave Group…", #selector(leaveGroup))]))
-        }
-        set.append(.separator())
-        set.append(mi("Reachable from Other Networks", #selector(toggleReachable), on: e.reachableEnabled))
-        set.append(mi("Send Formatting with Text", #selector(toggleFormatting), on: !e.plainOnly))
-        set.append(mi("No Limit on Files Sent When Pasted", #selector(toggleUnlimited), on: e.unlimitedFiles))
-        set.append(sub("Notice", [("every", "Every Copy and Paste"), ("slow", "Only Transfers Over 1 Second"), ("off", "Off")].map {
-            mi($0.1, #selector(setPasteNotice(_:)), on: e.pasteNotice == $0.0, rep: $0.0) }))
-        set.append(sub("Keep Copies Available For", [(120, "2 Minutes (like Apple's own sync)"), (300, "5 Minutes"), (900, "15 Minutes")].map {
-            mi($0.1, #selector(setKeep(_:)), on: Int(e.keepSeconds) == $0.0, tag: $0.0) }))
-        set.append(sub("Largest Copy on the Network", Limits.networkChoicesMB.map {
-            mi($0 == 1024 ? "1 GB" : "\($0) MB", #selector(setNetLimit(_:)), on: e.networkLimit == $0 * 1024 * 1024, tag: $0) }))
-        set.append(sub("Show in Menu Bar", ["Nothing", "Paperclip and Bar", "Paperclip, Bar and Time Left", "Also Open the Chart by Itself"].enumerated().map {
-            mi($0.element, #selector(setLevel(_:)), on: intv(e.store.get("display_level")) == $0.offset + 1, tag: $0.offset + 1) }))
-        set.append(.separator())
-        set.append(mi("Speed Test…", #selector(speedTest)))
-        set.append(mi("Show Log…", #selector(showLog)))
-        set.append(mi("Export Log…", #selector(exportLog)))
-        set.append(mi("Show Content in Log", #selector(toggleContent), on: e.showContent))
-        set.append(mi("Watch Only (log, send nothing)", #selector(toggleWatch), on: e.watchOnly))
-        set.append(mi("Bluetooth Trace (5 min)", #selector(toggleTrace), on: e.tracing))
-        out.append(sub("ClipBridge Settings", set))
+        out.append(mi("Add a Machine…", #selector(pairByHolding)))
+        out.append(mi("ClipBridge Settings…", #selector(openSettings)))
         return out
     }
 
@@ -655,7 +733,7 @@ final class Shell: NSObject, EngineUI, NSMenuDelegate {
 
     private var speedWindow: SpeedWindow?
 
-    @objc private func speedTest() {
+    @objc func speedTest() {
         if speedWindow == nil { speedWindow = SpeedWindow(engine: engine) }
         speedWindow?.show()
     }
@@ -666,12 +744,31 @@ final class Shell: NSObject, EngineUI, NSMenuDelegate {
     @objc private func cancelTransfer(_ s: NSMenuItem) { if let id = s.representedObject as? String { engine.cancelTransfer(id) } }
 
     private var holdWindow: HoldWindow?
+    private var settingsWindow: SettingsWindow?
+
+    /// 0.4.21: every setting, in cards (the same cards make ClipBridge's tab in BoostBar's Settings).
+    @objc func openSettings() {
+        if settingsWindow == nil { settingsWindow = SettingsWindow(shell: self) }
+        settingsWindow?.show()
+    }
+
+    func removeMember(id: String) {
+        if confirm("Remove \(engine.nameOf(id)) from the group?", "It will be refused by every other machine from now on.") {
+            spawn { self.engine.removeMember(id) }
+        }
+    }
+
+    func setLevel(_ n: Int) { engine.store.set("display_level", n); dirty = true }
+    func refresh() { dirty = true }
 
     /// 0.4.21: the pairing screen. Like Add a Machine, it asks for Touch ID or the password first.
-    @objc private func pairByHolding() {
+    @objc func pairByHolding() {
         let open = { DispatchQueue.main.async {
             if let w = self.holdWindow, w.isOpen { w.front(); return }
-            self.holdWindow = HoldWindow(engine: self.engine) { [weak self] in self?.dirty = true }
+            let w = HoldWindow(engine: self.engine) { [weak self] in self?.dirty = true }
+            w.onShowCode = { [weak self] in self?.addMachine() }
+            w.onTypeCode = { [weak self] in self?.joinGroup() }
+            self.holdWindow = w
         } }
         let ctx = LAContext()
         var err: NSError?
@@ -682,7 +779,7 @@ final class Shell: NSObject, EngineUI, NSMenuDelegate {
         }
     }
 
-    @objc private func addMachine() {
+    @objc func addMachine() {
         let ctx = LAContext()
         var err: NSError?
         let start = { DispatchQueue.main.async { _ = self.engine.startInvite(); self.dirty = true } }
@@ -702,13 +799,13 @@ final class Shell: NSObject, EngineUI, NSMenuDelegate {
         }
     }
 
-    @objc private func leaveGroup() {
+    @objc func leaveGroup() {
         if confirm("Leave the group?", "This Mac stops sharing its clipboard. The other machines keep theirs.") {
             spawn { self.engine.leaveGroup() }
         }
     }
 
-    @objc private func joinGroup() {
+    @objc func joinGroup() {
         let a = NSAlert()
         a.messageText = "Join a group"
         a.informativeText = "On a machine already in the group choose Add a Machine, then type its code here."
@@ -809,7 +906,7 @@ final class Shell: NSObject, EngineUI, NSMenuDelegate {
         tv.scrollToEndOfDocument(nil)
     }
 
-    @objc private func showLog() {
+    @objc func showLog() {
         if logWindow == nil {
             let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 480), styleMask: [.titled, .closable, .resizable, .miniaturizable],
                              backing: .buffered, defer: false)
@@ -829,7 +926,7 @@ final class Shell: NSObject, EngineUI, NSMenuDelegate {
         logWindow?.makeKeyAndOrderFront(nil)
     }
 
-    @objc private func exportLog() {
+    @objc func exportLog() {
         let p = NSSavePanel()
         let f = DateFormatter()
         f.dateFormat = "yyyyMMdd-HHmmss"
@@ -1040,13 +1137,17 @@ final class HoldWindow: NSObject, NSWindowDelegate {
     private var timer: Timer?
     private(set) var isOpen = true
 
+    var onShowCode: (() -> Void)?, onTypeCode: (() -> Void)?
+    @objc private func showCode() { onShowCode?() }
+    @objc private func typeCode() { win.close(); onTypeCode?() }
+
     init(engine: Engine, changed: @escaping () -> Void) {
         self.engine = engine
         self.changed = changed
-        win = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 440, height: 230), styleMask: [.titled, .closable],
+        win = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 440, height: 300), styleMask: [.titled, .closable],
                        backing: .buffered, defer: false)
         super.init()
-        win.title = "Pair by Holding Keys"
+        win.title = "Add a Machine"
         win.isReleasedWhenClosed = false
         win.delegate = self
         let head = NSTextField(labelWithString: "Open this screen on both machines.")
@@ -1055,7 +1156,12 @@ final class HoldWindow: NSObject, NSWindowDelegate {
             + "machines at the same moment, hold for a second or two, then let go of both together.")
         ready.textColor = .secondaryLabelColor
         result.font = .boldSystemFont(ofSize: 13)
-        let stack = NSStackView(views: [head, steps, ready, result])
+        let other = NSTextField(labelWithString: "Machines not side by side? Use a code instead:")
+        other.textColor = .secondaryLabelColor
+        let show = NSButton(title: "Show a Code", target: self, action: #selector(showCode))
+        let type = NSButton(title: "Type a Code…", target: self, action: #selector(typeCode))
+        let codes = NSStackView(views: [show, type])
+        let stack = NSStackView(views: [head, steps, ready, result, other, codes])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 12
@@ -1113,5 +1219,225 @@ final class HoldWindow: NSObject, NSWindowDelegate {
         monitor = nil
         engine.closeHold()
         changed()
+    }
+}
+
+
+/// 0.4.21: ClipBridge's settings, in titled cards: everyday ones first, troubleshooting last. The same cards become
+/// ClipBridge's own tab in BoostBar's Settings window.
+final class SettingsWindow: NSObject, NSWindowDelegate {
+    private weak var shell: Shell?
+    private let win: NSWindow
+    private let status = NSTextField(wrappingLabelWithString: "")
+    private let machines = NSStackView()
+    private var timer: Timer?
+    private var memberKey = ""
+
+    init(shell: Shell) {
+        self.shell = shell
+        win = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 640), styleMask: [.titled, .closable, .resizable],
+                       backing: .buffered, defer: false)
+        super.init()
+        win.title = "ClipBridge Settings"
+        win.isReleasedWhenClosed = false
+        win.delegate = self
+        build()
+        win.center()
+    }
+
+    func show() {
+        NSApp.activate(ignoringOtherApps: true)
+        win.makeKeyAndOrderFront(nil)
+        tick()
+        timer?.invalidate()
+        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.tick() }
+    }
+
+    func windowWillClose(_ notification: Notification) { timer?.invalidate(); timer = nil }
+
+    private var e: Engine { shell!.engine }
+
+    // MARK: building blocks
+    private func card(_ title: String, _ views: [NSView]) -> NSView {
+        let head = NSTextField(labelWithString: title)
+        head.font = .systemFont(ofSize: 13, weight: .semibold)
+        let inner = NSStackView(views: views)
+        inner.orientation = .vertical
+        inner.alignment = .leading
+        inner.spacing = 8
+        inner.translatesAutoresizingMaskIntoConstraints = false
+        let box = CardView()
+        box.translatesAutoresizingMaskIntoConstraints = false
+        box.addSubview(inner)
+        NSLayoutConstraint.activate([
+            box.widthAnchor.constraint(equalToConstant: 470),
+            inner.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 12),
+            inner.trailingAnchor.constraint(lessThanOrEqualTo: box.trailingAnchor, constant: -12),
+            inner.topAnchor.constraint(equalTo: box.topAnchor, constant: 10),
+            inner.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -10)])
+        let v = NSStackView(views: [head, box])
+        v.orientation = .vertical
+        v.alignment = .leading
+        v.spacing = 6
+        return v
+    }
+
+    private final class Action: NSObject {
+        let f: (NSControl) -> Void
+        init(_ f: @escaping (NSControl) -> Void) { self.f = f }
+        @objc func run(_ s: NSControl) { f(s) }
+    }
+    private var actions: [Action] = []
+
+    private func wire(_ c: NSControl, _ f: @escaping (NSControl) -> Void) {
+        let a = Action(f); actions.append(a); c.target = a; c.action = #selector(Action.run(_:))
+    }
+
+    private func check(_ title: String, _ on: Bool, _ set: @escaping (Bool) -> Void) -> NSButton {
+        let b = NSButton(checkboxWithTitle: title, target: nil, action: nil)
+        b.state = on ? .on : .off
+        wire(b) { set(($0 as! NSButton).state == .on) }
+        return b
+    }
+
+    private func popup(_ label: String, _ items: [(String, Any)], selected: (Any) -> Bool, _ set: @escaping (Any) -> Void) -> NSView {
+        let l = NSTextField(labelWithString: label)
+        let p = NSPopUpButton()
+        for (t, _) in items { p.addItem(withTitle: t) }
+        if let i = items.firstIndex(where: { selected($0.1) }) { p.selectItem(at: i) }
+        wire(p) { c in let i = (c as! NSPopUpButton).indexOfSelectedItem; if items.indices.contains(i) { set(items[i].1) } }
+        let row = NSStackView(views: [l, p])
+        row.spacing = 8
+        return row
+    }
+
+    private func button(_ title: String, _ f: @escaping () -> Void) -> NSButton {
+        let b = NSButton(title: title, target: nil, action: nil)
+        b.bezelStyle = .rounded
+        wire(b) { _ in f() }
+        return b
+    }
+
+    private func row(_ views: [NSView]) -> NSStackView { let r = NSStackView(views: views); r.spacing = 8; return r }
+
+    private func note(_ s: String) -> NSTextField {
+        let t = NSTextField(wrappingLabelWithString: s)
+        t.textColor = .secondaryLabelColor
+        t.font = .systemFont(ofSize: 11)
+        t.preferredMaxLayoutWidth = 440
+        return t
+    }
+
+    // MARK: the cards
+    private func build() {
+        actions = []
+        guard let sh = shell else { return }
+        let e = sh.engine
+        status.preferredMaxLayoutWidth = 440
+        status.font = .systemFont(ofSize: 12)
+        machines.orientation = .vertical
+        machines.alignment = .leading
+        machines.spacing = 6
+        let cards: [NSView] = [
+            card("Status", [status,
+                            check("Pause ClipBridge", e.store.bool("paused")) { [weak self] on in self?.e.store.set("paused", on); self?.shell?.refresh() },
+                            row([button("Add a Machine…") { [weak self] in self?.shell?.pairByHolding() },
+                                 button("Speed Test…") { [weak self] in self?.shell?.speedTest() }])]),
+            card("Machines", [machines]),
+            card("Copying", [
+                check("Send formatting with text", !e.plainOnly) { [weak self] on in self?.e.store.set("plain_only", !on) },
+                popup("Keep copies for", [("2 minutes (like Apple's own sync)", 120), ("5 minutes", 300), ("15 minutes", 900)],
+                      selected: { ($0 as! Int) == Int(e.keepSeconds) }) { [weak self] v in self?.e.store.set("keep_time", v as! Int) },
+                popup("Notice", [("Every copy and paste", "every"), ("Only transfers over 1 second", "slow"), ("Off", "off")],
+                      selected: { ($0 as! String) == e.pasteNotice }) { [weak self] v in self?.e.store.set("paste_notice", v as! String) },
+                note("A copy from another machine turns the paperclip green while it's ready to paste.")]),
+            card("Big files", [
+                popup("Send right away up to", Limits.networkChoicesMB.map { ($0 == 1024 ? "1 GB" : "\($0) MB", $0) },
+                      selected: { ($0 as! Int) * 1024 * 1024 == e.networkLimit }) { [weak self] v in self?.e.store.set("network_limit_mb", v as! Int) },
+                check("No size limit for files sent when pasted", e.unlimitedFiles) { [weak self] on in self?.e.store.set("unlimited_files", on) },
+                note("Small copies travel as soon as you copy. Bigger files wait on this machine until you paste them elsewhere.")]),
+            card("Connection", [
+                popup("Send by", [("Fastest connection", "auto"), ("Network only", "network"), ("Bluetooth only", "bluetooth")],
+                      selected: { ($0 as! String) == e.routeMode }) { [weak self] v in self?.e.store.set("route_mode", v as! String); self?.shell?.refresh() },
+                check("Reachable from other networks", e.reachableEnabled) { [weak self] on in self?.e.setReachable(on); self?.shell?.refresh() }]),
+            card("Menu bar", [
+                popup("Show in the menu bar", [("Nothing", 1), ("Paperclip and progress bar", 2), ("Paperclip, bar and time left", 3), ("Also open the panel during transfers", 4)],
+                      selected: { ($0 as! Int) == max(1, intv(e.store.get("display_level"))) }) { [weak self] v in self?.shell?.setLevel(v as! Int) }]),
+            card("Troubleshooting", [
+                row([button("Show Log…") { [weak self] in self?.shell?.showLog() }, button("Export Log…") { [weak self] in self?.shell?.exportLog() }]),
+                check("Show content in the log", e.showContent) { [weak self] on in self?.e.showContent = on },
+                check("Watch only (log copies, send nothing)", e.watchOnly) { [weak self] on in self?.e.watchOnly = on; self?.shell?.refresh() },
+                check("Bluetooth trace for 5 minutes", e.tracing) { [weak self] _ in self?.e.traceToggle(); self?.shell?.refresh() }]),
+        ]
+        let stack = NSStackView(views: cards)
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 18
+        stack.edgeInsets = NSEdgeInsets(top: 18, left: 20, bottom: 20, right: 20)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        let doc = FlippedView()
+        doc.translatesAutoresizingMaskIntoConstraints = false
+        doc.addSubview(stack)
+        let scroll = NSScrollView()
+        scroll.hasVerticalScroller = true
+        scroll.drawsBackground = false
+        scroll.documentView = doc
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: doc.leadingAnchor), stack.trailingAnchor.constraint(equalTo: doc.trailingAnchor),
+            stack.topAnchor.constraint(equalTo: doc.topAnchor), stack.bottomAnchor.constraint(equalTo: doc.bottomAnchor),
+            doc.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor)])
+        win.contentView = scroll
+        memberKey = ""
+        tick()
+    }
+
+    private final class FlippedView: NSView { override var isFlipped: Bool { true } }
+
+    /// A card: a rounded panel like BoostBar's settings cards.
+    private final class CardView: NSView {
+        override var wantsUpdateLayer: Bool { true }
+        override func updateLayer() {
+            layer?.cornerRadius = 8
+            layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor
+            layer?.borderColor = NSColor.separatorColor.cgColor
+            layer?.borderWidth = 0.5
+        }
+        override init(frame: NSRect) { super.init(frame: frame); wantsLayer = true }
+        required init?(coder: NSCoder) { fatalError() }
+    }
+
+    /// The live parts: the status text and the machines list.
+    private func tick() {
+        guard let sh = shell else { return }
+        let e = sh.engine
+        var lines: [String] = []
+        let info = e.linkInfo()
+        switch e.status() {
+        case "off": lines.append("Off: no machines yet. Choose Add a Machine to pair one.")
+        case "paused": lines.append("Paused: copies stay on this Mac.")
+        default: lines.append("On: \(info.filter { !$0.links.isEmpty }.count) of \(info.count) \(info.count == 1 ? "machine" : "machines") linked.")
+        }
+        if let lc = e.lastCopy {
+            let who = lc.peers.map { e.nameOf($0) }.joined(separator: ", ")
+            lines.append("Last transfer: \(lc.direction == "received" ? "from" : "to") \(who.isEmpty ? "nobody" : who), \(ago(lc.at)).")
+        }
+        lines.append("Reachable from other networks: \(e.reachText). Bluetooth: \(sh.ble.note).")
+        status.stringValue = lines.joined(separator: "\n")
+        let key = info.map { "\($0.id)|\($0.name)|\($0.links.map { $0.kind }.sorted())" }.joined(separator: ",") + "|\(e.group != nil)"
+        if key == memberKey { return }
+        memberKey = key
+        machines.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        if info.isEmpty {
+            machines.addArrangedSubview(note(e.group == nil ? "No machines yet. Choose Add a Machine above." : "No other machines in the group yet."))
+        }
+        for m in info {
+            let how = m.links.isEmpty ? "not linked" : "linked by " + Set(m.links.map { $0.kind == "network" ? "network" : "Bluetooth" }).sorted().joined(separator: " and ")
+            let l = NSTextField(labelWithString: "\(m.name): \(how)")
+            l.lineBreakMode = .byTruncatingTail
+            l.widthAnchor.constraint(equalToConstant: 330).isActive = true
+            let id = m.id
+            machines.addArrangedSubview(row([l, button("Remove…") { [weak self] in self?.shell?.removeMember(id: id) }]))
+        }
+        if e.group != nil { machines.addArrangedSubview(button("Leave Group…") { [weak self] in self?.shell?.leaveGroup() }) }
     }
 }
