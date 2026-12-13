@@ -163,7 +163,7 @@ class Strip:
     # strays from PIECE_GAP.
     AIR = {'eyes': (1.5, 1.5), 'eyes.hat': (-0.5, 1.5), 'awake': (1, 0.5), 'network': (-0.5, -0.5), 'network.slim': (0, 0),
            'network.text': (1.5, 6), 'disk': (1.75, 1.75), 'battery': (0, 0.25), 'cpu': (0, 0), 'gpu': (0, 0), 'memory': (0, 0),
-           'temperature': (0, 0.75), 'gauge': (0.75, 0.75), 'weather': (0.5, 1.75), 'lights': (3.5, 3.5), 'clipbridge': (4.5, 4.5)}
+           'temperature': (0, 0.75), 'gauge': (0.75, 0.75), 'weather': (0.5, 1.75), 'lights': (3.5, 3.5), 'clipbridge': (2.75, 2.25)}
     LABEL_AIR = {'NET': 0.5, 'CPU': 0.75, 'GPU': 0.5, 'MEM': 0.25}     # set by each label's widest letter
 
     def air(self, k):
