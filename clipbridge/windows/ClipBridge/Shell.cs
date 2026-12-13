@@ -1060,72 +1060,53 @@ namespace ClipBridge
                 c.Add(it);
                 return it;
             }
-            foreach (var l in Lines().Take(4)) Add(m.Items, l, null);
+            // 0.4.21: four things here; every setting is in the Settings window (a tab of its own in BoostBar)
+            foreach (var l in Lines().Take(3)) Add(m.Items, l, null);
             m.Items.Add(new ToolStripSeparator());
-            Add(m.Items, "Pair by holding keys...", PairByHolding);
-            Add(m.Items, "Add a machine...", AddMachine);
-            Add(m.Items, "Join a group...", JoinGroup);
-            if (Engine.Group != null)
-            {
-                var g = Add(m.Items, "Group", () => { });
-                foreach (var mem in Engine.Members()) { var id = mem.Str("id"); Add(g.DropDownItems, $"Remove {mem.Str("name")}...", () => { if (Confirm($"Remove {Engine.NameOf(id)} from the group?")) T.Spawn(() => Engine.RemoveMember(id)); }); }
-                Add(g.DropDownItems, "Leave group...", () => { if (Confirm("Leave the group? This PC stops sharing its clipboard.")) T.Spawn(Engine.LeaveGroup); });
-            }
-            Add(m.Items, "Pause", () => { Engine.Store.Set("paused", !Engine.Store.Bool("paused")); dirty = true; }, Engine.Store.Bool("paused"));
-            var tr = Engine.ActiveTransfer();
-            if (tr != null) Add(m.Items, "Cancel transfer", () => Engine.CancelTransfer(tr.Id));
-            m.Items.Add(new ToolStripSeparator());
-            Add(m.Items, "Reachable from other networks", () => { Engine.SetReachable(!Engine.ReachableEnabled); dirty = true; }, Engine.ReachableEnabled);
-            Add(m.Items, "Send formatting with text", () => Engine.Store.Set("plain_only", !Engine.PlainOnly), !Engine.PlainOnly);
-            Add(m.Items, "No limit on files sent when pasted", () => Engine.Store.Set("unlimited_files", !Engine.UnlimitedFiles), Engine.UnlimitedFiles);
-            var pn = Add(m.Items, "Notice", () => { });
-            foreach (var kv in new[] { Tuple.Create("every", "Every copy and paste"), Tuple.Create("slow", "Only transfers over 1 second"), Tuple.Create("off", "Off") })
-            { var key = kv.Item1; Add(pn.DropDownItems, kv.Item2, () => Engine.Store.Set("paste_notice", key), Engine.PasteNotice == key); }
-            var d = Add(m.Items, "Show in tray", () => { });
-            for (int i = 0; i < Levels.Length; i++) { int lv = i + 1; Add(d.DropDownItems, Levels[i], () => { Engine.Store.Set("display_level", lv); dirty = true; }, Engine.Store.Int("display_level") == lv); }
-            var rt = Add(m.Items, "Send by", () => { });
-            foreach (var kv in new[] { Tuple.Create("auto", "Automatic (fastest connected)"), Tuple.Create("network", "Network only"), Tuple.Create("bluetooth", "Bluetooth only") })
-            { var key = kv.Item1; Add(rt.DropDownItems, kv.Item2, () => { Engine.Store.Set("route_mode", key); dirty = true; }, Engine.RouteMode == key); }
-            var nl = Add(m.Items, "Largest copy on the network", () => { });
-            foreach (var mb in Limits.NetworkChoicesMB)
-            { var v = mb; Add(nl.DropDownItems, v == 1024 ? "1 GB" : v + " MB", () => Engine.Store.Set("network_limit_mb", v), Engine.NetworkLimit == v * 1024 * 1024); }
-            Add(m.Items, "Speed test...", SpeedTest);
-            var k = Add(m.Items, "Keep copies available for", () => { });
-            foreach (var kv in new[] { Tuple.Create(120, "2 minutes"), Tuple.Create(300, "5 minutes"), Tuple.Create(900, "15 minutes") })
-            { int secs = kv.Item1; Add(k.DropDownItems, kv.Item2, () => Engine.Store.Set("keep_time", secs), (int)Engine.KeepSeconds == secs); }
-            m.Items.Add(new ToolStripSeparator());
-            Add(m.Items, "Watch only (log, send nothing)", () => { Engine.WatchOnly = !Engine.WatchOnly; dirty = true; }, Engine.WatchOnly);
-            Add(m.Items, "Show content in log", () => Engine.ShowContent = !Engine.ShowContent, Engine.ShowContent);
-            Add(m.Items, "Show log...", ShowLog);
-            Add(m.Items, "Export log...", ExportLog);
-            Add(m.Items, "Bluetooth trace (5 min)", () => { Engine.TraceToggle(); dirty = true; }, Engine.Tracing);
+            Add(m.Items, "Pause ClipBridge", () => { Engine.Store.Set("paused", !Engine.Store.Bool("paused")); dirty = true; }, Engine.Store.Bool("paused"));
+            Add(m.Items, "Add a machine...", PairByHolding);
+            Add(m.Items, "ClipBridge settings...", OpenSettings);
             m.Items.Add(new ToolStripSeparator());
             Add(m.Items, "Quit ClipBridge Beta", () => { icon.Visible = false; Application.Exit(); });
         }
 
         SpeedForm speedForm;
-        void SpeedTest()
+        public void SpeedTest()
         {
             if (speedForm == null || speedForm.IsDisposed) speedForm = new SpeedForm(Engine);
             speedForm.ShowNow();
         }
 
         HoldForm holdForm;
+        SettingsForm settingsForm;
+
+        /// 0.4.21: every setting, in cards (the same cards make ClipBridge's tab in BoostBar's Settings).
+        public void OpenSettings()
+        {
+            if (settingsForm == null || settingsForm.IsDisposed) settingsForm = new SettingsForm(this);
+            settingsForm.Show(); settingsForm.Activate();
+        }
+
+        public void RemoveMember(string id) { if (Confirm($"Remove {Engine.NameOf(id)} from the group?\n\nIt will be refused by every other machine from now on.")) T.Spawn(() => Engine.RemoveMember(id)); }
+        public void LeaveGroup() { if (Confirm("Leave the group? This PC stops sharing its clipboard.")) T.Spawn(Engine.LeaveGroup); }
+        public void Refresh() => dirty = true;
+        public string BleNote => ble?.Note ?? "";
+        public static string[] LevelNames => Levels;
 
         /// 0.4.21: the pairing screen for pairing by holding keys.
-        void PairByHolding()
+        public void PairByHolding()
         {
-            if (holdForm == null || holdForm.IsDisposed) holdForm = new HoldForm(Engine, () => dirty = true);
+            if (holdForm == null || holdForm.IsDisposed) holdForm = new HoldForm(Engine, () => dirty = true, AddMachine, JoinGroup);
             holdForm.Show(); holdForm.Activate();
         }
 
-        void AddMachine()
+        public void AddMachine()
         {
             // The Windows beta asks for a plain confirmation here; Windows Hello comes with BoostBar integration.
             if (Confirm("Add a machine to your ClipBridge group?\n\nA code will be shown for two minutes.")) { Engine.StartInvite(); dirty = true; }
         }
 
-        void JoinGroup()
+        public void JoinGroup()
         {
             using (var f = new Form { Text = "Join a group", FormBorderStyle = FormBorderStyle.FixedDialog, StartPosition = FormStartPosition.CenterScreen, ClientSize = new Size(340, 150), MaximizeBox = false, MinimizeBox = false, TopMost = true })
             {
@@ -1190,7 +1171,7 @@ namespace ClipBridge
             logBox.AppendText(Format(line) + "\r\n");
         }
 
-        void ShowLog()
+        public void ShowLog()
         {
             if (logForm == null || logForm.IsDisposed)
             {
@@ -1205,7 +1186,7 @@ namespace ClipBridge
             logForm.Show(); logForm.Activate();
         }
 
-        void ExportLog()
+        public void ExportLog()
         {
             using (var d = new SaveFileDialog { FileName = $"clipbridge-log-{Engine.Me.Str("name").Replace(' ', '_')}-{DateTime.Now:yyyyMMdd-HHmmss}.jsonl", Filter = "Log (*.jsonl)|*.jsonl" })
                 if (d.ShowDialog() == DialogResult.OK) File.WriteAllText(d.FileName, string.Join("\n", Engine.LogSnapshot().Select(J.Write)) + "\n");
@@ -1224,16 +1205,21 @@ namespace ClipBridge
         readonly Stopwatch clock = Stopwatch.StartNew();
         readonly Timer timer = new Timer { Interval = 500 };
 
-        public HoldForm(Engine e, Action changed)
+        public HoldForm(Engine e, Action changed, Action showCode, Action typeCode)
         {
             engine = e; this.changed = changed;
-            Text = "Pair by holding keys"; FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = MinimizeBox = false;
-            StartPosition = FormStartPosition.CenterScreen; AutoScaleMode = AutoScaleMode.Dpi; ClientSize = new Size(460, 215);
+            Text = "Add a machine"; FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = MinimizeBox = false;
+            StartPosition = FormStartPosition.CenterScreen; AutoScaleMode = AutoScaleMode.Dpi; ClientSize = new Size(460, 270);
             Font = new Font("Segoe UI", 9.5f);
             Controls.Add(new Label { Text = "Open this screen on both machines.", Left = 20, Top = 16, Width = 420, Height = 24, Font = new Font("Segoe UI Semibold", 11f) });
             Controls.Add(new Label { Text = "Put two fingers on any two letter keys, say F and J. Press them on both machines at the same moment, "
                 + "hold for a second or two, then let go of both together.", Left = 20, Top = 46, Width = 420, Height = 64 });
             Controls.Add(ready); Controls.Add(result);
+            Controls.Add(new Label { Text = "Machines not side by side? Use a code instead:", Left = 20, Top = 204, Width = 420, Height = 20, ForeColor = SystemColors.GrayText });
+            var sc = new Button { Text = "Show a code", Left = 20, Top = 228, Width = 130, Height = 28 };
+            var tc = new Button { Text = "Type a code...", Left = 158, Top = 228, Width = 130, Height = 28 };
+            sc.Click += (s, a) => showCode(); tc.Click += (s, a) => { Close(); typeCode(); };
+            Controls.Add(sc); Controls.Add(tc);
             engine.OpenHold();
             Application.AddMessageFilter(this);
             timer.Tick += (s, a) => Tick(); timer.Start(); Tick();
@@ -1408,6 +1394,133 @@ namespace ClipBridge
                     running = false; Refresh2();
                 }));
             });
+        }
+    }
+}
+
+namespace ClipBridge
+{
+    /// 0.4.21: ClipBridge's settings, in titled cards: everyday ones first, troubleshooting last. The same cards
+    /// become ClipBridge's own tab in BoostBar's Settings window.
+    sealed class SettingsForm : Form
+    {
+        readonly Shell shell;
+        Engine E => shell.Engine;
+        readonly FlowLayoutPanel page = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoScroll = true, Padding = new Padding(16, 12, 16, 16) };
+        readonly Label status = new Label { AutoSize = true, MaximumSize = new Size(440, 0) };
+        readonly FlowLayoutPanel machines = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true };
+        readonly Timer timer = new Timer { Interval = 1000 };
+        string memberKey = "";
+
+        public SettingsForm(Shell shell)
+        {
+            this.shell = shell;
+            Text = "ClipBridge settings"; StartPosition = FormStartPosition.CenterScreen; AutoScaleMode = AutoScaleMode.Dpi;
+            ClientSize = new Size(520, 640); Font = new Font("Segoe UI", 9.5f); BackColor = SystemColors.Window; MinimizeBox = false;
+            Controls.Add(page);
+            Card("Status", status,
+                Check("Pause ClipBridge", E.Store.Bool("paused"), on => { E.Store.Set("paused", on); shell.Refresh(); }),
+                Row(Btn("Add a machine...", shell.PairByHolding), Btn("Speed test...", shell.SpeedTest)));
+            Card("Machines", machines);
+            Card("Copying",
+                Check("Send formatting with text", !E.PlainOnly, on => E.Store.Set("plain_only", !on)),
+                Pick("Keep copies for", new[] { Tuple.Create<string, object>("2 minutes (like Apple's own sync)", 120), Tuple.Create<string, object>("5 minutes", 300), Tuple.Create<string, object>("15 minutes", 900) },
+                     v => (int)v == (int)E.KeepSeconds, v => E.Store.Set("keep_time", (int)v)),
+                Pick("Notice", new[] { Tuple.Create<string, object>("Every copy and paste", "every"), Tuple.Create<string, object>("Only transfers over 1 second", "slow"), Tuple.Create<string, object>("Off", "off") },
+                     v => (string)v == E.PasteNotice, v => E.Store.Set("paste_notice", (string)v)),
+                Note("A copy from another machine turns the paperclip green while it's ready to paste."));
+            Card("Big files",
+                Pick("Send right away up to", Limits.NetworkChoicesMB.Select(mb => Tuple.Create<string, object>(mb == 1024 ? "1 GB" : mb + " MB", mb)).ToArray(),
+                     v => (int)v * 1024 * 1024 == E.NetworkLimit, v => E.Store.Set("network_limit_mb", (int)v)),
+                Check("No size limit for files sent when pasted", E.UnlimitedFiles, on => E.Store.Set("unlimited_files", on)),
+                Note("Small copies travel as soon as you copy. Bigger files wait on this PC until you paste them elsewhere."));
+            Card("Connection",
+                Pick("Send by", new[] { Tuple.Create<string, object>("Fastest connection", "auto"), Tuple.Create<string, object>("Network only", "network"), Tuple.Create<string, object>("Bluetooth only", "bluetooth") },
+                     v => (string)v == E.RouteMode, v => { E.Store.Set("route_mode", (string)v); shell.Refresh(); }),
+                Check("Reachable from other networks", E.ReachableEnabled, on => { E.SetReachable(on); shell.Refresh(); }));
+            Card("Tray",
+                Pick("Show in the tray", Shell.LevelNames.Select((n, i) => Tuple.Create<string, object>(n, i + 1)).ToArray(),
+                     v => (int)v == Math.Max(1, (int)E.Store.Int("display_level")), v => { E.Store.Set("display_level", (int)v); shell.Refresh(); }));
+            Card("Troubleshooting",
+                Row(Btn("Show log...", shell.ShowLog), Btn("Export log...", shell.ExportLog)),
+                Check("Show content in the log", E.ShowContent, on => E.ShowContent = on),
+                Check("Watch only (log copies, send nothing)", E.WatchOnly, on => { E.WatchOnly = on; shell.Refresh(); }),
+                Check("Bluetooth trace for 5 minutes", E.Tracing, on => { E.TraceToggle(); shell.Refresh(); }));
+            timer.Tick += (s, a) => Tick(); timer.Start(); Tick();
+            FormClosed += (s, a) => timer.Stop();
+        }
+
+        void Card(string title, params Control[] items)
+        {
+            var head = new Label { Text = title, AutoSize = true, Font = new Font("Segoe UI Semibold", 10.5f), Margin = new Padding(0, 10, 0, 4) };
+            var inner = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true, Padding = new Padding(10, 8, 10, 8),
+                                              Width = 470, MinimumSize = new Size(470, 0), BackColor = Color.FromArgb(248, 248, 250), BorderStyle = BorderStyle.FixedSingle };
+            inner.Controls.AddRange(items);
+            page.Controls.Add(head); page.Controls.Add(inner);
+        }
+
+        static Control Note(string text) => new Label { Text = text, AutoSize = true, MaximumSize = new Size(440, 0), ForeColor = SystemColors.GrayText, Margin = new Padding(3, 4, 3, 2) };
+
+        static CheckBox Check(string text, bool on, Action<bool> set)
+        {
+            var c = new CheckBox { Text = text, Checked = on, AutoSize = true };
+            c.CheckedChanged += (s, a) => set(c.Checked);
+            return c;
+        }
+
+        static Button Btn(string text, Action a)
+        {
+            var b = new Button { Text = text, AutoSize = true, MinimumSize = new Size(120, 28) };
+            b.Click += (s, x) => a();
+            return b;
+        }
+
+        static Control Row(params Control[] cs)
+        {
+            var r = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = false, AutoSize = true, Margin = new Padding(0, 4, 0, 2) };
+            r.Controls.AddRange(cs);
+            return r;
+        }
+
+        static Control Pick(string label, Tuple<string, object>[] items, Func<object, bool> selected, Action<object> set)
+        {
+            var l = new Label { Text = label, AutoSize = true, Margin = new Padding(3, 7, 8, 3) };
+            var c = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 240 };
+            foreach (var it in items) c.Items.Add(it.Item1);
+            for (int i = 0; i < items.Length; i++) if (selected(items[i].Item2)) c.SelectedIndex = i;
+            c.SelectedIndexChanged += (s, a) => { if (c.SelectedIndex >= 0) set(items[c.SelectedIndex].Item2); };
+            return Row(l, c);
+        }
+
+        /// The live parts: the status text and the machines list.
+        void Tick()
+        {
+            var e = E; var lines = new List<string>(); var links = e.LinkKinds();
+            switch (e.Status())
+            {
+                case "off": lines.Add("Off: no machines yet. Choose Add a machine to pair one."); break;
+                case "paused": lines.Add("Paused: copies stay on this PC."); break;
+                default: lines.Add($"On: {links.Count(l => l.Item3 || l.Item4)} of {links.Count} {(links.Count == 1 ? "machine" : "machines")} linked."); break;
+            }
+            var lc = e.Last;
+            if (lc != null) { var who = string.Join(", ", lc.Peers.Select(e.NameOf)); lines.Add($"Last transfer: {(lc.Direction == "received" ? "from" : "to")} {(who.Length == 0 ? "nobody" : who)}, {Art.Ago(lc.At)}."); }
+            lines.Add($"Reachable from other networks: {e.ReachText}. Bluetooth: {shell.BleNote}.");
+            status.Text = string.Join("\n", lines);
+            var key = string.Join(",", links.Select(l => $"{l.Item1}|{l.Item2}|{l.Item3}|{l.Item4}")) + "|" + (e.Group != null);
+            if (key == memberKey) return;
+            memberKey = key;
+            machines.SuspendLayout();
+            machines.Controls.Clear();
+            if (links.Count == 0) machines.Controls.Add(Note(e.Group == null ? "No machines yet. Choose Add a machine above." : "No other machines in the group yet."));
+            foreach (var l in links)
+            {
+                var how = !(l.Item3 || l.Item4) ? "not linked" : "linked by " + string.Join(" and ", new[] { l.Item4 ? "network" : null, l.Item3 ? "Bluetooth" : null }.Where(x => x != null));
+                var lab = new Label { Text = $"{l.Item2}: {how}", AutoSize = false, Width = 320, Height = 22, TextAlign = ContentAlignment.MiddleLeft, AutoEllipsis = true };
+                var id = l.Item1;
+                machines.Controls.Add(Row(lab, Btn("Remove...", () => shell.RemoveMember(id))));
+            }
+            if (e.Group != null) machines.Controls.Add(Btn("Leave group...", shell.LeaveGroup));
+            machines.ResumeLayout();
         }
     }
 }

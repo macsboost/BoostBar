@@ -273,8 +273,8 @@ class HoldWindow:
         from . import hold as H
         self.shell, self.e, self.H = shell, shell.e, H
         self.tracker = H.Tracker()
-        self.win = Gtk.Window(title="Pair by holding keys")
-        self.win.set_default_size(460, 220)
+        self.win = Gtk.Window(title="Add a machine")
+        self.win.set_default_size(460, 280)
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin=20)
         self.win.add(box)
         steps = Gtk.Label(xalign=0)
@@ -288,6 +288,15 @@ class HoldWindow:
         self.result = Gtk.Label(xalign=0)
         self.result.set_line_wrap(True)
         box.pack_start(self.result, False, False, 0)
+        other = Gtk.Label(label="Machines not side by side? Use a code instead:", xalign=0)
+        other.get_style_context().add_class("dim-label")
+        box.pack_start(other, False, False, 0)
+        codes = Gtk.Box(spacing=8)
+        for label, fn in (("Show a code", lambda b: shell._add()), ("Type a code...", lambda b: (self.win.destroy(), shell._join()))):
+            b = Gtk.Button(label=label)
+            b.connect("clicked", fn)
+            codes.pack_start(b, False, False, 0)
+        box.pack_start(codes, False, False, 0)
         self.win.connect("key-press-event", self._down)
         self.win.connect("key-release-event", self._up)
         self.win.connect("destroy", lambda *a: self.e.close_hold())
@@ -637,116 +646,142 @@ class Shell:
 
     # ---- window ------------------------------------------------------------------------------------------
     def _build_window(self):
+        """0.4.21: the radar, then every setting in titled cards (everyday first, troubleshooting last): the same
+        layout as the Mac and Windows settings windows and ClipBridge's tab in BoostBar."""
         w = self.win = Gtk.Window(title="ClipBridge Beta")
-        w.set_default_size(560, 640)
+        w.set_default_size(520, 760)
         w.connect("delete-event", lambda *a: w.hide() or True)
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin=10)
-        w.add(box)
-        self.status = Gtk.Label(xalign=0)
-        self.status.set_line_wrap(True)
-        box.pack_start(self.status, False, False, 0)
+        sw = Gtk.ScrolledWindow()
+        w.add(sw)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin=16)
+        sw.add(box)
+        self.radar = Radar(self.e)
+        box.pack_start(self.radar, False, False, 0)
 
-        row = Gtk.Box(spacing=6)
-        box.pack_start(row, False, False, 0)
-        for label, fn in (("Pair by holding keys", self._hold), ("Add a machine", self._add), ("Join a group", self._join),
-                          ("Leave group", self._leave)):
+        def card(title, *items):
+            f = Gtk.Frame()
+            lab = Gtk.Label()
+            lab.set_markup(f"<b>{title}</b>")
+            f.set_label_widget(lab)
+            inner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin=10)
+            for it in items:
+                inner.pack_start(it, False, False, 0)
+            f.add(inner)
+            box.pack_start(f, False, False, 4)
+
+        def row(*items):
+            r = Gtk.Box(spacing=8)
+            for it in items:
+                r.pack_start(it, False, False, 0)
+            return r
+
+        def check(label, on, fn):
+            c = Gtk.CheckButton(label=label)
+            c.set_active(bool(on))
+            c.connect("toggled", lambda b: fn(b.get_active()))
+            return c
+
+        def pick(label, items, current, fn):
+            c = Gtk.ComboBoxText()
+            for key, text in items:
+                c.append(str(key), text)
+            c.set_active_id(str(current))
+            c.connect("changed", lambda x: x.get_active_id() and fn(x.get_active_id()))
+            return row(Gtk.Label(label=label), c), c
+
+        def button(label, fn):
             b = Gtk.Button(label=label)
             b.connect("clicked", fn)
-            row.pack_start(b, False, False, 0)
-        self.pause = Gtk.CheckButton(label="Pause")
-        self.pause.set_active(bool(self.e.store.get("paused")))
-        self.pause.connect("toggled", lambda b: (self.e.store.set("paused", b.get_active()), self.state_changed()))
-        row.pack_start(self.pause, False, False, 0)
+            return b
 
-        row = Gtk.Box(spacing=6)
-        box.pack_start(row, False, False, 0)
-        self.reach = Gtk.CheckButton(label="Reachable from other networks")
-        self.reach.set_active(self.e.reachable_enabled())
+        def note(text):
+            l = Gtk.Label(label=text, xalign=0)
+            l.set_line_wrap(True)
+            l.get_style_context().add_class("dim-label")
+            return l
+
+        e = self.e
+        self.status = Gtk.Label(xalign=0)
+        self.status.set_line_wrap(True)
+        self.pause = check("Pause ClipBridge", e.store.get("paused"), lambda on: (e.store.set("paused", on), self.state_changed()))
+        card("Status", self.status, self.pause,
+             row(button("Add a machine...", self._hold), button("Speed test...", self._speed_test)))
+        self.machines = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        self._machines_key = None
+        card("Machines", self.machines)
+        keep, _ = pick("Keep copies for", ((120, "2 minutes (like Apple's own sync)"), (300, "5 minutes"), (900, "15 minutes")),
+                       e.keep_seconds(), lambda v: e.store.set("keep_time", int(v)))
+        notice, _ = pick("Notice", (("every", "Every copy and paste"), ("slow", "Only transfers over 1 second"), ("off", "Off")),
+                         e.paste_notice(), lambda v: e.store.set("paste_notice", v))
+        card("Copying", check("Send formatting with text", not e.plain_only(), lambda on: e.store.set("plain_only", not on)),
+             keep, notice, note("A copy from another machine turns the paperclip green while it's ready to paste."))
+        net, _ = pick("Send right away up to", [(mb, "1 GB" if mb == 1024 else f"{mb} MB") for mb in NETWORK_CHOICES_MB],
+                      e.network_limit() // (1024 * 1024), lambda v: e.store.set("network_limit_mb", int(v)))
+        card("Big files", net, check("No size limit for files sent when pasted", e.unlimited_files(),
+                                     lambda on: e.store.set("unlimited_files", on)),
+             note("Small copies travel as soon as you copy. This Linux machine fetches bigger files as soon as they're "
+                  "offered, since it can't wait for the paste."))
+        route, _ = pick("Send by", (("auto", "Fastest connection"), ("network", "Network only"), ("bluetooth", "Bluetooth only")),
+                        e.route_mode(), lambda v: (e.store.set("route_mode", v), self.state_changed()))
+        self.reach = check("Reachable from other networks", e.reachable_enabled(),
+                           lambda on: (e.set_reachable(on), self.state_changed()))
         self.reach.set_tooltip_text("Asks your router to forward a port to this machine, so members on other networks "
                                     "can connect straight to it. Only group members can use the connection.")
-        self.reach.connect("toggled", lambda b: (self.e.set_reachable(b.get_active()), self.state_changed()))
-        row.pack_start(self.reach, False, False, 0)
-        self.level = Gtk.ComboBoxText()
-        for s in LEVELS:
-            self.level.append_text(s)
-        self.level.set_active(int(self.e.store.get("display_level", 2)) - 1)
-        self.level.connect("changed", lambda c: (self.e.store.set("display_level", c.get_active() + 1), self.state_changed()))
-        row.pack_start(self.level, False, False, 0)
-
-        self.keep = Gtk.ComboBoxText()
-        for secs, label in ((120, "Keep copies 2 min"), (300, "Keep copies 5 min"), (900, "Keep copies 15 min")):
-            self.keep.append(str(secs), label)
-        self.keep.set_active_id(str(self.e.keep_seconds())) or self.keep.set_active(0)
-        self.keep.connect("changed", lambda c: c.get_active_id() and self.e.store.set("keep_time", int(c.get_active_id())))
-        row.pack_start(self.keep, False, False, 0)
-        self.pnote = Gtk.ComboBoxText()
-        for key, label in (("every", "Notice: every copy"), ("slow", "Notice: transfers over 1 s"), ("off", "Notice: off")):
-            self.pnote.append(key, label)
-        self.pnote.set_active_id(self.e.paste_notice())
-        self.pnote.connect("changed", lambda c: c.get_active_id() and self.e.store.set("paste_notice", c.get_active_id()))
-        row.pack_start(self.pnote, False, False, 0)
-        self.unlim = Gtk.CheckButton(label="No limit on files sent when pasted")
-        self.unlim.set_active(self.e.unlimited_files())
-        self.unlim.connect("toggled", lambda b: self.e.store.set("unlimited_files", b.get_active()))
-        row.pack_start(self.unlim, False, False, 0)
-        row = Gtk.Box(spacing=6)
-        box.pack_start(row, False, False, 0)
-        row.pack_start(Gtk.Label(label="Send by"), False, False, 0)
-        self.route = Gtk.ComboBoxText()
-        for key, label in (("auto", "Automatic"), ("network", "Network only"), ("bluetooth", "Bluetooth only")):
-            self.route.append(key, label)
-        self.route.set_active_id(self.e.route_mode())
-        self.route.connect("changed", lambda c: (self.e.store.set("route_mode", c.get_active_id()), self.state_changed()))
-        row.pack_start(self.route, False, False, 0)
-        row.pack_start(Gtk.Label(label="Largest network copy"), False, False, 0)
-        self.netlim = Gtk.ComboBoxText()
-        for mb in NETWORK_CHOICES_MB:
-            self.netlim.append(str(mb), "1 GB" if mb == 1024 else f"{mb} MB")
-        self.netlim.set_active_id(str(self.e.network_limit() // (1024 * 1024)))
-        self.netlim.connect("changed", lambda c: self.e.store.set("network_limit_mb", int(c.get_active_id())))
-        row.pack_start(self.netlim, False, False, 0)
-        speed = Gtk.Button(label="Speed test")
-        speed.connect("clicked", self._speed_test)
-        row.pack_start(speed, False, False, 0)
-
-
-        row = Gtk.Box(spacing=6)
-        box.pack_start(row, False, False, 0)
-        wo = Gtk.CheckButton(label="Watch only (log, send nothing)")
-        wo.connect("toggled", lambda b: setattr(self.e, "watch_only", b.get_active()))
-        sc = Gtk.CheckButton(label="Show content in log")
-        sc.connect("toggled", lambda b: setattr(self.e, "show_content", b.get_active()))
-        ex = Gtk.Button(label="Export log")
-        ex.connect("clicked", self._export)
-        tr = Gtk.Button(label="Bluetooth trace (5 min)")
-        tr.connect("clicked", lambda b: (self.e.trace_toggle(),
-                                         b.set_label("Stop Bluetooth trace" if self.e.tracing() else "Bluetooth trace (5 min)")))
-        for x in (wo, sc, ex, tr):
-            row.pack_start(x, False, False, 0)
-
-        self.members = Gtk.Label(xalign=0)
-        box.pack_start(self.members, False, False, 0)
-
-        self.chart = Gtk.DrawingArea()
-        self.chart.set_size_request(-1, 110)
-        self.chart.connect("draw", self._draw_chart)
-        box.pack_start(self.chart, False, False, 0)
-        self.bar = Gtk.ProgressBar()
-        box.pack_start(self.bar, False, False, 0)
-        row = Gtk.Box(spacing=6)
-        box.pack_start(row, False, False, 0)
-        self.detail = Gtk.Label(xalign=0)
-        self.detail.set_line_wrap(True)
-        row.pack_start(self.detail, True, True, 0)
-        self.cancel = Gtk.Button(label="Cancel")
-        self.cancel.connect("clicked", lambda b: self.e.active_transfer() and self.e.cancel_transfer(self.e.active_transfer().id))
-        row.pack_start(self.cancel, False, False, 0)
-
-        sw = Gtk.ScrolledWindow()
+        card("Connection", route, self.reach)
+        level, _ = pick("Show in the tray", [(i + 1, t) for i, t in enumerate(LEVELS)], int(e.store.get("display_level", 2)),
+                        lambda v: (e.store.set("display_level", int(v)), self.state_changed()))
+        card("Tray", level)
+        trace = button("Bluetooth trace for 5 minutes", lambda b: (
+            e.trace_toggle(), b.set_label("Stop the Bluetooth trace" if e.tracing() else "Bluetooth trace for 5 minutes")))
+        logsw = Gtk.ScrolledWindow()
+        logsw.set_size_request(-1, 180)
         self.logview = Gtk.TextView(editable=False, monospace=True)
-        sw.add(self.logview)
-        box.pack_start(sw, True, True, 0)
-        box.show_all()
+        logsw.add(self.logview)
+        exp = Gtk.Expander(label="Log")
+        exp.add(logsw)
+        card("Troubleshooting", row(button("Export log...", self._export), trace),
+             check("Show content in the log", e.show_content, lambda on: setattr(e, "show_content", on)),
+             check("Watch only (log copies, send nothing)", e.watch_only, lambda on: setattr(e, "watch_only", on)), exp)
+        sw.show_all()
+
+    def _refresh_machines(self):
+        e = self.e
+        kinds = e.link_kinds()
+        key = (tuple(kinds), bool(e.group))
+        if key == self._machines_key:
+            return
+        self._machines_key = key
+        for c in self.machines.get_children():
+            self.machines.remove(c)
+        if not kinds:
+            l = Gtk.Label(label="No machines yet. Choose Add a machine above." if not e.group
+                          else "No other machines in the group yet.", xalign=0)
+            self.machines.pack_start(l, False, False, 0)
+        for mid, name, ble, net in kinds:
+            how = "not linked" if not (ble or net) else "linked by " + " and ".join(
+                x for x, on in (("network", net), ("Bluetooth", ble)) if on)
+            r = Gtk.Box(spacing=8)
+            lab = Gtk.Label(label=f"{name}: {how}", xalign=0)
+            lab.set_ellipsize(3)
+            r.pack_start(lab, True, True, 0)
+            b = Gtk.Button(label="Remove...")
+            b.connect("clicked", lambda _b, m=mid: self._remove(m))
+            r.pack_start(b, False, False, 0)
+            self.machines.pack_start(r, False, False, 0)
+        if e.group:
+            b = Gtk.Button(label="Leave group...")
+            b.connect("clicked", self._leave)
+            self.machines.pack_start(b, False, False, 0)
+        self.machines.show_all()
+
+    def _remove(self, mid):
+        d = Gtk.MessageDialog(transient_for=self.win, modal=True, message_type=Gtk.MessageType.QUESTION,
+                              buttons=Gtk.ButtonsType.OK_CANCEL, text=f"Remove {self.e.name_of(mid)} from the group?")
+        d.format_secondary_text("It will be refused by every other machine from now on.")
+        ok = d.run() == Gtk.ResponseType.OK
+        d.destroy()
+        if ok:
+            threading.Thread(target=self.e.remove_member, args=(mid,), daemon=True).start()
 
     def _build_tray(self):
         self.ind = None
@@ -757,7 +792,8 @@ class Shell:
                                               AppIndicator.IndicatorCategory.APPLICATION_STATUS)
         self.ind.set_status(AppIndicator.IndicatorStatus.ACTIVE)
         m = Gtk.Menu()
-        for label, fn in (("Open ClipBridge", lambda *a: self.win.present()),
+        for label, fn in (("ClipBridge settings...", lambda *a: self.win.present()),
+                          ("Add a machine...", lambda *a: self._hold()),
                           ("Pause / resume", lambda *a: self.pause.set_active(not self.pause.get_active())),
                           ("Quit", lambda *a: Gtk.main_quit())):
             it = Gtk.MenuItem(label=label)
@@ -814,9 +850,8 @@ class Shell:
             elif getattr(self, "_auto_opened", False) and not tr and not show:
                 self._auto_opened = False
                 self.win.hide()
-        g = e.group
-        head = {"off": "ClipBridge is off (no group yet). Create one with Add a machine, or join one.",
-                "paused": "Paused.", "alone": "On. No other machine is reachable right now.",
+        head = {"off": "Off: no machines yet. Choose Add a machine to pair one.",
+                "paused": "Paused: copies stay on this machine.", "alone": "On. No other machine is reachable right now.",
                 "ready": "On."}[st]
         inv = e.invite_open()
         if inv:
@@ -826,36 +861,7 @@ class Shell:
         if self.ble is not None and not getattr(self.ble, "ok", False):
             head += f"\n{self.ble.note}"
         self.status.set_text(head)
-        lines = [f"This machine: {e.me['name']}"]
-        for m in e.members():
-            lines.append(f"  {m['name']} ({m.get('platform') or '?'}): {(e.route(m['id']) or 'not reachable').capitalize()}")
-        self.members.set_text("\n".join(lines) if g else "")
-        if tr:
-            left = tr.seconds_left()
-            who = ", ".join(f"{e.name_of(p)} by {v['path']}" for p, v in tr.peers.items())
-            self.bar.set_fraction(tr.fraction)
-            self.detail.set_text(
-                f"{'Sending to' if tr.direction == 'send' else 'Receiving from'} {who}\n"
-                f"{tr.fraction * 100:.0f}%  {human(tr.done_bytes)} of {human(tr.total_bytes)}  "
-                f"{human(tr.rate())}/s now, {human(tr.avg_rate())}/s average  "
-                f"{time.time() - tr.started:.0f}s elapsed" + (f", {left:.0f}s left" if left is not None else "") + "\n"
-                f"{describe(tr.kind, tr.size, tr.summary)}")
-            self.cancel.set_sensitive(True)
-        else:
-            self.bar.set_fraction(0)
-            self.cancel.set_sensitive(False)
-            lc = e.last_copy
-            if lc:
-                who = ", ".join(e.name_of(p) for p in lc["peers"]) or "nobody"
-                self.detail.set_text(
-                    f"Last copy: {ago(lc['at'])}, {lc['direction']} {'from' if lc['direction'] == 'received' else 'to'} {who}"
-                    f" by {', '.join(lc['paths']) or 'no path'}\n"
-                    f"{describe(lc['kind'], lc['size'], lc)}\n"
-                    f"Took {lc['secs']:.2f}s at {human(lc['rate'])}/s")
-            else:
-                self.detail.set_text("No copies yet.")
-        self.chart.set_visible(bool(tr))
-        self.chart.queue_draw()
+        self._refresh_machines()
 
     def _draw_chart(self, area, ctx):
         tr = self.e.active_transfer()
