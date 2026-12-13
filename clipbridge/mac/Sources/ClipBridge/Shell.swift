@@ -59,11 +59,9 @@ enum Art {
         let size = NSSize(width: 20 + barW + timeW, height: 18)
         return NSImage(size: size, flipped: false) { _ in
             let base = NSColor.labelColor
-            if glow {           // 0.4.18: the clipboard holds a copy from another machine
-                NSGradient(colors: [NSColor.systemGreen.withAlphaComponent(0.8), NSColor.systemGreen.withAlphaComponent(0)])?
-                    .draw(in: NSRect(x: 0, y: 0, width: 20, height: 18), relativeCenterPosition: .zero)
-            }
-            paperclip(at: NSPoint(x: 1, y: 0), color: state == "ready" ? base : base.withAlphaComponent(0.45), slashed: state == "paused")
+            // 0.4.20: the paperclip itself turns green while the clipboard holds a copy from another machine
+            let clip = glow ? NSColor.systemGreen : base
+            paperclip(at: NSPoint(x: 1, y: 0), color: state == "ready" || glow ? clip : clip.withAlphaComponent(0.45), slashed: state == "paused")
             if let b = bar {
                 let r = NSRect(x: 21, y: 5, width: 26, height: 8)
                 (b.state == "failed" || b.state == "cancelled" ? NSColor.systemRed : base.withAlphaComponent(0.6)).setStroke()

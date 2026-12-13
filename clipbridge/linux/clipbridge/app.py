@@ -49,12 +49,16 @@ def ago(t):
     return when
 
 
-def draw_paperclip(ctx, size, state, fraction=None, direction="send"):
-    """state: ready | alone | paused. fraction: None, or 0..1 for the transfer bar under the clip."""
+def draw_paperclip(ctx, size, state, fraction=None, direction="send", green=False):
+    """state: ready | alone | paused. fraction: None, or 0..1 for the transfer bar under the clip. green: the clipboard
+    holds a copy from another machine (0.4.20)."""
     s = size / 24.0
     ctx.scale(s, s)
-    alpha = {"ready": 1.0, "alone": 0.45, "paused": 0.45}.get(state, 1.0)
-    ctx.set_source_rgba(0.92, 0.92, 0.92, alpha)
+    alpha = 1.0 if green else {"ready": 1.0, "alone": 0.45, "paused": 0.45}.get(state, 1.0)
+    if green:
+        ctx.set_source_rgba(0.24, 0.82, 0.35, alpha)
+    else:
+        ctx.set_source_rgba(0.92, 0.92, 0.92, alpha)
     ctx.set_line_width(1.8)
     ctx.set_line_cap(cairo.LINE_CAP_ROUND)
     ctx.save()
@@ -86,12 +90,12 @@ def draw_paperclip(ctx, size, state, fraction=None, direction="send"):
         ctx.fill()
 
 
-def icon_file(cache, state, step=None, direction="send"):
-    name = f"clip-{state}" + (f"-{direction}-{step}" if step is not None else "")
+def icon_file(cache, state, step=None, direction="send", green=False):
+    name = f"clip-{state}" + ("-green" if green else "") + (f"-{direction}-{step}" if step is not None else "")
     path = os.path.join(cache, name + ".png")
     if not os.path.exists(path):
         surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, 48, 48)
-        draw_paperclip(cairo.Context(surf), 48, state, None if step is None else step / 10.0, direction)
+        draw_paperclip(cairo.Context(surf), 48, state, None if step is None else step / 10.0, direction, green)
         surf.write_to_png(path)
     return path
 
@@ -195,6 +199,7 @@ class Clipboard:
         self.engine = None
         self.count = 0
         self.ignore_until = 0.0
+        self.holds_remote = False           # 0.4.20: a copy from another machine is on the clipboard (green paperclip)
         self.cb.connect("owner-change", self._changed)
         clean_received(0)                   # 0.4.14: received files from before a restart are gone
         self.from_name = "another machine"
@@ -221,6 +226,7 @@ class Clipboard:
         n = self.count
         if time.time() < self.ignore_until:
             return                      # our own write
+        self.holds_remote = False       # 0.4.20: something else is on the clipboard now: the paperclip isn't green
         secret = self.cb.wait_is_target_available(Gdk.Atom.intern("x-kde-passwordManagerHint", False))
 
         def got_text(cb, text):
@@ -279,6 +285,7 @@ class Clipboard:
 
         def go():
             self.ignore_until = time.time() + 0.5
+            self.holds_remote = True
             self.cb.set_text(text, -1)
             self.cb.store()
             return False
@@ -308,6 +315,9 @@ class Clipboard:
             return
         uris = "\r\n".join(GLib.filename_to_uri(p, None) for p in paths) + "\r\n"
         self.ignore_until = time.time() + 1.0
+        self.holds_remote = True
+        self.wgen = gen = getattr(self, "wgen", 0) + 1
+        threading.Timer(keep, lambda: self.wgen == gen and setattr(self, "holds_remote", False)).start()
         for cmd in (["wl-copy", "--type", "text/uri-list"], ["xclip", "-selection", "clipboard", "-t", "text/uri-list"]):
             try:
                 subprocess.run(cmd, input=uris.encode(), timeout=3, check=True,
@@ -354,6 +364,7 @@ class Clipboard:
                 loader.write(data)
                 loader.close()
                 self.ignore_until = time.time() + 0.5
+                self.holds_remote = True
                 self.cb.set_image(loader.get_pixbuf())
                 self.cb.store()
             except Exception as ex:
@@ -532,6 +543,10 @@ class Shell:
     # ---- refresh -----------------------------------------------------------------------------------------
     def _tick(self):
         tr = self.e.active_transfer()
+        green = bool(self.clip and self.clip.holds_remote)
+        if green != getattr(self, "_green", False):
+            self._green = green
+            self._dirty = True
         if tr or self._dirty:
             self._dirty = False
             self._refresh(tr)
@@ -559,7 +574,9 @@ class Shell:
             else:
                 self.ind.set_status(AppIndicator.IndicatorStatus.ACTIVE)
                 state = {"ready": "ready", "alone": "alone", "paused": "paused"}[st]
-                icon = icon_file(self.cache, state, int(show.fraction * 10), show.direction) if show else icon_file(self.cache, state)
+                green = bool(self.clip and self.clip.holds_remote)
+                icon = (icon_file(self.cache, state, int(show.fraction * 10), show.direction, green) if show
+                        else icon_file(self.cache, state, green=green))
                 if icon != self._last_icon:
                     self._last_icon = icon
                     self.ind.set_icon_full(icon, "ClipBridge")

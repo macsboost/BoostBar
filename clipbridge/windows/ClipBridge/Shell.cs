@@ -32,16 +32,10 @@ namespace ClipBridge
             using (var g = Graphics.FromImage(bmp))
             {
                 g.SmoothingMode = SmoothingMode.AntiAlias;
-                if (glow)       // 0.4.18: the clipboard holds a copy from another machine
-                    using (var path = new GraphicsPath())
-                    {
-                        path.AddEllipse(0, 0, size, size);
-                        using (var b = new PathGradientBrush(path) { CenterColor = Color.FromArgb(220, 40, 200, 80), SurroundColors = new[] { Color.FromArgb(0, 40, 200, 80) } })
-                            g.FillEllipse(b, 0, 0, size, size);
-                    }
+                if (glow) ink = Color.FromArgb(60, 210, 90);     // 0.4.20: the paperclip turns green while a copy from another machine is on the clipboard
                 float s = size / 24f;
                 g.ScaleTransform(s, s);
-                var col = Color.FromArgb(state == "ready" ? 255 : 115, ink);
+                var col = Color.FromArgb(state == "ready" || glow ? 255 : 115, ink);
                 var st = g.Save();
                 g.TranslateTransform(12, bar.HasValue ? 10f : 11.5f);
                 g.RotateTransform(35);
