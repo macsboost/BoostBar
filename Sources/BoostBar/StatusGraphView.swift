@@ -496,6 +496,42 @@ final class StatusGraphView: NSView {
 
     /// Lays out the segments and returns the total width the status item needs.
     @discardableResult
+    /// The space you see between neighbouring pieces, the same for every pair.
+    static let pieceGap: CGFloat = 4
+
+    /// How much each piece leaves empty inside its own column on the left and right, as it is drawn now (negative:
+    /// a plate or a gauge's dome reaches past it). Measured with `BoostBar --measure-ink`, which CI runs on every
+    /// build and which fails if a gap in its sample bar strays from pieceGap.
+    func air(_ seg: Segment) -> (l: CGFloat, r: CGFloat) {
+        let labelled = verticalLabels && compact < 1 && seg != .eyes && seg != .lights
+        func gauge(_ p: Plate) -> (CGFloat, CGFloat) { p.level != 0 ? (-1.25, -1.25) : (0.5, 0.5) }
+        func chart(_ p: Plate) -> (CGFloat, CGFloat) { p.level != 0 ? (-1.5, -1.5) : (0.5, 1.5) }
+        var a: (l: CGFloat, r: CGFloat)
+        switch seg {
+        case .eyes: a = Self.santaWanted(santaMode) ? (-1.5, 3) : (0, 0)   // the pom keeps a little room to swing
+        case .network:
+            let plate = netPlate.level != 0
+            switch netDisplay {
+            case 3: a = (0.5, 0.5)
+            case 2: a = (0.5, 1)
+            case 1: a = plate ? (-1.5, -1.5) : (0, 0)
+            default: a = (plate ? -1.5 : 0, 1)
+            }
+        case .battery: a = (0.75, 1.25)
+        case .disks: a = (0.25, 1.25)
+        case .cpu: a = cpuStyleNow == 2 ? (0.5, 0.5) : cpuStyleNow == 1 ? chart(cpuPlate) : gauge(cpuPlate)
+        case .gpu: a = gpuStyleNow == 2 ? (0.5, 0.5) : gpuStyleNow == 1 ? gauge(gpuPlate) : chart(gpuPlate)
+        case .memory: a = memoryStyleNow == 2 ? (0.5, 0.5) : memoryStyleNow == 1 ? gauge(memPlate) : chart(memPlate)
+        case .thermal: a = (1.25, 1.25)
+        case .boost: a = gauge(boostPlate)
+        case .weather: a = (1, 1)
+        case .clipbridge: a = (0.25, clipBar == nil ? 0.25 : -0.5)
+        case .lights: a = (1, 0)
+        }
+        if labelled { a.l = 0.75 }          // the stacked label comes first, with its own bit of air
+        return a
+    }
+
     func layoutSegments(height h: CGFloat) -> CGFloat {
         laidOutHeight = h
         var x = Self.pad
@@ -516,7 +552,12 @@ final class StatusGraphView: NSView {
         var first = true
         var prev: Segment?
         var segStart = x
-        func gap(_ w: CGFloat = 4) { if !first { x += w }; first = false; segStart = x }
+        // every pair of neighbours gets the same space you can see (Self.pieceGap), whatever each piece leaves empty
+        // inside its own column (see air(_:)); rounded to half points so the pieces stay sharp
+        func gap(_ seg: Segment) {
+            if !first, let p = prev { x += max(1, ((Self.pieceGap - air(p).r - air(seg).l) * 2).rounded() / 2) }
+            first = false; segStart = x
+        }
         // squeezed past the slim bars: the leftmost pieces give way, one per step (the last one always stays)
         let enabled = order.filter(shows)
         let dropped = Set(enabled.prefix(min(max(0, compact - Self.compactStyleSteps), max(0, enabled.count - 1))))
@@ -533,7 +574,7 @@ final class StatusGraphView: NSView {
             switch seg {
             case .eyes:
                 if showEyes {
-                    gap()
+                    gap(.eyes)
                     let e = eyeDims
                     // lashes need a little room: beside the outer corners, and above (the eyes sit a touch lower and shorter)
                     let lp: CGFloat = lashes == 0 ? 0 : ceil(e.width * (lashes == 2 ? 0.36 : 0.2))
@@ -552,7 +593,7 @@ final class StatusGraphView: NSView {
                 }
             case .network:
                 if showNetwork {
-                    gap()
+                    gap(.network)
                     label("NET")
                     if netRows.count >= 2 {
                         let start = x
@@ -571,14 +612,14 @@ final class StatusGraphView: NSView {
                 }
             case .battery:
                 if showsBattery {
-                    gap(3)
+                    gap(.battery)
                     label("BAT")
                     batteryRect = NSRect(x: x, y: 0, width: batteryTextWidth, height: h)
                     x = batteryRect.maxX
                 }
             case .cpu:
                 if showCPU {
-                    gap(prev == .disks ? 6 : 4)    // a little air between an LED and the gauge's rim
+                    gap(.cpu)
                     label("CPU")
                     let n = max(cpuCores.count, 1)
                     let w = cpuStyleNow == 1 ? CGFloat(n) * Self.cpuBarPitch(n) + 1 : cpuStyleNow == 2 ? 6 : Self.gaugeWidth
@@ -587,14 +628,14 @@ final class StatusGraphView: NSView {
                 }
             case .gpu:
                 if showGPU {
-                    gap(prev == .disks ? 6 : 5)
+                    gap(.gpu)
                     label("GPU")
                     gpuRect = NSRect(x: x, y: 0, width: gpuStyleNow == 1 ? Self.gaugeWidth : gpuStyleNow == 2 ? 6 : gpuChartWidth, height: h)
                     x = gpuRect.maxX
                 }
             case .memory:
                 if showMemory {
-                    gap(prev == .disks ? 6 : 5)
+                    gap(.memory)
                     label("MEM")
                     let w: CGFloat = memoryStyleNow == 1 ? Self.gaugeWidth : memoryStyleNow == 2 ? 6 : gpuChartWidth
                     memoryRect = NSRect(x: x, y: 0, width: w, height: h)
@@ -602,7 +643,7 @@ final class StatusGraphView: NSView {
                 }
             case .thermal:
                 if showThermal {
-                    gap(4)
+                    gap(.thermal)
                     label("TMP")
                     let f = NSFont.monospacedDigitSystemFont(ofSize: 9, weight: .medium)
                     let tw = max(Self.textWidth(thermalTop, f), Self.textWidth(thermalBottom, Self.thermalSmallFont), Self.textWidth("88°", f))
@@ -612,7 +653,7 @@ final class StatusGraphView: NSView {
                 }
             case .lights:
                 if showLights {
-                    gap(5)
+                    gap(.lights)
                     // the two plates sit shoulder to shoulder (each plate is a point narrower than its column)
                     let w = LightSwitchArt.width
                     lightSwitchRect = showLightSwitch ? NSRect(x: x, y: 0, width: w, height: h) : .zero
@@ -623,15 +664,14 @@ final class StatusGraphView: NSView {
                 }
             case .clipbridge:
                 if showClip {
-                    gap(4)
+                    gap(.clipbridge)
                     label("CLP")
                     clipRect = NSRect(x: x, y: 0, width: 8 + (clipBar == nil ? 0 : 29), height: h)   // the clip's own ink is 8 wide
                     x = clipRect.maxX
                 }
             case .weather:
                 if showWeather {
-                    // the glyph has air of its own in its column, so less of a gap than the gauges need
-                    gap(prev == .disks ? 3 : 4)
+                    gap(.weather)
                     label("WX")
                     let tw = max(Self.textWidth(weatherText, Self.weatherFont), Self.textWidth("88°", Self.weatherFont))
                     weatherRect = NSRect(x: x, y: 0, width: Self.weatherGlyphWidth + 2 + ceil(tw), height: h)
@@ -639,14 +679,14 @@ final class StatusGraphView: NSView {
                 }
             case .boost:
                 if showBoost {
-                    gap(prev == .disks ? 6 : 5)
+                    gap(.boost)
                     label(boostLabel)
                     boostRect = NSRect(x: x, y: 0, width: Self.gaugeWidth, height: h)
                     x = boostRect.maxX
                 }
             case .disks:
                 if showsDisks {
-                    gap(prev == .cpu || prev == .gpu || prev == .memory || prev == .boost ? 6 : 2)
+                    gap(.disks)
                     label("HDD")
                     // Small LEDs stack in two rows when there are several drives; medium/large use one row.
                     let dia = Self.ledDiameters[min(max(ledSize, 0), 2)]

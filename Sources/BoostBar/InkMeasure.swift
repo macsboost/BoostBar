@@ -88,24 +88,37 @@ enum InkMeasure {
             print(String(format: "AIR %@: %.2f..%.2f ink %.2f..%.2f air %.2f / %.2f", name, e.minX, e.maxX, il, ir, il - e.minX, e.maxX - ir))
         }
         // a whole bar like Mac's: the space you see between neighbours
-        let bar = view {
+        for bar in [view {
             $0.showEyes = true; $0.santaMode = 1; $0.showNetwork = true; $0.showBattery = true; $0.showWeather = true
             $0.showClip = true; $0.showDisks = true; $0.ledSize = 1; $0.showBoost = true; $0.boostPlate = .init(level: -0.6, tint: nil)
             $0.showMemory = true; $0.memoryStyle = 2; $0.showGPU = true; $0.gpuStyle = 2
             $0.showLights = true; $0.showSnowSwitch = true
             $0.order = [.eyes, .network, .gpu, .memory, .battery, .weather, .clipbridge, .disks, .boost, .lights]
-        }
+        }, view {
+            $0.verticalLabels = true; $0.showNetwork = true; $0.showCPU = true; $0.cpuStyle = 1; $0.showDisks = true
+            $0.showThermal = true; $0.showClip = true; $0.showLights = true; $0.showWeather = true; $0.showMemory = true; $0.memoryStyle = 1
+            $0.order = [.network, .disks, .cpu, .memory, .thermal, .clipbridge, .weather, .lights]
+        }] {
         if let (_, cols) = ink(bar) {
             var gaps: [String] = []
+            var gapValues: [CGFloat] = []
             for (p, n) in zip(bar.extents, bar.extents.dropFirst()) {
                 // the run of empty columns nearest the boundary between the two columns
                 var x = Int((p.maxX + n.minX) / 2 * 4)
                 while x > 0 && !cols[x] { x -= 1 }
                 var y = Int((p.maxX + n.minX) / 2 * 4)
                 while y < cols.count - 1 && !cols[y] { y += 1 }
+                gapValues.append(CGFloat(y - x - 1) / 4)
                 gaps.append(String(format: "%@|%@ %.2f", p.seg.rawValue, n.seg.rawValue, CGFloat(y - x - 1) / 4))
             }
             print("GAPS " + gaps.joined(separator: ", "))
+            // every gap but the eyes' (the Santa hat's pom keeps room to swing) should be the bar's even gap
+            let off = zip(bar.extents, bar.extents.dropFirst()).enumerated().filter { i, pair in
+                pair.0.seg != .eyes && abs(gapValues[i] - StatusGraphView.pieceGap) > 0.5
+            }
+            if !off.isEmpty { print("FAIL spacing: \(off.map { "\($0.1.0.seg.rawValue)|\($0.1.1.seg.rawValue) \(gapValues[$0.0])" })"); exit(1) }
+            print("PASS spacing")
+        }
         }
         exit(0)
     }
