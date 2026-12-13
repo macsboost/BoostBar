@@ -88,13 +88,14 @@ final class Ble: NSObject, Transport, CBCentralManagerDelegate, CBPeripheralDele
 
     private func wanted() -> [String] {
         var ids: [String] = []
+        if let hu = engine.holdBleUUID() { ids.append(hu) }     // 0.4.21: pairing screen open; first, so it fits the advertisement
         if let secret = engine.groupSecret(), engine.store.bool("enabled") { ids.append(C.groupBleUUID(secret)) }
         if let inv = engine.inviteOpen() { ids.append(C.inviteBleUUID(inv.key)) }
         if let w = waiter, !ids.contains(w.uuid) { ids.append(w.uuid) }   // joining: advertise too
         return ids
     }
 
-    private func myInviteUUID() -> String? { engine.inviteOpen().map { C.inviteBleUUID($0.key) } }
+    private func myInviteUUID() -> String? { engine.holdInviterUUID() ?? engine.inviteOpen().map { C.inviteBleUUID($0.key) } }
 
     func groupChanged() { sync() }
     func inviteChanged() { sync() }
@@ -239,13 +240,19 @@ final class Ble: NSObject, Transport, CBCentralManagerDelegate, CBPeripheralDele
     }
 
     // MARK: central
+    private var scanningEvery = false
+
     private func syncScan(_ want: [String]) {
         guard central.state == .poweredOn else { return }
         let set = Set(want)
-        if set == scanning { return }
+        let every = engine.hold != nil          // 0.4.21: pairing screen open: every advertisement, for the screen ids
+        if set == scanning && every == scanningEvery { return }
         central.stopScan()
         scanning = set
-        if !set.isEmpty {
+        scanningEvery = every
+        if every {
+            central.scanForPeripherals(withServices: nil, options: [CBCentralManagerScanOptionAllowDuplicatesKey: true])
+        } else if !set.isEmpty {
             central.scanForPeripherals(withServices: want.map { CBUUID(string: $0) },
                                        options: [CBCentralManagerScanOptionAllowDuplicatesKey: false])
         }
@@ -261,6 +268,10 @@ final class Ble: NSObject, Transport, CBCentralManagerDelegate, CBPeripheralDele
     func centralManager(_ c: CBCentralManager, didDiscover p: CBPeripheral, advertisementData: [String: Any], rssi: NSNumber) {
         let adv = ((advertisementData[CBAdvertisementDataServiceUUIDsKey] as? [CBUUID]) ?? [])
             + ((advertisementData[CBAdvertisementDataOverflowServiceUUIDsKey] as? [CBUUID]) ?? [])
+        if engine.hold != nil {
+            for u in adv { if let got = Hold.parsePresence(u.uuidString) { engine.holdSeen(flag: got.0, sid: got.1) } }
+        }
+        if links[p.identifier] != nil && scanningEvery { return }      // every advertisement arrives while scanning for all
         guard let uuid = adv.map({ $0.uuidString.lowercased() }).first(where: { scanning.contains($0) }) else { return }
         seen[p.identifier] = (p, uuid)
         dial(p, uuid)
@@ -436,13 +447,16 @@ final class Ble: NSObject, Transport, CBCentralManagerDelegate, CBPeripheralDele
         do { try l.de.push(try l.seq.strip(d)).forEach { pipe.feed($0) } } catch { log("closing the link: \(error)"); pipe.close() }
     }
 
-    func findInvite(_ ikey: Data, timeout: TimeInterval) -> Pipe? {
+    func findInvite(_ ikey: Data, timeout: TimeInterval) -> Pipe? { findHold(C.inviteBleUUID(ikey), timeout: timeout) }
+
+    /// Joins on this service id (an invitation's, or a pair's when pairing by holding keys).
+    func findHold(_ uuid: String, timeout: TimeInterval) -> Pipe? {
         guard central.state == .poweredOn else { return nil }
         let sem = DispatchSemaphore(value: 0)
         let l = NSLock()
         var got: Pipe?
         q.sync {
-            self.waiter = (C.inviteBleUUID(ikey), sem, { p in
+            self.waiter = (uuid, sem, { p in
                 l.lock(); defer { l.unlock() }
                 if got == nil { got = p; return true }
                 return false

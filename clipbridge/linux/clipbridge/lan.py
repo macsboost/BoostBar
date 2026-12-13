@@ -113,7 +113,7 @@ class Lan:
             typ, tag = data[4], data[5:13]
             (port,) = struct.unpack(">H", data[13:15])
             if typ == 3:
-                self.e.hold_seen(data[15:19], ip, port, tag[0], tag[1:])
+                self.e.hold_seen(tag[0], tag[1:], (ip, port))
             elif typ == 2:
                 for w in list(self.waiters):
                     if w[0] == tag:

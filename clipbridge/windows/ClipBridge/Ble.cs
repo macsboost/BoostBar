@@ -80,6 +80,8 @@ namespace ClipBridge
         List<string> Wanted()
         {
             var ids = new List<string>();
+            var hu = e.HoldBleUuid();
+            if (hu != null) ids.Add(hu);                    // 0.4.21: pairing screen open
             var secret = e.GroupSecret();
             if (secret != null && e.Store.Bool("enabled")) ids.Add(C.GroupBleUuid(secret));
             var inv = e.InviteOpen();
@@ -89,7 +91,7 @@ namespace ClipBridge
             return ids;
         }
 
-        string MyInviteUuid() { var inv = e.InviteOpen(); return inv == null ? null : C.InviteBleUuid(inv.Key); }
+        string MyInviteUuid() { var hv = e.HoldInviterUuid(); if (hv != null) return hv; var inv = e.InviteOpen(); return inv == null ? null : C.InviteBleUuid(inv.Key); }
 
         public void GroupChanged() => T.Spawn(Sync);
         public void InviteChanged() => T.Spawn(Sync);
@@ -222,7 +224,10 @@ namespace ClipBridge
             watcher = new BluetoothLEAdvertisementWatcher { ScanningMode = BluetoothLEScanningMode.Active };
             watcher.Received += (w, a) =>
             {
-                var hit = a.Advertisement.ServiceUuids.Select(g => g.ToString().ToLowerInvariant()).FirstOrDefault(u => scanning.Contains(u));
+                var ads = a.Advertisement.ServiceUuids.Select(g => g.ToString().ToLowerInvariant()).ToList();
+                if (e.HoldOpen != null)                     // 0.4.21: machines with their pairing screen open
+                    foreach (var u in ads) { var got = Hold.ParsePresence(u); if (got != null) e.HoldSeen(got.Item1, got.Item2); }
+                var hit = ads.FirstOrDefault(u => scanning.Contains(u));
                 if (hit == null) return;
                 lock (connecting) { if (connecting.Contains(a.BluetoothAddress)) return; }
                 var secret = e.GroupSecret();
@@ -477,11 +482,14 @@ namespace ClipBridge
             public override void Close() { p.Close(); try { a.Dispose(); } catch { } try { b.Dispose(); } catch { } }
         }
 
-        public Pipe FindInvite(byte[] ikey, double timeout)
+        public Pipe FindInvite(byte[] ikey, double timeout) => FindHold(C.InviteBleUuid(ikey), timeout);
+
+        /// Joins on this service id (an invitation's, or a pair's when pairing by holding keys).
+        public Pipe FindHold(string uuid, double timeout)
         {
             if (!ok) return null;
             var ev = new ManualResetEventSlim(); Pipe got = null; var l = new object();
-            waiter = Tuple.Create(C.InviteBleUuid(ikey), ev, new Func<Pipe, bool>(p => { lock (l) { if (got == null) { got = p; return true; } return false; } }));
+            waiter = Tuple.Create(uuid, ev, new Func<Pipe, bool>(p => { lock (l) { if (got == null) { got = p; return true; } return false; } }));
             Sync();
             ev.Wait(TimeSpan.FromSeconds(timeout));
             waiter = null;

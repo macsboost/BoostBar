@@ -160,13 +160,14 @@ namespace ClipBridge
     /// 0.4.21: the pairing screen is open (pairing by holding keys).
     sealed class HoldState
     {
-        public sealed class Peer { public string Ip; public int Port; public byte Flag; public byte[] Sid; public double At; }
+        public sealed class Peer { public string Ip; public int Port; public byte Flag; public byte[] Sid; public double At; public bool Ble; }
         public sealed class Attempt { public byte[][] Cands; public bool Used; public Action<bool, string> Finish; }
         public readonly byte[] Sid = C.Random(7);
         public int Tries = Hold.Tries;
         public readonly Dictionary<string, Peer> Peers = new Dictionary<string, Peer>();
         public Attempt Current;
         public bool Busy;
+        public string Pair, Role;
     }
 
     sealed class Invite { public string Code; public byte[] Key; public double Until; public int Tries; }
@@ -898,13 +899,27 @@ namespace ClipBridge
         /// 1 when this machine is in a group with other machines (it then brings the other one in).
         public byte HoldFlag() => (byte)(Members().Count > 0 ? 1 : 0);
 
-        public void HoldSeen(byte[] instance, string ip, int port, byte flag, byte[] sid)
+        /// A machine whose pairing screen is open: from a network beacon (with its address) or a Bluetooth
+        /// advertisement (without). Counted once whichever way it was seen.
+        public void HoldSeen(byte flag, byte[] sid, string ip = null, int port = 0)
         {
-            var h = HoldOpen; if (h == null) return;
+            var h = HoldOpen; if (h == null || C.Eq(sid, h.Sid)) return;
             bool isNew;
-            lock (h.Peers) { var k = C.Hex(instance); isNew = !h.Peers.ContainsKey(k); h.Peers[k] = new HoldState.Peer { Ip = ip, Port = port, Flag = flag, Sid = sid, At = T.Now() }; }
+            lock (h.Peers)
+            {
+                var k = C.Hex(sid);
+                h.Peers.TryGetValue(k, out var old);
+                isNew = old == null || T.Now() - old.At >= Hold.ReadySecs;
+                h.Peers[k] = new HoldState.Peer { Ip = ip ?? old?.Ip, Port = ip != null ? port : (old?.Port ?? 0), Flag = flag, Sid = sid, At = T.Now(), Ble = (old?.Ble ?? false) || ip == null };
+            }
             if (isNew) UI?.StateChanged();
         }
+
+        /// The Bluetooth service id to advertise while the pairing screen is open.
+        public string HoldBleUuid() { var h = HoldOpen; return h == null ? null : h.Pair ?? Hold.PresenceUuid(HoldFlag(), h.Sid); }
+
+        /// The id this machine answers as the inviter while a try runs (so it waits for the joiner to speak).
+        public string HoldInviterUuid() { var h = HoldOpen; return h != null && h.Role == "V" ? h.Pair : null; }
 
         public List<HoldState.Peer> HoldReady()
         {
@@ -931,9 +946,15 @@ namespace ClipBridge
             var cands = Hold.Candidates(keys, ms);
             var att = new HoldState.Attempt { Cands = cands };
             h.Current = att; h.Busy = true;
+            h.Pair = Hold.PairUuid(h.Sid, peer.Sid); h.Role = inviter ? "V" : "J";
+            InviteDidChange();                                  // Bluetooth: advertise and scan for the pair's id
+            double wait = Hold.WaitSecs + (peer.Ble ? Hold.BleExtra : 0);
+            var pairId = h.Pair;
             Action<bool, string> finish = (ok, why) =>
             {
                 h.Busy = false; h.Current = null;
+                h.Pair = null; h.Role = null;
+                InviteDidChange();
                 if (ok) { CloseHold(); done("paired", why); return; }
                 Log(new D { ["what"] = "hold pairing", ["note"] = "no match: " + why });
                 h.Tries--;
@@ -944,17 +965,23 @@ namespace ClipBridge
             {
                 if (Group == null) CreateGroup();
                 att.Finish = finish;
-                T.Spawn(() => { Thread.Sleep(TimeSpan.FromSeconds(Hold.WaitSecs + 1)); if (h.Current == att && !att.Used) finish(false, "the other machine didn't connect"); });
+                T.Spawn(() => { Thread.Sleep(TimeSpan.FromSeconds(wait + 1)); if (h.Current == att && !att.Used) finish(false, "the other machine didn't connect"); });
                 return;
             }
             T.Spawn(() =>
             {
-                Pipe pipe = null; var end = T.Now() + Hold.WaitSecs;
-                while (pipe == null && T.Now() < end)
-                {
-                    foreach (var t in Transports.OfType<Lan>()) { pipe = t.Dial(peer.Ip, peer.Port); if (pipe != null) break; }
-                    if (pipe == null) Thread.Sleep(300);
-                }
+                var found = new ManualResetEventSlim(); Pipe pipe = null; var l = new object();
+                Action<Pipe> take = p => { bool first; lock (l) { first = pipe == null; if (first) pipe = p; } if (first) found.Set(); else p.Close(); };
+                if (peer.Ip != null)
+                    foreach (var t in Transports.OfType<Lan>())
+                        T.Spawn(() =>
+                        {
+                            var end = T.Now() + wait;
+                            while (!found.IsSet && T.Now() < end) { var p = t.Dial(peer.Ip, peer.Port); if (p != null) { take(p); return; } Thread.Sleep(300); }
+                        });
+                foreach (var b in Transports.OfType<Ble>()) T.Spawn(() => { var p = b.FindHold(pairId, wait); if (p != null) take(p); });
+                found.Wait(TimeSpan.FromSeconds(wait + 1));
+                lock (l) { }
                 if (pipe == null) { finish(false, "the other machine didn't answer"); return; }
                 byte[] ikey;
                 try { ikey = HoldJoin(pipe, cands); } catch (Exception e) { pipe.Close(); finish(false, e.Message); return; }
@@ -997,7 +1024,7 @@ namespace ClipBridge
         /// Inviter side of pairing by holding keys: a pipe whose first frame is 0x41.
         public void HandleHoldPipe(Pipe pipe)
         {
-            var end = T.Now() + Hold.WaitSecs;
+            var end = T.Now() + Hold.WaitSecs + Hold.BleExtra;
             var att = HoldOpen?.Current;
             while (HoldOpen != null && (att == null || att.Finish == null) && T.Now() < end) { Thread.Sleep(50); att = HoldOpen?.Current; }   // our own keys may go up a moment after theirs
             if (att == null || att.Finish == null || att.Used) { pipe.Close(); return; }

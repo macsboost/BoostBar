@@ -54,6 +54,9 @@ enum Vectors {
             eq("hold tags", C.hex(Hold.tag(k, "V")) + C.hex(Hold.tag(k, "J")), strv(hv["tagV"]) + strv(hv["tagJ"]))
             eq("hold invite key", C.hex(Hold.inviteKey(k)), hv["invite_key"])
             if (try? sv.shared(Data(repeating: 0, count: 256))) != nil { bad.append("hold rejects 0") }
+            eq("hold presence", Hold.presenceUUID(1, H(hv["sidB"])), hv["presence"])
+            eq("hold pair", Hold.pairUUID(H(hv["sidA"]), H(hv["sidB"])), hv["pair"])
+            if Hold.parsePresence(strv(hv["presence"]))?.1 != H(hv["sidB"]) { bad.append("hold parse presence") }
         } else { bad.append("hold vectors missing") }
         let s = d(v["sign"])
         if !C.verify(sA.pub, H(s["msg"]), H(s["sig"])) { bad.append("verify") }

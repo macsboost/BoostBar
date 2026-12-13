@@ -229,7 +229,7 @@ extension Transport { func dial(_ ip: String, _ port: UInt16) -> Pipe? { nil } }
 
 /// 0.4.21: the pairing screen is open (pairing by holding keys).
 final class HoldState {
-    struct Peer { let ip: String; let port: UInt16; let flag: UInt8; let sid: Data; var at: TimeInterval }
+    struct Peer { var ip: String?; var port: UInt16; let flag: UInt8; let sid: Data; var at: TimeInterval; var ble: Bool }
     final class Attempt {
         let cands: [Data]
         var used = false
@@ -241,6 +241,7 @@ final class HoldState {
     var peers: [Data: Peer] = [:]
     var attempt: Attempt?
     var busy = false
+    var pair: String?, role: String?
 }
 
 struct Invite { let code: String; let key: Data; let until: TimeInterval; var tries = 0 }
@@ -832,14 +833,27 @@ final class Engine {
     /// 1 when this machine is in a group with other machines (it then brings the other one in).
     func holdFlag() -> UInt8 { members().isEmpty ? 0 : 1 }
 
-    func holdSeen(instance: Data, ip: String, port: UInt16, flag: UInt8, sid: Data) {
-        guard let h = hold else { return }
+    /// A machine whose pairing screen is open: from a network beacon (with its address) or a Bluetooth
+    /// advertisement (without). Counted once whichever way it was seen.
+    func holdSeen(flag: UInt8, sid: Data, ip: String? = nil, port: UInt16 = 0) {
+        guard let h = hold, sid != h.sid else { return }
         lock.lock()
-        let new = h.peers[instance] == nil
-        h.peers[instance] = HoldState.Peer(ip: ip, port: port, flag: flag, sid: sid, at: now())
+        let old = h.peers[sid]
+        let new = old == nil || now() - old!.at >= Hold.readySecs
+        h.peers[sid] = HoldState.Peer(ip: ip ?? old?.ip, port: ip != nil ? port : (old?.port ?? 0), flag: flag, sid: sid, at: now(),
+                                      ble: (old?.ble ?? false) || ip == nil)
         lock.unlock()
         if new { ui?.stateChanged() }
     }
+
+    /// The Bluetooth service id to advertise while the pairing screen is open.
+    func holdBleUUID() -> String? {
+        guard let h = hold else { return nil }
+        return h.pair ?? Hold.presenceUUID(holdFlag(), h.sid)
+    }
+
+    /// The id this machine answers as the inviter while a try runs (so it waits for the joiner to speak).
+    func holdInviterUUID() -> String? { hold.flatMap { $0.role == "V" ? $0.pair : nil } }
 
     func holdReady() -> [HoldState.Peer] {
         guard let h = hold else { return [] }
@@ -866,9 +880,15 @@ final class Engine {
         let cands = Hold.candidates(keys, ms)
         let att = HoldState.Attempt(cands)
         h.attempt = att; h.busy = true
+        h.pair = Hold.pairUUID(h.sid, peer.sid); h.role = inviter ? "V" : "J"
+        inviteDidChange()                                   // Bluetooth: advertise and scan for the pair's id
+        let wait = Hold.waitSecs + (peer.ble ? Hold.bleExtra : 0)
+        let pairId = h.pair!
         let finish: (Bool, String) -> Void = { [weak self] ok, why in
             guard let self else { return }
             h.busy = false; h.attempt = nil
+            h.pair = nil; h.role = nil
+            self.inviteDidChange()
             if ok { self.closeHold(); return done("paired", why) }
             self.log(["what": "hold pairing", "note": "no match: \(why)"])
             h.tries -= 1
@@ -878,18 +898,35 @@ final class Engine {
         if inviter {
             if group == nil { createGroup() }
             att.finish = finish
-            DispatchQueue.global().asyncAfter(deadline: .now() + Hold.waitSecs + 1) {
+            DispatchQueue.global().asyncAfter(deadline: .now() + wait + 1) {
                 if h.attempt === att && !att.used { finish(false, "the other machine didn't connect") }
             }
             return
         }
         spawn {
-            var pipe: Pipe?
-            let end = now() + Hold.waitSecs
-            while pipe == nil && now() < end {
-                for t in self.transports { if let p = t.dial(peer.ip, peer.port) { pipe = p; break } }
-                if pipe == nil { Thread.sleep(forTimeInterval: 0.3) }
+            let sem = DispatchSemaphore(value: 0)
+            let l = NSLock()
+            var got: Pipe?
+            let take: (Pipe) -> Void = { p in
+                l.lock(); let first = got == nil; if first { got = p }; l.unlock()
+                if first { sem.signal() } else { p.close() }
             }
+            for t in self.transports {
+                if let ip = peer.ip, t is Lan {
+                    spawn {
+                        let end = now() + wait
+                        while now() < end {
+                            l.lock(); let done = got != nil; l.unlock()
+                            if done { return }
+                            if let p = t.dial(ip, peer.port) { return take(p) }
+                            Thread.sleep(forTimeInterval: 0.3)
+                        }
+                    }
+                }
+                if let b = t as? Ble { spawn { if let p = b.findHold(pairId, timeout: wait) { take(p) } } }
+            }
+            _ = sem.wait(timeout: .now() + wait + 1)
+            l.lock(); let pipe = got; l.unlock()
             guard let p = pipe else { return finish(false, "the other machine didn't answer") }
             let ikey: Data
             do { ikey = try self.holdJoin(p, cands) } catch { p.close(); return finish(false, "\(error)") }
@@ -926,7 +963,7 @@ final class Engine {
 
     /// Inviter side of pairing by holding keys: a pipe whose first frame is 0x41.
     func handleHoldPipe(_ pipe: Pipe) {
-        let end = now() + Hold.waitSecs
+        let end = now() + Hold.waitSecs + Hold.bleExtra
         var att = hold?.attempt
         while hold != nil && (att == nil || att?.finish == nil) && now() < end {
             Thread.sleep(forTimeInterval: 0.05)          // our own keys may go up a moment after theirs

@@ -557,7 +557,8 @@ class Engine:
     # ---- pairing by holding keys (0.4.21) ------------------------------------------------------------------
     def open_hold(self):
         """The pairing screen opened: tell machines nearby, and allow TRIES tries."""
-        self.hold = {"sid": os.urandom(7), "tries": H.TRIES, "peers": {}, "attempt": None, "busy": False}
+        self.hold = {"sid": os.urandom(7), "tries": H.TRIES, "peers": {}, "attempt": None, "busy": False,
+                     "pair": None, "role": None}
         self._invite_changed()
 
     def close_hold(self):
@@ -568,15 +569,30 @@ class Engine:
         """1 when this machine is in a group with other machines (it then brings the other one in)."""
         return 1 if len(self.members(include_me=True)) >= 2 else 0
 
-    def hold_seen(self, instance: bytes, ip, port, flag: int, sid: bytes):
-        """A beacon from a machine whose pairing screen is open (the network transport calls this)."""
+    def hold_seen(self, flag: int, sid: bytes, addr=None):
+        """A machine whose pairing screen is open: from a network beacon (with its address) or a Bluetooth
+        advertisement (without). Counted once whichever way it was seen."""
         h = self.hold
-        if h is None:
+        if h is None or sid == h["sid"]:
             return
-        new = instance not in h["peers"]
-        h["peers"][instance] = {"addr": (ip, port), "flag": flag, "sid": sid, "at": time.time()}
+        old = h["peers"].get(sid)
+        new = old is None or time.time() - old["at"] >= H.READY_SECS
+        h["peers"][sid] = {"addr": addr or (old or {}).get("addr"), "flag": flag, "sid": sid, "at": time.time(),
+                           "ble": (old or {}).get("ble", False) or addr is None}
         if new:
             self.ui.state_changed()
+
+    def hold_ble_uuid(self):
+        """The Bluetooth service id to advertise while the pairing screen is open, or None."""
+        h = self.hold
+        if h is None:
+            return None
+        return h["pair"] or H.presence_uuid(self.hold_flag(), h["sid"])
+
+    def hold_inviter_uuid(self):
+        """The id this machine answers as the inviter, while a try runs (so it waits for the joiner to speak)."""
+        h = self.hold
+        return h["pair"] if h and h["role"] == "V" else None
 
     def hold_ready(self) -> list:
         """The other machines on their pairing screen right now."""
@@ -610,10 +626,15 @@ class Engine:
         cands = H.candidates(keys, dur_ms)
         att = {"cands": cands, "at": time.time(), "used": False}
         h["attempt"], h["busy"] = att, True
+        h["pair"], h["role"] = H.pair_uuid(h["sid"], peer["sid"]), "V" if inviter else "J"
+        self._invite_changed()                  # Bluetooth: advertise and scan for the pair's id
+        wait = H.WAIT_SECS + (H.BLE_EXTRA if peer.get("ble") else 0)
 
         def finish(ok, why):
             h["busy"] = False
             h["attempt"] = None
+            h["pair"], h["role"] = None, None
+            self._invite_changed()
             if ok:
                 self.close_hold()
                 return done("paired", why)
@@ -627,16 +648,37 @@ class Engine:
                          f"{left} {'try' if left == 1 else 'tries'} left.")
 
         def joiner():
-            pipe = None
-            end = time.time() + H.WAIT_SECS
-            while pipe is None and time.time() < end:
-                for t in self.transports:
-                    dial = getattr(t, "dial", None)
-                    pipe = dial(peer["addr"]) if dial else None
-                    if pipe:
-                        break
-                if pipe is None:
+            found, box = threading.Event(), {}
+
+            def take(p):
+                with self.lock:
+                    first = "pipe" not in box
+                    if first:
+                        box["pipe"] = p
+                if first:
+                    found.set()
+                else:
+                    p.close()
+
+            def by_network(t):
+                end = time.time() + wait
+                while not found.is_set() and time.time() < end:
+                    p = t.dial(peer["addr"])
+                    if p:
+                        return take(p)
                     time.sleep(0.3)
+
+            def by_bluetooth(t):
+                p = t.find_hold(h["pair"], wait)
+                if p:
+                    take(p)
+            for t in self.transports:
+                if getattr(t, "dial", None) and peer.get("addr"):
+                    threading.Thread(target=by_network, args=(t,), daemon=True).start()
+                if getattr(t, "find_hold", None):
+                    threading.Thread(target=by_bluetooth, args=(t,), daemon=True).start()
+            found.wait(wait + 1)
+            pipe = box.get("pipe")
             if pipe is None:
                 return finish(False, "the other machine didn't answer")
             try:
@@ -651,7 +693,7 @@ class Engine:
             finish(False, "joining failed")
 
         def inviter_wait():
-            time.sleep(H.WAIT_SECS + 1)
+            time.sleep(wait + 1)
             if h.get("attempt") is att and not att["used"]:
                 finish(False, "the other machine didn't connect")
         if inviter:
@@ -683,7 +725,7 @@ class Engine:
 
     def handle_hold_pipe(self, pipe):
         """Inviter side of pairing by holding keys: a pipe whose first frame is 0x41."""
-        h, end = self.hold, time.time() + H.WAIT_SECS
+        h, end = self.hold, time.time() + H.WAIT_SECS + H.BLE_EXTRA
         att = h and h.get("attempt")
         while h is not None and (att is None or "finish" not in att) and time.time() < end:
             time.sleep(0.05)                                # our own keys may go up a moment after theirs

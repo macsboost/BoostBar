@@ -242,7 +242,14 @@ invite_key = hkdf(K(i,j), salt = "", info = "CB1 hold invite", 32)
 Then section 6 runs on the same connection with that invite key, and V approves at once (no number to compare).
 Someone in the middle has to guess the keys and the hold before either side answers, and gets one guess per try.
 Each pairing screen allows three tries; a miss uses one on both sides, and the screen closes after the third. The
-joiner dials over the network; V waits up to 4 s for its own keys to go up. Network only in 0.4.21.
+joiner connects over the network and Bluetooth at once and keeps whichever connection comes first; V waits up to
+4 s (12 s when the other machine was seen only over Bluetooth) for it.
+
+Over Bluetooth, while the pairing screen is open a machine advertises the service id
+`prefix ‖ in a group with others (1 byte) ‖ screen id (7 bytes)`, prefix = first 8 bytes of SHA-256("CB1 hold ble"),
+first among its ids, and scans for every advertisement so it sees the others' ids. Once the keys are up both sides
+switch to the pair id, first 16 bytes of SHA-256("CB1 hold pair" ‖ lower screen id ‖ higher screen id), and treat it
+like an invitation id (section 3): both advertise and scan for it, the joiner speaks first whichever end connected.
 
 ## 7. Sealed messages (type 0x31): no longer used
 

@@ -62,6 +62,24 @@ enum Hold {
         }
     }
 
+    // Bluetooth: while the pairing screen is open a machine advertises prefix ‖ in a group with others ‖ screen id;
+    // after the keys go up both sides advertise and scan for one id made from both screen ids.
+    static let blePrefix = C.sha256(Data("CB1 hold ble".utf8)).prefix(8)
+    static let bleExtra: TimeInterval = 8
+
+    static func presenceUUID(_ flag: UInt8, _ sid: Data) -> String { C.uuidStr(Data(blePrefix) + Data([flag]) + sid) }
+
+    static func parsePresence(_ u: String) -> (UInt8, Data)? {
+        let b = C.unhex(u.replacingOccurrences(of: "-", with: "").lowercased())
+        guard b.count == 16, Data(b.prefix(8)) == Data(blePrefix), b[b.startIndex + 8] <= 1 else { return nil }
+        return (b[b.startIndex + 8], Data(b.suffix(7)))
+    }
+
+    static func pairUUID(_ a: Data, _ b: Data) -> String {
+        let (lo, hi) = a.lexicographicallyPrecedes(b) ? (a, b) : (b, a)
+        return C.uuidStr(C.sha256(Data("CB1 hold pair".utf8) + lo + hi).prefix(16))
+    }
+
     static func key(_ transcript: Data, _ i: Int, _ j: Int, _ z: Data) -> Data {
         C.sha256(Data("CB1 hold".utf8) + transcript + Data([UInt8(i), UInt8(j)]) + z)
     }

@@ -130,6 +130,10 @@
   "key": "73783aae3284fe104bddcaf3b7db512a0f6cff6fdb905b1eb99525cd31e5da96",
   "tagV": "aee6abb77f5e8a8b295ecd384e2d2d06",
   "tagJ": "4b6edd7dcb6ab1f5103e29039238a432",
-  "invite_key": "6b14ad9a4f76aa309bd8f7dee538f10bb565eae5098dd32096f75d8d384232ac"
+  "invite_key": "6b14ad9a4f76aa309bd8f7dee538f10bb565eae5098dd32096f75d8d384232ac",
+  "sidA": "01020304050607",
+  "sidB": "a1a2a3a4a5a6a7",
+  "presence": "82342596-0eb4-1b9c-01a1-a2a3a4a5a6a7",
+  "pair": "101d11e1-a03f-0dd4-5eb5-f3f5f479758a"
  }
 }

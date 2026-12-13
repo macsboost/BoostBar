@@ -730,3 +730,20 @@ def test_hold_tracker():
     assert t.key_up(0x25, 4.0) is None and t.key_up(0x21, 4.0) is None and t.key_up(0x24, 4.0) is None
     t.key_down(0x10, 5.0); t.key_down(0x11, 5.2)
     assert t.key_up(0x10, 6.2) == ([0x10, 0x11], 1000)
+
+
+def test_hold_bluetooth_ids():
+    from clipbridge import hold as H
+    sid = bytes(range(7))
+    u = H.presence_uuid(1, sid)
+    assert H.parse_presence(u) == (1, sid) and H.parse_presence(H.pair_uuid(sid, b"x" * 7)) is None
+    assert H.pair_uuid(sid, b"x" * 7) == H.pair_uuid(b"x" * 7, sid)
+    tmp = tempfile.mkdtemp()
+    e = Engine(Store(os.path.join(tmp, "s.json"), "s", "linux"), FakeClip(), UI())
+    e.open_hold()
+    e.hold_seen(0, sid)                         # over Bluetooth
+    e.hold_seen(0, sid, ("10.0.0.5", 47866))    # the same machine over the network: still one
+    e.hold_seen(0, e.hold["sid"])               # ourselves: never counted
+    r = e.hold_ready()
+    assert len(r) == 1 and r[0]["addr"] == ("10.0.0.5", 47866) and r[0]["ble"]
+    assert H.parse_presence(e.hold_ble_uuid()) == (0, e.hold["sid"])

@@ -26,6 +26,7 @@ MIN_MS = 500                  # shorter holds don't count
 TRIES = 3                     # tries each time the pairing screen opens
 READY_SECS = 5.0              # another machine counts as on its pairing screen this long after its last beacon
 WAIT_SECS = 4.0               # how long each side waits for the other after letting go
+BLE_EXTRA = 8.0               # more when the other machine was only seen over Bluetooth (connecting takes longer)
 
 # Mac virtual key codes (kVK_ANSI_*) to the scan codes above.
 MAC_KEYS = {0x00: 0x1E, 0x01: 0x1F, 0x02: 0x20, 0x03: 0x21, 0x04: 0x23, 0x05: 0x22, 0x06: 0x2C, 0x07: 0x2D,
@@ -112,3 +113,29 @@ class Tracker:
         if not self.down:
             self.keys, self.start, self.spoiled = None, None, False
         return got
+
+
+# Bluetooth (0.4.21): while the pairing screen is open a machine advertises a service id that says what the network
+# beacon says (prefix ‖ in a group with others ‖ screen id). After the keys go up both sides advertise and scan for
+# one id made from both screen ids, and the usual invitation path connects them over it.
+BLE_PREFIX = C.sha256(b"CB1 hold ble")[:8]
+
+
+def presence_uuid(flag: int, sid: bytes) -> str:
+    return C.uuid_str(BLE_PREFIX + bytes([flag]) + sid)
+
+
+def parse_presence(u: str):
+    """(flag, screen id) from a service id, or None."""
+    try:
+        b = bytes.fromhex(u.replace("-", ""))
+    except ValueError:
+        return None
+    if len(b) != 16 or b[:8] != BLE_PREFIX or b[8] > 1:
+        return None
+    return b[8], b[9:]
+
+
+def pair_uuid(sid_a: bytes, sid_b: bytes) -> str:
+    lo, hi = sorted([sid_a, sid_b])
+    return C.uuid_str(C.sha256(b"CB1 hold pair" + lo + hi)[:16])

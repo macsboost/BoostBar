@@ -9,6 +9,7 @@ import time
 from gi.repository import Gio, GLib
 
 from . import crypto as C
+from . import hold as H
 from . import proto as P
 
 RX = "c1b0b001-7a3c-4c1b-9b1d-626f6f737462"
@@ -86,7 +87,7 @@ class Ble:
             if not self.adapter:
                 raise RuntimeError("no Bluetooth adapter")
             self.node = Gio.DBusNodeInfo.new_for_xml(XML)
-            self.om.connect("object-added", lambda m, o: self._device_seen(o))
+            self.om.connect("object-added", lambda m, o: self._device_seen(o, fresh=True))
             self.om.connect("interface-proxy-properties-changed", self._props_changed)
             self.bus.register_object(APP, self.node.lookup_interface("org.freedesktop.DBus.ObjectManager"),
                                      self._om_call, None, None)
@@ -109,6 +110,9 @@ class Ble:
     # ---- what we advertise and scan for ------------------------------------------------------------------
     def _wanted(self):
         ids = []
+        hu = self.e.hold_ble_uuid()
+        if hu:
+            ids.append(hu)                          # 0.4.21: pairing screen open; first, so it fits the advertisement
         secret = self.e.group_secret()
         if secret and self.e.store.get("enabled"):
             ids.append(C.group_ble_uuid(secret))
@@ -120,6 +124,9 @@ class Ble:
         return ids
 
     def _my_invite_uuid(self):
+        hu = self.e.hold_inviter_uuid()
+        if hu:
+            return hu                               # pairing by holding keys, as the inviter: the joiner speaks first
         inv = self.e.invite_open()
         return C.invite_ble_uuid(inv["key"]) if inv else None
 
@@ -288,8 +295,10 @@ class Ble:
     # ---- central -----------------------------------------------------------------------------------------
     def _sync_scan(self):
         want = set(self._wanted())
-        if want == self.scanning_for:
+        every = self.e.hold is not None             # pairing screen open: see every advertisement, for the screen ids
+        if want == self.scanning_for and every == getattr(self, "scanning_every", False):
             return
+        self.scanning_every = every
         try:
             if self.scanning_for:
                 self._call(self.adapter, "org.bluez.Adapter1", "StopDiscovery")
@@ -299,8 +308,12 @@ class Ble:
         if not want:
             return
         try:
-            self._call(self.adapter, "org.bluez.Adapter1", "SetDiscoveryFilter", GLib.Variant("(a{sv})", ({
-                "UUIDs": GLib.Variant("as", sorted(want)), "Transport": GLib.Variant("s", "le")},)))
+            f = {"Transport": GLib.Variant("s", "le")}
+            if every:
+                f["DuplicateData"] = GLib.Variant("b", True)
+            else:
+                f["UUIDs"] = GLib.Variant("as", sorted(want))
+            self._call(self.adapter, "org.bluez.Adapter1", "SetDiscoveryFilter", GLib.Variant("(a{sv})", (f,)))
             self._call(self.adapter, "org.bluez.Adapter1", "StartDiscovery")
             self.scanning_for = want
             for o in self.om.get_objects():
@@ -311,8 +324,8 @@ class Ble:
     def _props_changed(self, mgr, obj, iface, changed, invalidated):
         name = iface.get_interface_name()
         if name == "org.bluez.Device1":
-            self._device_seen(obj)
             c = changed.unpack()
+            self._device_seen(obj, fresh="RSSI" in c or "UUIDs" in c)
             if c.get("Connected") is False:
                 self._log(f"link to {obj.get_object_path()[-17:]} dropped by the system")
                 p = self.central_up.pop(obj.get_object_path(), None)
@@ -327,13 +340,18 @@ class Ble:
             if cb and "Value" in c:
                 cb(bytes(c["Value"]))
 
-    def _device_seen(self, obj):
+    def _device_seen(self, obj, fresh=False):
         dev = obj.get_interface("org.bluez.Device1")
         if dev is None:
             return
         path = obj.get_object_path()
         uu = dev.get_cached_property("UUIDs")
         uuids = set(u.lower() for u in (uu.unpack() if uu else []))
+        if fresh and self.e.hold is not None:       # BlueZ keeps old ids: only a new advertisement counts
+            for u in uuids:
+                got = H.parse_presence(u)
+                if got:
+                    self.e.hold_seen(got[0], got[1])
         hit = uuids & self.scanning_for
         if not hit or path in self.central_up:
             return
@@ -436,10 +454,14 @@ class Ble:
                 self.central_up.pop(path, None)
 
     def find_invite(self, ikey, timeout):
+        return self.find_hold(C.invite_ble_uuid(ikey), timeout)
+
+    def find_hold(self, uuid, timeout):
+        """Joins on this service id (an invitation's, or a pair's when pairing by holding keys)."""
         if not self.ok:
             return None
         ev, box = threading.Event(), {}
-        self.invite_waiter = (C.invite_ble_uuid(ikey), ev, box)
+        self.invite_waiter = (uuid, ev, box)
         GLib.idle_add(self._sync)
         try:
             ev.wait(timeout)

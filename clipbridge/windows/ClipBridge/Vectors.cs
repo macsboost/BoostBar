@@ -89,6 +89,9 @@ namespace ClipBridge
                 Eq("hold tags", C.Hex(Hold.Tag(hk2, "V")) + C.Hex(Hold.Tag(hk2, "J")), hv.Str("tagV") + hv.Str("tagJ"));
                 Eq("hold invite key", C.Hex(Hold.InviteKey(hk2)), hv.Str("invite_key"));
                 try { sv.Shared(new byte[256]); bad.Add("hold rejects 0"); } catch { }
+                Eq("hold presence", Hold.PresenceUuid(1, H(hv.Str("sidB"))), hv.Str("presence"));
+                Eq("hold pair", Hold.PairUuid(H(hv.Str("sidA")), H(hv.Str("sidB"))), hv.Str("pair"));
+                if (!C.Eq(Hold.ParsePresence(hv.Str("presence"))?.Item2, H(hv.Str("sidB")))) bad.Add("hold parse presence");
             }
             else bad.Add("hold vectors missing");
             var sm = v.Dict("summary"); var got = C.TextSummary(sm.Str("text"));

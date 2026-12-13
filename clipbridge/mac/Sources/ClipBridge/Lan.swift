@@ -103,7 +103,7 @@ final class Lan: Transport {
             inet_ntop(AF_INET, &from.sin_addr, &ipbuf, socklen_t(INET_ADDRSTRLEN))
             let ip = String(cString: ipbuf)
             if typ == 3 {
-                engine.holdSeen(instance: Data(buf[15..<19]), ip: ip, port: port, flag: tag[tag.startIndex], sid: tag.dropFirst())
+                engine.holdSeen(flag: tag[tag.startIndex], sid: Data(tag.dropFirst()), ip: ip, port: port)
             } else if typ == 2 {
                 lock.lock(); let ws = waiters; lock.unlock()
                 for w in ws where w.0 == tag { w.1(ip, port) }

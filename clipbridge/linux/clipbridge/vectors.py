@@ -36,7 +36,10 @@ def build() -> dict:
                  "gen": Hd.to_bytes(Hd.generator(pw[0])).hex(), "privJ": C.sha256(b"hold J").hex(),
                  "privV": C.sha256(b"hold V").hex(), "pubJ": sj.pub.hex(), "pubV": sv.pub.hex(), "z": z.hex(),
                  "transcript": tr.hex(), "key": hk.hex(), "tagV": Hd.tag(hk, b"V").hex(), "tagJ": Hd.tag(hk, b"J").hex(),
-                 "invite_key": Hd.invite_key(hk).hex()}
+                 "invite_key": Hd.invite_key(hk).hex(),
+                 "sidA": "01020304050607", "sidB": "a1a2a3a4a5a6a7",
+                 "presence": Hd.presence_uuid(1, H("a1a2a3a4a5a6a7")),
+                 "pair": Hd.pair_uuid(H("a1a2a3a4a5a6a7"), H("01020304050607"))}
     ik = C.invite_key("abcd-2345")
     v["invite"] = {"code_typed": "abcd-2345", "code": C.normalize_code("abcd-2345"), "key": ik.hex(),
                    "tag": C.invite_tag(ik).hex(), "ble_uuid": C.invite_ble_uuid(ik)}
@@ -146,6 +149,8 @@ def check(v: dict) -> list:
     eq("hold key", hk.hex(), hv["key"])
     eq("hold tags", Hd.tag(hk, b"V").hex() + Hd.tag(hk, b"J").hex(), hv["tagV"] + hv["tagJ"])
     eq("hold invite key", Hd.invite_key(hk).hex(), hv["invite_key"])
+    eq("hold presence", Hd.presence_uuid(1, H(hv["sidB"])), hv["presence"])
+    eq("hold pair", Hd.pair_uuid(H(hv["sidA"]), H(hv["sidB"])), hv["pair"])
     sm = v["summary"]
     eq("summary", C.text_summary(sm["text"]), {k: sm[k] for k in ("chars", "words", "lines")})
     return bad

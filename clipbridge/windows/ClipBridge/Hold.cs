@@ -77,6 +77,25 @@ namespace ClipBridge
             }
         }
 
+        // Bluetooth: while the pairing screen is open a machine advertises prefix ‖ in a group with others ‖ screen id;
+        // after the keys go up both sides advertise and scan for one id made from both screen ids.
+        static readonly byte[] BlePrefix = C.Sub(C.Sha256(C.U("CB1 hold ble")), 0, 8);
+        public const double BleExtra = 8;
+        public static string PresenceUuid(byte flag, byte[] sid) => C.UuidStr(C.Cat(BlePrefix, new[] { flag }, sid));
+        public static Tuple<byte, byte[]> ParsePresence(string u)
+        {
+            byte[] b;
+            try { b = C.Unhex(u.Replace("-", "").ToLowerInvariant()); } catch { return null; }
+            if (b == null || b.Length != 16 || !C.Eq(C.Sub(b, 0, 8), BlePrefix) || b[8] > 1) return null;
+            return Tuple.Create(b[8], C.Sub(b, 9, 7));
+        }
+        public static string PairUuid(byte[] a, byte[] b)
+        {
+            bool aFirst = true;
+            for (int i = 0; i < Math.Min(a.Length, b.Length); i++) if (a[i] != b[i]) { aFirst = a[i] < b[i]; break; }
+            return C.UuidStr(C.Sub(C.Sha256(C.Cat(C.U("CB1 hold pair"), aFirst ? a : b, aFirst ? b : a)), 0, 16));
+        }
+
         public static byte[] Key(byte[] transcript, int i, int j, byte[] z) => C.Sha256(C.Cat(C.U("CB1 hold"), transcript, new[] { (byte)i, (byte)j }, z));
         public static byte[] Tag(byte[] k, string who) => C.Sub(C.Hmac(k, C.U("CB1 hold " + who)), 0, 16);
         public static byte[] InviteKey(byte[] k) => C.Hkdf(k, new byte[0], C.U("CB1 hold invite"), 32);

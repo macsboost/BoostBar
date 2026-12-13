@@ -76,7 +76,7 @@ namespace ClipBridge
                 if (n != 19 || buf[0] != 'C' || buf[1] != 'B' || buf[2] != 'R' || buf[3] != '1' || C.Eq(C.Sub(buf, 15, 4), instance)) continue;
                 byte typ = buf[4]; var tag = C.Sub(buf, 5, 8); int port = buf[13] << 8 | buf[14];
                 var ip = ((IPEndPoint)from).Address.ToString();
-                if (typ == 3) e.HoldSeen(C.Sub(buf, 15, 4), ip, port, tag[0], C.Sub(tag, 1));
+                if (typ == 3) e.HoldSeen(tag[0], C.Sub(tag, 1), ip, port);
                 else if (typ == 2)
                 {
                     List<Tuple<byte[], Action<string, int>>> ws; lock (waiters) ws = waiters.ToList();
