@@ -96,7 +96,7 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/snap"
           dist/BoostBar.app/Contents/MacOS/BoostBar --snapshot-settings "$RUNNER_TEMP/snap" | grep -i about || true
-          for f in "$RUNNER_TEMP"/snap/menubar_*_[12]_0.png; do
+          for f in "$RUNNER_TEMP"/snap/menubar_*_[12]_0.png "$RUNNER_TEMP"/snap/radar_sweep.png; do
             [ -f "$f" ] || continue
             echo "IMG_BEGIN $(basename "$f")"; base64 -i "$f" | fold -w 4000; echo "IMG_END"
           done

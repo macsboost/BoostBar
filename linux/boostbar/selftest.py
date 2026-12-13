@@ -406,6 +406,47 @@ def snapshot_ui(out):
         off.remove(nb)
         win.add(nb)
         off.destroy()
+    # ClipBridge's radar sweep, with no machines: the beam and its wake, drawn by the radar's own code
+    import math
+    import cairo
+    from . import clipbridge_host
+    clipbridge_host._import()
+    from clipbridge.app import Radar
+
+    class Sweep:                            # the parts of the radar the wake needs, without a ClipBridge engine
+        BLUE = Radar.BLUE
+        _trail = None
+        trail_alpha = staticmethod(Radar.trail_alpha)
+    sw = Sweep()
+    surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, 480, 480)
+    cr = cairo.Context(surf)
+    cr.set_source_rgb(0.125, 0.125, 0.125)
+    cr.paint()
+    cr.scale(2, 2)
+    cx = cy = 120
+    R = 108
+    cr.set_source_rgba(1, 1, 1, 0.13)
+    cr.set_line_width(1)
+    for k in (0.34, 0.68, 1.0):
+        cr.arc(cx, cy, R * k, 0, 2 * math.pi)
+        cr.stroke()
+    cr.move_to(cx - R, cy); cr.line_to(cx + R, cy); cr.move_to(cx, cy - R); cr.line_to(cx, cy + R)
+    cr.stroke()
+    angle = -0.9
+    cr.save()
+    cr.translate(cx, cy)
+    cr.rotate(angle)
+    cr.scale(0.5, 0.5)
+    cr.set_source_surface(Radar._trail_surface(sw, R), -2 * R, -2 * R)
+    cr.paint()
+    cr.restore()
+    cr.set_source_rgba(0.59, 0.88, 1, 0.95)
+    cr.set_line_width(1.5)
+    cr.move_to(cx, cy)
+    cr.line_to(cx + R * math.cos(angle), cy + R * math.sin(angle))
+    cr.stroke()
+    surf.write_to_png(os.path.join(out, 'radar_sweep.png'))
+
     # the update window's contents, with the apt instructions
     from . import update_dialog, updater
     box = update_dialog.content('1.3.175', '1.3.174', "The radar window's right column: the next 24 hours of temperature and rain chance always, and your weather station's live readings in place of Now while it's reporting. The paperclip stands upright on Windows and Linux, like the Mac's.", updater.APT_COMMAND)

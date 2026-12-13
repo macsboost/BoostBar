@@ -109,10 +109,59 @@ class Radar(Gtk.DrawingArea):
     def __init__(self, engine, pairing=False):
         super().__init__()
         self.e, self.angle, self.lit, self.last = engine, 0.0, {}, time.monotonic()
+        self._trail = None                           # (radius, surface): the beam's wake, worked out once per size
         self.pairing = pairing                       # the pairing screen: machines in range bright, members dim
         self.set_size_request(380, 230 if pairing else 300)
         self.connect("draw", self._draw)
         GLib.timeout_add(33, self._step)
+
+    @staticmethod
+    def trail_alpha(phi):
+        """How bright the beam's wake is, phi radians behind it: a bright edge right behind the beam, then a smooth
+        fade over about two and a half seconds (300 degrees at one turn in 3 s), easing out to nothing. Same as the
+        Mac's and Windows'."""
+        end, fade = math.radians(300), math.radians(40)
+        if phi > end:
+            return 0.0
+        a = 0.55 * math.exp(-1.1 * phi / (2 * math.pi / 3))
+        if phi > end - fade:
+            t = (end - phi) / fade
+            a *= t * t * (3 - 2 * t)
+        return min(1.0, a + 0.3 * math.exp(-phi / math.radians(10)))
+
+    def _trail_surface(self, R):
+        """The whole wake as one picture, the beam pointing right, then turned with the beam. Drawn as slices it
+        showed a seam between each pair of slices."""
+        if self._trail and self._trail[0] == R:
+            return self._trail[1]
+        scale = 2
+        n = max(1, int(math.ceil(2 * R * scale)))
+        surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, n, n)
+        stride = surf.get_stride()
+        buf = bytearray(stride * n)
+        b0, g0, r0 = (int(v * 255) for v in reversed(self.BLUE))
+        lookup = [self.trail_alpha(2 * math.pi * k / 4096) for k in range(4097)]
+        for y in range(n):
+            dy = (y + 0.5) / scale - R
+            row = y * stride
+            for x in range(n):
+                dx = (x + 0.5) / scale - R
+                cover = (R - math.hypot(dx, dy)) * scale + 0.5
+                if cover <= 0:
+                    continue
+                phi = -math.atan2(dy, dx)
+                if phi < 0:
+                    phi += 2 * math.pi
+                # a touch of noise (under one step of 256) keeps the slow fade from showing as bands
+                h = ((x * 73856093 ^ y * 19349663) * 2654435761) & 0xFFFFFFFF
+                a = min(1.0, max(0.0, lookup[int(phi / (2 * math.pi) * 4096)] * min(1.0, cover) + ((h >> 24) / 255 - 0.5) / 255))
+                i = row + x * 4               # cairo's ARGB32 is premultiplied, blue first in memory on little-endian
+                buf[i], buf[i + 1], buf[i + 2], buf[i + 3] = int(b0 * a), int(g0 * a), int(r0 * a), int(255 * a)
+        data = surf.get_data()
+        data[:] = bytes(buf)
+        surf.mark_dirty()
+        self._trail = (R, surf)
+        return surf
 
     def _transfer(self):
         if self.pairing:
@@ -231,17 +280,16 @@ class Radar(Gtk.DrawingArea):
             cr.stroke()
         cr.move_to(cx - R, cy); cr.line_to(cx + R, cy); cr.move_to(cx, cy - R); cr.line_to(cx, cy + R)
         cr.stroke()
-        steps, span = 48, math.radians(300) / 48            # phosphor: the wake fades over about 2.5 s
-        for i in range(steps - 1, -1, -1):
-            age = i * span / (2 * math.pi / 3)
-            a = 0.55 * math.exp(-age * 1.1)
-            if a < 0.01:
-                continue
-            cr.set_source_rgba(*self.BLUE, a)
-            cr.move_to(cx, cy)
-            cr.arc(cx, cy, R, self.angle - (i + 1) * span, self.angle - i * span + 0.01)
-            cr.close_path()
-            cr.fill()
+        # phosphor: the beam's wake, one smooth picture turned to follow the beam
+        trail = self._trail_surface(R)
+        cr.save()
+        cr.translate(cx, cy)
+        cr.rotate(self.angle)
+        cr.scale(0.5, 0.5)
+        cr.set_source_surface(trail, -2 * R, -2 * R)
+        cr.get_source().set_filter(cairo.FILTER_GOOD)
+        cr.paint()
+        cr.restore()
         cr.set_source_rgba(0.59, 0.88, 1, 0.95)
         cr.set_line_width(1.5)
         cr.move_to(cx, cy)

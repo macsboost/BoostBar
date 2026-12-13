@@ -816,6 +816,50 @@ final class ClipRadar {
     private var angle: CGFloat = 0
     private var lastFrame = Date()
     private var lit: [String: Date] = [:]
+    private var trail: (radius: CGFloat, image: NSImage)?
+
+    /// How bright the beam's wake is, `phi` radians behind it: a bright edge right behind the beam, then a smooth fade
+    /// over about two and a half seconds (300 degrees at one turn in 3 s), easing out to nothing.
+    static func trailAlpha(_ phi: CGFloat) -> CGFloat {
+        let end: CGFloat = 300 * .pi / 180, fade: CGFloat = 40 * .pi / 180
+        guard phi <= end else { return 0 }
+        var a = 0.55 * exp(-1.1 * phi / (2 * .pi / 3))
+        if phi > end - fade { let t = (end - phi) / fade; a *= t * t * (3 - 2 * t) }
+        return min(1, a + 0.3 * exp(-phi / (10 * .pi / 180)))
+    }
+
+    /// The whole wake as one picture, the beam pointing right (angle 0), worked out pixel by pixel once per size and
+    /// then turned with the beam. Drawn as slices it showed a seam between each pair of slices.
+    private func trailImage(radius R: CGFloat) -> NSImage? {
+        if let t = trail, t.radius == R { return t.image }
+        let scale: CGFloat = 2, n = Int((2 * R * scale).rounded(.up))
+        guard n > 0, let ctx = CGContext(data: nil, width: n, height: n, bitsPerComponent: 8, bytesPerRow: n * 4,
+                                         space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                         bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+              let data = ctx.data?.bindMemory(to: UInt8.self, capacity: n * n * 4) else { return nil }
+        let rgb: (CGFloat, CGFloat, CGFloat) = (0.24, 0.76, 1)
+        for y in 0..<n {
+            for x in 0..<n {
+                // row 0 is the top of the picture: y grows downwards, as in the flipped view the radar draws in
+                let dx = (CGFloat(x) + 0.5) / scale - R, dy = (CGFloat(y) + 0.5) / scale - R
+                let cover = min(1, max(0, (R - hypot(dx, dy)) * scale + 0.5))
+                guard cover > 0 else { continue }
+                var phi = -atan2(dy, dx)
+                if phi < 0 { phi += 2 * .pi }
+                // a touch of noise (under one step of 256) keeps the slow fade from showing as bands
+                let h = UInt32(truncatingIfNeeded: x &* 73856093 ^ y &* 19349663) &* 2654435761
+                let dither = (CGFloat(h >> 24) / 255 - 0.5) / 255
+                let a = min(1, max(0, Self.trailAlpha(phi) * cover + dither))
+                let i = (y * n + x) * 4
+                data[i] = UInt8(rgb.0 * a * 255); data[i + 1] = UInt8(rgb.1 * a * 255); data[i + 2] = UInt8(rgb.2 * a * 255)
+                data[i + 3] = UInt8(a * 255)
+            }
+        }
+        guard let cg = ctx.makeImage() else { return nil }
+        let img = NSImage(cgImage: cg, size: NSSize(width: 2 * R, height: 2 * R))
+        trail = (R, img)
+        return img
+    }
 
     private struct Blip { let key: String, label: String, a: CGFloat, r: CGFloat, color: NSColor, cap: CGFloat, away: Bool }
 
@@ -827,6 +871,37 @@ final class ClipRadar {
             return Blip(key: b.key, label: b.label, a: CGFloat(h % 3600) / 3600 * 2 * .pi, r: b.radius, color: color,
                         cap: pairing && b.kind == "member" ? 0.22 : 1, away: b.link == nil)
         }
+    }
+
+    /// The background, the rings, the beam's wake and the beam itself (the build's snapshots draw this too).
+    func drawSweep(in r: NSRect, angle: CGFloat) {
+        let white = NSColor.white
+        white.withAlphaComponent(0.06).setFill()
+        NSBezierPath(roundedRect: r, xRadius: 6, yRadius: 6).fill()
+        let c = NSPoint(x: r.midX, y: r.midY), R = min(r.width, r.height) / 2 - 6
+        white.withAlphaComponent(0.13).setStroke()
+        for k in [0.34, 0.68, 1.0] as [CGFloat] {
+            let p = NSBezierPath(ovalIn: NSRect(x: c.x - R * k, y: c.y - R * k, width: 2 * R * k, height: 2 * R * k)); p.lineWidth = 1; p.stroke()
+        }
+        let cross = NSBezierPath()
+        cross.move(to: NSPoint(x: c.x - R, y: c.y)); cross.line(to: NSPoint(x: c.x + R, y: c.y))
+        cross.move(to: NSPoint(x: c.x, y: c.y - R)); cross.line(to: NSPoint(x: c.x, y: c.y + R))
+        cross.lineWidth = 1; cross.stroke()
+        // phosphor: the beam's wake, one smooth picture turned to follow the beam
+        if let img = trailImage(radius: R), let ctx = NSGraphicsContext.current?.cgContext {
+            ctx.saveGState()
+            ctx.translateBy(x: c.x, y: c.y)
+            ctx.rotate(by: angle)
+            img.draw(in: NSRect(x: -R, y: -R, width: 2 * R, height: 2 * R), from: .zero, operation: .sourceOver, fraction: 1,
+                     respectFlipped: true, hints: [.interpolation: NSImageInterpolation.high.rawValue])
+            ctx.restoreGState()
+        }
+        let beam = NSBezierPath()
+        beam.move(to: c); beam.line(to: NSPoint(x: c.x + R * cos(angle), y: c.y + R * sin(angle)))
+        NSColor(srgbRed: 0.59, green: 0.88, blue: 1, alpha: 0.95).setStroke()
+        beam.lineWidth = 1.5; beam.stroke()
+        white.setFill()
+        NSBezierPath(ovalIn: NSRect(x: c.x - 3.5, y: c.y - 3.5, width: 7, height: 7)).fill()
     }
 
     /// Draws in a flipped view, stepping the sweep by the time since the last frame (one turn in 3 s).
@@ -842,38 +917,9 @@ final class ClipRadar {
         }
         if angle > 2 * .pi * 1000 { angle = angle.truncatingRemainder(dividingBy: 2 * .pi) }
 
+        drawSweep(in: r, angle: angle)
         let white = NSColor.white
-        white.withAlphaComponent(0.06).setFill()
-        NSBezierPath(roundedRect: r, xRadius: 6, yRadius: 6).fill()
         let c = NSPoint(x: r.midX, y: r.midY), R = min(r.width, r.height) / 2 - 6
-        white.withAlphaComponent(0.13).setStroke()
-        for k in [0.34, 0.68, 1.0] as [CGFloat] {
-            let p = NSBezierPath(ovalIn: NSRect(x: c.x - R * k, y: c.y - R * k, width: 2 * R * k, height: 2 * R * k)); p.lineWidth = 1; p.stroke()
-        }
-        let cross = NSBezierPath()
-        cross.move(to: NSPoint(x: c.x - R, y: c.y)); cross.line(to: NSPoint(x: c.x + R, y: c.y))
-        cross.move(to: NSPoint(x: c.x, y: c.y - R)); cross.line(to: NSPoint(x: c.x, y: c.y + R))
-        cross.lineWidth = 1; cross.stroke()
-        // phosphor: the beam's wake fades over about two and a half seconds
-        let steps = 48, span = CGFloat(300.0 / 48.0) * .pi / 180
-        for i in stride(from: steps - 1, through: 0, by: -1) {
-            let age = CGFloat(i) * span / (2 * .pi / 3)
-            let al = 0.55 * exp(-age * 1.1)
-            if al < 0.01 { continue }
-            let p = NSBezierPath()
-            p.move(to: c)
-            p.appendArc(withCenter: c, radius: R, startAngle: (angle - CGFloat(i + 1) * span) * 180 / .pi,
-                        endAngle: (angle - CGFloat(i) * span) * 180 / .pi + 0.6, clockwise: false)
-            p.close()
-            Self.blue.withAlphaComponent(al).setFill()
-            p.fill()
-        }
-        let beam = NSBezierPath()
-        beam.move(to: c); beam.line(to: NSPoint(x: c.x + R * cos(angle), y: c.y + R * sin(angle)))
-        NSColor(srgbRed: 0.59, green: 0.88, blue: 1, alpha: 0.95).setStroke()
-        beam.lineWidth = 1.5; beam.stroke()
-        white.setFill()
-        NSBezierPath(ovalIn: NSRect(x: c.x - 3.5, y: c.y - 3.5, width: 7, height: 7)).fill()
         (label as NSString).draw(at: NSPoint(x: c.x - 18, y: c.y + 6),
                                  withAttributes: [.font: NSFont.systemFont(ofSize: 10), .foregroundColor: white.withAlphaComponent(0.55)])
         for b in all {
@@ -894,6 +940,17 @@ final class ClipRadar {
             let lx = p.x + 8 + lw > r.maxX - 4 ? p.x - 8 - lw : p.x + 8
             text.draw(at: NSPoint(x: lx, y: p.y - 7), withAttributes: la)
         }
+    }
+}
+
+/// For the build's snapshots: the radar's sweep with no machines, the beam at a fixed angle.
+final class ClipRadarSweepSnapshot: NSView {
+    override var isFlipped: Bool { true }
+    private let radar = ClipRadar()
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor(white: 0.125, alpha: 1).setFill()       // the hover panel's dark background
+        bounds.fill()
+        radar.drawSweep(in: bounds, angle: -0.9)
     }
 }
 
