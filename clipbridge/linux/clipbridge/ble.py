@@ -110,6 +110,8 @@ class Ble:
     # ---- what we advertise and scan for ------------------------------------------------------------------
     def _wanted(self):
         ids = []
+        if self.e.store.get("bluetooth") is False:  # Bluetooth switched off on this machine (BoostBar's Enable Bluetooth)
+            return ids
         hu = self.e.hold_ble_uuid()
         if hu:
             ids.append(hu)                          # 0.4.21: pairing screen open; first, so it fits the advertisement

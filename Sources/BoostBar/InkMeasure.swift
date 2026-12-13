@@ -73,7 +73,7 @@ enum InkMeasure {
             ("boost dome", { $0.showBoost = true; $0.boostPlate = .init(level: -0.6, tint: nil) }),
             ("weather", { $0.showWeather = true }),
             ("clipbridge", { $0.showClip = true }),
-            ("clipbridge sending", { $0.showClip = true; $0.clipBar = (0.4, "send", "active") }),
+            ("clipbridge sending", { $0.showClip = true; $0.clipBar = (0.4, "send", "active", 2_400_000) }),
             ("weather sun", { $0.showWeather = true; $0.weatherSymbol = "sun.max.fill"; $0.weatherText = "72°" }),
             ("label CPU gauge", { $0.showCPU = true; $0.verticalLabels = true }),
             ("label weather", { $0.showWeather = true; $0.verticalLabels = true }),

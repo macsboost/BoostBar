@@ -1391,7 +1391,13 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             let notices = ["every", "slow", "off"]
             p.popup("Notice", items: ["Every copy and paste", "Only transfers over 1 second", "Off"],
                     get: { notices.firstIndex(of: cb.engine?.pasteNotice ?? "every") ?? 0 }, set: { cb.engine?.store.set("paste_notice", notices[$0]) })
-            p.note("A copy from another machine turns the paperclip green while it's ready to paste.")
+            p.note("The paperclip rests white while another machine is linked by the network, and blue when the only links are Bluetooth. A copy from another machine turns it green while it's ready to paste.")
+
+            p.header("Transfers", visible: on)
+            p.check("Pop up a transfer's progress", get: { ClipBridgeHost.popUpTransfers }, set: { ClipBridgeHost.popUpTransfers = $0 })
+            p.note("A transfer that takes more than a moment opens the paperclip's hover by itself, with a pie of its progress, its speed and the time left. It closes a couple of seconds after the transfer ends.", indent: true)
+            p.check("Show transfer progress in the menu bar", get: { ClipBridgeHost.progressInBar }, set: { ClipBridgeHost.progressInBar = $0; cb.apply() })
+            p.note("A small bar beside the paperclip, filling left to right, with the speed under it.", indent: true)
 
             p.header("Big Files", visible: on)
             let sizes = Limits.networkChoicesMB
@@ -1401,6 +1407,8 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             p.note("Small copies travel as soon as you copy. Bigger files wait on this Mac until you paste them on another machine.")
 
             p.header("Connection", visible: on)
+            p.check("Enable Bluetooth", get: { ClipBridgeHost.bluetooth }, set: { cb.setBluetooth($0); p.refresh() })
+            p.note("Off: ClipBridge doesn't use Bluetooth at all, and copies go over the network only.", indent: true)
             let routes = ["auto", "network", "bluetooth"]
             p.popup("Send by", items: ["Fastest connection", "Network only", "Bluetooth only"],
                     get: { routes.firstIndex(of: cb.engine?.routeMode ?? "auto") ?? 0 }, set: { cb.engine?.store.set("route_mode", routes[$0]) })

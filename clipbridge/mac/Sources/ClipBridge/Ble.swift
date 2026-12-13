@@ -87,6 +87,8 @@ final class Ble: NSObject, Transport, CBCentralManagerDelegate, CBPeripheralDele
     private func log(_ s: String) { engine.log(["what": "bluetooth", "note": s]) }
 
     private func wanted() -> [String] {
+        // Bluetooth switched off on this machine (BoostBar's Enable Bluetooth): advertise and scan for nothing
+        if (engine.store.get("bluetooth") as? Bool) == false { return [] }
         var ids: [String] = []
         if let hu = engine.holdBleUUID() { ids.append(hu) }     // 0.4.21: pairing screen open; first, so it fits the advertisement
         if let secret = engine.groupSecret(), engine.store.bool("enabled") { ids.append(C.groupBleUUID(secret)) }
