@@ -783,14 +783,14 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
         }
         #if !APPSTORE
         // the paperclip's looks: linked by network (white), Bluetooth alone (blue), a copy to paste (green), mid-transfer
-        do {
+        clipLooks: do {
             let looks: [(String?, Bool, (Double, String, String, Double)?)] = [("network", false, nil), ("bluetooth", false, nil),
                                                                                ("network", true, nil), ("network", false, (0.45, "recv", "active", 2_400_000))]
             let barH = 24, cellW = 80
             if let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: cellW * looks.count * 3, pixelsHigh: barH * 3, bitsPerSample: 8,
-                                          samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
-               let ctx = NSGraphicsContext(bitmapImageRep: rep) {
-                rep.size = NSSize(width: cellW * looks.count, height: barH)
+                                          samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) {
+                rep.size = NSSize(width: cellW * looks.count, height: barH)     // points first, then the context: 3 pixels a point
+                guard let ctx = NSGraphicsContext(bitmapImageRep: rep) else { break clipLooks }
                 NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = ctx
                 NSColor(white: 0.13, alpha: 1).setFill(); NSRect(x: 0, y: 0, width: cellW * looks.count, height: barH).fill()
                 NSGraphicsContext.restoreGraphicsState()
