@@ -88,6 +88,9 @@ jobs:
       - name: ClipBridge self-test (shared test messages and a loopback sync)
         run: dist/BoostBar.app/Contents/MacOS/BoostBar --clipbridge-selftest
 
+      - name: Spacing between the pieces (the air inside each piece, and the gaps you see in a whole bar)
+        run: dist/BoostBar.app/Contents/MacOS/BoostBar --measure-ink
+
       - name: About window snapshot (layout check, printed into the log)
         continue-on-error: true
         run: |
