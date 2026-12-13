@@ -30,6 +30,10 @@ namespace BoostBar
             var st = Array.IndexOf(args, "--selftest");
             if (st >= 0) return Updater.SelfTest(st + 1 < args.Length ? args[st + 1] : null);
 
+            // ClipBridge's shared test messages (clipbridge/vectors/v1.json) and a loopback sync between two cores
+            var cbTest = Array.IndexOf(args, "--clipbridge-selftest");
+            if (cbTest >= 0) return ClipBridgeHost.SelfTest(cbTest + 1 < args.Length ? args[cbTest + 1] : null);
+
             var selftest = Array.IndexOf(args, "--weather-selftest");
             if (selftest >= 0 && selftest + 1 < args.Length) return WeatherSelfTest.Run(args[selftest + 1]);
 

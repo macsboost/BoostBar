@@ -19,12 +19,14 @@
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <NoWarn>$(NoWarn);CS1591;CA1416</NoWarn>
+    <NoWarn>$(NoWarn);CS1591;CA1416;CS4014</NoWarn>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
     <!-- for the About window's web page; keep the same version as BoostBarSaver, which unpacks these DLLs into the same folder -->
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.2651.64" />
+    <!-- Windows 10 APIs for ClipBridge: Bluetooth LE, and Windows Hello before pairing -->
+    <PackageReference Include="Microsoft.Windows.SDK.Contracts" Version="10.0.19041.1" />
     <Reference Include="System.Windows.Forms" />
     <Reference Include="System.Drawing" />
     <Reference Include="System.Web.Extensions" />
@@ -33,10 +35,26 @@
     <Reference Include="System.Device" />
     <Reference Include="System.IO.Compression" />
     <Reference Include="System.IO.Compression.FileSystem" />
+    <Reference Include="System.Numerics" />
   </ItemGroup>
   <ItemGroup>
     <Compile Include="..\Shared\SaverConfig.cs" Link="SaverConfig.cs" />
     <Compile Include="..\Shared\Json.cs" Link="Json.cs" />
+    <!-- ClipBridge's cores, unchanged from clipbridge/windows (see clipbridge/PROTOCOL.md); the beta's Program.cs and
+         Shell.cs stay out: BoostBar is ClipBridge's shell here (ClipBridgeShell.cs, ClipBridgeHost.cs) -->
+    <Compile Include="..\..\clipbridge\windows\ClipBridge\Ble.cs" Link="ClipBridge\Ble.cs" />
+    <Compile Include="..\..\clipbridge\windows\ClipBridge\Crypto.cs" Link="ClipBridge\Crypto.cs" />
+    <Compile Include="..\..\clipbridge\windows\ClipBridge\Engine.cs" Link="ClipBridge\Engine.cs" />
+    <Compile Include="..\..\clipbridge\windows\ClipBridge\Files.cs" Link="ClipBridge\Files.cs" />
+    <Compile Include="..\..\clipbridge\windows\ClipBridge\Hold.cs" Link="ClipBridge\Hold.cs" />
+    <Compile Include="..\..\clipbridge\windows\ClipBridge\Lan.cs" Link="ClipBridge\Lan.cs" />
+    <Compile Include="..\..\clipbridge\windows\ClipBridge\Notice.cs" Link="ClipBridge\Notice.cs" />
+    <Compile Include="..\..\clipbridge\windows\ClipBridge\PortMap.cs" Link="ClipBridge\PortMap.cs" />
+    <Compile Include="..\..\clipbridge\windows\ClipBridge\Proto.cs" Link="ClipBridge\Proto.cs" />
+    <Compile Include="..\..\clipbridge\windows\ClipBridge\Store.cs" Link="ClipBridge\Store.cs" />
+    <Compile Include="..\..\clipbridge\windows\ClipBridge\Vectors.cs" Link="ClipBridge\Vectors.cs" />
+    <Compile Include="..\..\clipbridge\windows\ClipBridge\VirtualFiles.cs" Link="ClipBridge\VirtualFiles.cs" />
+    <EmbeddedResource Include="..\..\clipbridge\vectors\v1.json" LogicalName="ClipBridgeVectors.json" />
     <EmbeddedResource Include="..\Shared\BoostBar.ico" LogicalName="BoostBar.ico" />
     <EmbeddedResource Include="..\..\Resources\SupportBanner.jpg" LogicalName="SupportBanner.jpg" />
     <EmbeddedResource Include="..\..\Resources\RadarWindow.html" LogicalName="RadarWindow.html" />

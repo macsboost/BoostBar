@@ -36,6 +36,13 @@ namespace BoostBar
         }
 
         public static void RefreshOpen() { if (shared != null && !shared.IsDisposed && shared.Visible) shared.RefreshAll(); }
+        /// Builds a tab again (its rows change with the app's state: ClipBridge's, as it starts or machines come and go).
+        public static void RebuildOpen(string tab)
+        {
+            if (shared == null || shared.IsDisposed || !shared.panes.ContainsKey(tab)) return;
+            if (shared.IsHandleCreated) shared.BeginInvoke((Action)(() => { if (!shared.IsDisposed) shared.Rebuild(tab); }));   // not from inside one of its own controls' events
+            else shared.Rebuild(tab);
+        }
 
         public void Select(string tab)
         {
@@ -62,6 +69,7 @@ namespace BoostBar
             Add("Alerts", BuildAlerts);
             Add("Eyes", BuildEyes);
             Add("Lights", BuildLights);
+            Add("ClipBridge", BuildClipBridge);
             Add("Screen Saver", BuildSaver);
             Add("Sleep & Scrolling", p => { BuildSleep(p); BuildScrolling(p); });
             RefreshAll();
@@ -309,6 +317,69 @@ namespace BoostBar
         static string[] CornerNames => HotCorners.Names.Select(n => n.Name).ToArray();
 
         // ------------------------------------------------------------------ tabs
+
+        /// ClipBridge: copy on one machine, paste on another (see ClipBridgeHost.cs). Every setting is here; none in the
+        /// menu. Built again as ClipBridge starts and as machines come and go.
+        void BuildClipBridge(Pane p)
+        {
+            var cb = ClipBridgeHost.Shared;
+            p.Header("ClipBridge");
+            p.Check("Enable ClipBridge", () => ClipBridgeHost.Enabled, on => cb.SetEnabled(on));
+            p.Note("Copy on one of your machines and paste on another: Windows PCs, Macs and Linux machines running ClipBridge. Copies go straight between your own machines, over your network or by Bluetooth, encrypted. No server carries them.");
+            p.Check("Show the paperclip on the taskbar", () => ClipBridgeHost.ShowInBar, on => { ClipBridgeHost.ShowInBar = on; cb.Apply(); }, indent: true, enabled: () => ClipBridgeHost.Enabled);
+            if (!cb.Running) { p.Dynamic(() => cb.StatusText); return; }
+            var e = cb.Engine;
+
+            p.Header("Status");
+            p.Dynamic(() => cb.StatusText);
+            p.Check("Pause ClipBridge", () => e.Store.Bool("paused"), on => e.Store.Set("paused", on));
+            p.Buttons(("Add a Machine…", cb.AddMachine), ("Speed Test…", cb.SpeedTest));
+
+            p.Header("Machines");
+            var machines = cb.Machines();
+            if (machines.Count == 0) p.Note(cb.InGroup ? "No other machines in the group yet." : "No machines yet. Choose Add a Machine above.");
+            foreach (var m in machines)
+            {
+                var id = m.Item1;
+                var row = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = false, AutoSize = true, Margin = new Padding(0, 2, 0, 2) };
+                row.Controls.Add(new Label { Text = m.Item2, AutoSize = false, Width = 420, Height = 26, TextAlign = ContentAlignment.MiddleLeft, AutoEllipsis = true, UseMnemonic = false });
+                var remove = new Button { Text = "Remove…", AutoSize = true, Padding = new Padding(8, 2, 8, 2) };
+                remove.Click += (s, a) => cb.RemoveMember(id);
+                row.Controls.Add(remove);
+                p.Add(row);
+            }
+            if (cb.InGroup) p.Button("Leave Group…", cb.LeaveGroup);
+
+            p.Header("Copying");
+            p.Check("Send formatting with text", () => !e.PlainOnly, on => e.Store.Set("plain_only", !on));
+            var keeps = new[] { 120, 300, 900 };
+            p.Popup("Keep copies for", new[] { "2 minutes (like Apple's own sync)", "5 minutes", "15 minutes" },
+                    () => Math.Max(0, Array.IndexOf(keeps, (int)e.KeepSeconds)), i => e.Store.Set("keep_time", keeps[i]));
+            var notices = new[] { "every", "slow", "off" };
+            p.Popup("Notice", new[] { "Every copy and paste", "Only transfers over 1 second", "Off" },
+                    () => Math.Max(0, Array.IndexOf(notices, e.PasteNotice)), i => e.Store.Set("paste_notice", notices[i]));
+            p.Note("A copy from another machine turns the paperclip green while it's ready to paste.");
+
+            p.Header("Big Files");
+            var sizes = global::ClipBridge.Limits.NetworkChoicesMB;
+            p.Popup("Send right away", sizes.Select(mb => "up to " + (mb == 1024 ? "1 GB" : mb + " MB")).ToArray(),
+                    () => Math.Max(0, Array.IndexOf(sizes, e.NetworkLimit / (1024 * 1024))), i => e.Store.Set("network_limit_mb", sizes[i]));
+            p.Check("No size limit for files sent when pasted", () => e.UnlimitedFiles, on => e.Store.Set("unlimited_files", on));
+            p.Note("Small copies travel as soon as you copy. Bigger files wait on this PC until you paste them on another machine.");
+
+            p.Header("Connection");
+            var routes = new[] { "auto", "network", "bluetooth" };
+            p.Popup("Send by", new[] { "Fastest connection", "Network only", "Bluetooth only" },
+                    () => Math.Max(0, Array.IndexOf(routes, e.RouteMode)), i => e.Store.Set("route_mode", routes[i]));
+            p.Check("Reachable from other networks", () => e.ReachableEnabled, on => e.SetReachable(on));
+            p.Note("Asks your router to forward a port to this PC, so your other machines can reach it from another network.");
+
+            p.Header("Troubleshooting");
+            p.Buttons(("Show Log…", cb.ShowLog), ("Export Log…", cb.ExportLog));
+            p.Check("Show content in the log", () => e.ShowContent, on => e.ShowContent = on);
+            p.Check("Watch only (log copies, send nothing)", () => e.WatchOnly, on => e.WatchOnly = on);
+            p.Check("Bluetooth trace for 5 minutes", () => e.Tracing, on => e.TraceToggle());
+        }
 
         void BuildLights(Pane p)
         {

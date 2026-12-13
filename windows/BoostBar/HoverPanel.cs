@@ -17,13 +17,15 @@ namespace BoostBar
         public bool ShowsChart = true;
         /// A block the content draws itself, under the lines (the weather panel's forecast chart and radar).
         public float CustomHeight; public Action<Graphics, RectangleF> Custom;
+        /// The panel's width (ClipBridge's transfer panel is narrower).
+        public float Width = 400;
     }
 
     /// Dark floating panel above (or below) a strip piece. Never takes focus or the mouse.
     class HoverPanel : Form
     {
         HoverContent content;
-        const int W = 400, ChartH = 120, LineH = 16;
+        const int ChartH = 120, LineH = 16;
         float scale = 1;
         bool growsUp;
 
@@ -52,7 +54,7 @@ namespace BoostBar
         [DllImport("gdi32.dll")] static extern IntPtr CreateRoundRectRgn(int l, int t, int r, int b, int w, int h);
 
         Size Preferred(HoverContent c) =>
-            new Size((int)(W * scale), (int)((14 + 20 + c.Lines.Length * LineH + (c.ShowsChart ? 10 + ChartH + 34 : 0) + (c.Custom != null ? 8 + c.CustomHeight : 0) + 12) * scale));
+            new Size((int)(c.Width * scale), (int)((14 + 20 + c.Lines.Length * LineH + (c.ShowsChart ? 10 + ChartH + 34 : 0) + (c.Custom != null ? 8 + c.CustomHeight : 0) + 12) * scale));
 
         /// `anchor` is the piece's rect on screen (pixels); `above` puts the panel over it (bottom taskbar).
         public void ShowFor(HoverContent c, Rectangle anchor, bool above, float dpiScale)
@@ -77,9 +79,10 @@ namespace BoostBar
             if (!Visible) return;
             if (content == null || Preferred(c) != Preferred(content))
             {
-                // keep the edge next to the strip where it is: a panel above the taskbar grows upward
+                // keep the edge next to the strip where it is: a panel above the taskbar grows upward; a narrower or
+                // wider face stays centred on its piece
                 var s = Preferred(c); var b = Bounds;
-                Bounds = new Rectangle(b.X, growsUp ? b.Bottom - s.Height : b.Y, s.Width, s.Height);
+                Bounds = new Rectangle(b.X + (b.Width - s.Width) / 2, growsUp ? b.Bottom - s.Height : b.Y, s.Width, s.Height);
                 Region = Region.FromHrgn(CreateRoundRectRgn(0, 0, s.Width + 1, s.Height + 1, (int)(20 * scale), (int)(20 * scale)));
             }
             content = c;
@@ -108,13 +111,13 @@ namespace BoostBar
             {
                 y += 8;
                 var st = g.Save();
-                c.Custom(g, new RectangleF(16, y, W - 32, c.CustomHeight));
+                c.Custom(g, new RectangleF(16, y, c.Width - 32, c.CustomHeight));
                 g.Restore(st);
                 y += c.CustomHeight;
             }
             if (!c.ShowsChart) return;
             y += 10;
-            var r = new RectangleF(16, y, W - 32, ChartH);
+            var r = new RectangleF(16, y, c.Width - 32, ChartH);
             using (var b = new SolidBrush(Color.FromArgb(15, 255, 255, 255)))
             using (var p = Round(r, 6)) g.FillPath(b, p);
             var mid = r.Y + r.Height / 2;

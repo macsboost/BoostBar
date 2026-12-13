@@ -129,6 +129,19 @@ namespace BoostBar
                 if (c != null) hover.UpdateContent(c);
             };
 
+            // ClipBridge: the paperclip piece opens its Settings tab; its look and hover follow ClipBridge's state
+            var clipBridge = ClipBridgeHost.Shared;
+            clipBridge.Changed = layout => { SyncClip(); MarkDirty(); };
+            clipBridge.AnchorRect = () => strip.ShowClip && !strip.ClipRect.IsEmpty ? PieceOnScreen(strip.ClipRect) : (Rectangle?)null;
+            clipBridge.NoticeAbove = () => !window.TaskbarOnTop && (window.Embedded || window.ScreenBounds.Y > Screen.FromRectangle(window.ScreenBounds).Bounds.Height / 2);
+            clipBridge.HoverFrame = () =>
+            {
+                if (!hover.Visible || hoverTarget?.Kind != HoverTarget.K.ClipBridge) return;
+                var c = clipBridge.BuildHover();
+                if (c != null) hover.UpdateContent(c);
+            };
+            clipBridge.SetUp();
+
             LidDisabled = LidSleep.Available && LidSleep.IsDisabled;
             if (Prefs.ReverseScroll) Scroll.Start();
             Scroll.ReverseHorizontal = Prefs.ReverseHorizontal;
@@ -171,6 +184,7 @@ namespace BoostBar
 
         void Shutdown()
         {
+            ClipBridgeHost.Shared.Shutdown();
             tray.Visible = false;
             Scroll.Stop();
             if (Sleep.IsPreventing) Sleep.Allow();
@@ -191,6 +205,7 @@ namespace BoostBar
             strip.ShowCPU = Prefs.ShowCPU;
             strip.ShowMemory = Prefs.ShowMemory; strip.MemoryStyle = Prefs.MemoryStyle;
             strip.ShowBoost = Prefs.ShowBoost; strip.BoostLabel = BoostMetrics.Label(Prefs.BoostMetric);
+            SyncClip();
             strip.AlertBadge = AlertInfo.Badge && Alerts.Active.Count > 0;
             strip.ShowGPU = Prefs.ShowGPU && Gpu.Available; strip.GpuStyle = Prefs.GpuStyle;
             needleTimer.Enabled = (Prefs.ShowMemory && Prefs.MemoryStyle == 1) || Prefs.ShowBoost || (strip.ShowGPU && Prefs.GpuStyle == 1);
@@ -670,6 +685,7 @@ namespace BoostBar
             }
             if (seg == Segment.Eyes) { HideHover(); EyesClicked(); }
             else if (seg == Segment.Weather) { HideHover(); RadarForm.ShowFor(Weather); }      // the radar window
+            else if (seg == Segment.ClipBridge) { HideHover(); SettingsForm.ShowShared("ClipBridge"); }
             else if (seg == Segment.Lights)
             {
                 HideHover();
@@ -723,17 +739,39 @@ namespace BoostBar
             if (c == null) { HideHover(); return; }
             hoverTarget = t;
             if (t.Kind == HoverTarget.K.Weather) Weather.HoverBegan(); else Weather.HoverEnded();
-            var r = strip.RectFor(t);
+            var anchor = PieceOnScreen(strip.RectFor(t));
+            var z = window.Zoom; var b = window.ScreenBounds;
+            var above = !window.TaskbarOnTop && (window.Embedded || b.Y > Screen.FromRectangle(b).Bounds.Height / 2);
+            hover.ShowFor(c, anchor, above, z / 1.4f);
+            ClipBridgeHost.Shared.HoverOpen = t.Kind == HoverTarget.K.ClipBridge;      // its radar sweeps while it is open
+        }
+
+        /// A piece's rect on the strip, on screen (pixels).
+        Rectangle PieceOnScreen(RectangleF r)
+        {
             var z = window.Zoom; var b = window.ScreenBounds;
             var yOff = (window.HeightPx / z - StripRenderer.BandHeight) / 2;
             var anchor = new Rectangle((int)(b.X + r.X * z), b.Y, Math.Max(1, (int)(r.Width * z)), b.Height);
             if (!window.Embedded) anchor = new Rectangle(anchor.X, (int)(b.Y + (r.Y + yOff) * z), anchor.Width, (int)(r.Height * z));
-            var above = !window.TaskbarOnTop && (window.Embedded || b.Y > Screen.FromRectangle(b).Bounds.Height / 2);
-            hover.ShowFor(c, anchor, above, z / 1.4f);
+            return anchor;
+        }
+
+        /// ClipBridge's paperclip piece: shown, its state, the green of a copy ready to paste, and a transfer's fill.
+        void SyncClip()
+        {
+            var cb = ClipBridgeHost.Shared;
+            strip.ShowClip = cb.ShowsPiece;
+            strip.ClipState = cb.PieceState;
+            strip.ClipGlow = cb.PieceGlow;
+            var t = cb.PieceTransfer();
+            strip.ClipBar = t?.Fraction;
+            strip.ClipDirection = t?.Direction ?? "send";
+            strip.ClipFailed = t != null && (t.State == "failed" || t.State == "cancelled");
         }
 
         void HideHover()
         {
+            ClipBridgeHost.Shared.HoverOpen = false;
             peek.ResetCpu();
             Weather.HoverEnded();
             hoverTimer.Stop();
@@ -892,6 +930,8 @@ namespace BoostBar
                         Bottom = new HoverContent.Series { Label = "Committed", Values = Span(Mem.CommitHistory), Color = StripRenderer.CommitColor, Format = bytes },
                     };
                 }
+                case HoverTarget.K.ClipBridge:
+                    return ClipBridgeHost.Shared.BuildHover();
                 case HoverTarget.K.Weather:
                     return Weather.BuildHover();
                 case HoverTarget.K.Thermal:
@@ -1183,6 +1223,7 @@ namespace BoostBar
                 case Segment.Thermal: return Prefs.ShowThermal && Thermal.Available;
                 case Segment.Weather: return Prefs.ShowWeather;
                 case Segment.Lights: return LightPrefs.Enabled || LightPrefs.SnowOwnSwitch;
+                case Segment.ClipBridge: return ClipBridgeHost.Shared.ShowsPiece;
                 default: return Prefs.ShowCPU;
             }
         }

@@ -12,6 +12,12 @@ func human(_ n: Double) -> String {
     return String(format: "%.1f MB", n / 1024 / 1024)
 }
 
+/// The cores call their own module by name in a few places (`ClipBridge.frame`, where a closure's parameter shadows
+/// the function). Here they are part of BoostBar, so this stands in for that module name.
+enum ClipBridge {
+    static func frame(_ b: Data) -> Data { BoostBar.frame(b) }
+}
+
 /// The paperclip, standing upright, in an 18-point box at `origin` (drawn on a 24-point grid, y up).
 enum ClipArt {
     static func paperclip(at origin: NSPoint, color: NSColor, slashed: Bool) {

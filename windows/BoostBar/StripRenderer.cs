@@ -12,7 +12,7 @@ namespace BoostBar
     /// What the strip is pointing at under the mouse.
     class HoverTarget : IEquatable<HoverTarget>
     {
-        public enum K { Network, Battery, Disk, Cpu, Memory, Boost, Alerts, Gpu, Thermal, Weather, LightSwitch, SnowSwitch }
+        public enum K { Network, Battery, Disk, Cpu, Memory, Boost, Alerts, Gpu, Thermal, Weather, LightSwitch, SnowSwitch, ClipBridge }
         public K Kind; public string Id;
         public bool Equals(HoverTarget o) => o != null && o.Kind == Kind && o.Id == Id;
         public override bool Equals(object o) => Equals(o as HoverTarget);
@@ -114,6 +114,10 @@ namespace BoostBar
         /// ShowLights: the piece is shown, holding the light switch (lights hung) and, with snow on its own switch, a
         /// snow switch right beside it.
         public bool ShowLights, LightsOn, LightsDecorator, ShowLightSwitch = true, ShowSnowSwitch, SnowOn;
+        /// ClipBridge's paperclip: shown; "ready", "alone" (no other machine linked), "paused" or "off"; green while a
+        /// copy from another machine is ready to paste; and during a transfer, how far along (filled inside the icon).
+        public bool ShowClip, ClipGlow, ClipFailed; public string ClipState = "ready", ClipDirection = "send"; public double? ClipBar;
+        public RectangleF ClipRect;
         public RectangleF LightSwitchRect, SnowSwitchRect;
         const float SparkWidth = 16, WeatherGlyphWidth = 15;
         const float BadgeWidth = 9;
@@ -157,7 +161,7 @@ namespace BoostBar
             Awake == AwakeState.LidAwake || (Awake == AwakeState.KeepAwake && !(EyesShowAwake && ShowEyes));
         bool ShowsBattery => ShowBattery && Battery != null;
         bool ShowsDisks => ShowDisks && Leds.Count > 0;
-        bool ShowsAnything => ShowNetwork || ShowsBattery || ShowsDisks || ShowEyes || ShowCPU || ShowGPU || ShowMemory || ShowBoost || ShowThermal || ShowWeather || ShowLights;
+        bool ShowsAnything => ShowNetwork || ShowsBattery || ShowsDisks || ShowEyes || ShowCPU || ShowGPU || ShowMemory || ShowBoost || ShowThermal || ShowWeather || ShowLights || ShowClip;
         SizeF EyeDims => EyeSizes[Math.Min(Math.Max(EyeSize, 0), 2)];
         float PupilRadius => EyeDims.Width * 0.27f;
         public SizeF PupilTravel => new SizeF(EyeDims.Width / 2 - PupilRadius - 1, EyeDims.Height / 2 - PupilRadius - 1);
@@ -195,7 +199,7 @@ namespace BoostBar
         {
             const float h = BandHeight;
             float x = Pad;
-            NetworkRect = BatteryRect = DiskRect = EyesRect = CpuRect = MemoryRect = BoostRect = AlertRect = GpuRect = ThermalRect = WeatherRect = LightsRect = LightSwitchRect = SnowSwitchRect = RectangleF.Empty;
+            NetworkRect = BatteryRect = DiskRect = EyesRect = CpuRect = MemoryRect = BoostRect = AlertRect = GpuRect = ThermalRect = WeatherRect = LightsRect = LightSwitchRect = SnowSwitchRect = ClipRect = RectangleF.Empty;
             if (AlertBadge) { AlertRect = new RectangleF(x, 0, BadgeWidth, h); x += BadgeWidth + 1; }
             if (ShowsAwakeDot || !ShowsAnything) x += DotWidth;
             netRowRects.Clear(); labelRects.Clear(); ledRects.Clear(); EyeRects.Clear();
@@ -308,6 +312,12 @@ namespace BoostBar
                             x = LightsRect.Right;
                         }
                         break;
+                    case Segment.ClipBridge:
+                        if (!ShowClip) break;
+                        Gap(5); Label("CLP");
+                        ClipRect = new RectangleF(x, 0, 18, h);
+                        x = ClipRect.Right;
+                        break;
                     case Segment.Weather:
                         if (!ShowWeather) break;
                         Gap(prev == Segment.Disks ? 6 : 5); Label("WX");
@@ -357,6 +367,7 @@ namespace BoostBar
                 case Segment.Thermal: return ThermalRect;
                 case Segment.Weather: return WeatherRect;
                 case Segment.Lights: return LightsRect;
+                case Segment.ClipBridge: return ClipRect;
                 default: return DiskRect;
             }
         }
@@ -387,6 +398,7 @@ namespace BoostBar
             if (InX(BoostRect, p, 2)) return new HoverTarget { Kind = HoverTarget.K.Boost };
             if (InX(ThermalRect, p, 2)) return new HoverTarget { Kind = HoverTarget.K.Thermal };
             if (InX(WeatherRect, p, 2)) return new HoverTarget { Kind = HoverTarget.K.Weather };
+            if (InX(ClipRect, p, 2)) return new HoverTarget { Kind = HoverTarget.K.ClipBridge };
             if (InX(AlertRect, p, 2)) return new HoverTarget { Kind = HoverTarget.K.Alerts };
             var sw = SwitchAt(p);
             if (sw != null) return new HoverTarget { Kind = sw.Value };
@@ -424,6 +436,7 @@ namespace BoostBar
                 case HoverTarget.K.Alerts: return AlertRect;
                 case HoverTarget.K.LightSwitch: return LightSwitchRect;
                 case HoverTarget.K.SnowSwitch: return SnowSwitchRect;
+                case HoverTarget.K.ClipBridge: return ClipRect;
                 default:
                     var l = ledRects.FirstOrDefault(r => r.Key == t.Id).Rect;
                     return l.IsEmpty ? DiskRect : RectangleF.Inflate(l, 4, 8);
@@ -472,6 +485,7 @@ namespace BoostBar
             if (ShowBoost && !BoostRect.IsEmpty) DrawGauge(g, BoostRect, BoostLevel, BoostLabel);
             if (ShowThermal && !ThermalRect.IsEmpty) DrawThermal(g, ThermalRect, ink);
             if (ShowWeather && !WeatherRect.IsEmpty) DrawWeather(g, WeatherRect, ink);
+            if (ShowClip && !ClipRect.IsEmpty) DrawClip(g, ClipRect, ink);
             if (ShowLights && !LightSwitchRect.IsEmpty) LightSwitchArt.Draw(g, LightSwitchRect, LightsOn, LightsDecorator);
             if (ShowLights && !SnowSwitchRect.IsEmpty) LightSwitchArt.Draw(g, SnowSwitchRect, SnowOn, LightsDecorator, true);
             if (ShowNetwork)
@@ -940,6 +954,28 @@ namespace BoostBar
         }
 
         /// The glyph, tinted like the text; the reading beside it; a dot at the glyph's shoulder when more is going on.
+        /// ClipBridge's paperclip (the beta's tray icon): green while a copy from another machine is ready to paste, dim with
+        /// no machine linked, struck through while paused, and during a transfer the bar filling inside the icon.
+        void DrawClip(Graphics g, RectangleF r, Color ink)
+        {
+            const int px = 72;                                     // drawn large, then scaled into the band
+            using (var bmp = global::ClipBridge.Art.Paperclip(px, ClipState, ClipBar, ClipDirection, ClipFailed, Color.FromArgb(255, ink), ClipGlow))
+            {
+                var k = Math.Min(r.Width, BandHeight) / (float)px;
+                var st = g.Save();
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                var size = px * k;
+                var cm = new System.Drawing.Imaging.ColorMatrix { Matrix33 = ink.A / 255f };
+                using (var ia = new System.Drawing.Imaging.ImageAttributes())
+                {
+                    ia.SetColorMatrix(cm);
+                    g.DrawImage(bmp, new Rectangle((int)Math.Round(r.X + (r.Width - size) / 2), (int)Math.Round((BandHeight - size) / 2), (int)Math.Round(size), (int)Math.Round(size)),
+                                0, 0, px, px, GraphicsUnit.Pixel, ia);
+                }
+                g.Restore(st);
+            }
+        }
+
         void DrawWeather(Graphics g, RectangleF r, Color ink)
         {
             var color = A(WeatherColor(WeatherTint) ?? ink, WeatherDim ? 0.45 : 1);
