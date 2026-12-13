@@ -493,6 +493,9 @@ final class WeatherCenter {
 
     /// Whether the station measures lightning (so the radar window can say "None" rather than leave it out).
     var stationSeesLightning: Bool { station?.capabilities.contains(.lightning) ?? false }
+    /// How often the station's readings arrive, and whether they come from Tempest online rather than the network.
+    var stationReadsEvery: TimeInterval { station?.readsEvery ?? 60 }
+    var stationReadOnline: Bool { (station as? TempestStation)?.readOnline ?? false }
 
     /// The next 24 hours of the forecast, the same hours the hover panel's chart draws.
     var nextHours: [WeatherHour] { Array((report?.hours ?? []).prefix(25)) }

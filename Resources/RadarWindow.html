@@ -386,15 +386,25 @@ function drawWindChart(list) {
   g.fillText('60 min ago', 6, h - 3);
   g.fillText('now', w - g.measureText('now').width - 6, h - 3);
 }
-let lastStation = null;
+// The station card shows only while the feed is live. Its age counts up every second from the last reading; after
+// 60 s of silence the card goes and the standard "Now" comes back, until the station speaks again. (A station that
+// is only read once a minute, a Tempest read online away from its hub, gets its interval plus 30 s.)
+let lastStation = null, heardAt = null;
+const stationAge = () => heardAt == null ? null : (Date.now() - heardAt) / 1000;
+const liveFor = () => Math.max(60, ((lastStation && lastStation.readsEvery) || 0) + 30);
+function showStationOrNow() {
+  const age = stationAge(), live = !!lastStation && age != null && age < liveFor();
+  $('stationBox').hidden = !live; $('nowBox').hidden = live;
+  if (live) $('stationAge').innerHTML = '<i></i>' + (lastStation.online ? 'Online' : 'Live') + ' · ' + Math.floor(age) + ' s ago';
+  return live;
+}
+setInterval(showStationOrNow, 1000);
 function setStation(s) {
   lastStation = s;
-  $('stationBox').hidden = !s; $('nowBox').hidden = !!s;
-  if (!s) return;
+  heardAt = s && s.heardSecondsAgo != null ? Date.now() - s.heardSecondsAgo * 1000 : null;
+  if (!showStationOrNow()) return;
   $('stationName').textContent = s.name || 'Your weather station';
-  const age = s.heardSecondsAgo, live = age != null && age < 90;
-  $('stationAge').className = 'pill' + (live ? ' live' : '');
-  $('stationAge').innerHTML = '<i></i>' + esc(age == null ? 'Waiting' : live ? 'Live · ' + Math.round(age) + ' s ago' : 'Last heard ' + Math.round(age / 60) + ' min ago');
+  $('stationAge').className = 'pill live';
   const r = s.reading || {};
   $('stTemp').textContent = r.tempC != null ? T(r.tempC) : '–';
   $('stFeels').textContent = r.feelsC != null && r.tempC != null && Math.abs(r.feelsC - r.tempC) >= 1 ? 'Feels like ' + T(r.feelsC) : r.windDir != null && r.windMS > 0.2 ? 'Wind from the ' + dir(r.windDir) : '';
@@ -420,7 +430,7 @@ function setStation(s) {
   if (r.batteryV != null) tile('Station battery', r.batteryV.toFixed(2) + ' V', r.batteryV >= 2.45 ? 'Good' : r.batteryV >= 2.36 ? 'Getting low' : 'Low: the station may slow its readings', r.batteryV < 2.36);
   $('stTiles').innerHTML = tiles.join('');
 }
-window.addEventListener('resize', () => { drawForecast(); if (lastStation) setStation(lastStation); });
+window.addEventListener('resize', () => { drawForecast(); if (lastStation && showStationOrNow()) { drawWindDial(lastStation.reading || {}); drawWindChart(lastStation.wind); } });
 window.bbUpdate = d => {
   if (!d) return;
   if (d.now) { cfg.now = d.now; setNow(d.now); }

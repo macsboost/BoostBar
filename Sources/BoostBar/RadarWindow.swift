@@ -82,6 +82,8 @@ final class RadarWindow: NSObject, NSWindowDelegate, WKNavigationDelegate {
                                     "strikes": s.strikes.filter { Date().timeIntervalSince($0.time) < 3600 }.map { ["km": $0.km] }]
             if let h = s.lastHeard { d["heardSecondsAgo"] = Date().timeIntervalSince(h) }
             if self.weather?.stationSeesLightning == true { d["caps"] = ["lightning"] }
+            d["readsEvery"] = self.weather?.stationReadsEvery ?? 60
+            if self.weather?.stationReadOnline == true { d["online"] = true }
             // the last hour of wind, a sample a minute: minutes ago, average and gust
             d["wind"] = (self.weather?.stationWindLog ?? []).map { w -> [Double] in
                 [Date().timeIntervalSince(w.time) / 60, w.windMS, w.gustMS ?? w.windMS]

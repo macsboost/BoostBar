@@ -14,6 +14,9 @@ protocol StationProvider: AnyObject {
     var status: String { get }
     /// Called on the main queue whenever a reading arrives.
     var onUpdate: (() -> Void)? { get set }
+    /// How often readings arrive, in seconds (the radar window waits a little longer than this before it calls the
+    /// station quiet).
+    var readsEvery: TimeInterval { get }
     func start()
     func stop()
 }
@@ -206,6 +209,9 @@ final class TempestStation: StationProvider {
     var reading: WeatherNow { localIsLive || cloudHeard == nil ? state.reading : cloud.reading }
     var strikes: [LightningStrike] { localIsLive || cloudHeard == nil ? state.strikes : cloud.strikes }
     var lastHeard: Date? { localIsLive ? state.lastHeard : (cloudHeard ?? state.lastHeard) }
+    /// Read from Tempest online (once a minute) rather than heard from the hub on this network (every 3 s).
+    var readOnline: Bool { !localIsLive && cloudHeard != nil }
+    var readsEvery: TimeInterval { readOnline ? 60 : 3 }
     var status: String {
         let who = cloud.name ?? state.serial ?? "station"
         if localIsLive { return "Hub on this network: Tempest \(who), \(ago(state.lastHeard))." }
@@ -426,6 +432,7 @@ final class EcowittStation: PolledStation, StationProvider {
     private var state = EcowittState()
 
     init(host: String) { super.init(host: host, interval: 30) }
+    var readsEvery: TimeInterval { 30 }
 
     var capabilities: StationCapabilities {
         var c: StationCapabilities = [.temperature, .wind, .rain, .pressure]
@@ -485,6 +492,7 @@ final class DavisStation: PolledStation, StationProvider {
     let strikes: [LightningStrike] = []
 
     init(host: String) { super.init(host: host, interval: 10) }
+    var readsEvery: TimeInterval { 10 }
 
     var status: String { statusLine("WeatherLink Live") }
     override var url: URL? { URL(string: "http://\(host)/v1/current_conditions") }
