@@ -276,6 +276,17 @@ class _Fake:
         self.alerts = O()
         self.alerts.active = [('cpu', 'CPU above 90% for over 1 min')]
 
+        class Clip:                         # ClipBridge's paperclip, as the bar draws it
+            shows_piece = True
+
+            def piece_width(self):
+                return 8
+
+            def draw(self, cr, x, y, w, h):
+                from .clipbridge_host import paperclip
+                paperclip(cr, x, y + h / 2 - 9, (0.92, 0.92, 0.92, 1))
+        self.clipbridge = Clip()
+
 
 def snapshot(out):
     import cairo
@@ -395,6 +406,18 @@ def snapshot_ui(out):
         off.remove(nb)
         win.add(nb)
         off.destroy()
+    # the update window's contents, with the apt instructions
+    from . import update_dialog, updater
+    box = update_dialog.content('1.3.175', '1.3.174', "The radar window's right column: the next 24 hours of temperature and rain chance always, and your weather station's live readings in place of Now while it's reporting. The paperclip stands upright on Windows and Linux, like the Mac's.", updater.APT_COMMAND)
+    for side in ('top', 'bottom', 'start', 'end'):
+        getattr(box, 'set_margin_' + side)(20)
+    off = Gtk.OffscreenWindow()
+    off.add(box)
+    off.show_all()
+    while Gtk.events_pending():
+        Gtk.main_iteration()
+    off.get_pixbuf().savev(os.path.join(out, 'update.png'), 'png', [], [])
+    off.destroy()
     print('UI snapshots written to', out)
     return 0
 
@@ -455,9 +478,11 @@ def measure_ink():
         class Clip:                       # ClipBridge's paperclip as the bar draws it
             shows_piece = True
 
+            def piece_width(self):
+                return 8
+
             def draw(self, cr, x, y, w, h):
-                cr.translate(x + (w - h) / 2, y)
-                paperclip(cr, h, 0.9)
+                paperclip(cr, x, y + h / 2 - 9, (0.92, 0.92, 0.92, 1))
         st.clipbridge = Clip()
         st.prefs.update(stacked_labels=False)
         st.prefs.update(prefs)

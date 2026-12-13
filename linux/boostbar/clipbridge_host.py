@@ -75,17 +75,18 @@ def own_dir():
     return os.path.join(prefs_mod.CONFIG_DIR, 'clipbridge')
 
 
-def paperclip(cr, size, alpha, rgb=(0.92, 0.92, 0.92)):
-    """The paperclip, for when the cores aren't loaded (the same path as ClipBridge's own)."""
-    s = size / 24.0
-    cr.scale(s, s)
-    cr.set_source_rgba(*rgb, alpha)
+def paperclip(cr, x, top, rgba, slashed=False):
+    """The paperclip standing upright, as on the Mac: drawn on a 24-point grid into an 18-point box at (x - 5, top),
+    so its ink starts at x (the box has 5 points of air on the left)."""
+    cr.save()
+    cr.translate(x - 5, top)
+    cr.scale(18 / 24.0, 18 / 24.0)
+    cr.translate(0, 0.9)                 # the clip spans 2.75 to 19.5 on the grid: centre it in the box
+    cr.set_source_rgba(*rgba)
     cr.set_line_width(1.8)
-    cr.set_line_cap(1)
-    cr.translate(12, 10.5)
-    cr.rotate(math.radians(35))
-    cr.translate(-12, -11)
-    cr.move_to(8, 7)
+    cr.set_line_cap(1)                   # round
+    cr.set_line_join(1)
+    cr.move_to(8, 7)                     # the long outer loop, then the inner one
     cr.line_to(8, 15.5)
     cr.arc_negative(12, 15.5, 4, math.pi, 0)
     cr.line_to(16, 5.5)
@@ -94,6 +95,34 @@ def paperclip(cr, size, alpha, rgb=(0.92, 0.92, 0.92)):
     cr.arc_negative(12, 14.5, 1.5, math.pi, 0)
     cr.line_to(13.5, 8)
     cr.stroke()
+    cr.restore()
+    if slashed:
+        cr.set_source_rgb(1.0, 0.23, 0.19)
+        cr.set_line_width(1.6)
+        cr.move_to(x - 1, top + 16)
+        cr.line_to(x + 9, top + 2)
+        cr.stroke()
+
+
+def transfer_bar(cr, x, mid, fraction, direction, bad, ink=(1, 1, 1)):
+    """A transfer's bar beside the clip, as on the Mac: a 26 by 8 frame filling from the sending side."""
+    def rr(x0, y0, w, h, r):
+        cr.new_sub_path()
+        cr.arc(x0 + w - r, y0 + r, r, -math.pi / 2, 0)
+        cr.arc(x0 + w - r, y0 + h - r, r, 0, math.pi / 2)
+        cr.arc(x0 + r, y0 + h - r, r, math.pi / 2, math.pi)
+        cr.arc(x0 + r, y0 + r, r, math.pi, 3 * math.pi / 2)
+        cr.close_path()
+    fx, fy = x + 11, mid - 4
+    rr(fx + 0.5, fy + 0.5, 25, 7, 2)
+    cr.set_source_rgba(1.0, 0.23, 0.19, 1) if bad else cr.set_source_rgba(*ink, 0.6)
+    cr.set_line_width(1)
+    cr.stroke()
+    w = 23 * max(0.0, min(1.0, fraction))
+    if w >= 2:
+        rr(fx + 1.5 if direction == 'send' else fx + 24.5 - w, fy + 1.5, w, 5, 1)
+        cr.set_source_rgb(1.0, 0.23, 0.19) if bad else cr.set_source_rgb(0.21, 0.52, 0.89)
+        cr.fill()
 
 
 class ClipBridgeHost:
@@ -255,17 +284,19 @@ class ClipBridgeHost:
         return self.shell._recent() if self.running else None
 
     def draw(self, cr, x, y, w, h):
+        """The paperclip at the left of its piece, upright and 18 points tall like the Mac's; a transfer's bar beside it."""
         st = self.status()
         tr = self.transfer()
         green = bool(self.running and self.shell.clip and self.shell.clip.holds_remote)
-        size = h
-        cr.translate(x + (w - size) / 2, y)
-        if self.running:
-            from clipbridge.app import draw_paperclip
-            draw_paperclip(cr, size, {'off': 'alone'}.get(st, st), tr.fraction if tr else None,
-                           tr.direction if tr else 'send', green)
-        else:
-            paperclip(cr, size, 0.35)
+        rgba = (0.20, 0.78, 0.35, 1) if green else (0.92, 0.92, 0.92, 1 if st == 'ready' else 0.45)
+        mid = y + h / 2
+        paperclip(cr, x, mid - 9, rgba, slashed=st == 'paused')
+        if tr is not None:
+            transfer_bar(cr, x, mid, tr.fraction, tr.direction, getattr(tr, 'state', '') in ('failed', 'cancelled'))
+
+    def piece_width(self):
+        """8 points of clip; with a transfer going, its bar beside it."""
+        return 8 + (29 if self.transfer() is not None else 0)
 
     def headline(self):
         if self.error:

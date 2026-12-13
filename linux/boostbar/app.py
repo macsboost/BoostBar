@@ -846,7 +846,10 @@ class App(Gtk.Application):
         self.check_alerts()
         self.update_mood()
         self.lights.retime()
-        if self.strip.visible() != before or ('weather' in before and self.strip.weather_label() != getattr(self.strip, '_weather_label', None)):
+        clip_w = self.clipbridge.piece_width() if self.clipbridge.shows_piece else None
+        if (self.strip.visible() != before or clip_w != getattr(self, '_clip_w', None)
+                or ('weather' in before and self.strip.weather_label() != getattr(self.strip, '_weather_label', None))):
+            self._clip_w = clip_w
             self.bar.relayout()
         self.update_tray()
         if self.menu.get_visible():
@@ -1039,21 +1042,11 @@ class App(Gtk.Application):
             return False
         if not user_initiated and getattr(self, 'declined', None) == rel['version']:
             return False
-        d = Gtk.MessageDialog(message_type=Gtk.MessageType.INFO, text='BoostBar %s is available' % rel['version'])
-        notes = 'You have %s.' % mine + ('\n\n' + rel['notes'] if rel['notes'] else '')
-        if rel.get('apt'):
-            notes += '\n\nBoostBar came from its apt repository, so apt updates it. In a terminal, run:\n\n' + updater.APT_COMMAND
-        elif rel['has_deb']:
-            notes += '\n\nDownload the .deb, then open it (or run: sudo apt install ./boostbar_*.deb).'
-        d.format_secondary_text(notes)
-        d.add_button('Later', Gtk.ResponseType.CANCEL)
-        d.add_button('Copy Command' if rel.get('apt') else 'Download', Gtk.ResponseType.OK)
-        d.set_default_response(Gtk.ResponseType.OK)
-        r = d.run()
-        d.destroy()
-        if r == Gtk.ResponseType.OK and rel.get('apt'):
+        from . import update_dialog
+        ok = update_dialog.run(self, rel, mine, updater.APT_COMMAND)
+        if ok and rel.get('apt'):
             Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text(updater.APT_COMMAND, -1)
-        elif r == Gtk.ResponseType.OK:
+        elif ok:
             open_url(rel['url'])
         else:
             self.declined = rel['version']
