@@ -37,6 +37,12 @@ CloseApplications=force
 RestartApplications=no
 MinVersion=10.0.17763
 LicenseFile=..\..\LICENSE
+#ifdef Sign
+; Signed with Microsoft Artifact Signing: build.ps1 defines "boostbarsign" (windows/sign.ps1) when the workflow has the
+; signing account. Inno signs the installer and the uninstaller it writes.
+SignTool=boostbarsign
+SignedUninstaller=yes
+#endif
 
 [Tasks]
 Name: "startup"; Description: "Start BoostBar when I sign in"

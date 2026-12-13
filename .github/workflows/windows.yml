@@ -23,6 +23,7 @@ on:
 
 permissions:
   contents: write
+  id-token: write      # signs in to Azure for code signing (OpenID Connect: no password or key is stored here)
 
 concurrency:
   group: windows-${{ github.ref }}
@@ -45,6 +46,41 @@ jobs:
           if (-not (Get-Command iscc -ErrorAction SilentlyContinue) -and -not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
             choco install innosetup -y --no-progress
           }
+
+      # Code signing with Microsoft Artifact Signing, on builds of main only, once the repository's variables name the
+      # signing account (Settings > Secrets and variables > Actions > Variables; see docs/windows-signing.md).
+      # Until then, and on pull requests, builds are unsigned as before.
+      - name: Sign in to Azure (for code signing)
+        id: azure
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && vars.AZURE_SIGNING_ENDPOINT != ''
+        uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Set up code signing
+        if: steps.azure.outcome == 'success'
+        shell: pwsh
+        env:
+          ENDPOINT: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          ACCOUNT: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          PROFILE: ${{ vars.AZURE_SIGNING_PROFILE }}
+        run: |
+          $d = "$env:RUNNER_TEMP\artifact-signing"
+          New-Item -ItemType Directory -Force $d | Out-Null
+          # Microsoft's signing library for SignTool, from NuGet
+          Invoke-WebRequest https://www.nuget.org/api/v2/package/Microsoft.ArtifactSigning.Client -OutFile "$d\client.zip"
+          Expand-Archive "$d\client.zip" "$d\client" -Force
+          $dlib = Get-ChildItem "$d\client" -Recurse -Filter Azure.CodeSigning.Dlib.dll | Where-Object { $_.FullName -match '\\x64\\' } | Select-Object -First 1
+          if (-not $dlib) { throw "Azure.CodeSigning.Dlib.dll (x64) not found in the package" }
+          # which account and certificate profile to sign with; the sign-in is the Azure CLI's, from the step above
+          @{ Endpoint = $env:ENDPOINT; CodeSigningAccountName = $env:ACCOUNT; CertificateProfileName = $env:PROFILE
+             ExcludeCredentials = @("ManagedIdentityCredential", "EnvironmentCredential", "WorkloadIdentityCredential", "SharedTokenCacheCredential",
+                                    "VisualStudioCredential", "VisualStudioCodeCredential", "AzurePowerShellCredential", "AzureDeveloperCliCredential",
+                                    "InteractiveBrowserCredential") } | ConvertTo-Json | Set-Content -Encoding utf8 "$d\metadata.json"
+          "BOOSTBAR_SIGN_METADATA=$d\metadata.json" >> $env:GITHUB_ENV
+          "BOOSTBAR_SIGN_DLIB=$($dlib.FullName)" >> $env:GITHUB_ENV
 
       - name: Build
         shell: pwsh
@@ -193,6 +229,19 @@ jobs:
           $want | ForEach-Object { "$(if (Test-Path (Join-Path $dir $_)) { 'ok     ' } else { 'MISSING' }) $_" }
           if ($missing) { throw "pack is missing: $($missing -join ', ')" }
           if (-not (Select-String -Path "$dir\savers\Watercraft-NOTICE.md" -Pattern '^Required Notice:' -Quiet)) { throw "Watercraft NOTICE has no Required Notice line" }
+
+      - name: Check the signatures
+        if: steps.azure.outcome == 'success'
+        shell: pwsh
+        run: |
+          $files = @("build/win/out/BoostBar-Setup.exe", "build/win/app/BoostBar.exe", "build/win/saver/BoostBarSaver.exe", "$env:LOCALAPPDATA\Programs\BoostBar\unins000.exe")
+          $bad = @()
+          foreach ($f in $files) {
+            $s = Get-AuthenticodeSignature $f
+            "{0,-8} {1}  {2}" -f $s.Status, $f, $s.SignerCertificate.Subject
+            if ($s.Status -ne "Valid") { $bad += $f }
+          }
+          if ($bad) { throw "not validly signed: $($bad -join ', ')" }
 
       - uses: actions/upload-artifact@v4
         with:
