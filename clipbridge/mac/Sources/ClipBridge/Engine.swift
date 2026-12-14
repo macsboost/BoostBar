@@ -247,7 +247,7 @@ final class HoldState {
 }
 
 /// 0.4.21: one machine on the radar. kind: "member" (dim on the pairing screen), "ready" (another pairing screen),
-/// "code" (a machine showing a code). link: "bluetooth", "network" or nil (not linked).
+/// "code" (a machine showing a code). link: "network" if linked that way at all, else "bluetooth", or nil (not linked).
 struct RadarBlip { let key: String, label: String, radius: CGFloat, kind: String, link: String? }
 
 struct Invite { let code: String; let key: Data; let until: TimeInterval; var tries = 0 }
@@ -865,7 +865,7 @@ final class Engine {
             let ble = m.links.contains { $0.kind == "bluetooth" }, net = m.links.contains { $0.kind == "network" }
             let rtt = m.links.compactMap { $0.rttMs }.min()
             let r = rtt.map { Hold.radius(pingMs: $0) } ?? (ble ? 0.34 : net ? 0.62 : 0.94)
-            out.append(RadarBlip(key: m.id, label: m.name, radius: r, kind: "member", link: ble ? "bluetooth" : net ? "network" : nil))
+            out.append(RadarBlip(key: m.id, label: m.name, radius: r, kind: "member", link: net ? "network" : ble ? "bluetooth" : nil))
         }
         if pairing, let h = hold {
             for p in holdReady() {

@@ -597,7 +597,7 @@ class Engine:
             with self.lock:
                 rtts = [x.rtt_ms for x in self.sessions.get(mid, []) if getattr(x, "rtt_ms", None)]
             r = H.radius_for_ping(min(rtts)) if rtts else (0.34 if ble else 0.62 if net else 0.94)
-            out.append((mid, name, r, "member", "bluetooth" if ble else "network" if net else None))
+            out.append((mid, name, r, "member", "network" if net else "bluetooth" if ble else None))
         h = self.hold
         if h is not None and pairing:
             for p in self.hold_ready():
