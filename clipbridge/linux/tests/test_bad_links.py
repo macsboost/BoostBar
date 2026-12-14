@@ -341,6 +341,58 @@ def test_copy_as_a_slow_link_comes_up(two):
     check("copy as a slow link comes up", a, b, ca, cb, started=t0)
 
 
+def test_copy_caught_up_within_two_minutes(two, monkeypatch):
+    """A copy made as the network goes is caught up when it comes back within 2 minutes of the copy (here 25 s),
+    so it can still be pasted; past the window it isn't (the window shortened to 5 s to test that end)."""
+    import clipbridge.engine as E
+    a, ca, b, cb, ds, _ = two
+    t0 = time.time()
+    d = Redialer(a, b, "network", GOOD_WIFI, seed=SEED)
+    ds.append(d)
+    assert wait(lambda: linked(a, b), 10)
+    assert E.CATCH_UP == 120.0
+    d.set_up(False)
+    assert wait(lambda: unlinked(a, b), 5)
+    ca.user_copies("copied as the network went")
+    time.sleep(25)
+    d.set_up(True)
+    assert wait(lambda: cb.text == "copied as the network went", 10), "caught up 25 s later"
+    monkeypatch.setattr(E, "CATCH_UP", 5.0)
+    d.set_up(False)
+    assert wait(lambda: unlinked(a, b), 5)
+    ca.user_copies("too long ago")
+    time.sleep(7)
+    d.set_up(True)
+    assert wait(lambda: linked(a, b), 10)
+    time.sleep(2)
+    assert cb.text == "copied as the network went", "past the window the old copy isn't sent"
+    REPORT.append(f"{'catch-up within 2 minutes':34s} ok  {time.time() - t0:5.1f} s")
+
+
+@pytest.mark.parametrize("first", ["alpha", "bravo"])
+def test_both_copy_while_apart(two, first):
+    """Both machines copy while the network is down, two seconds apart. When it is back, both end with the copy
+    made last, whichever machine made it (the counters tie; the later copy wins, not the machine's id)."""
+    a, ca, b, cb, ds, _ = two
+    t0 = time.time()
+    d = Redialer(a, b, "network", GOOD_WIFI, seed=SEED)
+    ds.append(d)
+    assert wait(lambda: linked(a, b), 10)
+    ca.user_copies("start")
+    assert wait(lambda: cb.text == "start")
+    d.set_up(False)
+    assert wait(lambda: unlinked(a, b), 5)
+    older, newer = (ca, cb) if first == "alpha" else (cb, ca)
+    older.user_copies("made first")
+    time.sleep(2)
+    newer.user_copies("made last")
+    time.sleep(12)                                  # longer than the old 10 s catch-up
+    d.set_up(True)
+    assert wait(lambda: ca.text == cb.text == "made last", 10), (ca.text, cb.text)
+    assert "made first" not in newer.history, "the copy made last is never replaced"
+    check(f"both copy while apart ({first} first)", a, b, ca, cb, started=t0, dialers=ds)
+
+
 def teardown_module(module):
     if os.environ.get("NETSIM_REPORT"):
         print("\n" + "\n".join(REPORT))

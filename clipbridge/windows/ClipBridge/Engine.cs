@@ -18,7 +18,7 @@ namespace ClipBridge
         public const int EagerFiles = 8 * 1024 * 1024;     // files up to this size in all are sent at once; more are sent when pasted
         public const int EagerFileCount = 500, OfferFileCount = 20000;
         public const long OfferMax = 64L * 1024 * 1024 * 1024;   // most that one paste may fetch
-        public const double CatchUp = 10;     // 0.4.21: a copy this new is sent to a member that (re)connects (was the keep time)
+        public const double CatchUp = 120;    // a copy made this recently is sent to a member that (re)connects: 2 minutes from the copy
         public const int ManifestMax = 64 * 1024 * 1024;     // 0.4.20: room for a list of several hundred thousand files
         public const int RichMax = 2 * 1024 * 1024;        // formatting (HTML and RTF together) beyond this is left out
         public const int RichBluetooth = 32 * 1024;        // formatted text bigger than this goes as plain text over Bluetooth
@@ -1293,10 +1293,11 @@ namespace ClipBridge
                     lock (gate) BumpCtr(m.Int("ctr"));      // learn the group's copy counter (a new member starts at 0)
                     if (s.Kind == "network" && s.Pipe.PeerIp != null && m.Int("port") > 0)
                         foreach (var tp in Transports.ToList()) (tp as Lan)?.PeerListening(s.Pipe.PeerIp, (int)m.Int("port"), s);
-                    D lm; byte[] ld; double la;
-                    lock (gate) { lm = latestMeta; ld = latestData; la = latestAt; }
-                    if (lm != null && T.Now() - la < Limits.CatchUp && ForPath(lm, ld, s.Kind, out var hm, out var hd)
-                        && Cmp(lm.Int("ctr"), lm.Str("origin"), m.Int("ctr"), m.Str("origin")) > 0)
+                    D lm; byte[] ld;
+                    lock (gate) { lm = latestMeta; ld = latestData; }
+                    // newer, or made on the same counter while apart: the receiver keeps whichever was made later
+                    if (lm != null && T.NowMs() - lm.Int("ts") < Limits.CatchUp * 1000 && ForPath(lm, ld, s.Kind, out var hm, out var hd)
+                        && (lm.Int("ctr") > m.Int("ctr") || (lm.Int("ctr") == m.Int("ctr") && lm.Str("origin") != m.Str("origin"))))
                         T.Spawn(() => SendToSession(s, hm, hd, null));
                     break;
                 case "start":
@@ -1463,13 +1464,28 @@ namespace ClipBridge
             try { s.SendJson(new D { ["t"] = "ack", ["id"] = tid, ["what"] = what, ["ctr"] = ac }); } catch { }
         }
 
+        /// Whether a copy from another member comes after the newest one here. Order is (ctr, origin), except that
+        /// between two copies with the same counter (made on two machines while they were apart) the one made later
+        /// wins, so a copy just made here isn't replaced by an older one when the link comes back. Call with gate held.
+        bool BeatsApplied(D meta)
+        {
+            long ctr = meta.Int("ctr"); string origin = meta.Str("origin");
+            if (ctr == appliedCtr && origin == appliedOrigin) return false;
+            if (latestMeta != null && ctr == appliedCtr && latestMeta.Int("ctr") == appliedCtr && latestMeta.Str("origin") == appliedOrigin)
+            {
+                long ta = meta.Int("ts"), tb = latestMeta.Int("ts");
+                if (ta != tb) return ta > tb;
+            }
+            return Cmp(ctr, origin, appliedCtr, appliedOrigin) > 0;
+        }
+
         /// Applies a complete, verified copy from another member. Returns what was done.
         string Apply(D meta, byte[] data, string path, string peer, Transfer tr)
         {
             long ctr = meta.Int("ctr"); string origin = meta.Str("origin"), sha = meta.Str("sha256"), what = "applied";
             lock (gate)
             {
-                if (Cmp(ctr, origin, appliedCtr, appliedOrigin) <= 0)
+                if (!BeatsApplied(meta))
                     what = latestMeta != null && latestMeta.Str("sha256") == sha ? "dropped as echo" : "dropped as old";
                 else if (Math.Abs(T.NowMs() - meta.Int("ts")) > KeepSeconds * 1000) what = "dropped as old";
                 else if (latestMeta != null && latestMeta.Str("origin") != origin && T.Now() - latestAt < RepeatSeconds

@@ -32,7 +32,7 @@ EAGER_FILES = 8 * 1024 * 1024           # files up to this size in all are sent 
 EAGER_FILE_COUNT = 500
 OFFER_MAX = 64 * 1024 ** 3              # most that one paste may fetch
 OFFER_FILE_COUNT = 20000
-CATCH_UP = 10.0                         # 0.4.21: a copy this new is sent to a member that (re)connects
+CATCH_UP = 120.0                        # a copy this new is sent to a member that (re)connects: 2 minutes from the copy
 MANIFEST_MAX = 64 * 1024 * 1024         # 0.4.20: room for a list of several hundred thousand files
 RICH_MAX = 2 * 1024 * 1024              # formatting (HTML and RTF together) beyond this is left out
 RICH_BLUETOOTH = 32 * 1024              # formatted text bigger than this goes as plain text over Bluetooth
@@ -1308,8 +1308,10 @@ class Engine:
                         f(ip, int(m["port"]), s)
             lat = self.latest
             lm, ld = self._for_path(lat["meta"], lat["data"], s.kind) if lat else (None, b"")
-            if lat and lm and time.time() - lat["at"] < CATCH_UP and \
-                    (lat["meta"]["ctr"], lat["meta"]["origin"]) > (int(m.get("ctr", 0)), str(m.get("origin", ""))):
+            hc, ho = int(m.get("ctr", 0)), str(m.get("origin", ""))
+            if lat and lm and now_ms() - int(lat["meta"].get("ts", 0)) < CATCH_UP * 1000 and (
+                    lat["meta"]["ctr"] > hc or (lat["meta"]["ctr"] == hc and lat["meta"]["origin"] != ho)):
+                # newer, or made on the same counter while apart: the receiver keeps whichever was made later
                 threading.Thread(target=self._send_to_session, args=(s, lm, ld, None), daemon=True).start()
         elif t == "start":
             size = int(m["size"])
@@ -1474,13 +1476,27 @@ class Engine:
         except Exception:
             pass
 
+    def _beats_applied(self, meta):
+        """Whether a copy from another member comes after the newest one here. Order is (ctr, origin), except that
+        between two copies with the same counter (made on two machines while they were apart) the one made later
+        wins, so a copy just made here isn't replaced by an older one when the link comes back. Lock held."""
+        key = (int(meta["ctr"]), str(meta["origin"]))
+        if key == self.applied:
+            return False
+        lm = self.latest["meta"] if self.latest else None
+        if lm is not None and key[0] == self.applied[0] and (int(lm["ctr"]), str(lm["origin"])) == self.applied:
+            ta, tb = int(meta.get("ts", 0)), int(lm.get("ts", 0))
+            if ta != tb:
+                return ta > tb
+        return key > self.applied
+
     def _apply(self, meta, data, path, peer, tr=None):
         """Applies a complete, verified copy from another member. Returns what was done."""
         key = (int(meta["ctr"]), str(meta["origin"]))
         sha = meta["sha256"]
         learn = None
         with self.lock:
-            if key <= self.applied:
+            if not self._beats_applied(meta):
                 what = "dropped as echo" if self.latest and self.latest["meta"]["sha256"] == sha else "dropped as old"
             elif abs(now_ms() - int(meta.get("ts", 0))) > self.keep_seconds() * 1000:
                 what = "dropped as old"

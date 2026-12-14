@@ -125,7 +125,7 @@ same way the older one stays.
 |---|---|---|
 | `members` | `group_id`, `members` (entries), `removed` (id to ms) | Sent first on every session and on every change. Merge: add unknown entries whose id matches their keys; add unknown removals. A member that finds itself removed leaves the group. |
 | `where` | `lan`, `pub` | 0.4.11, sent after `hello` on every link (network and Bluetooth) and again when this machine's addresses change: where members can reach it over TCP. `lan`: up to 8 `"ip:port"` on its local networks; `pub`: `"ip:port"` forwarded on its router to its listening port, or null (section 8). A member with no network connection to the sender dials those addresses, the local ones first, and again every 30 s; it keeps the last note it got, so it can dial them after the two have parted. |
-| `hello` | `ctr`, `origin`, `port`, `os` | `os` is `mac`, `windows` or `linux` (0.4.3 and later). The newest copy this side has applied. The receiver raises its own copy counter to at least `ctr` (0.4.9: a member that just joined starts at 0, and before this its copies were dropped as old everywhere until it saw a newer copy). If the receiver holds a newer copy younger than 10 s it sends it (0.4.21; before, younger than its keep time, so a restarted machine got a copy made minutes earlier). `port` is the sender's TCP listening port: a member that accepted the connection records that address so it does not dial the same member again while this connection lives. |
+| `hello` | `ctr`, `origin`, `port`, `os` | `os` is `mac`, `windows` or `linux` (0.4.3 and later). The newest copy this side has applied. The receiver raises its own copy counter to at least `ctr` (0.4.9: a member that just joined starts at 0, and before this its copies were dropped as old everywhere until it saw a newer copy). If the receiver holds a newer copy made less than 2 minutes ago (by its `ts`) it sends it, so a copy made while the link was down can still be pasted when it comes back; it also sends a copy with the same counter from a different origin, and the receiver keeps whichever was made later (see Order below). (0.4.21 used 10 s; earlier versions the keep time. The same copy is never sent twice on one connection.) `port` is the sender's TCP listening port: a member that accepted the connection records that address so it does not dial the same member again while this connection lives. |
 | `start` | `id` (16 hex), `ctr`, `origin`, `kind`, `size`, `sha256`, `ts` (ms), and for text `chars`, `words`, `lines`, or for a picture `mime`, `width`, `height` | A copy begins. |
 | `end` | `id` | All pieces sent. |
 | `cancel` | `id` | Either side stops a transfer. |
@@ -140,7 +140,9 @@ same way the older one stays.
 ### Copy rules
 - Only the member where the copy happened sends it, to every member it can reach. Receivers never forward (the
   `hello` catch-up above is the one exception, and the ordering rule makes it loop-free).
-- Order is `(ctr, origin)`. A new local copy takes `ctr = max(seen) + 1`, where seen includes the counters in `hello` and `ack`. A receiver applies a copy only if it is
+- Order is `(ctr, origin)`, except between two copies with the same `ctr` (made on two members while they were
+  apart): the one with the later `ts` comes after, so a copy just made on one machine isn't replaced by an older
+  one when the link comes back; equal `ts` falls back to `origin`. A new local copy takes `ctr = max(seen) + 1`, where seen includes the counters in `hello` and `ack`. A receiver applies a copy only if it is
   greater than the newest it has applied and `ts` is within the keep time; it writes the clipboard only after the
   whole copy arrived and the SHA-256 matches.
 - Keep time: each member keeps the newest copy in memory for 2 minutes by default, as Apple's own clipboard sync
