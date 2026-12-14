@@ -937,7 +937,7 @@ namespace ClipBridge
                 lock (gate) ss = sessions.TryGetValue(id, out var l) ? l.ToList() : new List<Session>();
                 bool ble = ss.Any(x => x.Kind == "bluetooth"), net = ss.Any(x => x.Kind == "network");
                 var rtts = ss.Where(x => x.RttMs.HasValue).Select(x => x.RttMs.Value).ToList();
-                o.Add(new RadarBlip { Key = id, Label = m.Str("name"), Kind = "member", Link = ble ? "bluetooth" : net ? "network" : null,
+                o.Add(new RadarBlip { Key = id, Label = m.Str("name"), Kind = "member", Link = net ? "network" : ble ? "bluetooth" : null,
                                       Radius = rtts.Count > 0 ? Hold.RadiusForPing(rtts.Min()) : ble ? 0.34 : net ? 0.62 : 0.94 });
             }
             var h = HoldOpen;
