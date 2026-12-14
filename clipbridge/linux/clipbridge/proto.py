@@ -152,6 +152,17 @@ class Session:
         self.sent_bytes = self.recv_bytes = 0
         self.last_recv = self.last_ping = time.time()
         self.tracer = None            # set while a Bluetooth trace runs: tracer(where, detail)
+        self._copies = set()          # ids of the copies started on this connection
+        self._cl = threading.Lock()
+
+    def claim_copy(self, cid) -> bool:
+        """True the first time a copy is started on this connection, False after: a late hello's catch-up must not
+        send again a copy already going, or the receiver gets both mixed into one and refuses it as too long."""
+        with self._cl:
+            if cid in self._copies:
+                return False
+            self._copies.add(cid)
+            return True
 
     @property
     def kind(self):

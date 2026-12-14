@@ -1931,6 +1931,11 @@ final class Engine {
 
     private func sendToSession(_ s: Session, _ meta: [String: Any], _ data: Data, _ tr: Transfer?) {
         let peer = tr?.peers[s.peerId]
+        guard s.claimCopy(strv(meta["id"])) else {
+            // already going on this connection (a catch-up got there first): the copy arrives once, from that send
+            if let peer { peer.done = data.count; peer.state = "done" }
+            return
+        }
         let t0 = now()
         do {
             var start = meta

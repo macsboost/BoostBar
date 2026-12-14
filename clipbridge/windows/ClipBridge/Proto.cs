@@ -172,6 +172,11 @@ namespace ClipBridge
         public DateTime LastRecv = DateTime.UtcNow, LastPing = DateTime.UtcNow;
         public DateTime PingDone = DateTime.MinValue;    // when the last keepalive ping actually went out
         public double? RttMs;                            // 0.4.21: its round trip, for the radar
+        readonly HashSet<string> copies = new HashSet<string>();    // ids of the copies started on this connection
+
+        /// True the first time a copy is started on this connection, false after: a late hello's catch-up must not
+        /// send again a copy already going, or the receiver gets both mixed into one and refuses it as too long.
+        public bool ClaimCopy(string id) { lock (copies) return copies.Add(id); }
         public Action<string, string> Tracer;
         public string RemoteListen;          // "ip:port" the member at the other end listens on, from its hello      // set while a Bluetooth trace runs: Tracer(where, detail)
 

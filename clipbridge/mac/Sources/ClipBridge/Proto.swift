@@ -233,6 +233,15 @@ final class Session {
     var lastPing = Date()
     var pingDone = Date.distantPast    // when the last keepalive ping actually went out
     var rttMs: Double?                 // round trip of the last keepalive ping, for the hover panel
+    private var copies = Set<String>() // ids of the copies started on this connection
+    private let cl = NSLock()
+
+    /// True the first time a copy is started on this connection, false after: a late hello's catch-up must not send
+    /// again a copy already going, or the receiver gets both mixed into one and refuses it as too long.
+    func claimCopy(_ id: String) -> Bool {
+        cl.lock(); defer { cl.unlock() }
+        return copies.insert(id).inserted
+    }
 
     func counters() -> String {
         String(format: "in %d B, out %d B, last heard %.0f s ago", recvBytes, sentBytes, Date().timeIntervalSince(lastRecv))

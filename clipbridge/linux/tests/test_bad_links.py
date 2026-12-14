@@ -322,6 +322,25 @@ def test_spotty_bluetooth_only(two):
     check("spotty bluetooth, 40 KB", a, b, ca, cb, started=t0, dialers=ds)
 
 
+def test_copy_as_a_slow_link_comes_up(two):
+    """A 150 KB copy made the moment a Bluetooth link comes up, whose replies take 2.5 s. The other side's hello
+    lands while the copy is still going; it must not set off a second send of the same copy on the same link
+    (both used to arrive mixed into one and be refused as too long, so the copy never came)."""
+    a, ca, b, cb, ds, _ = two
+    t0 = time.time()
+    from netsim import SimLink
+    link = SimLink(a, b, "bluetooth", GOOD_BLE, GOOD_BLE.scaled(latency=2.5), seed=SEED)
+    assert wait(lambda: a.has_session(b.me["id"], "bluetooth"), 10)
+    text = "race " * 30000
+    ca.user_copies(text)
+    assert wait(lambda: cb.text == text, 20), "the copy arrives"
+    assert not [l for l in whats(b, "failed") if l.get("note") == "too long"]
+    starts = [l for l in a.log_lines if l.get("what") == "sent"]
+    assert len(starts) == 1, starts
+    link.reset()
+    check("copy as a slow link comes up", a, b, ca, cb, started=t0)
+
+
 def teardown_module(module):
     if os.environ.get("NETSIM_REPORT"):
         print("\n" + "\n".join(REPORT))
