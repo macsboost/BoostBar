@@ -326,6 +326,19 @@ def snapshot(out):
         sp.draw(cr)
         cr.restore()
     surf.write_to_png(os.path.join(out, 'bar_styles.png'))
+    # the paperclip's looks: linked by network (white), Bluetooth alone (blue), a copy to paste (green), mid-transfer
+    from .clipbridge_host import paperclip, transfer_bar
+    surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, 4 * 80 * 3, 26 * 3)
+    cr = cairo.Context(surf)
+    cr.set_source_rgb(0.13, 0.13, 0.13)
+    cr.paint()
+    cr.scale(3, 3)
+    for k, rgba in enumerate([(0.92, 0.92, 0.92, 1), (0.24, 0.76, 1.0, 1), (0.20, 0.78, 0.35, 1), (0.92, 0.92, 0.92, 1)]):
+        x = k * 80 + 20
+        paperclip(cr, x, 13 - 9, rgba)
+        if k == 3:
+            transfer_bar(cr, x, 13, 0.45, 2.4e6, False)
+    surf.write_to_png(os.path.join(out, 'clip_states.png'))
     # the holiday lights, each bulb kind, over a desktop-ish background
     for bulb, palette, pattern in (('c9', 'classic', 'steady'), ('mini', 'candy', 'chase'), ('globe', 'warm', 'flicker')):
         e = lights.LightsEngine()

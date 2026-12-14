@@ -29,6 +29,12 @@ namespace BoostBar
         public static bool Enabled { get => Prefs.GetBool("clipBridgeEnabled", false); set => Prefs.SetBool("clipBridgeEnabled", value); }
         /// The paperclip piece on the strip (on by default once ClipBridge is).
         public static bool ShowInBar { get => Prefs.GetBool("clipBridgeShowInBar", true); set => Prefs.SetBool("clipBridgeShowInBar", value); }
+        /// Settings ▸ ClipBridge ▸ Enable Bluetooth (on by default). Off: Bluetooth isn't used at all, network only.
+        public static bool Bluetooth { get => Prefs.GetBool("clipBridgeBluetooth", true); set => Prefs.SetBool("clipBridgeBluetooth", value); }
+        /// A transfer that takes a while opens the paperclip's hover by itself, with its progress pie (on by default).
+        public static bool PopUpTransfers { get => Prefs.GetBool("clipBridgePopUpTransfers", true); set => Prefs.SetBool("clipBridgePopUpTransfers", value); }
+        /// A transfer's progress bar and speed beside the paperclip on the strip (off by default).
+        public static bool ProgressInBar { get => Prefs.GetBool("clipBridgeProgressInBar", false); set => Prefs.SetBool("clipBridgeProgressInBar", value); }
 
         static string BetaLock => @"Local\ClipBridgeBeta-" + Environment.UserName;
 
@@ -49,6 +55,9 @@ namespace BoostBar
         public Func<Rectangle?> AnchorRect;
         public Func<bool> NoticeAbove;
         public Action HoverFrame;
+        /// Set by the app: open (true) or let go of (false) the paperclip's hover for a transfer that takes a while.
+        public Action<bool> AutoHover;
+        bool autoShown;
         bool hoverOpen;
         public bool HoverOpen { get => hoverOpen; set { hoverOpen = value; if (value) { lastFrame = clock.Elapsed.TotalSeconds; anim.Start(); } else anim.Stop(); } }
 
@@ -117,6 +126,17 @@ namespace BoostBar
 
         public void SetEnabled(bool on) { Enabled = on; Apply(); }
 
+        /// Bluetooth on or off: off, the transport stops advertising and scanning and the links are made again (network only).
+        public void SetBluetooth(bool on)
+        {
+            Bluetooth = on;
+            if (Engine == null) return;
+            Engine.Store.Set("bluetooth", on);
+            if (on && ble == null) ble = new Ble(Engine);
+            var e = Engine; T.Spawn(e.Woke);
+            Changed?.Invoke(false);
+        }
+
         void Start()
         {
             var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
@@ -124,14 +144,15 @@ namespace BoostBar
             var dir = File.Exists(Path.Combine(beta, "state.json")) ? beta : Path.Combine(local, "BoostBar", "ClipBridge");
             var store = new Store(dir, Environment.UserName + " on " + Environment.MachineName, "windows");
             store.Set("enabled", true);                     // BoostBar may have quit while it was switched off
+            store.Set("bluetooth", Bluetooth);              // read by the Bluetooth transport: off, it advertises and scans for nothing
             clip = new ClipboardWatcher();
             Engine = new Engine(store, clip, this) { LogPath = Path.Combine(dir, "log.jsonl"), EchoSeconds = 15 };
             clip.Engine = Engine;
             notice = new StripNoticeForm(Engine) { AnchorRect = () => AnchorRect?.Invoke(), Above = () => NoticeAbove?.Invoke() ?? true };
-            clip.OnPaste = i => notice.Show(i);
+            clip.OnPaste = i => { if (i.Transfer != null && PopUpTransfers) return; notice.Show(i); };   // the hover's pie shows a transfer
             Application.ApplicationExit += (s, a) => clip.FlushOnExit();
             lan = new Lan(Engine);
-            ble = new Ble(Engine);
+            ble = Bluetooth ? new Ble(Engine) : null;      // off: not even made
             portmap = new PortMapper(Engine, Engine.ListenPort);
             Engine.PortMap = portmap;
             Engine.Log(new D { ["what"] = "started", ["note"] = "ClipBridge in BoostBar " + Application.ProductVersion + ", " + Environment.OSVersion });
@@ -174,6 +195,29 @@ namespace BoostBar
 
         public bool PieceGlow => Running && clip != null && clip.HoldsRemote;
 
+        /// How the other machines are linked: "network" if any is by network, "bluetooth" if the only links are
+        /// Bluetooth, null with none. The paperclip rests white on the network and blue on Bluetooth alone.
+        public string PieceLink
+        {
+            get
+            {
+                if (!Running) return null;
+                bool net = false, bt = false;
+                foreach (var l in Engine.LinkKinds()) { bt |= l.Item3; net |= l.Item4; }   // (id, name, Bluetooth, network)
+                return net ? "network" : bt ? "bluetooth" : null;
+            }
+        }
+
+        /// The transfer that opens the hover by itself: running for more than half a second, or one that did and ended
+        /// in the last 2.5 s (so its pie is seen to finish).
+        Transfer PopUpTransfer()
+        {
+            if (!PopUpTransfers || !Running) return null;
+            var t = Engine.ActiveTransfer();
+            if (t != null) return T.Now() - t.Started > 0.5 ? t : null;
+            return Engine.RecentTransfers().FirstOrDefault(x => x.Finished.HasValue && T.Now() - x.Finished.Value < 2.5 && x.Finished.Value - x.Started > 0.5);
+        }
+
         /// The transfer the piece shows: one running for more than 0.3 s, or one that ended in the last second.
         public Transfer PieceTransfer()
         {
@@ -183,6 +227,9 @@ namespace BoostBar
             return Engine.RecentTransfers().Where(x => x.Finished.HasValue && T.Now() - x.Finished.Value < 1.0 && x.Finished.Value - x.Started > 0.3)
                 .OrderByDescending(x => x.Finished.Value).FirstOrDefault();
         }
+
+        /// Bytes a second for the bar's speed: now while it runs, the average once it has ended.
+        public static double PieceRate(Transfer t) => t.State == "active" ? t.Rate() : t.AvgRate();
 
         string lastLook = "", lastShown = "", lastStatus = "", lastRunning = "";
         double statusAt, betaCheckedAt;
@@ -195,9 +242,11 @@ namespace BoostBar
                 betaCheckedAt = clock.Elapsed.TotalSeconds;
                 if (System.Threading.Mutex.TryOpenExisting(BetaLock, out var m)) m.Dispose(); else Apply();
             }
-            var t = PieceTransfer();
+            var pop = PopUpTransfer() != null;
+            if (pop != autoShown) { autoShown = pop; AutoHover?.Invoke(pop); }
+            var t = ProgressInBar ? PieceTransfer() : null;
             var shown = ShowsPiece.ToString();
-            var look = shown + "|" + PieceState + "|" + PieceGlow + "|" + (t == null ? "" : $"{(int)(t.Fraction * 44)}|{t.Direction}|{t.State}");
+            var look = shown + "|" + PieceState + "|" + PieceGlow + "|" + PieceLink + "|" + (t == null ? "" : $"{(int)(t.Fraction * 76)}|{t.Direction}|{t.State}|{(int)(PieceRate(t) / 10240)}");
             if (look != lastLook)
             {
                 var layout = shown != lastShown;

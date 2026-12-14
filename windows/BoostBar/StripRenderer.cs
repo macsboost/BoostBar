@@ -120,6 +120,10 @@ namespace BoostBar
         /// ClipBridge's paperclip: shown; "ready", "alone" (no other machine linked), "paused" or "off"; green while a
         /// copy from another machine is ready to paste; and during a transfer, how far along (filled inside the icon).
         public bool ShowClip, ClipGlow, ClipFailed; public string ClipState = "ready", ClipDirection = "send"; public double? ClipBar;
+        /// How the other machines are linked: "network" (the clip rests white), "bluetooth" alone (blue), or null; and
+        /// the transfer's speed (bytes a second) under its bar.
+        public string ClipLink; public double ClipRate;
+        const float ClipBarWidth = 38, ClipBarGap = 3;
         public RectangleF ClipRect;
         public RectangleF LightSwitchRect, SnowSwitchRect;
         const float SparkWidth = 16, WeatherGlyphWidth = 15;
@@ -218,7 +222,7 @@ namespace BoostBar
                 case Segment.Thermal: a = (0.75f, 0.75f); break;
                 case Segment.Boost: a = (0.5f, 0.5f); break;
                 case Segment.Weather: a = (1f, 2f); break;
-                case Segment.ClipBridge: a = (0.25f, ClipBar.HasValue ? -0.5f : 0.25f); break;
+                case Segment.ClipBridge: a = (0.25f, ClipBar.HasValue ? 0f : 0.25f); break;
                 case Segment.Lights: a = (0.5f, 0.5f); break;
                 default: a = (0f, 0f); break;
             }
@@ -384,7 +388,7 @@ namespace BoostBar
                     case Segment.ClipBridge:
                         if (!ShowClip) break;
                         Gap(Segment.ClipBridge); Label("CLP");
-                        ClipRect = new RectangleF(x, 0, 8 + (ClipBar.HasValue ? 29 : 0), h);   // the clip's ink is 8 wide; a transfer's bar sits beside it
+                        ClipRect = new RectangleF(x, 0, 8 + (ClipBar.HasValue ? ClipBarGap + ClipBarWidth : 0), h);   // the clip's ink is 8 wide; a transfer's bar sits beside it
                         x = ClipRect.Right;
                         break;
                     case Segment.Weather:
@@ -1026,10 +1030,15 @@ namespace BoostBar
         /// ClipBridge's paperclip (the beta's tray icon): green while a copy from another machine is ready to paste, dim with
         /// no machine linked, struck through while paused, and during a transfer the bar filling inside the icon.
         /// The paperclip standing upright, as on the Mac: drawn on a 24-point grid into an 18-point box whose 5 points of
-        /// air on the left are left out, so the ink starts at the piece's left edge. A transfer's bar sits to its right.
+        /// air on the left are left out, so the ink starts at the piece's left edge. It rests white while another machine
+        /// is linked by the network, blue when the only links are Bluetooth, dim with none, green while a copy from
+        /// another machine is ready to paste. With progress in the bar on, a transfer's bar sits to its right, filling
+        /// left to right, with the speed under it.
         void DrawClip(Graphics g, RectangleF r, Color ink)
         {
-            var color = ClipGlow ? Palette.SystemGreen : ClipState == "ready" ? ink : Color.FromArgb((int)(ink.A * 0.45), ink);
+            var color = ClipGlow ? Palette.SystemGreen
+                : ClipState != "ready" ? Color.FromArgb((int)(ink.A * 0.45), ink)
+                : ClipLink == "bluetooth" ? Color.FromArgb(62, 194, 255) : ink;
             var st = g.Save();
             g.TranslateTransform(r.X - 5, (BandHeight - 18) / 2f);
             g.ScaleTransform(18f / 24f, 18f / 24f);
@@ -1052,13 +1061,29 @@ namespace BoostBar
                     g.DrawLine(pen, r.X - 1, (BandHeight - 18) / 2f + 16, r.X + 9, (BandHeight - 18) / 2f + 2);
             if (!ClipBar.HasValue) return;
             var bad = ClipFailed;
-            var f = new RectangleF(r.X + 11, BandHeight / 2f - 4, 26, 8);
+            // the bar in the upper half, the speed under it
+            var f = new RectangleF(r.X + 8 + ClipBarGap, BandHeight / 2f - 7, ClipBarWidth, 6);
             using (var pen = new Pen(bad ? Color.FromArgb(255, 59, 48) : Color.FromArgb((int)(ink.A * 0.6), ink), 1))
-            using (var frame = RoundRect(f, 2)) g.DrawPath(pen, frame);
+            using (var frame = RoundRect(new RectangleF(f.X + 0.5f, f.Y + 0.5f, f.Width - 1, f.Height - 1), 2)) g.DrawPath(pen, frame);
             var w = (f.Width - 3) * (float)Math.Max(0, Math.Min(1, ClipBar.Value));
-            var bx = ClipDirection == "send" ? f.X + 1.5f : f.Right - 1.5f - w;
-            if (w >= 2)
-                using (var b = new SolidBrush(bad ? Color.FromArgb(255, 59, 48) : Color.FromArgb(0, 120, 215))) FillRound(g, b, new RectangleF(bx, f.Y + 1.5f, w, f.Height - 3), 1);
+            if (w >= 1)
+                using (var b = new SolidBrush(bad ? Color.FromArgb(255, 59, 48) : Color.FromArgb(0, 120, 215))) FillRound(g, b, new RectangleF(f.X + 1.5f, f.Y + 1.5f, w, f.Height - 3), 1);
+            var speed = ClipRateText(ClipRate);
+            using (var b = new SolidBrush(bad ? Color.FromArgb(255, 59, 48) : Color.FromArgb((int)(ink.A * 0.85), ink)))
+            {
+                var sz = g.MeasureString(speed, ClipSpeedFont, PointF.Empty, Typo);
+                g.DrawString(speed, ClipSpeedFont, b, f.X + (f.Width - sz.Width) / 2, BandHeight / 2f, Typo);
+            }
+        }
+
+        static readonly Font ClipSpeedFont = new Font("Segoe UI Semibold", 8f, GraphicsUnit.Pixel);
+
+        /// A transfer's speed, short: "640 kB/s", "12.4 MB/s".
+        public static string ClipRateText(double bytesPerSecond)
+        {
+            var v = Math.Max(0, bytesPerSecond);
+            if (v >= 1000000) return (v / 1000000).ToString(v >= 100000000 ? "0" : "0.0", System.Globalization.CultureInfo.InvariantCulture) + " MB/s";
+            return (v / 1000).ToString("0", System.Globalization.CultureInfo.InvariantCulture) + " kB/s";
         }
 
         void DrawWeather(Graphics g, RectangleF r, Color ink)

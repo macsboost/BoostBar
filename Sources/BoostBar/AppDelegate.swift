@@ -213,6 +213,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private lazy var settingsWindow = SettingsWindow(app: self)
 
     private var hoverTarget: StatusGraphView.Target?
+    /// The paperclip's hover was opened by a transfer, not the pointer.
+    private var clipHoverAuto = false
     private var hoverTimer: Timer?
     private var menuIsOpen = false
     private let statusMenu = NSMenu()
@@ -292,6 +294,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         clipBridge.anchor = { [weak self] in
             guard let self, self.graphView.showClip else { return nil }
             return self.graphView.screenRect(for: .clipbridge)
+        }
+        // a transfer that takes a while opens the paperclip's hover with its pie (Settings ▸ ClipBridge), and lets it go
+        // a moment after it ends unless the pointer is on the paperclip or the panel
+        clipBridge.autoHover = { [weak self] open in
+            guard let self, self.graphView.showClip else { return }
+            if open {
+                guard !self.menuIsOpen, self.hoverTarget == nil || self.hoverTarget == .clipbridge else { return }
+                self.hoverTimer?.invalidate()
+                self.hoverTarget = .clipbridge
+                self.clipHoverAuto = true
+                self.showHover(.clipbridge)
+            } else if self.clipHoverAuto {
+                self.clipHoverAuto = false
+                let p = NSEvent.mouseLocation
+                let onClip = self.graphView.screenRect(for: .clipbridge)?.insetBy(dx: -4, dy: -4).contains(p) ?? false
+                if self.hoverTarget == .clipbridge && !onClip && !HoverPanel.shared.contains(p) { self.hideHover() }
+            }
         }
         clipBridge.hoverFrame = { [weak self] in
             guard let self, self.hoverTarget == .clipbridge, HoverPanel.shared.isVisible, let c = clipBridge.hoverContent() else { return }
@@ -1773,6 +1792,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         graphView.showClip = cb.showsPiece
         graphView.clipState = cb.pieceState
         graphView.clipGlow = cb.pieceGlow
+        graphView.clipLink = cb.pieceLink
         graphView.clipBar = cb.pieceBar
         #endif
     }

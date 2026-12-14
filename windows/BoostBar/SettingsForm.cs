@@ -358,7 +358,13 @@ namespace BoostBar
             var notices = new[] { "every", "slow", "off" };
             p.Popup("Notice", new[] { "Every copy and paste", "Only transfers over 1 second", "Off" },
                     () => Math.Max(0, Array.IndexOf(notices, e.PasteNotice)), i => e.Store.Set("paste_notice", notices[i]));
-            p.Note("A copy from another machine turns the paperclip green while it's ready to paste.");
+            p.Note("The paperclip rests white while another machine is linked by the network, and blue when the only links are Bluetooth. A copy from another machine turns it green while it's ready to paste.");
+
+            p.Header("Transfers");
+            p.Check("Pop up a transfer's progress", () => ClipBridgeHost.PopUpTransfers, on => ClipBridgeHost.PopUpTransfers = on);
+            p.Note("A transfer that takes more than a moment opens the paperclip's hover by itself, with a pie of its progress, its speed and the time left. It closes a couple of seconds after the transfer ends.");
+            p.Check("Show transfer progress on the taskbar", () => ClipBridgeHost.ProgressInBar, on => { ClipBridgeHost.ProgressInBar = on; cb.Apply(); });
+            p.Note("A small bar beside the paperclip, filling left to right, with the speed under it.");
 
             p.Header("Big Files");
             var sizes = global::ClipBridge.Limits.NetworkChoicesMB;
@@ -368,6 +374,8 @@ namespace BoostBar
             p.Note("Small copies travel as soon as you copy. Bigger files wait on this PC until you paste them on another machine.");
 
             p.Header("Connection");
+            p.Check("Enable Bluetooth", () => ClipBridgeHost.Bluetooth, on => cb.SetBluetooth(on));
+            p.Note("Off: ClipBridge doesn't use Bluetooth at all, and copies go over the network only.");
             var routes = new[] { "auto", "network", "bluetooth" };
             p.Popup("Send by", new[] { "Fastest connection", "Network only", "Bluetooth only" },
                     () => Math.Max(0, Array.IndexOf(routes, e.RouteMode)), i => e.Store.Set("route_mode", routes[i]));

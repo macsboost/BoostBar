@@ -34,6 +34,8 @@ final class HoverPanel {
     private let panel: NSPanel
     private let chart = HoverChartView(frame: .zero)
     private(set) var isVisible = false
+    /// Whether a screen point is on the open panel.
+    func contains(_ p: NSPoint) -> Bool { isVisible && panel.frame.contains(p) }
 
     private init() {
         panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 400, height: 240),

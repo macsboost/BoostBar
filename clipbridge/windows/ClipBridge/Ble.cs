@@ -80,6 +80,8 @@ namespace ClipBridge
         List<string> Wanted()
         {
             var ids = new List<string>();
+            // Bluetooth switched off on this machine (BoostBar's Enable Bluetooth): advertise and scan for nothing
+            if (e.Store.Get("bluetooth") is bool on && !on) return ids;
             var hu = e.HoldBleUuid();
             if (hu != null) ids.Add(hu);                    // 0.4.21: pairing screen open
             var secret = e.GroupSecret();

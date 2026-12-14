@@ -94,6 +94,21 @@ final class ClipBridgeHost: NSObject, EngineUI {
         get { d.object(forKey: "clipBridgeShowInBar") as? Bool ?? true }
         set { d.set(newValue, forKey: "clipBridgeShowInBar") }
     }
+    /// Settings ▸ ClipBridge ▸ Enable Bluetooth (on by default). Off: Bluetooth isn't used at all, network only.
+    static var bluetooth: Bool {
+        get { d.object(forKey: "clipBridgeBluetooth") as? Bool ?? true }
+        set { d.set(newValue, forKey: "clipBridgeBluetooth") }
+    }
+    /// A transfer that takes a while opens the paperclip's hover by itself, with its progress pie (on by default).
+    static var popUpTransfers: Bool {
+        get { d.object(forKey: "clipBridgePopUpTransfers") as? Bool ?? true }
+        set { d.set(newValue, forKey: "clipBridgePopUpTransfers") }
+    }
+    /// A transfer's progress bar and speed beside the paperclip in the menu bar (off by default).
+    static var progressInBar: Bool {
+        get { d.bool(forKey: "clipBridgeProgressInBar") }
+        set { d.set(newValue, forKey: "clipBridgeProgressInBar") }
+    }
 
     private(set) var engine: Engine?
     private(set) var clip: ClipboardWatcher?
@@ -114,6 +129,9 @@ final class ClipBridgeHost: NSObject, EngineUI {
     /// The hover is open on the paperclip: redraw it (the radar's sweep, a transfer's progress).
     var hoverFrame: (() -> Void)?
     var hoverOpen = false { didSet { if hoverOpen != oldValue { setHoverTimer() } } }
+    /// Set by the app: open (true) or let go of (false) the paperclip's hover for a transfer that takes a while.
+    var autoHover: ((Bool) -> Void)?
+    private var autoShown = false
 
     var running: Bool { engine != nil && !quiet }
     var betaRunning: Bool { !NSRunningApplication.runningApplications(withBundleIdentifier: Self.betaID).isEmpty }
@@ -171,6 +189,17 @@ final class ClipBridgeHost: NSObject, EngineUI {
         apply()
     }
 
+    /// Bluetooth on or off: off, the transport stops advertising and scanning and the links are made again (network only).
+    func setBluetooth(_ on: Bool) {
+        Self.bluetooth = on
+        guard let e = engine else { return }
+        e.store.set("bluetooth", on)
+        if on && ble == nil { ble = Ble(engine: e) }
+        ble?.groupChanged()
+        spawn { e.woke() }
+        changed(layout: false)
+    }
+
     private func start() {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         let beta = support.appendingPathComponent("ClipBridge Beta")
@@ -178,13 +207,14 @@ final class ClipBridgeHost: NSObject, EngineUI {
             ? beta : support.appendingPathComponent("BoostBar/ClipBridge")
         let store = Store(dir: dir, name: "\(NSUserName()) on \(Host.current().localizedName ?? "Mac")", platform: "mac")
         store.set("enabled", true)              // BoostBar may have quit while it was switched off
+        store.set("bluetooth", Self.bluetooth)  // read by the Bluetooth transport: off, it advertises and scans for nothing
         ClipboardWatcher.cleanReceived(olderThan: 0)
         let clip = ClipboardWatcher()
         let e = Engine(store: store, clip: clip, ui: self)
         e.logURL = dir.appendingPathComponent("log.jsonl")
         clip.engine = e
         let lan = Lan(engine: e)
-        let ble = Ble(engine: e)
+        let ble = Self.bluetooth ? Ble(engine: e) : nil     // off: not even made, so it never asks for Bluetooth
         let pm = PortMapper(engine: e, port: lan.tcpPort)
         e.portmap = pm
         clip.onPaste = { [weak self] info in self?.showNotice(info) }
@@ -232,6 +262,14 @@ final class ClipBridgeHost: NSObject, EngineUI {
 
     var pieceGlow: Bool { running && (clip?.holdsRemote ?? false) }
 
+    /// How the other machines are linked: "network" if any is by network, "bluetooth" if the only links are Bluetooth,
+    /// nil with none. The paperclip rests white on the network and blue on Bluetooth alone.
+    var pieceLink: String? {
+        guard running, let e = engine else { return nil }
+        let kinds = Set(e.linkInfo().flatMap { $0.links.map(\.kind) })
+        return kinds.contains("network") ? "network" : kinds.contains("bluetooth") ? "bluetooth" : nil
+    }
+
     /// The transfer the bar shows: one running for more than 0.3 s, or one that ended in the last second.
     private func shownTransfer() -> Transfer? {
         guard running, let e = engine else { return nil }
@@ -242,8 +280,21 @@ final class ClipBridgeHost: NSObject, EngineUI {
         }.max { ($0.finished ?? 0) < ($1.finished ?? 0) }
     }
 
-    var pieceBar: (fraction: Double, direction: String, state: String)? {
-        shownTransfer().map { ($0.fraction, $0.direction, $0.state) }
+    /// The bar beside the paperclip, when Settings has it on: how far, which way, how it ended, and bytes a second.
+    var pieceBar: (fraction: Double, direction: String, state: String, rate: Double)? {
+        guard Self.progressInBar else { return nil }
+        return shownTransfer().map { ($0.fraction, $0.direction, $0.state, $0.state == "active" ? $0.rate() : $0.avgRate()) }
+    }
+
+    /// The transfer that opens the hover by itself: running for more than half a second, or one that did and ended
+    /// in the last 2.5 s (so its pie is seen to finish).
+    private func popUpTransfer() -> Transfer? {
+        guard Self.popUpTransfers, running, let e = engine else { return nil }
+        if let t = e.activeTransfer() { return now() - t.started > 0.5 ? t : nil }
+        return e.recentTransfers().first { t in
+            guard let f = t.finished else { return false }
+            return now() - f < 2.5 && f - t.started > 0.5
+        }
     }
 
     private var lastLook = ""
@@ -253,9 +304,12 @@ final class ClipBridgeHost: NSObject, EngineUI {
 
     private func tick() {
         noticeTick()
+        let pop = popUpTransfer() != nil
+        if pop != autoShown { autoShown = pop; autoHover?(pop) }
         let bar = pieceBar
         let size = "\(showsPiece)|\(bar == nil)"        // what changes the piece's width
-        let look = size + "|\(pieceState)|\(pieceGlow)|" + (bar.map { "\(Int($0.fraction * 200))|\($0.direction)|\($0.state)" } ?? "")
+        let look = size + "|\(pieceState)|\(pieceGlow)|\(pieceLink ?? "")|"
+            + (bar.map { "\(Int($0.fraction * 200))|\($0.direction)|\($0.state)|\(Int($0.rate / 10240))" } ?? "")
         if look != lastLook {
             let layout = size != lastSize
             lastLook = look
@@ -685,6 +739,7 @@ final class ClipBridgeHost: NSObject, EngineUI {
         guard let e = engine else { return }
         let mode = e.pasteNotice
         if mode == "off" || (mode == "slow" && info.transfer == nil) { return }
+        if info.transfer != nil && Self.popUpTransfers { return }     // the hover's pie shows it instead
         notice.info = info
         notice.shownAt = Date()
         notice.endedAt = nil
@@ -807,7 +862,7 @@ final class ClipNoticeView: NSView {
 
 /// The radar: the machines in range with a phosphor sweep. The distance from the middle is the last ping (1 ms near
 /// the middle, 300 ms at the edge) or, for machines not yet paired, the Bluetooth signal strength; the angle is fixed
-/// per machine and means nothing. Green is Bluetooth, blue the network, grey away. On the pairing screen, machines that
+/// per machine and means nothing. Blue is Bluetooth alone, green the network, grey away. On the pairing screen, machines that
 /// could pair (and machines showing a code) are amber and bright, and machines already in the group very dim.
 final class ClipRadar {
     static let blue = NSColor(srgbRed: 0.24, green: 0.76, blue: 1, alpha: 1)
@@ -867,7 +922,7 @@ final class ClipRadar {
         e.radar(pairing: pairing).map { b in
             var h: UInt32 = 2166136261
             for c in b.key.utf8 { h = (h ^ UInt32(c)) &* 16777619 }
-            let color = b.kind != "member" ? Self.amber : b.link == "bluetooth" ? Self.green : Self.blue
+            let color = b.kind != "member" ? Self.amber : b.link == "bluetooth" ? Self.blue : Self.green
             return Blip(key: b.key, label: b.label, a: CGFloat(h % 3600) / 3600 * 2 * .pi, r: b.radius, color: color,
                         cap: pairing && b.kind == "member" ? 0.22 : 1, away: b.link == nil)
         }

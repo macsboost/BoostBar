@@ -134,7 +134,8 @@ namespace BoostBar
                 if (variant == 2 && !light) { s.CpuStyle = 2; s.GpuBarColor = Color.FromArgb(10, 132, 255); s.MemBarColor = Color.FromArgb(191, 90, 242); }
                 s.LitKeys.Add("a");
                 s.ShowClip = true; s.ShowLights = true;                 // the paperclip (mid-transfer in the second) and the light switch
-                if (variant == 1) { s.ClipBar = 0.45; s.ClipDirection = "send"; }
+                if (variant == 1) { s.ClipBar = 0.45; s.ClipDirection = "recv"; s.ClipRate = 2400000; }
+                if (variant == 0) s.ClipLink = "bluetooth";
                 if (variant == 2) s.ClipState = "paused";
                 if (variant < 2) { s.SantaMode = 1; s.SantaSwing = variant == 1 ? -0.9f : 0; }   // the Santa hat on the eyes: at rest, and with the pom swung over them
                 if (variant == 1)

@@ -187,8 +187,13 @@ final class StatusGraphView: NSView {
     var clipState = "ready"
     /// Green while the clipboard holds a copy from another machine.
     var clipGlow = false
-    /// During a transfer: how far along, "send" or "recv", and "active", "done", "failed" or "cancelled".
-    var clipBar: (fraction: Double, direction: String, state: String)?
+    /// How the other machines are linked: "network" (the clip rests white), "bluetooth" alone (blue), or nil.
+    var clipLink: String?
+    /// During a transfer, when Settings shows it in the bar: how far along, "send" or "recv", "active", "done",
+    /// "failed" or "cancelled", and bytes a second.
+    var clipBar: (fraction: Double, direction: String, state: String, rate: Double)?
+    /// The transfer bar beside the clip: its width, and the gap between them.
+    static let clipBarWidth: CGFloat = 38, clipBarGap: CGFloat = 3
     private(set) var clipRect = NSRect.zero
     var onClipClick: (() -> Void)?
     var onSnowClick: (() -> Void)?
@@ -523,7 +528,7 @@ final class StatusGraphView: NSView {
         case .thermal: a = (1.25, 1.25)
         case .boost: a = gauge(boostPlate)
         case .weather: a = (1, 1)
-        case .clipbridge: a = (0.25, clipBar == nil ? 0.25 : -0.5)
+        case .clipbridge: a = (0.25, clipBar == nil ? 0.25 : 0)
         case .lights: a = (1, 0)
         }
         if labelled { a.l = labelAir(labelText(seg)) }     // the stacked label comes first
@@ -697,7 +702,7 @@ final class StatusGraphView: NSView {
                 if showClip {
                     gap(.clipbridge)
                     label("CLP")
-                    clipRect = NSRect(x: x, y: 0, width: 8 + (clipBar == nil ? 0 : 29), height: h)   // the clip's own ink is 8 wide
+                    clipRect = NSRect(x: x, y: 0, width: 8 + (clipBar == nil ? 0 : Self.clipBarGap + Self.clipBarWidth), height: h)   // the clip's own ink is 8 wide
                     x = clipRect.maxX
                 }
             case .weather:
@@ -1799,25 +1804,41 @@ final class StatusGraphView: NSView {
         }
     }
 
-    /// The glyph, tinted like the text; the reading beside it; a dot at the glyph's shoulder when more is going on.
-    /// ClipBridge's paperclip, standing upright (green while a copy from another machine is ready to paste, dim with no
-    /// machine linked, struck through while paused), then during a transfer a bar that fills left to right when sending
-    /// and right to left when receiving.
+    /// The paperclip: white while another machine is linked by the network, blue when the only links are Bluetooth,
+    /// dim with none, green while a copy from another machine is ready to paste, struck through while paused. With
+    /// "Show transfer progress in the menu bar" on, a transfer's bar sits beside it, filling left to right, with the
+    /// speed under it.
     private func drawClip(in r: NSRect, label: NSColor) {
-        let color = clipGlow ? NSColor.systemGreen : (clipState == "ready" ? label : label.withAlphaComponent(0.45))
+        let color = clipGlow ? NSColor.systemGreen
+            : clipState != "ready" ? label.withAlphaComponent(0.45)
+            : clipLink == "bluetooth" ? ClipRadar.blue : label
         // the clip's 18-point box has 5 points of air each side: start the ink at the piece's left edge
         ClipArt.paperclip(at: NSPoint(x: r.minX - 5, y: (r.height - 18) / 2), color: color, slashed: clipState == "paused")
         guard let b = clipBar else { return }
         let bad = b.state == "failed" || b.state == "cancelled"
-        let f = NSRect(x: r.minX + 11, y: r.midY - 4, width: 26, height: 8)
+        // the bar in the upper half, the speed under it
+        let f = NSRect(x: r.minX + 8 + Self.clipBarGap, y: r.midY + 1, width: Self.clipBarWidth, height: 6)
         (bad ? NSColor.systemRed : label.withAlphaComponent(0.6)).setStroke()
-        let frame = NSBezierPath(roundedRect: f, xRadius: 2, yRadius: 2)
+        let frame = NSBezierPath(roundedRect: f.insetBy(dx: 0.5, dy: 0.5), xRadius: 2, yRadius: 2)
         frame.lineWidth = 1
         frame.stroke()
         let w = (f.width - 3) * CGFloat(max(0, min(1, b.fraction)))
-        let x = b.direction == "send" ? f.minX + 1.5 : f.maxX - 1.5 - w
-        (bad ? NSColor.systemRed : NSColor.controlAccentColor).setFill()
-        NSBezierPath(roundedRect: NSRect(x: x, y: f.minY + 1.5, width: w, height: f.height - 3), xRadius: 1, yRadius: 1).fill()
+        if w > 0.5 {
+            (bad ? NSColor.systemRed : NSColor.controlAccentColor).setFill()
+            NSBezierPath(roundedRect: NSRect(x: f.minX + 1.5, y: f.minY + 1.5, width: w, height: f.height - 3), xRadius: 1, yRadius: 1).fill()
+        }
+        let speed = Self.clipRateText(b.rate) as NSString
+        let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.monospacedDigitSystemFont(ofSize: 7.5, weight: .semibold),
+                                                    .foregroundColor: bad ? NSColor.systemRed : label.withAlphaComponent(0.85)]
+        let sz = speed.size(withAttributes: attrs)
+        speed.draw(at: NSPoint(x: f.midX - sz.width / 2, y: r.midY - 1 - sz.height), withAttributes: attrs)
+    }
+
+    /// A transfer's speed, short: "640 kB/s", "12.4 MB/s".
+    static func clipRateText(_ bytesPerSecond: Double) -> String {
+        let v = max(0, bytesPerSecond)
+        if v >= 1_000_000 { return String(format: v >= 100_000_000 ? "%.0f MB/s" : "%.1f MB/s", v / 1_000_000) }
+        return String(format: "%.0f kB/s", v / 1000)
     }
 
     private func drawWeather(in r: NSRect, label: NSColor) {

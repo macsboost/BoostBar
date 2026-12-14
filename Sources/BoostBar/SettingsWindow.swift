@@ -782,6 +782,42 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             }
         }
         #if !APPSTORE
+        // the paperclip's looks: linked by network (white), Bluetooth alone (blue), a copy to paste (green), mid-transfer
+        clipLooks: do {
+            let looks: [(String?, Bool, (Double, String, String, Double)?)] = [("network", false, nil), ("bluetooth", false, nil),
+                                                                               ("network", true, nil), ("network", false, (0.45, "recv", "active", 2_400_000))]
+            let barH = 24, cellW = 80
+            if let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: cellW * looks.count * 3, pixelsHigh: barH * 3, bitsPerSample: 8,
+                                          samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) {
+                rep.size = NSSize(width: cellW * looks.count, height: barH)     // points first, then the context: 3 pixels a point
+                guard let ctx = NSGraphicsContext(bitmapImageRep: rep) else { break clipLooks }
+                NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = ctx
+                NSColor(white: 0.13, alpha: 1).setFill(); NSRect(x: 0, y: 0, width: cellW * looks.count, height: barH).fill()
+                NSGraphicsContext.restoreGraphicsState()
+                for (k, look) in looks.enumerated() {
+                    let v = StatusGraphView(frame: .zero)
+                    v.appearance = NSAppearance(named: .darkAqua)
+                    v.showNetwork = false; v.showBattery = false; v.showDisks = false; v.showEyes = false; v.showCPU = false
+                    v.showGPU = false; v.showMemory = false; v.showThermal = false; v.showBoost = false; v.showWeather = false; v.showLights = false
+                    v.showClip = true; v.clipLink = look.0; v.clipGlow = look.1; v.clipBar = look.2
+                    let w = v.layoutSegments(height: CGFloat(barH))
+                    v.frame = NSRect(x: 0, y: 0, width: w, height: CGFloat(barH))
+                    // a clear picture of its own at 3x (the caching rep comes back opaque white off screen)
+                    guard let one = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(ceil(w)) * 3, pixelsHigh: barH * 3, bitsPerSample: 8,
+                                                     samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+                                                     bytesPerRow: 0, bitsPerPixel: 0) else { continue }
+                    one.size = v.bounds.size
+                    v.cacheDisplay(in: v.bounds, to: one)
+                    NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = ctx
+                    one.draw(in: NSRect(x: CGFloat(k * cellW) + (CGFloat(cellW) - w) / 2, y: 0, width: w, height: CGFloat(barH)),
+                             from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+                    NSGraphicsContext.restoreGraphicsState()
+                }
+                if let png = rep.representation(using: .png, properties: [:]) {
+                    try? png.write(to: URL(fileURLWithPath: dir).appendingPathComponent("clip_states.png"))
+                }
+            }
+        }
         // ClipBridge's radar sweep, with no machines: the beam and its wake
         do {
             let v = ClipRadarSweepSnapshot(frame: NSRect(x: 0, y: 0, width: 240, height: 240))
@@ -1391,7 +1427,13 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             let notices = ["every", "slow", "off"]
             p.popup("Notice", items: ["Every copy and paste", "Only transfers over 1 second", "Off"],
                     get: { notices.firstIndex(of: cb.engine?.pasteNotice ?? "every") ?? 0 }, set: { cb.engine?.store.set("paste_notice", notices[$0]) })
-            p.note("A copy from another machine turns the paperclip green while it's ready to paste.")
+            p.note("The paperclip rests white while another machine is linked by the network, and blue when the only links are Bluetooth. A copy from another machine turns it green while it's ready to paste.")
+
+            p.header("Transfers", visible: on)
+            p.check("Pop up a transfer's progress", get: { ClipBridgeHost.popUpTransfers }, set: { ClipBridgeHost.popUpTransfers = $0 })
+            p.note("A transfer that takes more than a moment opens the paperclip's hover by itself, with a pie of its progress, its speed and the time left. It closes a couple of seconds after the transfer ends.", indent: true)
+            p.check("Show transfer progress in the menu bar", get: { ClipBridgeHost.progressInBar }, set: { ClipBridgeHost.progressInBar = $0; cb.apply() })
+            p.note("A small bar beside the paperclip, filling left to right, with the speed under it.", indent: true)
 
             p.header("Big Files", visible: on)
             let sizes = Limits.networkChoicesMB
@@ -1401,6 +1443,8 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             p.note("Small copies travel as soon as you copy. Bigger files wait on this Mac until you paste them on another machine.")
 
             p.header("Connection", visible: on)
+            p.check("Enable Bluetooth", get: { ClipBridgeHost.bluetooth }, set: { cb.setBluetooth($0); p.refresh() })
+            p.note("Off: ClipBridge doesn't use Bluetooth at all, and copies go over the network only.", indent: true)
             let routes = ["auto", "network", "bluetooth"]
             p.popup("Send by", items: ["Fastest connection", "Network only", "Bluetooth only"],
                     get: { routes.firstIndex(of: cb.engine?.routeMode ?? "auto") ?? 0 }, set: { cb.engine?.store.set("route_mode", routes[$0]) })
