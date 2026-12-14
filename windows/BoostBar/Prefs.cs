@@ -111,6 +111,14 @@ namespace BoostBar
                 Write("hotCornerKeepAwake", (int)Corner.TopLeft, D);
                 Write("hotCornerScreenSaver", (int)Corner.TopRight, D);
             }
+            // December 2026: updates install automatically by default. Every install, new or existing, is switched
+            // on once; anyone who turns it off afterwards keeps it off.
+            if (!Has("autoUpdateSwitchedOnOnce"))
+            {
+                Write("installUpdatesAutomatically", 1, RegistryValueKind.DWord);
+                Write("checkUpdatesOnLaunch", 1, RegistryValueKind.DWord);
+                Write("autoUpdateSwitchedOnOnce", 1, RegistryValueKind.DWord);
+            }
         }
 
         // Network
@@ -362,7 +370,7 @@ namespace BoostBar
 
         // Updates & privacy
         public static bool CheckOnLaunch { get => GetBool("checkUpdatesOnLaunch", true); set => SetBool("checkUpdatesOnLaunch", value); }
-        public static bool AutoUpdate { get => GetBool("installUpdatesAutomatically", false); set => SetBool("installUpdatesAutomatically", value); }
+        public static bool AutoUpdate { get => GetBool("installUpdatesAutomatically", true); set => SetBool("installUpdatesAutomatically", value); }
         public static bool ShareInstallCount { get => GetBool("shareInstallCount", true); set => SetBool("shareInstallCount", value); }
 
         static double Clamp(double v, double lo, double hi) => Math.Min(hi, Math.Max(lo, v));

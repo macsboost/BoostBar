@@ -124,6 +124,13 @@ enum Prefs {
             d.set(Corner.topRight.rawValue, forKey: K.cornerSaver)
             // Reverse scrolling stays off on a fresh install (it needs Accessibility and surprises people).
         }
+        // December 2026: updates install automatically by default. Every install, new or existing, is switched on
+        // once; anyone who turns it off afterwards keeps it off.
+        if d.object(forKey: "autoUpdateSwitchedOnOnce") == nil {
+            d.set(true, forKey: K.autoUpdate)
+            d.set(true, forKey: K.checkOnLaunch)
+            d.set(true, forKey: "autoUpdateSwitchedOnOnce")
+        }
         d.register(defaults: [
             K.reverseScroll: false,
             K.reverseTrackpad: false,
