@@ -1811,7 +1811,7 @@ final class StatusGraphView: NSView {
     private func drawClip(in r: NSRect, label: NSColor) {
         let color = clipGlow ? NSColor.systemGreen
             : clipState != "ready" ? label.withAlphaComponent(0.45)
-            : clipLink == "bluetooth" ? ClipRadar.blue : label
+            : clipLink == "bluetooth" ? NSColor(srgbRed: 0.24, green: 0.76, blue: 1, alpha: 1) : label
         // the clip's 18-point box has 5 points of air each side: start the ink at the piece's left edge
         ClipArt.paperclip(at: NSPoint(x: r.minX - 5, y: (r.height - 18) / 2), color: color, slashed: clipState == "paused")
         guard let b = clipBar else { return }
