@@ -1831,6 +1831,11 @@ class Engine:
 
     def _send_to_session(self, s, meta, data, tr):
         peer = tr.peers[s.peer_id] if tr else None
+        if not s.claim_copy(meta["id"]):
+            # already going on this connection (a catch-up got there first): the copy arrives once, from that send
+            if peer:
+                peer["done"], peer["state"] = len(data), "done"
+            return
         t0 = time.time()
         try:
             s.send_json(dict(meta, t="start"))

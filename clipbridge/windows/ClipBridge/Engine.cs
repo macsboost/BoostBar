@@ -1754,6 +1754,12 @@ namespace ClipBridge
         {
             PeerState peer = null;
             if (tr != null) lock (tr.Peers) tr.Peers.TryGetValue(s.PeerId, out peer);
+            if (!s.ClaimCopy(meta.Str("id")))
+            {
+                // already going on this connection (a catch-up got there first): the copy arrives once, from that send
+                if (peer != null) { peer.Done = data.Length; peer.State = "done"; }
+                return;
+            }
             var t0 = T.Now();
             try
             {
