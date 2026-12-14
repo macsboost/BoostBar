@@ -22,7 +22,7 @@ enum Limits {
     static let eagerRemote = 256 * 1024 * 1024      // files from an iPhone are read at once: Apple's copy of them doesn't last
     static let offerMax = 64 * 1024 * 1024 * 1024   // most that one paste may fetch
     static let offerFileCount = 20000
-    static let catchUp: TimeInterval = 10      // 0.4.21: a copy this new is sent to a member that (re)connects (was the keep time)
+    static let catchUp: TimeInterval = 120     // a copy made this recently is sent to a member that (re)connects: 2 minutes from the copy
     static let manifestMax = 64 * 1024 * 1024       // 0.4.20: room for a list of several hundred thousand files
     static let richMax = 2 * 1024 * 1024            // formatting (HTML and RTF together) beyond this is left out
     static let richBluetooth = 32 * 1024            // formatted text bigger than this goes as plain text over Bluetooth
@@ -1426,8 +1426,9 @@ final class Engine {
                 for t in transports { (t as? Lan)?.peerListening(ip, UInt16(intv(m["port"])), s) }
             }
             lock.lock(); let lat = latest; lock.unlock()
-            if let lat = lat, now() - lat.at < Limits.catchUp, let fp = forPath(lat.meta, lat.data, s.kind),
-               (intv(lat.meta["ctr"]), strv(lat.meta["origin"])) > (intv(m["ctr"]), strv(m["origin"])) {
+            // newer, or made on the same counter while apart: the receiver keeps whichever was made later
+            if let lat = lat, Double(nowMs() - intv(lat.meta["ts"])) < Limits.catchUp * 1000, let fp = forPath(lat.meta, lat.data, s.kind),
+               intv(lat.meta["ctr"]) > intv(m["ctr"]) || (intv(lat.meta["ctr"]) == intv(m["ctr"]) && strv(lat.meta["origin"]) != strv(m["origin"])) {
                 spawn { self.sendToSession(s, fp.0, fp.1, nil) }
             }
         case "fetch":                               // a member pasted files we offered (0.4.16: resumable)
@@ -1579,6 +1580,19 @@ final class Engine {
         try? s.sendJSON(["t": "ack", "id": tid, "what": what, "ctr": ac])
     }
 
+    /// Whether a copy from another member comes after the newest one here. Order is (ctr, origin), except that between
+    /// two copies with the same counter (made on two machines while they were apart) the one made later wins, so a
+    /// copy just made here isn't replaced by an older one when the link comes back. Call with the lock held.
+    private func beatsApplied(_ meta: [String: Any]) -> Bool {
+        let key = (intv(meta["ctr"]), strv(meta["origin"]))
+        if key == applied { return false }
+        if let lm = latest?.meta, key.0 == applied.0, intv(lm["ctr"]) == applied.0, strv(lm["origin"]) == applied.1 {
+            let ta = intv(meta["ts"]), tb = intv(lm["ts"])
+            if ta != tb { return ta > tb }
+        }
+        return key > applied
+    }
+
     /// Applies a complete, verified copy from another member. Returns what was done.
     private func apply(_ meta: [String: Any], _ data: Data, path: String, peer: String, tr: Transfer?) -> String {
         let key = (intv(meta["ctr"]), strv(meta["origin"]))
@@ -1586,7 +1600,7 @@ final class Engine {
         var what = "applied"
         var learn: (String, Double)?
         lock.lock()
-        if key <= applied {
+        if !beatsApplied(meta) {
             what = (latest.map { strv($0.meta["sha256"]) == sha } ?? false) ? "dropped as echo" : "dropped as old"
         } else if abs(nowMs() - intv(meta["ts"])) > Int(keepSeconds * 1000) {
             what = "dropped as old"
