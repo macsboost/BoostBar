@@ -9,13 +9,14 @@
 </p>
 
 <p align="center">
-  <b>BoostBar: a free flying bread tribute for your Mac menu bar and Windows taskbar, with a pack of four screen savers.</b>
+  <b>BoostBar: a free flying bread tribute for your Mac menu bar, Windows taskbar and Linux desktop, with a pack of four screen savers and ClipBridge, to copy on one of your machines and paste on another.</b>
 </p>
 
 <p align="center">
   <a href="#install">Install</a> ·
   <a href="#boostbar-for-windows-">Windows</a> ·
-  <a href="#boostbar-for-linux-beta-">Linux beta</a> ·
+  <a href="#boostbar-for-linux-">Linux</a> ·
+  <a href="#clipbridge-">ClipBridge</a> ·
   <a href="#screen-savers">Screen savers</a> ·
   <a href="#weather">Weather</a> ·
   <a href="#holiday-lights-and-snow">Holiday lights</a> ·
@@ -39,6 +40,13 @@
   </a><br>
   <sub><b><a href="https://github.com/macsboost/BoostBar/releases/latest/download/BoostBar-Setup.exe">BoostBar-Setup.exe</a></b> · Windows 10 (1809+) and 11 · <a href="#boostbar-for-windows-">details</a></sub><br>
   <sub>Windows may say it protected your PC. Click More info, then Run anyway.</sub>
+</p>
+
+<p align="center">
+  <a href="#boostbar-for-linux-">
+    <img src="https://img.shields.io/badge/⬇%20Install%20BoostBar-FREE%20for%20Linux-E95420?style=for-the-badge&labelColor=0e0f0e" height="44" alt="Install BoostBar, free for Linux">
+  </a><br>
+  <sub>Debian 12 · Ubuntu 22.04 and 24.04 · amd64 and arm64 · with apt, or the .deb from <a href="https://github.com/macsboost/BoostBar/releases/latest">the latest release</a> · <a href="#boostbar-for-linux-">details</a></sub>
 </p>
 
 <p align="center">
@@ -78,7 +86,7 @@
 
 ---
 
-A small native app from [MacsBoost](https://macsboost.com) that lives in the Mac menu bar, or on the [Windows taskbar](#boostbar-for-windows-). It has no Dock icon, uses negligible CPU, and has been optimized for performance.
+A small native app from [MacsBoost](https://macsboost.com) that lives in the Mac menu bar, on the [Windows taskbar](#boostbar-for-windows-), or on the [Linux desktop](#boostbar-for-linux-). It has no Dock icon, uses negligible CPU, and has been optimized for performance.
 
 ## What's in the bar
 
@@ -91,7 +99,8 @@ A small native app from [MacsBoost](https://macsboost.com) that lives in the Mac
 - **One graph per connection:** with Ethernet and Wi‑Fi (or an iPhone hotspot, USB LAN adapter…) connected at once, each gets its own little graph with an icon, and hovering one shows that connection's 5-minute chart. Prefer one combined graph? Settings ▸ Network & Disks ▸ Graphs.
 - **Battery power readout:** shows how many watts are going into the battery (green **IN**) or out of it (orange **OUT**). Hover over it to see the estimated time until full or empty, plus what the power adapter is supplying on Apple Silicon Macs.
 - **Googly eyes:** a pair of eyes (or a single cyclops eye) that follow your mouse from the menu bar, with springy pupils and the occasional blink. Small, medium or large.
-- **Settings window** (⌘, from the menu) with tabs for General, Menu Bar, CPU & GPU, System, Network & Disks, Weather, Alerts, Eyes, Screen Saver, Sleep & Scrolling and Lights. Keep Awake stays in the menu for one-click access.
+- **ClipBridge:** a paperclip at the end of the bar. Copy on one of your machines and paste on another, Mac, Windows or Linux. See [ClipBridge](#clipbridge-).
+- **Settings window** (⌘, from the menu) with tabs for General, Menu Bar, CPU & GPU, System, Network & Disks, Weather, Alerts, Eyes, Screen Saver, Sleep & Scrolling, Lights and ClipBridge. Keep Awake stays in the menu for one-click access.
 - **Keep it visible beside the notch (Mac):** when the menu bar runs out of room, macOS hides whole items from the left, and a wide BoostBar disappears completely. **Settings ▸ Menu Bar ▸ Split the bar into two menu bar items** breaks it in two so the right-hand item stays when the whole bar wouldn't fit: that item holds every piece that fits between it and the notch, and the left one only the overflow (keep what matters most on the right). **Squeeze the bar to fit beside the notch** shrinks it when it is longer than the room there is: stacked labels first, then dials and charts become slim bars, then (in one piece) pieces are put away from the left, and grows it back when there is room. **Notch clearance** sets how much room both leave there (macOS 27 puts its expand button beside the notch when anything overflows). Both are off until you turn them on.
 - **Rearrange the pieces:** drag a piece left or right right in the menu bar. Settings ▸ Menu Bar ▸ Layout ▸ Reset Order puts it back. (On Windows a floating bar moves as a whole when dragged: hold Shift to rearrange its pieces.)
 - **Choose what's shown:** the network graph and the battery readout can each be turned on or off from the menu.
@@ -163,23 +172,51 @@ The same strip, with the googly eyes, network graph, battery watts, CPU meter an
 - Settings live in `HKEY_CURRENT_USER\Software\MacsBoost\BoostBar`. Not on Windows: the dizzy (shake) eyes, which need the MacBook's motion sensor.
 - **Eye emotions** work on Windows too (Settings ▸ Eyes ▸ Emotions). There the eyes sweat after the CPU has run flat out for a minute, rather than by temperature.
 - **Temperature and fan** (Settings ▸ System ▸ Show temperature): the hottest reading Windows shares without admin rights (the PC's own thermal zone, usually at or near the CPU, or the graphics card), with the graphics card's fan speed or temperature underneath. CPU and case fan speeds aren't readable without a driver, and a PC that shares no temperature at all keeps the readout hidden.
-- **Weather** (Settings ▸ Weather): the same tile, priority ladder, hover panel, radar loop and weather stations as the Mac. See Weather below. Two differences: a typed place is looked up with Open-Meteo's place search (Windows has no geocoder of its own for apps), and the radar is drawn over state and county lines from the Iowa Environmental Mesonet rather than a map picture.
+- **[ClipBridge](#clipbridge-)** (Settings ▸ ClipBridge): the same as on the Mac, so a Windows PC, a Mac and a Linux machine share one clipboard. A file copied on a Mac pastes in Explorer.
+- **Weather** (Settings ▸ Weather): the same tile, priority ladder, hover panel, radar window, radar loop and weather stations as the Mac. See Weather below. Two differences: a typed place is looked up with Open-Meteo's place search (Windows has no geocoder of its own for apps), and the radar is drawn over state and county lines from the Iowa Environmental Mesonet rather than a map picture.
 
 Build it yourself on Windows with the .NET SDK, Python 3 and Inno Setup 6: `pwsh windows/build.ps1` → `build/win/out/BoostBar-Setup.exe`. Source is in [`windows/`](windows); GitHub Actions builds it and adds the installer to each release.
 
-## BoostBar for Linux (beta) 🐧
+## BoostBar for Linux 🐧
 
-There is a beta for **Debian and Ubuntu**, on Intel and AMD PCs (amd64) and ARM ones (arm64). It is a beta: it runs, but it has had far less use than the Mac and Windows apps. It installs with apt from BoostBar's own signed package repository, and apt keeps it up to date with the rest of the system:
+BoostBar runs on **Debian and Ubuntu**, on Intel and AMD PCs (amd64) and ARM ones (arm64, which is also what an Ubuntu virtual machine on an Apple silicon Mac uses). It comes out with every release, alongside the Mac and Windows apps, and is tested on Debian 12, Ubuntu 22.04 and Ubuntu 24.04. It has had less use than the Mac and Windows apps, so tell us what you find.
+
+Install it with apt from BoostBar's own signed package repository, and apt keeps it up to date with the rest of the system:
 
 ```sh
 sudo install -d -m 0755 /etc/apt/keyrings
 sudo curl -fsSL -o /etc/apt/keyrings/boostbar.gpg https://macsboost.github.io/BoostBar/apt/boostbar-archive-keyring.gpg
-echo "deb [signed-by=/etc/apt/keyrings/boostbar.gpg] https://macsboost.github.io/BoostBar/apt beta main" | sudo tee /etc/apt/sources.list.d/boostbar.list
+echo "deb [signed-by=/etc/apt/keyrings/boostbar.gpg] https://macsboost.github.io/BoostBar/apt stable main" | sudo tee /etc/apt/sources.list.d/boostbar.list
 sudo apt update
 sudo apt install boostbar
 ```
 
-Then open **BoostBar** from the app menu. The bar floats in a small window you can drag anywhere, and on GNOME 46 an extension can put it in the top bar instead. It has the googly eyes, network, disk lights, battery, CPU, GPU and memory meters, temperature, weather with radar, holiday lights, alerts, hot corners and Keep Awake. Not there yet: the screen saver pack, snow, and the lights over app windows or driven from a light stream or DMX. The source and the full notes are on the [`linux` branch](https://github.com/macsboost/BoostBar/tree/linux/linux).
+Put `beta` in place of `stable` for the betas as well as every release. Or download `boostbar_<version>_amd64.deb` (or `_arm64.deb`) from [the latest release](https://github.com/macsboost/BoostBar/releases/latest) and install it with `sudo apt install ./boostbar_*.deb`; its `.sha256` file has the checksum.
+
+Then open **BoostBar** from the app menu. Most Linux desktops don't let an app draw inside the top bar, so the bar floats in a small window you can drag anywhere. On GNOME 46 (Ubuntu 24.04) an extension that comes with it puts BoostBar in GNOME's own top bar instead: `gnome-extensions enable boostbar@macsboost.com`, then log out and back in. On GNOME the tray icon needs the AppIndicator extension (`sudo apt install gnome-shell-extension-appindicator`).
+
+- **The bar:** googly eyes (with their moods and the December Santa hat), network, disk lights, battery, CPU, GPU (AMD, or NVIDIA with `nvidia-smi`), memory, CPU temperature and the boost gauge, each as a graph or a slim bar. Point at a piece for its chart.
+- **Weather:** the tile, hover and radar window, from Open-Meteo, with US alerts and RainViewer radar.
+- **[ClipBridge](#clipbridge-):** the same paperclip as on the Mac and Windows, in Settings ▸ ClipBridge, with Bluetooth through BlueZ.
+- **Keep Awake**, **hot corners** (X11 sessions), **alerts**, and **holiday lights** along the top of each screen.
+- **Not there yet:** the screen saver pack, snow on the desktop, lights over app windows, and lights driven from a light stream or DMX.
+
+Full notes, including how the apt repository is signed, are in [`linux/README.md`](linux/README.md); the source is in [`linux/`](linux).
+
+## ClipBridge 📎
+
+**Copy on one of your machines and paste on another:** Macs, Windows PCs and Linux machines, in any mix. Text, formatted text, pictures, files and whole folders. Copies go straight between your own machines, over your network or by Bluetooth, encrypted end to end. No server carries them, and nothing leaves your machines except to each other.
+
+Turn it on in **Settings ▸ ClipBridge** and choose **Add a Machine…**. With the two machines side by side, press and hold the same two keys on both at once, then let go together. Otherwise, show a code on one and type it on the other; both then show the same 6-digit number, so you know you paired the right two. Every machine you add joins the same group. After that, just copy and paste as usual.
+
+- **The paperclip** sits at the end of the bar. It rests **white** while another machine is linked by the network, **blue** when the only links are Bluetooth, and turns **green** while a copy from another machine is ready to paste.
+- **Point at it** for the radar of your machines (green dots on the network, blue on Bluetooth alone), each one's link and speed, and the last transfers. A transfer that takes more than a moment opens it by itself, with a pie of its progress, the speed and the time left (Settings ▸ ClipBridge ▸ Transfers; off turns the pop-up off). **Show transfer progress in the menu bar** adds a small bar beside the paperclip, filling left to right, with the speed under it.
+- **Big files wait until you paste.** Small copies travel the moment you copy. Bigger ones (up to 64 GB and 20,000 files) stay on the machine they were copied on until you paste them on another, over the network: as a pasteboard promise on the Mac and as Explorer's virtual files on Windows. A paste interrupted by a dropped network picks up where it stopped.
+- **Network or Bluetooth.** Copies take the fastest link there is. With no network between two machines, small copies go by Bluetooth (turn it off with **Enable Bluetooth**). **Reachable from other networks** asks your router to forward a port, so your machines find each other away from home too.
+- **A dropped link doesn't lose a copy.** If the link comes back within 2 minutes of the copy, the other machine gets it and you can still paste it. If both machines copied something while apart, both end up with the one copied last.
+- **Notices:** a small "ready to paste" notice for every copy, only for transfers over a second, or none.
+
+The protocol is written down in [`clipbridge/PROTOCOL.md`](clipbridge/PROTOCOL.md), and the Mac, Windows and Linux versions are checked against the same test messages on every build. The Linux build also runs ClipBridge through a simulated bad network (stalls, drops, dead Wi-Fi, one-way Bluetooth) to check that every copy still arrives once and intact.
 
 ## Screen savers
 
@@ -291,6 +328,8 @@ A reading takes the tile the moment it trips and lets go only after things have 
 
 **Where the data comes from.** The forecast and the alerts come from the US **National Weather Service**: public-domain data, no key, United States only. **Open-Meteo** covers the rest of the world: without a key its free service is for non-commercial use only, and with a key from an Open-Meteo subscription BoostBar uses your account. The radar loop is drawn over an Apple Maps picture and downloaded only while the hover panel is open. **Radar** chooses the source: RainViewer (the default: a smoothed mosaic, worldwide on the Mac), or NEXRAD from the Iowa Environmental Mesonet (fine detail, contiguous United States only). RainViewer's free tiles stop at a coarser zoom, so its closest views are softer. RainViewer offers its free radar API for personal and educational use and asks for the credit BoostBar shows in the panel. **Radar zoom** (Settings ▸ Weather ▸ Hover Panel) sets how much ground it shows: 500, 260, 100, 50 or 25 miles across, or **Automatic**, which shows 260 miles when it's clear, 100 when rain is in the forecast for the next twelve hours, and 50 when it's raining or storming where you are. BoostBar asks macOS for your location to the nearest kilometre and sends it only to the source you chose. Or type a ZIP code, a town or a latitude and longitude instead.
 
+**Click** the tile for the **radar window**: the live map with the radar loop and a time slider, the next 24 hours of temperature and rain chance in a column on the right, then any warnings and the radar's controls. While a weather station is reporting, its live readings take the place of "Now" at the top of that column, with how long ago its last reading came in; after a minute without one, the column goes back to the forecast's own.
+
 **Weather stations.** A station on your own network takes over the "right now" readings, while the forecast, alerts and radar still come from the source above; if it falls silent for three minutes the tile falls back. Choose one in **Settings ▸ Weather ▸ Weather Station**; once it's being received, its own readings (temperature, humidity, wind, pressure, rain and lightning) are listed there and kept current:
 
 - **Tempest:** found automatically (it broadcasts on UDP port 50222), including its lightning sensor.
@@ -370,7 +409,7 @@ In **Settings ▸ Sleep & Scrolling ▸ Hot Corners**, choose a screen corner to
 
 ## Updates
 
-BoostBar checks GitHub for a newer release when it starts and once a day while it runs, and you can check any time from the menu (**Check for Updates…**). The update prompt shows a short note of what's new, and one click downloads it, swaps it in and relaunches. Turn on **Settings ▸ General ▸ Install updates automatically** (or tick "Install future updates automatically" on the update prompt) and new versions are downloaded, verified as Apple-notarized and signed by MacsBoost, swapped in and relaunched with no prompt. On Windows the download is checked against the SHA-256 checksum published with each release, and installs silently if you turn on automatic updates.
+BoostBar checks GitHub for a newer release when it starts and once a day while it runs, and you can check any time from the menu (**Check for Updates…**). Since 1.3.177, **Settings ▸ General ▸ Install updates automatically** is on by default: new versions are downloaded, verified as Apple-notarized and signed by MacsBoost, swapped in and relaunched with no prompt. Turn it off to get the update prompt instead, with a short note of what's new and one click to install. On Windows the download is checked against the SHA-256 checksum published with each release before it installs. On Linux, apt updates BoostBar with the rest of the system, and BoostBar's own check tells you the command to run.
 
 ## Build from source
 
@@ -380,9 +419,11 @@ git clone https://github.com/macsboost/BoostBar && cd BoostBar
 UNIVERSAL=1 ./scripts/build-app.sh   # arm64 + x86_64, needs full Xcode
 ```
 
+Windows: `pwsh windows/build.ps1` (see [BoostBar for Windows](#boostbar-for-windows-)). Linux: `linux/packaging/build-deb.sh` builds the .deb (see [`linux/README.md`](linux/README.md)).
+
 ## Releasing
 
-Bump `VERSION` (e.g. `1.3.151`) and push to `main`. GitHub Actions builds the Mac zip, the Windows installer and both screen saver packs and puts them on a **draft** release `v1.3.151`. Nothing reaches users until the draft is published: run **Actions ▸ Publish Release** with the version (it checks the draft has all six files and that the checksums match, then publishes it), or publish it by hand on the Releases page. Running copies pick it up the next time they check.
+Bump `VERSION` (e.g. `1.3.178`) and push to `main`. GitHub Actions builds the Mac zip, the Windows installer, both screen saver packs and the Linux .debs for amd64 and arm64, and puts them on a **draft** release `v1.3.178` (ten files with the checksums). Nothing reaches users until the draft is published: run **Actions ▸ Publish Release** with the version (it checks the draft has every file and that the checksums match, publishes it, and puts the .debs on the apt `stable` channel), or publish it by hand on the Releases page. Running copies pick it up the next time they check.
 
 ## Code signing & notarization (CI)
 
