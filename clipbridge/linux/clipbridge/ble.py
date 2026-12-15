@@ -1,5 +1,6 @@
 """Bluetooth Low Energy transport on BlueZ, through D-Bus (Gio). Central and peripheral.
-NOT YET RUN ON REAL HARDWARE: written to PROTOCOL.md section 3; the test log's "bluetooth" lines say what happens.
+Written to PROTOCOL.md section 3; tests/test_ble_bluez.py runs it against a fake BlueZ. The calls to BlueZ made on the
+main loop never wait for their answer: BlueZ calls back into us (the main loop serves that) before it answers.
 Data goes without per-piece replies (notifications one way, writes without response the other), so several
 pieces travel in each radio slot; the radio still resends anything lost, and the secure channel rejects any gap.
 Peripheral limit on BlueZ: notifications go to every subscriber, so one central at a time per service."""
@@ -78,6 +79,9 @@ class Ble:
         self.adv_uuids = []
         self.scanning_for = set()
         self.invite_waiter = None  # (uuid, event, box)
+        self.syncing = False       # a sync's BlueZ calls are under way (they run without blocking the main loop)
+        self.resync = False        # something changed meanwhile: sync again when it ends
+        self.adv_failed = None     # (ids, time) of the last advertisement BlueZ refused: not retried for a while
         try:
             self.bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
             self.om = Gio.DBusObjectManagerClient.new_for_bus_sync(
@@ -105,7 +109,34 @@ class Ble:
         self.e._log(what="bluetooth", note=note)
 
     def _call(self, path, iface, method, args=None, timeout=20000):
+        """A BlueZ call that waits for its answer. Only for the worker threads (connecting, writing): on the main
+        loop it would freeze BoostBar, and BlueZ's calls back into us (which the main loop serves) would go unanswered."""
         return self.bus.call_sync(BLUEZ, path, iface, method, args, None, Gio.DBusCallFlags.NONE, timeout, None)
+
+    def _steps(self, gen, done=None):
+        """Runs BlueZ calls one after another without blocking the main loop. The generator yields
+        (path, interface, method, args) and is sent back (result, error) when BlueZ answers."""
+        def step(val):
+            try:
+                req = gen.send(val)
+            except StopIteration:
+                if done:
+                    done()
+                return
+            except Exception as ex:
+                self._log(f"sync failed: {ex}")
+                if done:
+                    done()
+                return
+            path, iface, method, args = req
+
+            def answered(bus, res):
+                try:
+                    step((bus.call_finish(res), None))
+                except Exception as ex:
+                    step((None, ex))
+            self.bus.call(BLUEZ, path, iface, method, args, None, Gio.DBusCallFlags.NONE, 20000, None, answered)
+        step(None)
 
     # ---- what we advertise and scan for ------------------------------------------------------------------
     def _wanted(self):
@@ -154,11 +185,23 @@ class Ble:
         return False
 
     def _sync(self):
-        try:
-            self._sync_peripheral(self._wanted())
-            self._sync_scan()
-        except Exception as ex:
-            self._log(f"sync failed: {ex}")
+        """Brings the advertisement, our services and the scan in line with what we want. On the main loop; its
+        BlueZ calls don't wait there, and a sync asked for while one runs happens when it ends."""
+        if self.syncing:
+            self.resync = True
+            return False
+
+        def all_steps():
+            yield from self._sync_peripheral(self._wanted())
+            yield from self._sync_scan()
+
+        def finished():
+            self.syncing = False
+            if self.resync:
+                self.resync = False
+                GLib.idle_add(self._sync)
+        self.syncing = True
+        self._steps(all_steps(), finished)
         return False
 
     # ---- peripheral --------------------------------------------------------------------------------------
@@ -172,13 +215,16 @@ class Ble:
                     "UUID": GLib.Variant("s", cu), "Service": GLib.Variant("o", sp), "Flags": GLib.Variant("as", flags)}}
         inv.return_value(GLib.Variant("(a{oa{sa{sv}}})", (out,)))
 
+    ADV_RETRY = 300      # seconds before an advertisement BlueZ refused is tried again (some adapters can't)
+
     def _sync_peripheral(self, want):
+        """Steps for _steps: our services and advertisement registered with BlueZ for the ids in want."""
         if set(want) == set(self.services) and (self.adv_id or not want):
             return
-        try:
-            self._call(self.adapter, "org.bluez.GattManager1", "UnregisterApplication", GLib.Variant("(o)", (APP,)))
-        except Exception:
-            pass
+        if (set(want) == set(self.services) and self.adv_failed and self.adv_failed[0] == set(want)
+                and time.time() - self.adv_failed[1] < self.ADV_RETRY):
+            return                                  # refused a moment ago: not every 16 s, which kept BlueZ busy
+        yield (self.adapter, "org.bluez.GattManager1", "UnregisterApplication", GLib.Variant("(o)", (APP,)))
         for s in self.services.values():
             for rid in s["reg"]:
                 self.bus.unregister_object(rid)
@@ -186,11 +232,8 @@ class Ble:
                 s["pipe"].close()
         self.services = {}
         if self.adv_id:
-            try:
-                self._call(self.adapter, "org.bluez.LEAdvertisingManager1", "UnregisterAdvertisement",
-                           GLib.Variant("(o)", (APP + "/adv",)))
-            except Exception:
-                pass
+            yield (self.adapter, "org.bluez.LEAdvertisingManager1", "UnregisterAdvertisement",
+                   GLib.Variant("(o)", (APP + "/adv",)))
             self.bus.unregister_object(self.adv_id)
             self.adv_id = None
         if not want:
@@ -209,19 +252,28 @@ class Ble:
                 {"UUID": GLib.Variant("s", TX), "Service": GLib.Variant("o", sp), "Flags": GLib.Variant("as", TX_FLAGS),
                  "Value": GLib.Variant("ay", b"")}), None))
             self.services[uuid] = s
-        try:
-            self._call(self.adapter, "org.bluez.GattManager1", "RegisterApplication", GLib.Variant("(oa{sv})", (APP, {})))
-            self.adv_uuids = list(want)
-            self.adv_id = self.bus.register_object(
-                APP + "/adv", self.node.lookup_interface("org.bluez.LEAdvertisement1"),
-                lambda c, s, p, i, m, a, inv: inv.return_value(None),
-                self._prop({"Type": GLib.Variant("s", "peripheral"), "ServiceUUIDs": GLib.Variant("as", want)}), None)
-            self._call(self.adapter, "org.bluez.LEAdvertisingManager1", "RegisterAdvertisement",
-                       GLib.Variant("(oa{sv})", (APP + "/adv", {})))
-            self.can_advertise = True
-        except Exception as ex:
+        _, err = yield (self.adapter, "org.bluez.GattManager1", "RegisterApplication", GLib.Variant("(oa{sv})", (APP, {})))
+        if err:
             self.can_advertise = False
-            self._log(f"cannot advertise: {ex}")
+            self.adv_failed = (set(want), time.time())
+            self._log(f"cannot offer our services: {err}")
+            return
+        self.adv_uuids = list(want)
+        self.adv_id = self.bus.register_object(
+            APP + "/adv", self.node.lookup_interface("org.bluez.LEAdvertisement1"),
+            lambda c, s, p, i, m, a, inv: inv.return_value(None),
+            self._prop({"Type": GLib.Variant("s", "peripheral"), "ServiceUUIDs": GLib.Variant("as", want)}), None)
+        _, err = yield (self.adapter, "org.bluez.LEAdvertisingManager1", "RegisterAdvertisement",
+                        GLib.Variant("(oa{sv})", (APP + "/adv", {})))
+        if err:
+            self.bus.unregister_object(self.adv_id)
+            self.adv_id = None
+            self.can_advertise = False
+            self.adv_failed = (set(want), time.time())
+            self._log(f"cannot advertise (other machines can still find this one by connecting to them): {err}")
+            return
+        self.adv_failed = None
+        self.can_advertise = True
 
     @staticmethod
     def _prop(values):
@@ -296,32 +348,31 @@ class Ble:
 
     # ---- central -----------------------------------------------------------------------------------------
     def _sync_scan(self):
+        """Steps for _steps: scanning for the ids we want (every advertisement while the pairing screen is open)."""
         want = set(self._wanted())
         every = self.e.hold is not None             # pairing screen open: see every advertisement, for the screen ids
         if want == self.scanning_for and every == getattr(self, "scanning_every", False):
             return
         self.scanning_every = every
-        try:
-            if self.scanning_for:
-                self._call(self.adapter, "org.bluez.Adapter1", "StopDiscovery")
-        except Exception:
-            pass
+        if self.scanning_for:
+            yield (self.adapter, "org.bluez.Adapter1", "StopDiscovery", None)
         self.scanning_for = set()
         if not want:
             return
-        try:
-            f = {"Transport": GLib.Variant("s", "le")}
-            if every:
-                f["DuplicateData"] = GLib.Variant("b", True)
-            else:
-                f["UUIDs"] = GLib.Variant("as", sorted(want))
-            self._call(self.adapter, "org.bluez.Adapter1", "SetDiscoveryFilter", GLib.Variant("(a{sv})", (f,)))
-            self._call(self.adapter, "org.bluez.Adapter1", "StartDiscovery")
-            self.scanning_for = want
-            for o in self.om.get_objects():
-                self._device_seen(o)
-        except Exception as ex:
-            self._log(f"cannot scan: {ex}")
+        f = {"Transport": GLib.Variant("s", "le")}
+        if every:
+            f["DuplicateData"] = GLib.Variant("b", True)
+        else:
+            f["UUIDs"] = GLib.Variant("as", sorted(want))
+        _, err = yield (self.adapter, "org.bluez.Adapter1", "SetDiscoveryFilter", GLib.Variant("(a{sv})", (f,)))
+        if not err:
+            _, err = yield (self.adapter, "org.bluez.Adapter1", "StartDiscovery", None)
+        if err and "InProgress" not in str(err):
+            self._log(f"cannot scan: {err}")
+            return
+        self.scanning_for = want
+        for o in self.om.get_objects():
+            self._device_seen(o)
 
     def _props_changed(self, mgr, obj, iface, changed, invalidated):
         name = iface.get_interface_name()

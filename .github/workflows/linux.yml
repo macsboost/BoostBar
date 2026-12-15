@@ -30,7 +30,7 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q python3-gi python3-gi-cairo python3-cairo gir1.2-gtk-3.0 \
-            gir1.2-ayatanaappindicator3-0.1 xvfb xcompmgr imagemagick lintian python3-pytest python3-cryptography
+            gir1.2-ayatanaappindicator3-0.1 xvfb xcompmgr imagemagick lintian python3-pytest python3-cryptography dbus
 
       - name: Build the .deb (amd64, and the same files as arm64)
         run: |
@@ -51,6 +51,9 @@ jobs:
 
       - name: ClipBridge over bad links (real engines through a virtual wire that stalls, drops, goes dead or one way)
         run: cd clipbridge/linux && NETSIM_REPORT=1 python3 -m pytest -q -s -p no:cacheprovider tests/test_bad_links.py
+
+      - name: ClipBridge Bluetooth against a fake BlueZ (setup must never freeze the app)
+        run: cd clipbridge/linux && python3 -m pytest -q -s -p no:cacheprovider tests/test_ble_bluez.py
 
       - name: Spacing between the pieces (the air inside each piece, and the gaps you see in two sample bars)
         run: boostbar --measure-ink
