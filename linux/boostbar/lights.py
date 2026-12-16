@@ -32,6 +32,31 @@ BULBS = [('c9', 'C9 (big outdoor bulbs)'), ('mini', 'Mini lights'), ('globe', 'G
 # bulb spacing along the wire and how far each kind hangs, in points
 BULB_GEOMETRY = {'c9': (34, 26), 'mini': (18, 14), 'globe': (30, 22)}
 
+# turning the lights on reels the string out from the left end in this long; turning them off reels it back in
+HANG_SECONDS, TAKE_DOWN_SECONDS = 1.2, 1.4
+
+
+def ease(t):
+    """Hanging and taking down ease in and out: the string starts gently, picks up speed and settles into place."""
+    x = max(0.0, min(1.0, t))
+    return x * x * (3 - 2 * x)
+
+
+def reel(n, hang):
+    """Where each of `n` bulbs is while the string is `hang` (0...1) of the way out, as on the Mac and Windows: each
+    bulb slides along the wire towards the first one, the loose end sagging behind. Per bulb, (place along the string
+    in bulbs, sag 0...1), or None while it is still reeled in."""
+    gone = 1 - max(0.0, min(1.0, hang))
+    out = []
+    for i in range(n):
+        at = i - gone * n
+        if at < 0:
+            out.append(None)
+            continue
+        tail = max(0.0, 1 - (n - 1 - i) / 8.0)
+        out.append((at, tail * tail * math.sin(math.pi / 2 * min(1.0, gone * 5))))
+    return out
+
 
 def hsv(h, s, v):
     def f(n):
@@ -165,24 +190,43 @@ class LightsEngine:
                     l.c, l.b = self.color_at(m[1]), 1.0
 
 
-def draw_string(cr, width, engine, bulb='c9', brightness=1.0):
-    """The wire and the bulbs, hanging from y = 0, across `width` points."""
+def draw_string(cr, width, engine, bulb='c9', brightness=1.0, hang=1.0):
+    """The wire and the bulbs, hanging from y = 0, across `width` points; `hang` (0...1) is how far it is reeled out."""
     spacing, drop = BULB_GEOMETRY.get(bulb, BULB_GEOMETRY['c9'])
     n = max(1, int(width // spacing))
     engine.resize(n)
     x0 = (width - (n - 1) * spacing) / 2
     sag = 6.0
-    # the wire: a swag between every two bulbs
+    moving = hang < 0.9999
+    places = reel(n, hang) if moving else None
+    droop = 12.0 * drop / 26.0
+    # the wire: a swag between every two bulbs (on the move: out as far as the leading bulb, its end sagging)
     cr.set_source_rgb(0.05, 0.22, 0.08)
     cr.set_line_width(1.6)
     cr.move_to(0, 2)
-    for i in range(n):
-        x = x0 + i * spacing
-        cr.curve_to(x - spacing * 0.6, 2 + sag, x - spacing * 0.3, 2 + sag, x, 3)
-    cr.line_to(width, 2)
+    if not moving:
+        for i in range(n):
+            x = x0 + i * spacing
+            cr.curve_to(x - spacing * 0.6, 2 + sag, x - spacing * 0.3, 2 + sag, x, 3)
+        cr.line_to(width, 2)
+    else:
+        px = 0.0
+        for pl in places:
+            if pl is None:
+                continue
+            x, y = x0 + pl[0] * spacing, 3 + pl[1] * droop
+            k = min(1.0, max(0.0, (x - px) / spacing))     # a short stretch sags less
+            cr.curve_to(px + (x - px) * 0.4, 2 + sag * k + pl[1] * droop, px + (x - px) * 0.7, 2 + sag * k + pl[1] * droop, x, y)
+            px = x
     cr.stroke()
     for i, l in enumerate(engine.leds):
         x = x0 + i * spacing
+        if moving:
+            if i >= len(places) or places[i] is None:
+                continue
+            x = x0 + places[i][0] * spacing
+            cr.save()
+            cr.translate(0, places[i][1] * droop)
         b = max(0.0, min(1.0, l.b)) * brightness
         r, g, bl = (v / 255.0 for v in l.c)
         # base (socket)
@@ -220,6 +264,8 @@ def draw_string(cr, width, engine, bulb='c9', brightness=1.0):
         cr.arc(x - size * 0.1, cy + size * 0.3, size * 0.09, 0, 2 * math.pi)
         cr.set_source_rgba(1, 1, 1, 0.35 + 0.4 * b)
         cr.fill()
+        if moving:
+            cr.restore()
     return 3 + drop + 4
 
 
@@ -232,6 +278,10 @@ class LightsOverlay:
         self.windows = []
         self.timer = None
         self.last = None
+        # how far the string is reeled out (0...1, eased when drawn) and where it is heading; while it moves, frames
+        # come from the display's frame clock, at most 60 a second
+        self.hang, self.target = 0.0, 0.0
+        self.tick_id, self.tick_win, self.tick_at, self.drawn_at = None, None, None, None
 
     @staticmethod
     def can_show():
@@ -254,7 +304,16 @@ class LightsOverlay:
         e.pattern, e.palette = p['lights_pattern'], p['lights_palette']
         e.speed, e.intensity = p['lights_speed'] / 100.0, p['lights_intensity'] / 100.0
         if p['lights_on'] and self.can_show():
+            fresh = not self.windows
             self._build()
+            self.target = 1.0
+            if self.app.reduce_motion():
+                self.hang = 1.0
+            elif fresh:
+                self.hang = 0.0
+            self.retime()
+        elif self.windows and not self.app.reduce_motion():
+            self.target = 0.0          # reel it in, then close (in _animate)
             self.retime()
         else:
             self._close()
@@ -293,9 +352,11 @@ class LightsOverlay:
             self.windows.append(w)
 
     def _close(self):
+        self._stop_anim()
         for w in self.windows:
             w.destroy()
         self.windows = []
+        self.hang = 0.0
         if self.timer:
             from gi.repository import GLib
             GLib.source_remove(self.timer)
@@ -306,6 +367,9 @@ class LightsOverlay:
         self._close()
         if self.app.prefs['lights_on']:
             self.apply()
+            self.hang = 1.0          # the screens changed: back as they were, no reeling out again
+            for w in self.windows:
+                w.queue_draw()
 
     def _draw(self, w, cr):
         import cairo
@@ -313,8 +377,50 @@ class LightsOverlay:
         cr.paint()
         cr.set_operator(cairo.OPERATOR_OVER)
         draw_string(cr, w.get_allocated_width(), self.engine, self.app.prefs['lights_bulb'],
-                    self.app.prefs['lights_brightness'] / 100.0)
+                    self.app.prefs['lights_brightness'] / 100.0, ease(self.hang))
         return True
+
+    @property
+    def animating(self):
+        return bool(self.windows) and self.hang != self.target
+
+    def _stop_anim(self):
+        if self.tick_id is not None and self.tick_win is not None:
+            try:
+                self.tick_win.remove_tick_callback(self.tick_id)
+            except Exception:
+                pass
+        self.tick_id, self.tick_win, self.tick_at, self.drawn_at = None, None, None, None
+
+    def _animate(self, widget, clock):
+        """One frame while the string reels out or in, in step with the display, capped at 60 a second."""
+        now = clock.get_frame_time() / 1e6
+        if self.drawn_at is not None and now - self.drawn_at < 1 / 62.0:
+            return True                      # a 120 or 144 Hz screen: every other frame
+        dt = 0.0 if self.tick_at is None else min(0.05, max(0.0, now - self.tick_at))
+        self.tick_at = self.drawn_at = now
+        if self.target > self.hang:
+            self.hang = min(self.target, self.hang + dt / HANG_SECONDS)
+        else:
+            self.hang = max(self.target, self.hang - dt / TAKE_DOWN_SECONDS)
+        if self.engine.moving and not self.app.reduce_motion():
+            self.engine.step(dt)
+        for w in self.windows:
+            w.queue_draw()
+        if self.hang != self.target:
+            return True
+        # settled: off closes the windows, on goes back to the pattern's own frame rate (after this callback returns)
+        from gi.repository import GLib
+        self.tick_id, self.tick_win = None, None
+        GLib.idle_add(self._settled)
+        return False
+
+    def _settled(self):
+        if self.hang <= 0 and self.target <= 0:
+            self._close()
+        else:
+            self.retime()
+        return False
 
     def frame_ms(self):
         """30 frames a second; 15 on battery; none while the pattern is still or Reduce Motion is on."""
@@ -324,6 +430,17 @@ class LightsOverlay:
 
     def retime(self):
         from gi.repository import GLib
+        if self.animating:
+            # the string is on the move: the frame clock drives everything until it settles
+            if self.timer:
+                GLib.source_remove(self.timer)
+                self.timer = None
+            self.last = None
+            if self.tick_id is None and self.windows:
+                self.tick_win = self.windows[0]
+                self.tick_at = self.drawn_at = None
+                self.tick_id = self.tick_win.add_tick_callback(self._animate)
+            return
         ms = self.frame_ms() if self.windows else 0
         if self.timer and ms == self.last:
             return
