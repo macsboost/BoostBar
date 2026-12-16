@@ -266,6 +266,14 @@ namespace BoostBar
         double[] filHeat = new double[0], filHot = new double[0];
         double filAt = -1;
         public const double FilamentPower = 3.5;
+
+        /// Hanging, taking down and the switch's sweep ease in and out: a string starts moving gently, picks up speed
+        /// and settles into place, rather than starting and stopping dead. Same start, end and duration as going straight.
+        public static double Ease(double t)
+        {
+            var x = Math.Max(0, Math.Min(1, t));
+            return x * x * (3 - 2 * x);
+        }
         /// LEDs have no filament.
         public bool HasFilament => Look.Type != BulbType.Led && Look.Type != BulbType.Strip;
 

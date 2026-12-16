@@ -34,6 +34,14 @@ final class LightsController {
     private var displays: [Display] = []
     private var layoutKey = ""
     private var timer: Timer?
+    /// While a string is hanging, coming down or switching, frames come from the display (60 a second, in step with
+    /// the screen) instead of the timer. A CADisplayLink on macOS 14 and later; nil otherwise.
+    private var link: AnyObject?
+    private final class LinkTarget: NSObject {
+        let fire: () -> Void
+        init(_ fire: @escaping () -> Void) { self.fire = fire }
+        @objc func tick(_ sender: AnyObject) { fire() }
+    }
     private var interval = 0.0
     private var last = CACurrentMediaTime()
     private var acc = 0.0
@@ -173,6 +181,8 @@ final class LightsController {
     func toggle() {
         LightPrefs.on.toggle()
         apply()
+        // the string starts moving at once, not at the next tick
+        if !paused, LightPrefs.enabled { step() }
     }
 
     func toggleSnow() {
@@ -182,6 +192,8 @@ final class LightsController {
 
     private var wantHung: Bool { LightPrefs.enabled && (LightPrefs.on || LightPrefs.switchMode == 0) }
     private var wantLit: Bool { LightPrefs.enabled && LightPrefs.on }
+    /// A string is on its way up or down, or its bulbs are switching on or off.
+    private var animating: Bool { LightPrefs.enabled && ((wantLit ? lit < 1 : lit > 0) || (wantHung ? hang < 1 : hang > 0)) }
 
     // MARK: Settings
 
@@ -195,7 +207,7 @@ final class LightsController {
             hang = 0; lit = 0
             applySnow()
             // snow on its own still needs a slow tick: the weather's snow and stepping aside for full-screen apps
-            if LightPrefs.snowActive { retime(fast: false) } else { timer?.invalidate(); timer = nil; interval = 0 }
+            if LightPrefs.snowActive { retime(fast: false) } else { stopLink(); timer?.invalidate(); timer = nil; interval = 0 }
             return
         }
         engine.pattern = LightPrefs.pattern
@@ -613,22 +625,42 @@ final class LightsController {
     private func setPaused(_ p: Bool) {
         guard p != paused else { return }
         paused = p
-        if p { timer?.invalidate(); timer = nil; interval = 0; snowTimer?.invalidate(); snowTimer = nil } else if LightPrefs.enabled || LightPrefs.snowActive {
+        if p { stopLink(); timer?.invalidate(); timer = nil; interval = 0; snowTimer?.invalidate(); snowTimer = nil } else if LightPrefs.enabled || LightPrefs.snowActive {
             last = CACurrentMediaTime(); snowLast = last
             retime(fast: LightPrefs.enabled); applySnow()
         }
     }
 
-    private var frameTime: Double { dragActive ? 1.0 / 60 : (ProcessInfo.processInfo.isLowPowerModeEnabled || onBattery ? 1.0 / 15 : 1.0 / 30) }
+    // hanging and taking down run at 60 even on battery: they last a second or two
+    private var frameTime: Double { dragActive || animating ? 1.0 / 60 : (ProcessInfo.processInfo.isLowPowerModeEnabled || onBattery ? 1.0 / 15 : 1.0 / 30) }
+
+    private func stopLink() {
+        guard let l = link else { return }
+        if #available(macOS 14, *) { (l as? CADisplayLink)?.invalidate() }
+        link = nil
+    }
 
     private func retime(fast: Bool) {
         guard !paused else { return }
+        // a string on the move: frames in step with the display, capped at 60 (a 120 Hz screen gets every other one)
+        if fast, animating, #available(macOS 14, *), let screen = NSScreen.main ?? NSScreen.screens.first {
+            if link == nil {
+                timer?.invalidate(); timer = nil; interval = 0
+                let target = LinkTarget { [weak self] in self?.step() }
+                let l = screen.displayLink(target: target, selector: #selector(LinkTarget.tick(_:)))
+                l.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+                l.add(to: .main, forMode: .common)
+                link = l
+            }
+            return
+        }
+        stopLink()
         let want = fast ? frameTime : (tracksWindows ? 0.25 : 0.5)
         if timer != nil, abs(want - interval) < 0.001 { return }
         timer?.invalidate()
         interval = want
         let t = Timer(timeInterval: want, repeats: true) { [weak self] _ in self?.step() }
-        t.tolerance = want * 0.2
+        t.tolerance = want <= 1.0 / 59 ? 0.002 : want * 0.2
         RunLoop.main.add(t, forMode: .common)
         timer = t
     }
@@ -656,10 +688,12 @@ final class LightsController {
         // the switch: off goes dark first and then (if it takes them down) reels the string in; on is the reverse
         let takes = LightPrefs.switchMode == 1
         var moved = false
-        if !wantLit, lit > 0 { lit = max(0, lit - dt / (takes ? 0.6 : 0.2)); moved = true }
-        else if !wantHung, hang > 0 { hang = max(0, hang - dt / 1.4); moved = true }
-        else if wantHung, hang < 1 { hang = min(1, hang + dt / (hang == 0 && !takes ? 0.001 : 1.2)); moved = true }
-        else if wantLit, lit < 1 { lit = min(1, lit + dt / (takes ? 0.6 : 0.2)); moved = true }
+        // the first frame after an idle spell can come late: the string never jumps ahead for it
+        let adt = min(dt, 0.05)
+        if !wantLit, lit > 0 { lit = max(0, lit - adt / (takes ? 0.6 : 0.2)); moved = true }
+        else if !wantHung, hang > 0 { hang = max(0, hang - adt / 1.4); moved = true }
+        else if wantHung, hang < 1 { hang = min(1, hang + adt / (hang == 0 && !takes ? 0.001 : 1.2)); moved = true }
+        else if wantLit, lit < 1 { lit = min(1, lit + adt / (takes ? 0.6 : 0.2)); moved = true }
 
         if hang <= 0, !wantHung {
             for d in displays where d.host != nil { hideWindows(d) }
@@ -716,7 +750,7 @@ final class LightsController {
             disp.scene.dripClock = CACurrentMediaTime()
             disp.scene.filament = reduceMotion ? 0 : LightPrefs.filament
             disp.scene.filamentClock = disp.scene.dripClock
-            guard disp.scene.render(leds: frameLeds, hang: hang, lit: lit, inten: engine.intensity, scaleBrightness: scaleBrightness) else { continue }
+            guard disp.scene.render(leds: frameLeds, hang: LightScene.ease(hang), lit: LightScene.ease(lit), inten: engine.intensity, scaleBrightness: scaleBrightness) else { continue }
             changed = true
             CATransaction.begin(); CATransaction.setDisableActions(true)
             for (i, st) in disp.scene.strips.enumerated() where i < disp.layers.count {

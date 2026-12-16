@@ -270,6 +270,13 @@ final class LightScene {
     private var filHeat: [Double] = [], filHot: [Double] = []
     private var filAt = -1.0
     static let filamentPower = 3.5
+
+    /// Hanging, taking down and the switch's sweep ease in and out: a string starts moving gently, picks up speed and
+    /// settles into place, rather than starting and stopping dead. Same start, end and duration as going straight.
+    static func ease(_ t: Double) -> Double {
+        let x = max(0, min(1, t))
+        return x * x * (3 - 2 * x)
+    }
     /// LEDs have no filament.
     var hasFilament: Bool { look.type != .led && look.type != .strip }
 

@@ -298,6 +298,13 @@ enum LightsSelfTest {
             check("a filament lights in about a third of its afterglow, drops fast, then fades to 5% at the afterglow time",
                   abs(up - fade / 3) < 0.05 && abs(gone - fade) < 0.06 && half < fade * 0.25)
         }
+        do {
+            // hanging eases in and out: flat at both ends, symmetric, and done on time
+            let e = LightScene.ease
+            check("hanging and taking down ease in and out, and finish on time",
+                  e(0) == 0 && e(1) == 1 && abs(e(0.5) - 0.5) < 1e-9 && e(0.05) < 0.01 && e(0.95) > 0.99
+                  && abs(e(0.3) + e(0.7) - 1) < 1e-9 && (0..<100).allSatisfy { e(Double($0 + 1) / 100) >= e(Double($0) / 100) })
+        }
         print(fails == 0 ? "lights self-test: all passed" : "lights self-test: \(fails) FAILED")
         exit(fails == 0 ? 0 : 1)
     }
