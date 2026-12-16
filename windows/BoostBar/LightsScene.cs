@@ -258,6 +258,75 @@ namespace BoostBar
         }
 
         /// Every bulb back to hanging still (swinging was switched off).
+        // Filament glow: an incandescent bulb doesn't switch, its filament heats and cools. Each bulb keeps its
+        // filament's heat (0 cold, 1 full); light goes with roughly the heat to the 3.5th power, so a bulb lights with a
+        // quick S-shaped rise, drops fast when switched off and then leaves a dim tail that reddens as it cools.
+        /// The afterglow, in seconds (0: no filament), and the time now. Set by whoever renders.
+        public double Filament, FilamentClock;
+        double[] filHeat = new double[0], filHot = new double[0];
+        double filAt = -1;
+        public const double FilamentPower = 3.5;
+
+        /// Hanging, taking down and the switch's sweep ease in and out: a string starts moving gently, picks up speed
+        /// and settles into place, rather than starting and stopping dead. Same start, end and duration as going straight.
+        public static double Ease(double t)
+        {
+            var x = Math.Max(0, Math.Min(1, t));
+            return x * x * (3 - 2 * x);
+        }
+        /// LEDs have no filament.
+        public bool HasFilament => Look.Type != BulbType.Led && Look.Type != BulbType.Strip;
+
+        /// One small step of a filament's heat toward `target`: heating fast with the surge a cold filament draws,
+        /// cooling by radiation (quick while hot, slow as it cools). `fade` is the afterglow: the light is down to 5%
+        /// after it.
+        public static double FilamentStep(double heat, double target, double h, double fade)
+        {
+            if (target > heat) return Math.Min(target, heat + (target - heat) * (1 + 4 * (1 - heat)) / (fade * 0.165) * h);
+            return Math.Max(target, heat - ((Math.Pow(heat, 4) - Math.Pow(target, 4)) + 0.3 * (heat - target)) / (fade * 0.68) * h);
+        }
+
+        /// The bulbs' brightness and colour as their filaments show them.
+        void ApplyFilament(LRGB[] col, double[] br)
+        {
+            var n = br.Length;
+            if (Filament <= 0.004 || !HasFilament || n == 0) { filHeat = new double[0]; filHot = new double[0]; filAt = -1; return; }
+            var dt = filAt < 0 ? 0 : Math.Max(0, Math.Min(0.1, FilamentClock - filAt));
+            filAt = FilamentClock;
+            if (filHeat.Length != n)
+            {
+                filHeat = br.Select(b => Math.Pow(Math.Max(0, Math.Min(1, b)), 1 / FilamentPower)).ToArray();
+                filHot = (double[])filHeat.Clone();
+            }
+            var steps = dt > 0 ? Math.Max(1, (int)Math.Ceiling(dt / 0.004)) : 0; var h = steps > 0 ? dt / steps : 0;
+            for (var i = 0; i < n; i++)
+            {
+                var target = Math.Pow(Math.Max(0, Math.Min(1, br[i])), 1 / FilamentPower);
+                var heat = filHeat[i];
+                for (var k = 0; k < steps; k++) heat = FilamentStep(heat, target, h, Filament);
+                filHeat[i] = heat;
+                if (target > 0.05) filHot[i] = target;
+                br[i] = Math.Pow(heat, FilamentPower);
+                // a filament below its running heat glows redder: orange, then deep red
+                var rel = Math.Max(0, Math.Min(1, heat / Math.Max(filHot[i], 0.05)));
+                if (rel < 0.999) col[i] = new LRGB(col[i].R, col[i].G * Math.Pow(rel, 0.9), col[i].B * Math.Pow(rel, 2.4));
+            }
+        }
+
+        /// Carries the filaments' heat over from the scene this one replaces (the bulbs are the same ones).
+        public void AdoptFilament(LightScene old)
+        {
+            if (old.filHeat.Length == 0 || old.filHeat.Length != old.swingKey.Length || swingKey.Length != Bulbs.Length) return;
+            var have = new Dictionary<long, int>();
+            for (var i = 0; i < old.swingKey.Length; i++) have[old.swingKey[i]] = i;
+            filHeat = new double[Bulbs.Length]; filHot = new double[Bulbs.Length];
+            for (var i = 0; i < Bulbs.Length; i++)
+            {
+                if (have.TryGetValue(swingKey[i], out var j)) { filHeat[i] = old.filHeat[j]; filHot[i] = old.filHot[j]; } else filHot[i] = 1;
+            }
+            filAt = old.filAt;
+        }
+
         public void StillSwing()
         {
             if (!Swing.Any(sv => sv != 0)) return;
@@ -725,6 +794,7 @@ namespace BoostBar
                     if (i < lit * n) br[i] = Math.Max(0, Math.Min(1, l.B)) * (scaleBrightness ? 0.35 + 0.65 * inten : 1);
                 }
             }
+            ApplyFilament(col, br);
             // a bulb that has swung is drawn with the sprite for where it points now
             var swung = false;
             var haveSprites = sprite != null && sprite.Length == n;

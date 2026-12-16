@@ -20,6 +20,8 @@ namespace BoostBar
         public struct BITMAPINFOHEADER { public int Size, Width, Height; public short Planes, BitCount; public int Compression, SizeImage, XPels, YPels, ClrUsed, ClrImportant; }
         [DllImport("gdi32.dll")] public static extern IntPtr CreateDIBSection(IntPtr dc, ref BITMAPINFOHEADER bmi, uint usage, out IntPtr bits, IntPtr section, uint offset);
         [DllImport("gdi32.dll")] public static extern IntPtr CreateSolidBrush(int color);
+        [DllImport("winmm.dll")] public static extern uint timeBeginPeriod(uint ms);
+        [DllImport("winmm.dll")] public static extern uint timeEndPeriod(uint ms);
         [DllImport("user32.dll")] public static extern int FillRect(IntPtr dc, ref Native.RECT r, IntPtr brush);
         [DllImport("user32.dll")] public static extern bool SetLayeredWindowAttributes(IntPtr h, int key, byte alpha, int flags);
         [DllImport("user32.dll")] public static extern bool SetWindowDisplayAffinity(IntPtr h, uint affinity);
@@ -764,6 +766,18 @@ namespace BoostBar
         public int BulbCount => displays.Count > 0 ? displays[0].Scene.Bulbs.Length : 0;
         bool WantHung => LightPrefs.Enabled && (LightPrefs.On || LightPrefs.SwitchMode == 0);
         bool WantLit => LightPrefs.Enabled && LightPrefs.On;
+        /// A string is on its way up or down, or its bulbs are switching on or off.
+        bool Animating => LightPrefs.Enabled && ((WantLit ? lit < 1 : lit > 0) || (WantHung ? hang < 1 : hang > 0));
+        // Windows' timers tick about every 15.6 ms, so "16 ms" frames land unevenly. While a string moves (or a window
+        // is dragged) the system timer is set to 1 ms so they come every 16 ms; it goes back as soon as that ends.
+        bool fineTimer;
+        void FineTimer(bool on)
+        {
+            if (on == fineTimer) return;
+            fineTimer = on;
+            if (on) LightsNative.timeBeginPeriod(1); else LightsNative.timeEndPeriod(1);
+        }
+        double stepAt = -1;
 
         static double DpiScale() { using (var g = Graphics.FromHwnd(IntPtr.Zero)) return Math.Max(1, g.DpiX / 96.0); }
         static Screen[] Screens() => LightPrefs.AllDisplays ? Screen.AllScreens : new[] { Screen.PrimaryScreen };
@@ -794,6 +808,7 @@ namespace BoostBar
                     timer.Interval = 500; timer.Start();
                 }
                 else timer?.Stop();
+                FineTimer(false);
                 return;
             }
             Engine.Pattern = LightPrefs.Pattern; Engine.Palette = LightPrefs.Palette;
@@ -808,7 +823,8 @@ namespace BoostBar
             ApplySnow();
             quiet = 0;
             if (timer == null) { timer = new System.Windows.Forms.Timer { Interval = 33 }; timer.Tick += (s, e) => Step(); }
-            timer.Interval = 33; timer.Start();
+            FineTimer(Animating);
+            timer.Interval = Animating ? 16 : 33; timer.Start();
         }
 
         static LightScene Make(Screen s, double scale, LightLook look, LightScene.Span[] spans) =>
@@ -888,6 +904,7 @@ namespace BoostBar
                     var old = d.Scene;
                     d.Spans = sp; d.SpanKey = k; d.Scene = Make(d.Screen, scale, look, sp);
                     d.Scene.AdoptSwing(old);
+                    d.Scene.AdoptFilament(old);
                     if (d.Shown) SyncWindows(d);
                 }
             }
@@ -994,7 +1011,10 @@ namespace BoostBar
         void Step()
         {
             var nowT = DateTime.UtcNow;
-            var dt = Math.Min(0.6, Math.Max(0, (nowT - last).TotalSeconds));
+            // the stopwatch, not the clock: the clock only moves every 15.6 ms, which made the motion uneven
+            var tNow = DripWatch.Elapsed.TotalSeconds;
+            var dt = stepAt < 0 ? Math.Min(0.6, Math.Max(0, (nowT - last).TotalSeconds)) : Math.Min(0.6, Math.Max(0, tNow - stepAt));
+            stepAt = tNow;
             last = nowT;
             if (locked || (!LightPrefs.Enabled && !LightPrefs.SnowActive)) return;
             // snow that follows the weather: look again every half minute
@@ -1010,7 +1030,7 @@ namespace BoostBar
                 var was = hidden;
                 hidden = !LightPrefs.OverFullScreen && LightsNative.FullScreenAppInFront();
                 // covered by a full-screen app: nothing to draw, so check once a second and let the snow rest
-                if (hidden && !was) { HideWindows(); foreach (var s in snow) s.Hide(); snowTimer?.Stop(); timer.Interval = 1000; }
+                if (hidden && !was) { HideWindows(); foreach (var s in snow) s.Hide(); snowTimer?.Stop(); FineTimer(false); timer.Interval = 1000; }
                 if (!hidden && was) { foreach (var s in snow) if (s.Level > 0) s.Show(); if (snow.Count > 0) { snowLast = DateTime.UtcNow; snowTimer?.Start(); } quiet = 0; }
                 onBattery = LightsNative.OnBattery;
                 var rm = LightsNative.ReduceMotion;
@@ -1020,12 +1040,14 @@ namespace BoostBar
 
             // the switch: off goes dark first and then (if it takes them down) reels the string in; on is the reverse
             var takes = LightPrefs.SwitchMode == 1; var moved = false;
-            if (!WantLit && lit > 0) { lit = Math.Max(0, lit - dt / (takes ? 0.6 : 0.2)); moved = true; }
-            else if (!WantHung && hang > 0) { hang = Math.Max(0, hang - dt / 1.4); moved = true; }
-            else if (WantHung && hang < 1) { hang = Math.Min(1, hang + dt / (hang == 0 && !takes ? 0.001 : 1.2)); moved = true; }
-            else if (WantLit && lit < 1) { lit = Math.Min(1, lit + dt / (takes ? 0.6 : 0.2)); moved = true; }
+            // the first frame after an idle spell can come late: the string never jumps ahead for it
+            var adt = Math.Min(dt, 0.05);
+            if (!WantLit && lit > 0) { lit = Math.Max(0, lit - adt / (takes ? 0.6 : 0.2)); moved = true; }
+            else if (!WantHung && hang > 0) { hang = Math.Max(0, hang - adt / 1.4); moved = true; }
+            else if (WantHung && hang < 1) { hang = Math.Min(1, hang + adt / (hang == 0 && !takes ? 0.001 : 1.2)); moved = true; }
+            else if (WantLit && lit < 1) { lit = Math.Min(1, lit + adt / (takes ? 0.6 : 0.2)); moved = true; }
 
-            if (hang <= 0 && !WantHung) { HideWindows(); timer.Interval = 500; return; }
+            if (hang <= 0 && !WantHung) { HideWindows(); FineTimer(false); timer.Interval = 500; return; }
             TrackWindows(nowT);
             foreach (var d in displays) ShowWindows(d);
 
@@ -1073,7 +1095,9 @@ namespace BoostBar
                 // icicles drip: a bulb's delay below the one above, as fast as the drip speed says
                 d.Scene.DripDelay = LightPrefs.Source == LightSource.Pattern && !reduceMotion ? LightPrefs.DripDelay(LightPrefs.DripSpeed) : 0;
                 d.Scene.DripClock = DripWatch.Elapsed.TotalSeconds;
-                if (!d.Scene.Render(frameLeds, hang, lit, Engine.Intensity, scaleBrightness)) continue;
+                d.Scene.Filament = reduceMotion ? 0 : LightPrefs.Filament;
+                d.Scene.FilamentClock = d.Scene.DripClock;
+                if (!d.Scene.Render(frameLeds, LightScene.Ease(hang), LightScene.Ease(lit), Engine.Intensity, scaleBrightness)) continue;
                 changed = true;
                 var k = d.Scene.Look.Retro ? Math.Max(1, (int)Math.Round(LightScene.RetroPx * d.Scale)) : 1;
                 var unit = d.Scene.Look.Retro ? k / LightScene.RetroPx : d.Scale;        // screen pixels per point
@@ -1088,7 +1112,10 @@ namespace BoostBar
             var dragging = LightPrefs.OnWindows && (nowT - lastDownAt).TotalSeconds < 0.5;
             // following windows, an idle string still checks the mouse button twenty times a second so a drag is caught at once
             // (and with swinging bulbs, where the pointer is ten times a second, so brushing a still string wakes it)
-            var want = dragging ? 16 : (quiet < 45 ? (onBattery ? 66 : 33) : (LightPrefs.OnWindows ? 50 : (LightPrefs.Physics && !reduceMotion ? 100 : 500)));
+            // a string on the move: 60 frames a second, on battery too (it lasts a second or two)
+            var anim = Animating;
+            FineTimer(anim || dragging);
+            var want = anim || dragging ? 16 : (quiet < 45 ? (onBattery ? 66 : 33) : (LightPrefs.OnWindows ? 50 : (LightPrefs.Physics && !reduceMotion ? 100 : 500)));
             if (timer.Interval != want) timer.Interval = want;
             // the snow: 15 frames a second on battery or while the lights are steady, 30 otherwise
             if (snowTimer != null) { var sw = onBattery || quiet >= 45 ? 66 : 33; if (snowTimer.Interval != sw) snowTimer.Interval = sw; }
@@ -1529,6 +1556,27 @@ namespace BoostBar
                     for (var q = 0; q < 10; q++) if (fsway.SwingStep(1.0 / 60, fshake)) fmoved = true;
                     Check("hidden-wire bulbs slant and swing only when set to, and never turn far enough to leave their holes",
                           fstill.Bulbs.All(b => b.Angle == 0) && !fstill.SwingStep(1.0 / 60, fshake) && fsway.Bulbs.Any(b => b.Angle != 0) && fmoved && fsway.Swing.All(sv => Math.Abs(sv) <= 0.45));
+                }
+                {
+                    // the filament: a third as quick to light as to fade; the light is down to 5% at the afterglow time,
+                    // and down by half much sooner (a fast drop, then a long dim tail)
+                    double fade = 0.6, fp = LightScene.FilamentPower, fh = 0.004, fheat = 0, ft = 0, fup = 0, fhalf = 0, fgone = 0;
+                    while (fheat < 1 && ft < 3) { fheat = LightScene.FilamentStep(fheat, 1, fh, fade); ft += fh; if (fup == 0 && Math.Pow(fheat, fp) > 0.9) fup = ft; }
+                    fheat = 1; ft = 0;
+                    while (fgone == 0 && ft < 5)
+                    {
+                        fheat = LightScene.FilamentStep(fheat, 0, fh, fade); ft += fh;
+                        if (fhalf == 0 && Math.Pow(fheat, fp) < 0.5) fhalf = ft;
+                        if (Math.Pow(fheat, fp) < 0.05) fgone = ft;
+                    }
+                    Check("a filament lights in about a third of its afterglow, drops fast, then fades to 5% at the afterglow time", Math.Abs(fup - fade / 3) < 0.05 && Math.Abs(fgone - fade) < 0.06 && fhalf < fade * 0.25);
+                }
+                {
+                    // hanging eases in and out: flat at both ends, symmetric, and done on time
+                    Func<double, double> e = LightScene.Ease; var mono = true;
+                    for (var k = 0; k < 100; k++) if (e((k + 1) / 100.0) < e(k / 100.0)) mono = false;
+                    Check("hanging and taking down ease in and out, and finish on time",
+                          e(0) == 0 && e(1) == 1 && Math.Abs(e(0.5) - 0.5) < 1e-9 && e(0.05) < 0.01 && e(0.95) > 0.99 && Math.Abs(e(0.3) + e(0.7) - 1) < 1e-9 && mono);
                 }
                 var orgb = OpenRGBProto.Packet(2, OpenRGBProto.UpdateLEDs, OpenRGBProto.LedData(new byte[] { 255, 128, 0, 1, 2, 3 }));
                 Check("OpenRGB: a packet is ORGB, device, ID and size, low byte first", orgb.Take(16).SequenceEqual(new byte[] { 79, 82, 71, 66, 2, 0, 0, 0, 0x1A, 0x04, 0, 0, 14, 0, 0, 0 }));

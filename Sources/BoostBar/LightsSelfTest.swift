@@ -282,6 +282,29 @@ enum LightsSelfTest {
                   still.bulbs.allSatisfy { $0.angle == 0 } && !still.swingStep(1.0 / 60, shake)
                   && sways.bulbs.contains { $0.angle != 0 } && moved && sways.swing.allSatisfy { abs($0) <= 0.45 })
         }
+        do {
+            // the filament: a third as quick to light as to fade; the light is down to 5% at the afterglow time, and down
+            // by half much sooner (a fast drop, then a long dim tail)
+            let fade = 0.6, p = LightScene.filamentPower, h = 0.004
+            var heat = 0.0, t = 0.0, up = 0.0
+            while heat < 1, t < 3 { heat = LightScene.filamentStep(heat, 1, h, fade); t += h; if up == 0, pow(heat, p) > 0.9 { up = t } }
+            heat = 1; t = 0
+            var half = 0.0, gone = 0.0
+            while gone == 0, t < 5 {
+                heat = LightScene.filamentStep(heat, 0, h, fade); t += h
+                if half == 0, pow(heat, p) < 0.5 { half = t }
+                if pow(heat, p) < 0.05 { gone = t }
+            }
+            check("a filament lights in about a third of its afterglow, drops fast, then fades to 5% at the afterglow time",
+                  abs(up - fade / 3) < 0.05 && abs(gone - fade) < 0.06 && half < fade * 0.25)
+        }
+        do {
+            // hanging eases in and out: flat at both ends, symmetric, and done on time
+            let e = LightScene.ease
+            check("hanging and taking down ease in and out, and finish on time",
+                  e(0) == 0 && e(1) == 1 && abs(e(0.5) - 0.5) < 1e-9 && e(0.05) < 0.01 && e(0.95) > 0.99
+                  && abs(e(0.3) + e(0.7) - 1) < 1e-9 && (0..<100).allSatisfy { e(Double($0 + 1) / 100) >= e(Double($0) / 100) })
+        }
         print(fails == 0 ? "lights self-test: all passed" : "lights self-test: \(fails) FAILED")
         exit(fails == 0 ? 0 : 1)
     }

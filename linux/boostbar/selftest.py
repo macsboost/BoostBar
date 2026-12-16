@@ -95,6 +95,13 @@ def selftest():
     e = lights.LightsEngine()
     e.pattern, e.palette = 'steady', 'warm'
     expect(not e.moving, 'steady warm lights need no frames')
+    # hanging: eases in and out and is done on time; the string reels out from its first bulb
+    expect(lights.ease(0) == 0 and lights.ease(1) == 1 and abs(lights.ease(0.5) - 0.5) < 1e-9 and lights.ease(0.05) < 0.01
+           and abs(lights.ease(0.3) + lights.ease(0.7) - 1) < 1e-9, 'hanging eases in and out')
+    out, half, gone = lights.reel(20, 1.0), lights.reel(20, 0.5), lights.reel(20, 0.0)
+    expect(all(p is not None and abs(p[0] - i) < 1e-9 and p[1] == 0 for i, p in enumerate(out))
+           and all(p is None for p in gone) and sum(p is not None for p in half) == 10
+           and half[-1][0] == 9 and half[-1][1] > half[-3][1] >= 0, 'the string reels out from its first bulb, the end sagging')
 
     # radar: the four tiles around a place, and RainViewer's frame list
     t = radar.tiles_for(33.7, -78.9)
