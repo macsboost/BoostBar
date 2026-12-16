@@ -199,6 +199,8 @@ enum LightPrefs {
     static var size: Double { get { f("lights.size", 100) } set { d.set(newValue, forKey: "lights.size") } }
     static var spacing: Double { get { f("lights.spacing", 100) } set { d.set(newValue, forKey: "lights.spacing") } }
     static var swag: Double { get { f("lights.swag", 14) } set { d.set(newValue, forKey: "lights.swag") } }
+    /// Filament glow: how long a bulb's afterglow lasts when it goes off, 0 to 1 second (0: bulbs switch at once).
+    static var filament: Double { get { max(0, min(1, f("lights.filament", 0.25))) } set { d.set(newValue, forKey: "lights.filament") } }
     static var allDisplays: Bool { get { b("lights.allDisplays", true) } set { d.set(newValue, forKey: "lights.allDisplays") } }
     static var hideFromCapture: Bool { get { b("lights.hideFromCapture", false) } set { d.set(newValue, forKey: "lights.hideFromCapture") } }
     static var overFullScreen: Bool { get { b("lights.overFullScreen", false) } set { d.set(newValue, forKey: "lights.overFullScreen") } }

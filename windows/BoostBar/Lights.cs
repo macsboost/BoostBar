@@ -145,6 +145,8 @@ namespace BoostBar
         public static double Size { get => Prefs.GetDouble("lights.size", 100); set => Prefs.SetDouble("lights.size", value); }
         public static double Spacing { get => Prefs.GetDouble("lights.spacing", 100); set => Prefs.SetDouble("lights.spacing", value); }
         public static double Swag { get => Prefs.GetDouble("lights.swag", 14); set => Prefs.SetDouble("lights.swag", value); }
+        /// Filament glow: how long a bulb's afterglow lasts when it goes off, 0 to 1 second (0: bulbs switch at once).
+        public static double Filament { get => Math.Max(0, Math.Min(1, Prefs.GetDouble("lights.filament", 0.25))); set => Prefs.SetDouble("lights.filament", value); }
         public static bool AllDisplays { get => Prefs.GetBool("lights.allDisplays", true); set => Prefs.SetBool("lights.allDisplays", value); }
         public static bool HideFromCapture { get => Prefs.GetBool("lights.hideFromCapture", false); set => Prefs.SetBool("lights.hideFromCapture", value); }
         public static bool OverFullScreen { get => Prefs.GetBool("lights.overFullScreen", false); set => Prefs.SetBool("lights.overFullScreen", value); }

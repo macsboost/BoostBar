@@ -1314,6 +1314,9 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             p.slider("Bulb size", min: 60, max: 160, get: { LightPrefs.size }, set: { LightPrefs.size = $0; changed() }, value: { String(format: "%.0f%%", $0) })
             p.slider("Spacing", min: 60, max: 200, get: { LightPrefs.spacing }, set: { LightPrefs.spacing = $0; changed() }, value: { String(format: "%.0f%%", $0) })
             p.slider("Droop between hooks", min: 0, max: 30, get: { LightPrefs.swag }, set: { LightPrefs.swag = $0; changed() }, value: { String(format: "%.0f pt", $0) })
+            p.slider("Filament glow", min: 0, max: 1, get: { LightPrefs.filament }, set: { LightPrefs.filament = $0; changed() },
+                     value: { $0 < 0.01 ? "Off" : String(format: "%.2f s", $0) })
+            p.note("How long a bulb glows on after it goes off, fading and reddening like a real filament; it lights a third as fast. LED bulbs and the LED tape switch at once.")
             p.popup("Screen edge", items: ["No lights on the screen edge", "Along the top of the screen", "Around the whole screen"],
                     get: { LightPrefs.edge }, set: { LightPrefs.edge = $0; changed(); p.refresh() },
                     trailing: p.makePopup(["Foreground", "Mid", "Background"], get: { LightPrefs.layer }, set: { LightPrefs.layer = $0; changed() }, visible: { LightPrefs.edge != 0 }))

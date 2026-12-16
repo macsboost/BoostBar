@@ -424,6 +424,8 @@ namespace BoostBar
             p.Slider("Bulb size", 60, 160, () => LightPrefs.Size, v => LightPrefs.Size = v, Pct);
             p.Slider("Spacing", 60, 200, () => LightPrefs.Spacing, v => LightPrefs.Spacing = v, Pct);
             p.Slider("Droop between hooks", 0, 30, () => LightPrefs.Swag, v => LightPrefs.Swag = v, v => v.ToString("0") + " pt");
+            p.Slider("Filament glow", 0, 1, () => LightPrefs.Filament, v => LightPrefs.Filament = v, v => v < 0.01 ? "Off" : v.ToString("0.00") + " s");
+            p.Note("How long a bulb glows on after it goes off, fading and reddening like a real filament; it lights a third as fast. LED bulbs and the LED tape switch at once.", true);
             var edgeBox = p.Popup("Screen edge", new[] { "No lights on the screen edge", "Along the top of the screen", "Around the whole screen" }, () => LightPrefs.Edge, i => LightPrefs.Edge = i);
             var fore = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 120, Left = edgeBox.Right + 12, Top = edgeBox.Top };
             fore.Items.AddRange(new object[] { "Foreground", "Mid", "Background" });

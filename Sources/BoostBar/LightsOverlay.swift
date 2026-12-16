@@ -388,6 +388,7 @@ final class LightsController {
                 let old = d.scene
                 d.spans = sp; d.scene = makeScene(d.screen, look, sp)
                 d.scene.adoptSwing(from: old)
+                d.scene.adoptFilament(from: old)
                 d.edgeHoles = [[-1]]
                 hideEdgeBehindWindows(d)
                 if d.host != nil { syncLayers(d) }
@@ -713,6 +714,8 @@ final class LightsController {
             // icicles drip: a bulb's delay below the one above, as fast as the drip speed says
             disp.scene.dripDelay = LightPrefs.source == .pattern && !reduceMotion ? LightPrefs.dripDelay(LightPrefs.dripSpeed) : 0
             disp.scene.dripClock = CACurrentMediaTime()
+            disp.scene.filament = reduceMotion ? 0 : LightPrefs.filament
+            disp.scene.filamentClock = disp.scene.dripClock
             guard disp.scene.render(leds: frameLeds, hang: hang, lit: lit, inten: engine.intensity, scaleBrightness: scaleBrightness) else { continue }
             changed = true
             CATransaction.begin(); CATransaction.setDisableActions(true)

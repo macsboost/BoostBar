@@ -888,6 +888,7 @@ namespace BoostBar
                     var old = d.Scene;
                     d.Spans = sp; d.SpanKey = k; d.Scene = Make(d.Screen, scale, look, sp);
                     d.Scene.AdoptSwing(old);
+                    d.Scene.AdoptFilament(old);
                     if (d.Shown) SyncWindows(d);
                 }
             }
@@ -1073,6 +1074,8 @@ namespace BoostBar
                 // icicles drip: a bulb's delay below the one above, as fast as the drip speed says
                 d.Scene.DripDelay = LightPrefs.Source == LightSource.Pattern && !reduceMotion ? LightPrefs.DripDelay(LightPrefs.DripSpeed) : 0;
                 d.Scene.DripClock = DripWatch.Elapsed.TotalSeconds;
+                d.Scene.Filament = reduceMotion ? 0 : LightPrefs.Filament;
+                d.Scene.FilamentClock = d.Scene.DripClock;
                 if (!d.Scene.Render(frameLeds, hang, lit, Engine.Intensity, scaleBrightness)) continue;
                 changed = true;
                 var k = d.Scene.Look.Retro ? Math.Max(1, (int)Math.Round(LightScene.RetroPx * d.Scale)) : 1;
@@ -1529,6 +1532,20 @@ namespace BoostBar
                     for (var q = 0; q < 10; q++) if (fsway.SwingStep(1.0 / 60, fshake)) fmoved = true;
                     Check("hidden-wire bulbs slant and swing only when set to, and never turn far enough to leave their holes",
                           fstill.Bulbs.All(b => b.Angle == 0) && !fstill.SwingStep(1.0 / 60, fshake) && fsway.Bulbs.Any(b => b.Angle != 0) && fmoved && fsway.Swing.All(sv => Math.Abs(sv) <= 0.45));
+                }
+                {
+                    // the filament: a third as quick to light as to fade; the light is down to 5% at the afterglow time,
+                    // and down by half much sooner (a fast drop, then a long dim tail)
+                    double fade = 0.6, fp = LightScene.FilamentPower, fh = 0.004, fheat = 0, ft = 0, fup = 0, fhalf = 0, fgone = 0;
+                    while (fheat < 1 && ft < 3) { fheat = LightScene.FilamentStep(fheat, 1, fh, fade); ft += fh; if (fup == 0 && Math.Pow(fheat, fp) > 0.9) fup = ft; }
+                    fheat = 1; ft = 0;
+                    while (fgone == 0 && ft < 5)
+                    {
+                        fheat = LightScene.FilamentStep(fheat, 0, fh, fade); ft += fh;
+                        if (fhalf == 0 && Math.Pow(fheat, fp) < 0.5) fhalf = ft;
+                        if (Math.Pow(fheat, fp) < 0.05) fgone = ft;
+                    }
+                    Check("a filament lights in about a third of its afterglow, drops fast, then fades to 5% at the afterglow time", Math.Abs(fup - fade / 3) < 0.05 && Math.Abs(fgone - fade) < 0.06 && fhalf < fade * 0.25);
                 }
                 var orgb = OpenRGBProto.Packet(2, OpenRGBProto.UpdateLEDs, OpenRGBProto.LedData(new byte[] { 255, 128, 0, 1, 2, 3 }));
                 Check("OpenRGB: a packet is ORGB, device, ID and size, low byte first", orgb.Take(16).SequenceEqual(new byte[] { 79, 82, 71, 66, 2, 0, 0, 0, 0x1A, 0x04, 0, 0, 14, 0, 0, 0 }));

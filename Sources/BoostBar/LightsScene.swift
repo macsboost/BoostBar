@@ -262,6 +262,59 @@ final class LightScene {
         return active
     }
 
+    // Filament glow: an incandescent bulb doesn't switch, its filament heats and cools. Each bulb keeps its filament's
+    // heat (0 cold, 1 full); light goes with roughly the heat to the 3.5th power, so a bulb lights with a quick S-shaped
+    // rise, drops fast when switched off and then leaves a dim tail that reddens as the filament cools.
+    /// The afterglow, in seconds (0: no filament), and the time now. Set by whoever renders.
+    var filament = 0.0, filamentClock = 0.0
+    private var filHeat: [Double] = [], filHot: [Double] = []
+    private var filAt = -1.0
+    static let filamentPower = 3.5
+    /// LEDs have no filament.
+    var hasFilament: Bool { look.type != .led && look.type != .strip }
+
+    /// One small step of a filament's heat toward `target`: heating fast with the surge a cold filament draws, cooling
+    /// by radiation (quick while hot, slow as it cools). `fade` is the afterglow: the light is down to 5% after it.
+    static func filamentStep(_ heat: Double, _ target: Double, _ h: Double, _ fade: Double) -> Double {
+        if target > heat { return min(target, heat + (target - heat) * (1 + 4 * (1 - heat)) / (fade * 0.165) * h) }
+        return max(target, heat - ((pow(heat, 4) - pow(target, 4)) + 0.3 * (heat - target)) / (fade * 0.68) * h)
+    }
+
+    /// The bulbs' brightness and colour as their filaments show them.
+    private func applyFilament(_ col: inout [LRGB], _ br: inout [Double]) {
+        let n = br.count
+        guard filament > 0.004, hasFilament, n > 0 else { filHeat = []; filHot = []; filAt = -1; return }
+        let dt = filAt < 0 ? 0 : max(0, min(0.1, filamentClock - filAt))
+        filAt = filamentClock
+        let p = Self.filamentPower
+        if filHeat.count != n {
+            filHeat = br.map { pow(max(0, min(1, $0)), 1 / p) }
+            filHot = filHeat
+        }
+        let steps = dt > 0 ? max(1, Int((dt / 0.004).rounded(.up))) : 0, h = steps > 0 ? dt / Double(steps) : 0
+        for i in 0..<n {
+            let target = pow(max(0, min(1, br[i])), 1 / p)
+            var heat = filHeat[i]
+            for _ in 0..<steps { heat = Self.filamentStep(heat, target, h, filament) }
+            filHeat[i] = heat
+            if target > 0.05 { filHot[i] = target }
+            br[i] = pow(heat, p)
+            // a filament below its running heat glows redder: orange, then deep red
+            let rel = max(0, min(1, heat / max(filHot[i], 0.05)))
+            if rel < 0.999 { col[i] = LRGB(col[i].r, col[i].g * pow(rel, 0.9), col[i].b * pow(rel, 2.4)) }
+        }
+    }
+
+    /// Carries the filaments' heat over from the scene this one replaces (the bulbs are the same ones).
+    func adoptFilament(from old: LightScene) {
+        guard !old.filHeat.isEmpty, old.filHeat.count == old.swingKey.count, swingKey.count == bulbs.count else { return }
+        var have: [Int: Int] = [:]
+        for (i, k) in old.swingKey.enumerated() { have[k] = i }
+        filHeat = (0..<bulbs.count).map { have[swingKey[$0]].map { old.filHeat[$0] } ?? 0 }
+        filHot = (0..<bulbs.count).map { have[swingKey[$0]].map { old.filHot[$0] } ?? 1 }
+        filAt = old.filAt
+    }
+
     /// Every bulb back to hanging still (swinging was switched off).
     func stillSwing() {
         guard swing.contains(where: { $0 != 0 }) else { return }
@@ -710,6 +763,7 @@ final class LightScene {
                 br[i] = max(0, min(1, l.b)) * (scaleBrightness ? 0.35 + 0.65 * inten : 1)
             } else if !leds.isEmpty { col[i] = look.rgbw ? src[li].c.rgbw : src[li].c }
         }
+        applyFilament(&col, &br)
         // a bulb that has swung is drawn with the sprite for where it points now
         var swung = false
         if cur.count != sprite.count { cur = sprite }
