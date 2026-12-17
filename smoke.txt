@@ -1,0 +1,11 @@
+BoostBar running after 15 s: True
+Idle CPU over 60 s on the CI runner: 8109 ms of CPU time = 13.516% of one core
+
+ProcessName   Id
+-----------   --
+BoostBar    3716
+explorer    7648
+
+
+Saver running after 20 s: True
+Watercraft Racing running after 45 s: True
