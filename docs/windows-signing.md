@@ -32,8 +32,16 @@ certificate profile exists, put its name in `SIGNING_PROFILE` there; the next bu
 signatures" step fails the build if any of the files above isn't validly signed.
 
 The account set up for BoostBar: Artifact Signing account `boostbar-signing` (Basic, East US) in resource group
-`boostbar-signing`; app registration "BoostBar GitHub signing" with a federated credential for
-`repo:macsboost/BoostBar:ref:refs/heads/main`, holding the Certificate Profile Signer role on the account.
+`boostbar-signing`; certificate profile `boostbar-public` (Public Trust, publisher "macsboost incorporated", identity
+validated through 3/17/2029); app registration "BoostBar GitHub signing" holding the Certificate Profile Signer role on
+the account, with federated credentials (issuer `https://token.actions.githubusercontent.com`, audience
+`api://AzureADTokenExchange`) for both forms of the subject GitHub sends for `main`:
+`repo:macsboost/BoostBar:ref:refs/heads/main` and, with the account and repository IDs,
+`repo:macsboost@1008516/BoostBar@1466522948:ref:refs/heads/main`. GitHub sends the second form today; without a
+credential for it, "Sign in to Azure" fails with AADSTS700213. Add it with the "Other issuer" scenario: the GitHub
+Actions scenario in the portal only writes the first form.
+
+First signed build: run 49954357077 (Dec 16, 2026), all eight files Valid and signed by macsboost incorporated.
 
 ## Notes
 
