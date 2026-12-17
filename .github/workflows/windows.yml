@@ -44,7 +44,7 @@ jobs:
       AZURE_SUBSCRIPTION_ID: 2dcf6463-4c83-4e49-817f-bb7a0f5f3178
       SIGNING_ENDPOINT: https://eus.codesigning.azure.net/
       SIGNING_ACCOUNT: boostbar-signing
-      SIGNING_PROFILE: ""
+      SIGNING_PROFILE: "boostbar-public"
     steps:
       - uses: actions/checkout@v4
 
@@ -257,12 +257,15 @@ jobs:
         if: steps.azure.outcome == 'success'
         shell: pwsh
         run: |
-          $files = @("build/win/out/BoostBar-Setup.exe", "build/win/app/BoostBar.exe", "build/win/saver/BoostBarSaver.exe", "$env:LOCALAPPDATA\Programs\BoostBar\unins000.exe")
+          $files = @("build/win/out/BoostBar-Setup.exe", "build/win/app/BoostBar.exe", "build/win/saver/BoostBarSaver.exe",
+                     "build/win/pack/BoostBarFlyingCars.scr", "build/win/pack/BoostBarStarships.scr", "build/win/pack/BoostBarStarlink.scr",
+                     "build/win/pack/BoostBarWatercraftRacing.scr", "$env:LOCALAPPDATA\Programs\BoostBar\unins000.exe")
           $bad = @()
           foreach ($f in $files) {
             $s = Get-AuthenticodeSignature $f
             "{0,-8} {1}  {2}" -f $s.Status, $f, $s.SignerCertificate.Subject
-            if ($s.Status -ne "Valid") { $bad += $f }
+            # valid, and signed by the validated publisher (not just any certificate)
+            if ($s.Status -ne "Valid" -or $s.SignerCertificate.Subject -notmatch "=macsboost incorporated(,|$)") { $bad += $f }
           }
           if ($bad) { throw "not validly signed: $($bad -join ', ')" }
 
