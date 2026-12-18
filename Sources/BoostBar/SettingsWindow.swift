@@ -833,12 +833,8 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             }
         }
         #endif
-        // one pass per bundled screen saver (the App Store edition has none: a single pass)
-        #if APPSTORE
-        let saverScenes = [""]
-        #else
+        // one pass per screen saver
         let saverScenes = BundledSaver.all.map(\.scene)
-        #endif
         for saver in saverScenes.indices {
             Self.initialSaver = saver
             window = nil; tabs = nil
@@ -925,6 +921,10 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             p.check("Install updates automatically", indent: true, get: { Prefs.autoUpdate }, set: { Prefs.autoUpdate = $0 })
             p.note("A newer version found at startup is downloaded, checked against Apple's notarization and the MacsBoost signature, swapped in and relaunched, with no prompt.", indent: true)
             p.buttons([p.makeButton("Check Now") { app.checkForUpdates() }, p.makeButton("BoostBar on GitHub") { app.openGitHub() }])
+            #else
+            p.header("App Store Edition")
+            p.note("Updates arrive through the App Store. A few features of the full version need deeper access to your Mac than App Store apps are given, so they aren't in this edition.")
+            p.buttons([p.makeButton("What's Different in This Edition…") { app.showEditionNotice() }])
             #endif
             p.header("Privacy")
             p.check("Share anonymous install count", get: { InstallPing.isEnabled }, set: { _ in app.toggleInstallPing() })
@@ -1277,8 +1277,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             p.footnote("Click the eyes to open MacsBoost's page in your browser (the Santa toy picks while they wear the Santa hat), or the About window when you're offline. Circle the pointer over them two and a half times to spin them. On a MacBook with a motion sensor, shake the Mac to make them dizzy. A tribute to the classic desktop toys that kept an eye on your cursor.")
         })
 
-        #if !APPSTORE
-        // Screen saver
+        // Holiday lights and snow (in both editions; only the tilt sensor is left out of the App Store one)
         list.append(Pane(title: "Lights", symbol: "lightbulb") { p in
             let lights = LightsController.shared
             func changed() { app.applySettings() }
@@ -1461,6 +1460,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             p.check("Bluetooth trace for 5 minutes", get: { cb.engine?.tracing ?? false }, set: { _ in cb.engine?.traceToggle() })
         })
         #endif
+        // Screen saver (both editions: the App Store one connects to savers the person installed from the download)
         list.append(Pane(title: "Screen Saver", symbol: "airplane") { p in
             var current = BundledSaver.all[min(SettingsWindow.initialSaver, BundledSaver.all.count - 1)]
             var o: SaverOptions { SaverConfig.options(for: current.scene) }
@@ -1469,6 +1469,23 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             }
             p.header(SaverPack.name)
             p.label { SaverPack.status }
+            #if APPSTORE
+            let connect = p.makeButton("Connect to Screen Savers…") { SaverFolder.connect { _ in p.refresh() } }
+            let removePack = p.makeButton("Remove Screensavers from This Mac") { SaverPack.remove(); p.refresh() }
+            var packButtons: [NSButton] = [connect, removePack]
+            let getPack = p.makeButton("Get the Screen Savers") { NSWorkspace.shared.open(SaverPack.downloadPage) }
+            if Edition.linkStyle == 0 { packButtons.insert(getPack, at: 0) }
+            p.buttons(packButtons)
+            p.addRow(NSView(), onRefresh: {
+                getPack.title = SaverPack.isOutdated ? "Get the Newer Version" : "Get the Screen Savers"
+                connect.title = SaverFolder.connected ? "Connect Again…" : "Connect to Screen Savers…"
+                removePack.isEnabled = SaverPack.isPartlyInstalled
+            })
+            p.note("App Store apps aren't allowed to install screen savers, so they're a separate free download"
+                   + (Edition.linkStyle < 2 ? " from \(Edition.fullVersionAddress)" : "")
+                   + ". Double-click each screen saver in the download to install it, then click Connect and choose the Screen Savers folder it opens to. "
+                   + "That lets BoostBar see them and pass them the settings below. Settings you make before connecting are kept and passed on when you connect.")
+            #else
             let installPack = p.makeButton("Download & Install") { SaverPack.install(quiet: false) { _ in p.refresh() }; p.refresh() }
             let removePack = p.makeButton("Remove Screensavers from This Mac") { SaverPack.remove(); p.refresh() }
             p.buttons([installPack, removePack])
@@ -1478,15 +1495,28 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
                 removePack.isEnabled = SaverPack.isPartlyInstalled && !SaverPack.busy
             })
             p.note("BoostBar's four screen savers come as one separate download, so the app stays small. Once installed they update themselves along with BoostBar.")
+            #endif
             p.header("Screen Saver")
             p.popup("Screen saver", items: BundledSaver.all.map(\.name), get: { BundledSaver.all.firstIndex { $0.scene == current.scene } ?? 0 },
                     set: { current = BundledSaver.all[$0]; p.refresh() })
             p.label { current.about }
             p.buttons([
                 p.makeButton("Preview") { SaverPreviewWindow.shared.show(current) },
-                p.makeButton("Use in System Settings…") { current.install(); p.refresh() },
+                p.makeButton("Use in System Settings…") {
+                    #if APPSTORE
+                    current.use()
+                    #else
+                    current.install()
+                    #endif
+                    p.refresh()
+                },
             ])
-            p.label { current.isInstalled ? "✓ Installed. To use it: System Settings ▸ Wallpaper ▸ Screen Saver, then pick it under Other (at the end)." : "Not installed yet. It comes with the screensaver pack above." }
+            p.label {
+                #if APPSTORE
+                if !SaverFolder.connected { return "Install the screen savers and connect above to preview and use it." }
+                #endif
+                return current.isInstalled ? "✓ Installed. To use it: System Settings ▸ Wallpaper ▸ Screen Saver, then pick it under Other (at the end)." : "Not installed yet. It comes with the screensaver pack above."
+            }
             p.note("A hot corner can start the screen saver: Sleep & Scrolling ▸ Hot Corners.")
 
             // Watercraft Racing: who wins, how they celebrate, and how the race is covered
@@ -1592,7 +1622,6 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
                     enabled: { !(current.scene == "cars" && (o.clouds ?? false)) })
             p.footnote("Changes apply the next time the screen saver starts, and in Preview. Not affiliated with SpaceX; the X1 SkyRacer, its liveries and the Starship come from the X1 SkyRacer Flying Car Race Sim.")
         })
-        #endif
 
         // Sleep & Scrolling: the things BoostBar does to the Mac (the App Store edition has no scroll reversing)
         list.append(Pane(title: SettingsWindow.sleepTab, symbol: "moon.zzz") { p in
@@ -1608,7 +1637,11 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
                     get: { forIndex }, set: { forIndex = $0 }, trailing: start)
             p.check("Keep the display on too", get: { app.sleep.keepDisplayAwake }, set: { app.setKeepDisplayAwake($0) })
             p.check("Keep Wi-Fi connected with the lid closed", get: { Prefs.keepWifiLidClosed }, set: { Prefs.keepWifiLidClosed = $0; app.sleep.reapply() })
+            #if APPSTORE
+            p.note("While Keep Awake is on and the Mac is on its power adapter, closing the lid doesn't put it to sleep, so Wi-Fi and downloads carry on. On battery, macOS still sleeps when the lid closes.", indent: true)
+            #else
             p.note("While Keep Awake is on and the Mac is on its power adapter, closing the lid doesn't put it to sleep, so Wi-Fi and downloads carry on. On battery, macOS still sleeps when the lid closes; for that, use Stay awake with the lid closed below.", indent: true)
+            #endif
             p.note("Keep Awake is also in the BoostBar menu for one-click access.")
             #if !APPSTORE
             p.divider()
@@ -1623,9 +1656,9 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             #if !APPSTORE
             p.popup("Sleep now", items: corners, get: { Prefs.cornerSleep.rawValue },
                     set: { Prefs.cornerSleep = Corner(rawValue: $0) ?? .none; app.applySettings() })
+            #endif
             p.popup("Start screen saver", items: corners, get: { Prefs.cornerSaver.rawValue },
                     set: { Prefs.cornerSaver = Corner(rawValue: $0) ?? .none; app.applySettings() })
-            #endif
             p.note("Rest the pointer in the corner for a moment; give each action its own corner. The screen saver that starts is the one chosen in System Settings. If macOS has its own Hot Corner there (System Settings ▸ Desktop & Dock ▸ Hot Corners), both will run.")
             #if !APPSTORE
             p.header("Mouse Scrolling")
@@ -1638,6 +1671,9 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
                                              : "Needs Accessibility permission (Privacy & Security ▸ Accessibility)"
             }
             p.button("Show Me Where to Turn It On…") { PermissionGuide.shared.show() }
+            #else
+            p.divider()
+            p.note("Not in the App Store edition: reverse scrolling, staying awake with the lid closed, and the Sleep Now corner. " + Edition.fullVersionHasThem)
             #endif
         })
 

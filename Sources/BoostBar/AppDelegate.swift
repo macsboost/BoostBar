@@ -243,6 +243,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let i = CommandLine.arguments.firstIndex(of: "--snapshot-settings"), i + 1 < CommandLine.arguments.count {
             settingsWindow.snapshot(to: CommandLine.arguments[i + 1])   // layout check: render every Settings tab, then quit
             SupportWindow.shared.snapshot(to: CommandLine.arguments[i + 1])
+            #if APPSTORE
+            EditionNotice.shared.snapshot(to: CommandLine.arguments[i + 1])
+            #endif
             exit(0)
         }
         #if !APPSTORE
@@ -251,6 +254,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // First run: one short welcome. Every later prompt waits in PromptQueue, so only one is up at a time.
         WelcomeWindow.shared.openSettings = { [weak self] in self?.openSettings() }
         WelcomeWindow.showIfFreshInstall()
+        #if APPSTORE
+        EditionNotice.showOnceAfterInstall()     // what this edition leaves out, once, after the welcome
+        SaverFolder.restore()                    // the Screen Savers folder, if the person connected it before
+        #endif
         #if !APPSTORE
         DispatchQueue.global(qos: .utility).async { BundledSaver.migrateRenamed() }
         // the screensaver pack is its own download: offer it once (in turn), and keep an installed one at this version
@@ -513,9 +520,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         #endif
 
         var watch: Set<Corner> = [Prefs.cornerAwake]
+        watch.insert(Prefs.cornerSaver)
         #if !APPSTORE
         watch.insert(Prefs.cornerSleep)
-        watch.insert(Prefs.cornerSaver)
         #endif
         corners.watched = watch
         weather.applySettings()
@@ -525,12 +532,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func hotCorner(_ c: Corner, _ screen: NSScreen) {
-        #if !APPSTORE
         if c == Prefs.cornerSaver && c != .none {
             Toast.shared.show("Screen saver…", symbol: "sparkles.tv", near: c, on: screen)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { BundledSaver.startNow() }
             return
         }
+        #if !APPSTORE
         if c == Prefs.cornerSleep && c != .none {
             Toast.shared.show("Sleeping…", symbol: "moon.zzz.fill", near: c, on: screen)
             sleep.allow()
@@ -1802,7 +1809,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var thermalSummary: String {
         guard thermal.available else {
             #if APPSTORE
-            return "The App Store edition can't read temperatures or fans (Apple's sandbox keeps them out of reach). The direct download from GitHub can."
+            return "The App Store edition can't read temperatures or fans (the sensors are outside its sandbox). " + Edition.fullVersionHasThem
             #else
             return "This Mac doesn't share its temperatures or fan speeds (a virtual machine, or a model BoostBar doesn't know yet)."
             #endif
@@ -1919,7 +1926,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         menu.addItem(.separator())
         menu.addItem(item("Settings…", #selector(openSettings), on: false, key: ","))
-#if !APPSTORE
+#if APPSTORE
+        menu.addItem(item("What's Different in This Edition…", #selector(showEditionNotice), on: false))
+#else
         menu.addItem(item("Check for Updates…", #selector(checkForUpdates), on: false, key: "u"))
 #endif
         menu.addItem(item("Buy Mac an Energy Drink ⚡…", #selector(showAbout), on: false))
@@ -2033,6 +2042,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// About, from the menu or Settings: the About window, and (online) MacsBoost's About page on biz-cord.com in the
     /// browser, where the Shop at Amazon links live. The window shown by itself a few days after install doesn't open it.
+    #if APPSTORE
+    /// The menu and Settings ▸ General: what this edition leaves out, with the reasons.
+    @objc func showEditionNotice() { EditionNotice.shared.show(reasons: true) }
+    #endif
+
     @objc func showAbout() {
         SupportWindow.shared.show()
         #if !APPSTORE

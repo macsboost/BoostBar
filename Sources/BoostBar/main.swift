@@ -3,6 +3,8 @@ import AppKit
 // `BoostBar --weather-selftest [--live]`: check the weather gauge's logic and exit (no menu bar item, no windows).
 // `BoostBar --selftest`: check the updater's version comparison and notes cleanup, and exit.
 if CommandLine.arguments.contains("--selftest") { SelfTest.run() }
+// `BoostBar --edition-differences`: print what the App Store edition leaves out (docs/appstore/differences.md), and exit.
+if CommandLine.arguments.contains("--edition-differences") { Edition.printAndExit() }
 // `BoostBar --measure-ink`: the empty space inside each piece's column, and the gaps you see in a whole bar.
 if CommandLine.arguments.contains("--measure-ink") { InkMeasure.run() }
 
