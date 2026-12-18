@@ -44,7 +44,7 @@ jobs:
           BIN=$(swift build -Xswiftc -DAPPSTORE --show-bin-path)/BoostBar
           "$BIN" --edition-differences | diff -u docs/appstore/differences.md -
           "$BIN" --snapshot-settings "$PWD/snaps" 2>&1 | tail -30 || true
-          for f in snaps/edition_notice*.png snaps/General*.png snaps/Lights*.png snaps/Sleep*.png; do
+          for f in snaps/edition_notice*.png snaps/General*.png snaps/Lights.png snaps/Sleep*.png snaps/ScreenSaver*.png; do
             [[ -f "$f" ]] || continue
             n=$(basename "$f" .png)
             sips -s format jpeg -s formatOptions 70 "$f" --out "snaps/$n.jpg" >/dev/null 2>&1 || true
