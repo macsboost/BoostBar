@@ -12,10 +12,11 @@ struct EditionDifference {
 }
 
 enum Edition {
-    /// Where the full version is offered. The page has nothing to buy on it (App Review turns down links that lead
-    /// to a purchase outside the App Store).
-    static let fullVersionAddress = "macsboost.com/boostbar/full"
-    static var fullVersionPage: URL { URL(string: "https://" + fullVersionAddress)! }
+    /// Where the full version is offered: BoostBar's page on biz-cord.com. The button adds ?from=appstore so the
+    /// page can leave out its tip and shop links for people arriving from this edition (App Review turns down
+    /// links that lead to a purchase outside the App Store).
+    static let fullVersionAddress = "biz-cord.com/boostbar"
+    static var fullVersionPage: URL { URL(string: "https://" + fullVersionAddress + "?from=appstore")! }
 
     /// How the notice points at the full version, in case App Review objects (set at build time, see
     /// scripts/build-app.sh NOTICE=): 0 = a button and the address, 1 = the address as plain text, 2 = neither.

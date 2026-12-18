@@ -17,4 +17,4 @@ The App Store edition is the same BoostBar, without these:
 | Bluetooth devices' batteries in the battery panel | It runs a system tool the sandbox doesn't allow. |
 | Tilt and shake reactions on a MacBook | It reads the motion sensor directly. |
 
-Updates to the App Store edition arrive through the App Store. The full version is free at macsboost.com/boostbar/full.
+Updates to the App Store edition arrive through the App Store. The full version is free at biz-cord.com/boostbar.

@@ -55,4 +55,6 @@ To submit:
 
 The workflow's second choice sets how the "What's Different in This Edition" notice points at the full version, in case App Review objects: `full` (a button and the address), `no-button` (the address as plain text) or `no-address` (the list only).
 
+Before submitting, the page the button opens (`biz-cord.com/boostbar?from=appstore`) should show no tip, shop or Amazon links when it is opened with `?from=appstore`: App Review has turned down Mac apps whose links lead to a purchase outside the App Store.
+
 What the edition leaves out is listed in `differences.md`, which is generated from `Sources/BoostBar/EditionDifferences.swift`; the build fails if the two disagree.
