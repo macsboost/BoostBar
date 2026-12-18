@@ -1622,7 +1622,6 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
                     enabled: { !(current.scene == "cars" && (o.clouds ?? false)) })
             p.footnote("Changes apply the next time the screen saver starts, and in Preview. Not affiliated with SpaceX; the X1 SkyRacer, its liveries and the Starship come from the X1 SkyRacer Flying Car Race Sim.")
         })
-        #endif
 
         // Sleep & Scrolling: the things BoostBar does to the Mac (the App Store edition has no scroll reversing)
         list.append(Pane(title: SettingsWindow.sleepTab, symbol: "moon.zzz") { p in
