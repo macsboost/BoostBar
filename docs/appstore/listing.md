@@ -83,6 +83,8 @@ First App Store release of BoostBar: network graphs, battery watts, disk activit
 > • Keep Awake uses IOPMAssertionCreateWithName.
 > • Hover over any readout in the menu bar to see a detailed chart.
 > • The About window ("About BoostBar…" in the menu) contains an optional consumable tip IAP (com.macsboost.boostbar.energydrink) that unlocks nothing.
+> • This edition leaves out features that need access outside the App Sandbox (listed in the app under "What's Different in This Edition…" in the menu, and shown once after installation). That window has a "Get the Full Version" button that opens our website in the browser, where the free, notarized direct-download edition is offered. Nothing is sold on that page, and the app itself downloads and installs nothing.
+> • Entitlements: outgoing connections (weather, the anonymous install count, the tip jar); incoming connections (a weather station's broadcasts on the local network, and an optional light-show stream for the holiday lights); user-selected files (Export the Last Hour as CSV); location (local weather and the Wi-Fi network name).
 > • Once per app version the app sends an anonymous install count (random app-generated ID, app version, macOS version, CPU type) to biz-cord.com. This is disclosed in the About window, can be disabled from the menu, and is declared in App Privacy.
 
 ## Screenshots (at least 1; 2880×1800, 2560×1600, 1440×900 or 1280×800)

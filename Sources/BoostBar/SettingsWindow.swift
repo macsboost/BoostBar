@@ -925,6 +925,10 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             p.check("Install updates automatically", indent: true, get: { Prefs.autoUpdate }, set: { Prefs.autoUpdate = $0 })
             p.note("A newer version found at startup is downloaded, checked against Apple's notarization and the MacsBoost signature, swapped in and relaunched, with no prompt.", indent: true)
             p.buttons([p.makeButton("Check Now") { app.checkForUpdates() }, p.makeButton("BoostBar on GitHub") { app.openGitHub() }])
+            #else
+            p.header("App Store Edition")
+            p.note("Updates arrive through the App Store. A few features of the full version need deeper access to your Mac than App Store apps are given, so they aren't in this edition.")
+            p.buttons([p.makeButton("What's Different in This Edition…") { app.showEditionNotice() }])
             #endif
             p.header("Privacy")
             p.check("Share anonymous install count", get: { InstallPing.isEnabled }, set: { _ in app.toggleInstallPing() })
@@ -1277,8 +1281,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             p.footnote("Click the eyes to open MacsBoost's page in your browser (the Santa toy picks while they wear the Santa hat), or the About window when you're offline. Circle the pointer over them two and a half times to spin them. On a MacBook with a motion sensor, shake the Mac to make them dizzy. A tribute to the classic desktop toys that kept an eye on your cursor.")
         })
 
-        #if !APPSTORE
-        // Screen saver
+        // Holiday lights and snow (in both editions; only the tilt sensor is left out of the App Store one)
         list.append(Pane(title: "Lights", symbol: "lightbulb") { p in
             let lights = LightsController.shared
             func changed() { app.applySettings() }
@@ -1461,6 +1464,8 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             p.check("Bluetooth trace for 5 minutes", get: { cb.engine?.tracing ?? false }, set: { _ in cb.engine?.traceToggle() })
         })
         #endif
+        #if !APPSTORE
+        // Screen saver
         list.append(Pane(title: "Screen Saver", symbol: "airplane") { p in
             var current = BundledSaver.all[min(SettingsWindow.initialSaver, BundledSaver.all.count - 1)]
             var o: SaverOptions { SaverConfig.options(for: current.scene) }
@@ -1638,6 +1643,9 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
                                              : "Needs Accessibility permission (Privacy & Security ▸ Accessibility)"
             }
             p.button("Show Me Where to Turn It On…") { PermissionGuide.shared.show() }
+            #else
+            p.divider()
+            p.note("Not in the App Store edition: reverse scrolling, staying awake with the lid closed, and the Sleep Now and Start Screen Saver corners. " + Edition.fullVersionHasThem)
             #endif
         })
 
