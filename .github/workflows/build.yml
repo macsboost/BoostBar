@@ -157,12 +157,37 @@ jobs:
             mv dist/BoostBar-Screensavers-macOS.zip dist/BoostBar-Screensavers-macOS.saverpack
           fi
 
+      - name: Screen saver disk image (for App Store users, who download the savers themselves)
+        if: steps.cert.outputs.identity != '-'
+        env:
+          SIGN_IDENTITY: ${{ steps.cert.outputs.identity }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+        run: |
+          ls dist/Screensavers/*.saver >/dev/null 2>&1 || { echo "No screen savers built: no disk image."; exit 0; }
+          if [[ -z "$APPLE_API_KEY_P8" || -z "$APPLE_API_KEY_ID" || -z "$APPLE_API_ISSUER_ID" ]]; then
+            echo "::warning::No notarization keys: no screen saver disk image."; exit 0
+          fi
+          ./scripts/make-saver-dmg.sh dist/Screensavers dist/BoostBar-Screensavers-macOS.dmg "$SIGN_IDENTITY"
+          KEY="$RUNNER_TEMP/AuthKey-dmg.p8"
+          if [[ "$APPLE_API_KEY_P8" == *"BEGIN PRIVATE KEY"* ]]; then printf '%s\n' "$APPLE_API_KEY_P8" > "$KEY"
+          else echo "$APPLE_API_KEY_P8" | base64 --decode > "$KEY"; fi
+          xcrun notarytool submit dist/BoostBar-Screensavers-macOS.dmg --key "$KEY" --key-id "$APPLE_API_KEY_ID" \
+            --issuer "$APPLE_API_ISSUER_ID" --wait --timeout 90m --output-format json | tee "$RUNNER_TEMP/notary-dmg.json"
+          rm -f "$KEY"
+          grep -q '"status" *: *"Accepted"' "$RUNNER_TEMP/notary-dmg.json" || { echo "::error::Screen saver disk image notarization not accepted"; exit 1; }
+          xcrun stapler staple dist/BoostBar-Screensavers-macOS.dmg
+          xcrun stapler validate dist/BoostBar-Screensavers-macOS.dmg
+          spctl --assess --type open --context context:primary-signature --verbose=4 dist/BoostBar-Screensavers-macOS.dmg || true
+
       - uses: actions/upload-artifact@v4
         with:
           name: BoostBar
           path: |
             dist/BoostBar.zip
             dist/BoostBar-Screensavers-macOS.saverpack
+            dist/BoostBar-Screensavers-macOS.dmg
 
       - name: Put the build on a draft GitHub release
         # When a v* tag is pushed, or when main has a VERSION with no release yet (bump VERSION + push), the files go on a
@@ -174,6 +199,7 @@ jobs:
         run: |
           FILES=(dist/BoostBar.zip)
           [[ -f dist/BoostBar-Screensavers-macOS.saverpack ]] && FILES+=(dist/BoostBar-Screensavers-macOS.saverpack)
+          [[ -f dist/BoostBar-Screensavers-macOS.dmg ]] && FILES+=(dist/BoostBar-Screensavers-macOS.dmg)
           if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
             ./scripts/release-draft.sh --tag-push "$GITHUB_REF_NAME" "${FILES[@]}"
           elif [[ "$GITHUB_REF_NAME" == "main" ]]; then

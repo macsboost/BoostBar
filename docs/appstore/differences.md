@@ -9,7 +9,6 @@ The App Store edition is the same BoostBar, without these:
 | Reverse mouse and trackpad scrolling | It changes input events, which takes Accessibility control that App Store apps aren't given. |
 | Stay awake with the lid closed | It needs an admin password, and App Store apps may not ask for one. |
 | Temperatures, fan speeds and the heat alert | The sensors are outside the App Store sandbox. |
-| The screen saver pack and the Start Screen Saver corner | App Store apps may not install extra software. |
 | The Sleep Now corner | It runs a system tool the sandbox doesn't allow. |
 | ClipBridge (one clipboard across your computers) | It hasn't been made ready for the App Store sandbox. |
 | Keeping pieces left of the notch in view | It reads other apps' menus through Accessibility. |

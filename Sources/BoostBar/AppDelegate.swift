@@ -256,6 +256,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         WelcomeWindow.showIfFreshInstall()
         #if APPSTORE
         EditionNotice.showOnceAfterInstall()     // what this edition leaves out, once, after the welcome
+        SaverFolder.restore()                    // the Screen Savers folder, if the person connected it before
         #endif
         #if !APPSTORE
         DispatchQueue.global(qos: .utility).async { BundledSaver.migrateRenamed() }
@@ -519,9 +520,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         #endif
 
         var watch: Set<Corner> = [Prefs.cornerAwake]
+        watch.insert(Prefs.cornerSaver)
         #if !APPSTORE
         watch.insert(Prefs.cornerSleep)
-        watch.insert(Prefs.cornerSaver)
         #endif
         corners.watched = watch
         weather.applySettings()
@@ -531,12 +532,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func hotCorner(_ c: Corner, _ screen: NSScreen) {
-        #if !APPSTORE
         if c == Prefs.cornerSaver && c != .none {
             Toast.shared.show("Screen saver…", symbol: "sparkles.tv", near: c, on: screen)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { BundledSaver.startNow() }
             return
         }
+        #if !APPSTORE
         if c == Prefs.cornerSleep && c != .none {
             Toast.shared.show("Sleeping…", symbol: "moon.zzz.fill", near: c, on: screen)
             sleep.allow()

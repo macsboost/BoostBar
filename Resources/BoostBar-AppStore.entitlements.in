@@ -13,6 +13,10 @@
     <!-- Settings ▸ General ▸ Export the Last Hour as CSV… (saves where the user picks) -->
     <key>com.apple.security.files.user-selected.read-write</key>
     <true/>
+    <!-- Settings ▸ Screen Saver ▸ Connect: keep access to the Screen Savers folder the person picked (the savers they
+         installed from the download, and the options file the savers read) across restarts -->
+    <key>com.apple.security.files.bookmarks.app-scope</key>
+    <true/>
     <!-- The weather gauge's location; and macOS only reveals the Wi‑Fi network name (SSID) to apps allowed to use Location Services. -->
     <key>com.apple.security.personal-information.location</key>
     <true/>

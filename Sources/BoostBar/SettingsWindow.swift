@@ -833,12 +833,8 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             }
         }
         #endif
-        // one pass per bundled screen saver (the App Store edition has none: a single pass)
-        #if APPSTORE
-        let saverScenes = [""]
-        #else
+        // one pass per screen saver
         let saverScenes = BundledSaver.all.map(\.scene)
-        #endif
         for saver in saverScenes.indices {
             Self.initialSaver = saver
             window = nil; tabs = nil
@@ -1464,8 +1460,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             p.check("Bluetooth trace for 5 minutes", get: { cb.engine?.tracing ?? false }, set: { _ in cb.engine?.traceToggle() })
         })
         #endif
-        #if !APPSTORE
-        // Screen saver
+        // Screen saver (both editions: the App Store one connects to savers the person installed from the download)
         list.append(Pane(title: "Screen Saver", symbol: "airplane") { p in
             var current = BundledSaver.all[min(SettingsWindow.initialSaver, BundledSaver.all.count - 1)]
             var o: SaverOptions { SaverConfig.options(for: current.scene) }
@@ -1474,6 +1469,23 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             }
             p.header(SaverPack.name)
             p.label { SaverPack.status }
+            #if APPSTORE
+            let connect = p.makeButton("Connect to Screen Savers…") { SaverFolder.connect { _ in p.refresh() } }
+            let removePack = p.makeButton("Remove Screensavers from This Mac") { SaverPack.remove(); p.refresh() }
+            var packButtons: [NSButton] = [connect, removePack]
+            let getPack = p.makeButton("Get the Screen Savers") { NSWorkspace.shared.open(SaverPack.downloadPage) }
+            if Edition.linkStyle == 0 { packButtons.insert(getPack, at: 0) }
+            p.buttons(packButtons)
+            p.addRow(NSView(), onRefresh: {
+                getPack.title = SaverPack.isOutdated ? "Get the Newer Version" : "Get the Screen Savers"
+                connect.title = SaverFolder.connected ? "Connect Again…" : "Connect to Screen Savers…"
+                removePack.isEnabled = SaverPack.isPartlyInstalled
+            })
+            p.note("App Store apps aren't allowed to install screen savers, so they're a separate free download"
+                   + (Edition.linkStyle < 2 ? " from \(Edition.fullVersionAddress)" : "")
+                   + ". Double-click each screen saver in the download to install it, then click Connect and choose the Screen Savers folder it opens to. "
+                   + "That lets BoostBar see them and pass them the settings below. Settings you make before connecting are kept and passed on when you connect.")
+            #else
             let installPack = p.makeButton("Download & Install") { SaverPack.install(quiet: false) { _ in p.refresh() }; p.refresh() }
             let removePack = p.makeButton("Remove Screensavers from This Mac") { SaverPack.remove(); p.refresh() }
             p.buttons([installPack, removePack])
@@ -1483,15 +1495,28 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
                 removePack.isEnabled = SaverPack.isPartlyInstalled && !SaverPack.busy
             })
             p.note("BoostBar's four screen savers come as one separate download, so the app stays small. Once installed they update themselves along with BoostBar.")
+            #endif
             p.header("Screen Saver")
             p.popup("Screen saver", items: BundledSaver.all.map(\.name), get: { BundledSaver.all.firstIndex { $0.scene == current.scene } ?? 0 },
                     set: { current = BundledSaver.all[$0]; p.refresh() })
             p.label { current.about }
             p.buttons([
                 p.makeButton("Preview") { SaverPreviewWindow.shared.show(current) },
-                p.makeButton("Use in System Settings…") { current.install(); p.refresh() },
+                p.makeButton("Use in System Settings…") {
+                    #if APPSTORE
+                    current.use()
+                    #else
+                    current.install()
+                    #endif
+                    p.refresh()
+                },
             ])
-            p.label { current.isInstalled ? "✓ Installed. To use it: System Settings ▸ Wallpaper ▸ Screen Saver, then pick it under Other (at the end)." : "Not installed yet. It comes with the screensaver pack above." }
+            p.label {
+                #if APPSTORE
+                if !SaverFolder.connected { return "Install the screen savers and connect above to preview and use it." }
+                #endif
+                return current.isInstalled ? "✓ Installed. To use it: System Settings ▸ Wallpaper ▸ Screen Saver, then pick it under Other (at the end)." : "Not installed yet. It comes with the screensaver pack above."
+            }
             p.note("A hot corner can start the screen saver: Sleep & Scrolling ▸ Hot Corners.")
 
             // Watercraft Racing: who wins, how they celebrate, and how the race is covered
@@ -1632,9 +1657,9 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             #if !APPSTORE
             p.popup("Sleep now", items: corners, get: { Prefs.cornerSleep.rawValue },
                     set: { Prefs.cornerSleep = Corner(rawValue: $0) ?? .none; app.applySettings() })
+            #endif
             p.popup("Start screen saver", items: corners, get: { Prefs.cornerSaver.rawValue },
                     set: { Prefs.cornerSaver = Corner(rawValue: $0) ?? .none; app.applySettings() })
-            #endif
             p.note("Rest the pointer in the corner for a moment; give each action its own corner. The screen saver that starts is the one chosen in System Settings. If macOS has its own Hot Corner there (System Settings ▸ Desktop & Dock ▸ Hot Corners), both will run.")
             #if !APPSTORE
             p.header("Mouse Scrolling")
@@ -1649,7 +1674,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             p.button("Show Me Where to Turn It On…") { PermissionGuide.shared.show() }
             #else
             p.divider()
-            p.note("Not in the App Store edition: reverse scrolling, staying awake with the lid closed, and the Sleep Now and Start Screen Saver corners. " + Edition.fullVersionHasThem)
+            p.note("Not in the App Store edition: reverse scrolling, staying awake with the lid closed, and the Sleep Now corner. " + Edition.fullVersionHasThem)
             #endif
         })
 

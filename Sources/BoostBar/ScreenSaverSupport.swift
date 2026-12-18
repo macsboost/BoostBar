@@ -1,4 +1,3 @@
-#if !APPSTORE
 import AppKit
 import WebKit
 
@@ -103,10 +102,38 @@ enum SaverConfig {
         switch scene { case "starships": return -11.5; case "starlink": return -66; default: return -32 }
     }
 
-    static func all() -> [String: SaverOptions] {
+    /// The options file next to the installed savers, as they read it.
+    static func fileOptions() -> [String: SaverOptions] {
         guard let d = try? Data(contentsOf: url), let m = try? JSONDecoder().decode([String: SaverOptions].self, from: d) else { return [:] }
         return m
     }
+
+    #if APPSTORE
+    /// App Store edition: the options are kept in the app (so they can be set before the Screen Savers folder is
+    /// connected) and copied into the options file whenever the folder is connected.
+    private static let keptKey = "saverOptions"
+    static func all() -> [String: SaverOptions] {
+        guard let d = UserDefaults.standard.data(forKey: keptKey),
+              let m = try? JSONDecoder().decode([String: SaverOptions].self, from: d) else { return [:] }
+        return m
+    }
+    private static func keep(_ m: [String: SaverOptions]) {
+        if let d = try? JSONEncoder().encode(m) { UserDefaults.standard.set(d, forKey: keptKey) }
+    }
+    /// Just connected: take over options saved by the full version for scenes this app hasn't set, then write them all.
+    static func syncAfterConnecting() {
+        var m = all()
+        for (scene, o) in fileOptions() where m[scene] == nil { m[scene] = o }
+        keep(m)
+        writeFile(m)
+    }
+    private static func writeFile(_ m: [String: SaverOptions]) {
+        guard SaverFolder.connected, !m.isEmpty else { return }
+        if let d = try? JSONEncoder().encode(m) { try? d.write(to: url, options: .atomic) }
+    }
+    #else
+    static func all() -> [String: SaverOptions] { fileOptions() }
+    #endif
 
     static func options(for scene: String) -> SaverOptions { all()[scene] ?? defaults(for: scene) }
 
@@ -115,8 +142,13 @@ enum SaverConfig {
         var o = o
         o.savedAt = Date().timeIntervalSince1970
         m[scene] = o
+        #if APPSTORE
+        keep(m)
+        writeFile(m)
+        #else
         try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         if let d = try? JSONEncoder().encode(m) { try? d.write(to: url, options: .atomic) }
+        #endif
     }
 
     /// `window.SAVER_CONFIG = …` for a page.
@@ -131,7 +163,8 @@ enum SaverConfig {
     }
 }
 
-/// The screen savers shipped inside BoostBar.app (direct edition): preview, install, start.
+/// BoostBar's four screen savers: preview, install (direct edition), start. They come in their own download, the
+/// screensaver pack: the direct edition installs it; App Store users download it themselves (see SaverFolder).
 struct BundledSaver {
     let name: String          // bundle name, as shown in System Settings ▸ Screen Saver
     let scene: String         // "cars" | "starships" | "starlink" | "jetrace"
@@ -164,8 +197,12 @@ struct BundledSaver {
     /// The saver's files: the copy installed from the screensaver pack (or, in a development build, one inside the app).
     var bundleURL: URL? {
         if FileManager.default.fileExists(atPath: installedURL.path) { return installedURL }
+        #if APPSTORE
+        return nil
+        #else
         let u = Bundle.main.bundleURL.appendingPathComponent("Contents/Library/Screen Savers/\(name).saver")
         return FileManager.default.fileExists(atPath: u.path) ? u : nil
+        #endif
     }
 
     var installedURL: URL {
@@ -177,6 +214,15 @@ struct BundledSaver {
             || FileManager.default.fileExists(atPath: "/Library/Screen Savers/\(name).saver")
     }
 
+    #if APPSTORE
+    /// "Use in System Settings…": the saver is installed by the user (from the download), so pass it the options
+    /// and open the screen saver picker.
+    func use() {
+        guard isInstalled else { SaverPack.explainMissing(self); return }
+        SaverConfig.save(SaverConfig.options(for: scene), for: scene)
+        Self.openSettings()
+    }
+    #else
     /// Copies the .saver into ~/Library/Screen Savers (replacing an older copy), saves its options file, and opens
     /// the screen saver picker. macOS has no supported way for an app to choose the screen saver, so that's one click.
     func install() {
@@ -233,6 +279,7 @@ struct BundledSaver {
             }
         }
     }
+    #endif
 
     static func openSettings() {
         // macOS 26 and later keep the screen savers under Wallpaper
@@ -254,7 +301,11 @@ final class SaverPreviewWindow: NSObject, NSWindowDelegate {
 
     func show(_ which: BundledSaver = .flyingCars) {
         guard let saver = which.bundleURL else {
+            #if APPSTORE
+            SaverPack.explainMissing(which)
+            #else
             SaverPack.offer(reason: "\(which.name) is part of the \(SaverPack.name).") { ok in if ok { self.show(which) } }
+            #endif
             return
         }
         let html = saver.appendingPathComponent("Contents/Resources/saver.html")
@@ -286,6 +337,7 @@ final class SaverPreviewWindow: NSObject, NSWindowDelegate {
 }
 // MARK: - The screensaver pack
 
+#if !APPSTORE
 /// The four screen savers live in their own download, the Greatest Thing Since Flying Bread Screensaver Pack, so
 /// BoostBar itself stays small. It's offered the first time BoostBar runs, installs from Settings ▸ Screen Saver, keeps
 /// itself at BoostBar's version, and one button takes it off the Mac again.

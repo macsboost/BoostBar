@@ -35,8 +35,6 @@ enum Edition {
               why: "It needs an admin password, and App Store apps may not ask for one."),
         .init(name: "Temperatures, fan speeds and the heat alert",
               why: "The sensors are outside the App Store sandbox."),
-        .init(name: "The screen saver pack and the Start Screen Saver corner",
-              why: "App Store apps may not install extra software."),
         .init(name: "The Sleep Now corner",
               why: "It runs a system tool the sandbox doesn't allow."),
         .init(name: "ClipBridge (one clipboard across your computers)",

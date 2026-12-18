@@ -55,6 +55,8 @@ To submit:
 
 The workflow's second choice sets how the "What's Different in This Edition" notice points at the full version, in case App Review objects: `full` (a button and the address), `no-button` (the address as plain text) or `no-address` (the list only).
 
+**Screen savers.** The App Store edition can't install the screen savers, so people download them: every release from now on carries `BoostBar-Screensavers-macOS.dmg` (signed, notarized), always at `https://github.com/macsboost/BoostBar/releases/latest/download/BoostBar-Screensavers-macOS.dmg`. The "Screensavers for Mac" link on biz-cord.com/boostbar should point there (today it points at the `.saverpack`, which Finder can't open), including when the page is opened with `?from=appstore`.
+
 Before submitting, the page the button opens (`biz-cord.com/boostbar?from=appstore`) should show no tip, shop or Amazon links when it is opened with `?from=appstore`: App Review has turned down Mac apps whose links lead to a purchase outside the App Store.
 
 What the edition leaves out is listed in `differences.md`, which is generated from `Sources/BoostBar/EditionDifferences.swift`; the build fails if the two disagree.
