@@ -1613,7 +1613,11 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
                     get: { forIndex }, set: { forIndex = $0 }, trailing: start)
             p.check("Keep the display on too", get: { app.sleep.keepDisplayAwake }, set: { app.setKeepDisplayAwake($0) })
             p.check("Keep Wi-Fi connected with the lid closed", get: { Prefs.keepWifiLidClosed }, set: { Prefs.keepWifiLidClosed = $0; app.sleep.reapply() })
+            #if APPSTORE
+            p.note("While Keep Awake is on and the Mac is on its power adapter, closing the lid doesn't put it to sleep, so Wi-Fi and downloads carry on. On battery, macOS still sleeps when the lid closes.", indent: true)
+            #else
             p.note("While Keep Awake is on and the Mac is on its power adapter, closing the lid doesn't put it to sleep, so Wi-Fi and downloads carry on. On battery, macOS still sleeps when the lid closes; for that, use Stay awake with the lid closed below.", indent: true)
+            #endif
             p.note("Keep Awake is also in the BoostBar menu for one-click access.")
             #if !APPSTORE
             p.divider()
