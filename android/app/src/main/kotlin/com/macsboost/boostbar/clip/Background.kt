@@ -155,6 +155,11 @@ class SendTileService : TileService() {
     override fun onStartListening() {
         super.onStartListening()
         val t = qsTile ?: return
+        if (!ClipHost.on(this)) {                    // ClipBridge is off in BoostBar: start nothing
+            t.state = Tile.STATE_INACTIVE; t.label = "Send clipboard"
+            if (Build.VERSION.SDK_INT >= 29) t.subtitle = "ClipBridge is off"
+            t.updateTile(); return
+        }
         val e = Bridge.start(this)
         t.state = if (e.group != null && !e.paused) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
         t.label = "Send clipboard"

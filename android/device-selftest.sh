@@ -29,4 +29,5 @@ while [ $i -lt 120 ]; do
   sleep 2
 done
 adb logcat -d -s ClipBridgeSelfTest:I | sed 's/^.*ClipBridgeSelfTest: //' | tee device-clipbridge-selftest.txt
+if ! grep -q "RESULT " device-clipbridge-selftest.txt; then adb logcat -d -t 3000 | grep -E "AndroidRuntime|FATAL|boostbar|ActivityTaskManager|ActivityManager: Start" | tail -60 || true; fi
 grep -q "RESULT PASS" device-clipbridge-selftest.txt
