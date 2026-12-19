@@ -224,7 +224,6 @@ final class LightsController {
         applySnow()
         quiet = 0
         retime(fast: true)
-        LightsSync.shared.check()       // a change made here goes to the other machines
     }
 
     private func screens() -> [NSScreen] {
@@ -737,8 +736,10 @@ final class LightsController {
             }
         }
         // Reduce Motion: the pattern holds still (the stream, DMX and the gauge still show what they're sent)
-        // in step with the other machines (LightsSync): every machine shows the same string, worked out from a shared clock
-        if source == .pattern, LightPrefs.source == .pattern, !reduceMotion, LightsSync.shared.fill(&frameLeds) {}
+        // in step with the other machines (LightsSync): every machine shows the same string, worked out from the
+        // group's seed, the shared settings and the group's clock
+        LightsSyncHost.shared.tick()
+        if source == .pattern, LightPrefs.source == .pattern, !reduceMotion, LightsSyncHost.shared.fill(&frameLeds) {}
         else if source == .pattern { if !reduceMotion { engine.step(d) }; frameLeds = engine.leds }
 
         if LightPrefs.physics, !reduceMotion { if swing(d) { moved = true } } else { for disp in displays { disp.scene.stillSwing() } }

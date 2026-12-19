@@ -156,14 +156,21 @@ namespace BoostBar
             portmap = new PortMapper(Engine, Engine.ListenPort);
             Engine.PortMap = portmap;
             Engine.Log(new D { ["what"] = "started", ["note"] = "ClipBridge in BoostBar " + Application.ProductVersion + ", " + Environment.OSVersion });
-            // the holiday lights keep in step with the other machines over these sessions (LightsSync.cs); no controls
+            // the holiday lights keep in step with the other machines of the group over these sessions (LightsSync.cs); no controls
             var e = Engine;
-            var sync = LightsSync.Shared;
+            var sync = LightsSyncHost.Shared;
             sync.Me = () => e.MeId;
-            sync.Linked = () => Running;
+            sync.GroupId = () =>
+            {
+                if (!Running) return null;
+                var g = e.Group;
+                var id = g != null && g.TryGetValue("id", out var v) ? v as string : null;
+                return string.IsNullOrEmpty(id) ? null : id;
+            };
             sync.Send = (body, to) => e.SendExt(LightsSync.Ns, body, to);
-            e.OnPeerUp = peer => Post(() => LightsSync.Shared.PeerUp(peer));
-            e.OnExt = (peer, ns, body) => { if (ns == LightsSync.Ns) Post(() => LightsSync.Shared.Receive(peer, body)); };   // another feature's: not ours
+            e.OnPeerUp = peer => Post(() => LightsSyncHost.Shared.PeerUp(peer));
+            e.OnPeerDown = peer => Post(() => LightsSyncHost.Shared.PeerDown(peer));
+            e.OnExt = (peer, ns, body) => { if (ns == LightsSync.Ns) Post(() => LightsSyncHost.Shared.Receive(peer, body)); };   // another feature's: not ours
             sync.Attach();
         }
 

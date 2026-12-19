@@ -324,7 +324,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             HoverPanel.shared.update(c)
         }
         // a lights change made on another machine: apply it here as if it had been made in Settings
-        LightsSync.shared.onApplied = { [weak self] in
+        LightsSyncHost.shared.onApplied = { [weak self] in
             self?.applySettings()
             NotificationCenter.default.post(name: .boostBarStateChanged, object: nil)
         }

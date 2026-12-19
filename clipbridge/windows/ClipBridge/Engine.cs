@@ -697,6 +697,8 @@ namespace ClipBridge
         public Action<string, string, D> OnExt;
         /// A member's session is up and it has said hello.
         public Action<string> OnPeerUp;
+        /// A member's last session has gone.
+        public Action<string> OnPeerDown;
 
         /// Send an extension message to one member (or to every connected member when peer is null). One link per
         /// member, the network's before Bluetooth. Bodies are kept small: nothing over 1024 bytes is sent.
@@ -1259,15 +1261,18 @@ namespace ClipBridge
             }
             catch (Exception e) { reason = e.Message; }
             List<string> dead;
+            bool down;
             lock (gate)
             {
                 if (sessions.TryGetValue(s.PeerId, out var l)) { l.Remove(s); if (l.Count == 0) sessions.Remove(s.PeerId); }
+                down = !sessions.ContainsKey(s.PeerId);
                 dead = recvs.Where(kv => kv.Value.Session == s).Select(kv => kv.Key).ToList();
             }
             foreach (var tid in dead) FailRecv(tid, "connection lost");
             s.Close();
             Log(new D { ["what"] = "disconnected", ["src"] = s.Kind, ["peer"] = s.PeerId, ["note"] = reason + (s.Kind == "bluetooth" ? $" ({s.Counters()})" : "") });
             UI?.StateChanged();
+            if (down) try { OnPeerDown?.Invoke(s.PeerId); } catch { }
         }
 
         /// Whether a live network connection already goes to the member listening at this "ip:port".

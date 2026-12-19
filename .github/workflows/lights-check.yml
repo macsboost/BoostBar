@@ -24,7 +24,14 @@ jobs:
       - name: Self-test
         run: |
           BIN=$(swift build -c release --show-bin-path)/BoostBar
-          "$BIN" --lights-selftest | grep -v '^PASS' ; test ${PIPESTATUS[0]} -eq 0
+          rc=0; "$BIN" --lights-selftest > lights-selftest.txt || rc=$?
+          grep -v '^PASS' lights-selftest.txt || true
+          grep '^CHECK sync' lights-selftest.txt > checks-mac.txt || true
+          test $rc -eq 0
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lights-checks-mac
+          path: checks-mac.txt
       - name: Pictures
         run: |
           BIN=$(swift build -c release --show-bin-path)/BoostBar
@@ -60,7 +67,12 @@ jobs:
           $p = Start-Process -FilePath out/BoostBar.exe -ArgumentList "--lights-selftest", "$PWD\lights-selftest.txt" -PassThru
           if (-not $p.WaitForExit(60000)) { $p.Kill(); throw "lights self-test timed out" }
           Get-Content lights-selftest.txt | Where-Object { $_ -notmatch '^PASS' }
+          Get-Content lights-selftest.txt | Where-Object { $_ -match '^CHECK sync' } | Set-Content checks-win.txt
           if ($p.ExitCode -ne 0) { throw "lights self-test failed" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lights-checks-windows
+          path: checks-win.txt
       - name: Pictures
         shell: pwsh
         run: |
@@ -74,3 +86,19 @@ jobs:
             [Convert]::ToBase64String($ms.ToArray()) -split '(.{4000})' | Where-Object { $_ } | ForEach-Object { Write-Output $_ }
             Write-Output "IMG_END"
           }
+
+  # the lights-in-step sums and shared-string checksums (docs/lights-sync.md) must be the same on both
+  compare:
+    needs: [mac, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: lights-checks-*
+          merge-multiple: true
+      - name: Mac and Windows agree
+        run: |
+          tr -d '\r' < checks-mac.txt > mac.txt; tr -d '\r' < checks-win.txt > win.txt
+          cat mac.txt
+          test -s mac.txt
+          diff mac.txt win.txt && echo "the Mac and Windows print the same CHECK sync lines"

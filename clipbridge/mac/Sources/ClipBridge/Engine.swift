@@ -654,6 +654,8 @@ final class Engine {
     var onExt: ((_ peer: String, _ ns: String, _ body: [String: Any]) -> Void)?
     /// A member's session is up and it has said hello.
     var onPeerUp: ((_ peer: String) -> Void)?
+    /// A member's last session has gone.
+    var onPeerDown: ((_ peer: String) -> Void)?
 
     /// Send an extension message to one member, or to every connected member. One link per member (the network's
     /// before Bluetooth). Bodies are kept small: nothing over 1024 bytes is sent.
@@ -1238,6 +1240,7 @@ final class Engine {
             l.removeAll { $0 === s }
             sessions[s.peerId] = l.isEmpty ? nil : l
         }
+        let down = sessions[s.peerId] == nil
         if s.kind == "bluetooth" { bleMemberDrop = Date() }
         let dead = recvs.filter { $0.value.session === s }.map { $0.key }
         lock.unlock()
@@ -1245,6 +1248,7 @@ final class Engine {
         s.close()
         log(["what": "disconnected", "src": s.kind, "peer": s.peerId, "note": reason + (s.kind == "bluetooth" ? " (\(s.counters()))" : "")])
         ui?.stateChanged()
+        if down { onPeerDown?(s.peerId) }
     }
 
     /// Whether a live network connection already goes to the member listening at this "ip:port".

@@ -331,6 +331,7 @@ class Engine:
         self.role_override = {}       # peer_id -> (id of the member that connects over Bluetooth, until or 0 = until changed)
         self.on_ext = None            # (peer_id, ns, body): another feature's small message (PROTOCOL.md section 14)
         self.on_peer_up = None        # (peer_id): a member's session is up and it has said hello
+        self.on_peer_down = None      # (peer_id): a member's last session has gone
         threading.Thread(target=self._keepalive, daemon=True).start()
         threading.Thread(target=self._where_loop, daemon=True).start()
 
@@ -1000,6 +1001,7 @@ class Engine:
                     self.sessions[s.peer_id].remove(s)
                     if not self.sessions[s.peer_id]:
                         del self.sessions[s.peer_id]
+                down = s.peer_id not in self.sessions
                 dead = [tid for tid, r in self._recv.items() if r["session"] is s]
             for tid in dead:
                 self._fail_recv(tid, "connection lost")
@@ -1007,6 +1009,11 @@ class Engine:
             self._log(what="disconnected", src=s.kind, peer=s.peer_id,
                       note=reason + (f" ({s.counters()})" if s.kind == "bluetooth" else ""))
             self.ui.state_changed()
+            if down and self.on_peer_down:
+                try:
+                    self.on_peer_down(s.peer_id)
+                except Exception:
+                    pass
 
     TRACE_MAX = 6000          # lines per trace, so a stuck test can't fill the disk
 

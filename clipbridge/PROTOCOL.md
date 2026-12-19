@@ -411,7 +411,7 @@ than open links of their own they may use the member sessions ClipBridge already
 * It goes as an ordinary control message on one session per member (the network's when there is one, else
   Bluetooth), to one member or to every connected member. It is not relayed and not kept: a member that is not
   connected does not get it, and the feature works out for itself what to send when a member comes up (a host is
-  told when a member's session is up and has said `hello`).
+  told when a member's session is up and has said `hello`, and when the member's last session has gone).
 * A member passes `ns` and `b` to its host and does nothing else with them. A host that doesn't know the name
   ignores the message. A message with no `ns`, or a `b` that is not an object, is dropped. Nothing a host does
   with it may close the session.
