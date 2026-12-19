@@ -691,6 +691,32 @@ namespace ClipBridge
 
         static string WhereKey(D w) => string.Join(",", (w["lan"] as List<object> ?? new List<object>()).Select(x => x.ToString())) + "|" + (w["pub"] as string ?? "");
 
+        // ---- extensions (PROTOCOL.md section 14) ----------------------------------------------------------
+        /// Small messages of another feature of the app that hosts ClipBridge, carried on the member sessions: a
+        /// name saying whose they are and a small body. Members that don't know the name ignore them.
+        public Action<string, string, D> OnExt;
+        /// A member's session is up and it has said hello.
+        public Action<string> OnPeerUp;
+
+        /// Send an extension message to one member (or to every connected member when peer is null). One link per
+        /// member, the network's before Bluetooth. Bodies are kept small: nothing over 1024 bytes is sent.
+        public void SendExt(string ns, D body, string peer = null)
+        {
+            if (System.Text.Encoding.UTF8.GetByteCount(J.Write(body)) > 1024) return;
+            var targets = new List<Session>();
+            lock (gate)
+            {
+                foreach (var kv in sessions)
+                {
+                    if (peer != null && kv.Key != peer) continue;
+                    var s = kv.Value.FirstOrDefault(x => x.Kind == "network") ?? kv.Value.FirstOrDefault();
+                    if (s != null) targets.Add(s);
+                }
+            }
+            var msg = new D { ["t"] = "ext", ["ns"] = ns, ["b"] = body };
+            foreach (var s in targets) { var ss = s; T.Spawn(() => { try { ss.SendJson(msg); } catch { } }); }
+        }
+
         void SendWhere()
         {
             var w = MyWhere();
@@ -1299,6 +1325,10 @@ namespace ClipBridge
                     if (lm != null && T.NowMs() - lm.Int("ts") < Limits.CatchUp * 1000 && ForPath(lm, ld, s.Kind, out var hm, out var hd)
                         && (lm.Int("ctr") > m.Int("ctr") || (lm.Int("ctr") == m.Int("ctr") && lm.Str("origin") != m.Str("origin"))))
                         T.Spawn(() => SendToSession(s, hm, hd, null));
+                    try { OnPeerUp?.Invoke(s.PeerId); } catch { }
+                    break;
+                case "ext":                                 // another feature's small message (section 14)
+                    { var eb = m.Dict("b"); if (eb != null && m.Str("ns") != "") try { OnExt?.Invoke(s.PeerId, m.Str("ns"), eb); } catch { } }
                     break;
                 case "start":
                     var size = (int)m.Int("size");
