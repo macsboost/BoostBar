@@ -83,6 +83,8 @@ object Hub {
     @Volatile var gy = 1f
     private var started = false
     private var users = 0
+    /** Something that draws the lights is showing. */
+    val drawing: Boolean get() = users > 0
     private val listeners = CopyOnWriteArrayList<Listener>()
 
     interface Listener {

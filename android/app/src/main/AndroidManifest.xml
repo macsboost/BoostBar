@@ -7,13 +7,22 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <!-- The internet detector reads whether the network is working; the app itself sends nothing. -->
+    <!-- The internet detector reads whether the network is working. -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- ClipBridge (off until turned on): beacons (UDP multicast and broadcast) and TCP between the person's own
+         machines on the local network, a service to receive in the background, and starting again after a restart. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <uses-feature android:name="android.software.live_wallpaper" android:required="false" />
 
     <application
-        android:allowBackup="true"
+        android:allowBackup="false"
+        android:largeHeap="true"
         android:icon="@drawable/ic_launcher"
         android:label="@string/app_name"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
@@ -69,6 +78,68 @@
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>
             <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_panel" />
+        </receiver>
+
+        <!-- ClipBridge inside BoostBar (the clip package is its shell; its core is clipbridge/android/core). -->
+        <activity android:name=".clip.ClipBridgeActivity" android:exported="false" android:label="@string/clip_name" android:launchMode="singleTop" />
+        <activity
+            android:name=".clip.PairActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode"
+            android:exported="false"
+            android:windowSoftInputMode="stateAlwaysHidden" />
+        <!-- Sending: Android lets only the app in front read the clipboard, so the paperclip, the tile and the
+             notification action open this see-through screen for a moment; it reads the clipboard, sends it and closes. -->
+        <activity
+            android:name=".clip.SendActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity
+            android:name=".clip.ShareActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:label="@string/share_label"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.PROCESS_TEXT" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+        </activity>
+        <service android:name=".clip.BridgeService" android:exported="false" android:foregroundServiceType="connectedDevice" />
+        <service
+            android:name=".clip.SendTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_clip"
+            android:label="@string/tile_label"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+        <provider
+            android:name=".clip.ClipProvider"
+            android:authorities="com.macsboost.boostbar.clip"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+        <receiver android:name=".clip.BootReceiver" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
         </receiver>
     </application>
 </manifest>

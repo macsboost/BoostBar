@@ -157,6 +157,16 @@ object SelfTest {
                 b.engine.clipboardText("from bravo")
                 one && wait { a.last() == "from bravo" } && a.count() == 1 && b.count() == 1
             }
+            step("an extension message arrives with its name and body; one over 1024 bytes is not sent") {
+                val got = java.util.concurrent.CopyOnWriteArrayList<String>()
+                b.engine.onExt = { peer, ns, body -> got.add("$peer $ns ${body["n"]} ${body["s"]}") }
+                a.engine.sendExt("test.ext", mapOf("n" to 1797700000123L, "s" to "x".repeat(2000)))
+                a.engine.sendExt("test.ext", mapOf("n" to 1797700000123L, "s" to "hello"), b.engine.myId)
+                val ok = wait { got.size >= 1 }
+                Thread.sleep(200)
+                b.engine.onExt = null
+                ok && got.size == 1 && got[0] == "${a.engine.myId} test.ext 1797700000123 hello"
+            }
             step("a 3 MB picture arrives whole") {
                 val pic = ByteArray(3 * 1024 * 1024) { (it * 31 + it / 7).toByte() }
                 a.engine.clipboardImage(pic, "image/png", 4032, 3024)

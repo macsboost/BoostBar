@@ -9,7 +9,7 @@ The patterns are the desktop's: `lights/…/Engine.kt` is a line-for-line port o
 `Sources/BoostBar/Lights.swift`, and the self-test checks all nine against the numbers the Mac and Windows builds
 print in the **Holiday Lights Check** workflow.
 
-## What is in this version (0.1.0)
+## What is in this version (0.2.0)
 
 - **Home screen and lock screen**: a live wallpaper. Lights along the top or all round, wires on or off, snow.
 - **Over other apps**: off until chosen, each piece chosen separately. Touches pass through; Android limits such a
@@ -20,13 +20,19 @@ print in the **Holiday Lights Check** workflow.
 - **Network**: time chart or slim bar; an amber frame for a sign-in page, red for no internet.
 - **CPU speed**: a bar per core, a slim chart, or the boost gauge. Android does not let an app read how busy the
   whole phone is, so this shows how fast each core is running between its slowest and fastest speed.
-- **Tilt and knocks**: the bulbs hang toward the ground and swing when the phone is bumped.
-- **Sleigh bells**: a hard shake while the lights are on (and the ringer is on). The sound is made in the app.
-- **Charging**: plugging in, unplugging, full and low battery each run their own light along the string.
+- **Tilt and knocks**, **sleigh bells** on a hard shake, **charging** animations.
 - **Widgets**: *BoostBar switch* (1×1) and *BoostBar controls* (4×2), plus a Quick Settings tile.
+- **ClipBridge** (off until turned on): one clipboard across this phone and your Mac, Windows and Linux machines,
+  as in BoostBar on the desktop. Receives in the background; sends from the paperclip in the bar, the *Send
+  clipboard* tile, the notification, or the share sheet (Android lets only the app in front read the clipboard).
+  Two-number and code pairing. The paperclip is the desktop's: plain when on, slashed when paused, a ring while a
+  copy is on its way.
+- **Lights in step**: with ClipBridge on, the switch, pattern, colours, speed and brightness are shared with the
+  lights on your other machines, and every machine shows the same lights at the same moment
+  (`docs/lights-sync.md`). A machine driven by a NightDriver stream, DMX or a gauge is left out of the shared pattern.
 
-Not in this version: lights synced with the desktop, notification animations, snow from the weather, your own
-drawn strings, your own photo behind the wallpaper lights.
+Not in this version: notification animations, snow from the weather, your own drawn strings, your own photo behind
+the wallpaper lights, big files and Bluetooth for ClipBridge.
 
 ## Build
 
@@ -36,5 +42,8 @@ drawn strings, your own photo behind the wallpaper lights.
 
 Needs JDK 17 and the Android SDK (platform 35). Android 10 or later on the phone.
 
-MIT License, as the rest of BoostBar (see `LICENSE` at the top of the repository). ClipBridge (`clipbridge/`) is
-licensed separately and is not part of this app.
+MIT License, as the rest of BoostBar (see `LICENSE` at the top of the repository), except ClipBridge: its core
+(`clipbridge/android/core`, compiled into this app unchanged) and its shell here (`app/.../boostbar/clip`) are under
+the PolyForm Noncommercial License 1.0.0 with commercial licences from macsboost incorporated (`clipbridge/NOTICE.md`),
+the same arrangement as BoostBar on the Mac and on Windows. The standalone ClipBridge app (`clipbridge/android/app`)
+is unchanged.

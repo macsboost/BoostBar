@@ -51,9 +51,11 @@ class MainActivity : Activity(), Hub.Listener {
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
         private var last = 0L
         private val gesture = SwitchGesture(resources.displayMetrics.density) { on -> Hub.setPower(on ?: !Hub.cfg.power) }
+        private val clipTap = TapIn()
 
         override fun onTouchEvent(e: MotionEvent): Boolean {
             if (gesture.touch(e, scene.switchRect)) parent.requestDisallowInterceptTouchEvent(true)
+            if (clipTap.tap(e, scene.clipRect)) ClipHost.sendClipboard(context)
             return true
         }
 
@@ -77,6 +79,7 @@ class MainActivity : Activity(), Hub.Listener {
                 }
             }
             scene.layout(width, height, d * 0.8f, dp(16).toFloat(), r, pc)
+            scene.shared = ClipHost.shared()
             scene.step(dt, Hub.gx, Hub.gy, pc, cfg)
             painter.canvas = canvas
             scene.draw(painter, pc, cfg, Hub.readings)
@@ -90,6 +93,8 @@ class MainActivity : Activity(), Hub.Listener {
         Hub.init(applicationContext)
         d = resources.displayMetrics.density
         if (intent.getBooleanExtra("selftest", false)) { selfTest(); }
+        // the build's emulator test: ClipBridge's own self-test, on its own screen
+        if (intent.getBooleanExtra("clipselftest", false)) startActivity(Intent(this, com.macsboost.boostbar.clip.ClipBridgeActivity::class.java).putExtra("selftest", true))
         if (intent.getStringExtra("place") == "apps") place = Place.apps
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(0xFF10151C.toInt()); fitsSystemWindows = true }
         val chips = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER; setPadding(dp(12), dp(10), dp(12), dp(6)) }
@@ -105,7 +110,7 @@ class MainActivity : Activity(), Hub.Listener {
 
     private lateinit var chipRow: LinearLayout
 
-    override fun onResume() { super.onResume(); Hub.acquire(); Hub.add(this); OverlayService.sync(this); rebuild() }
+    override fun onResume() { super.onResume(); Hub.acquire(); Hub.add(this); OverlayService.sync(this); com.macsboost.boostbar.clip.BridgeService.start(this); rebuild() }
     override fun onPause() { Hub.remove(this); Hub.release(); super.onPause() }
     override fun onConfig() { rebuild() }
     override fun onEffect(name: String, level: Double) = preview.scene.effect(name, level)
@@ -211,6 +216,28 @@ class MainActivity : Activity(), Hub.Listener {
         list.addView(note("A hard shake rings sleigh bells while the lights are on and the phone's ringer is on."))
         onOff("Charging", cfg.charging) { cfg.charging = it }
         list.addView(note("Plugging in sends a run of light along the string; full and low battery have their own."))
+        list.addView(heading("CLIPBRIDGE"))
+        if (!ClipHost.on(this)) {
+            list.addView(note("One clipboard across this phone and your Mac, Windows and Linux machines, on your own network: no account, no server. It also keeps these lights in step with the lights on those machines. Off until you turn it on; while on, a notification stays up."))
+            button("Turn on ClipBridge") { ClipHost.setOn(this, true); cfg.home.clip = true; Hub.changed(); startActivity(Intent(this, com.macsboost.boostbar.clip.ClipBridgeActivity::class.java)) }
+        } else {
+            val e = com.macsboost.boostbar.clip.Bridge.engine
+            val others = e?.members()?.size ?: 0
+            list.addView(note(when {
+                e == null || e.group == null -> "On. No machines yet: add one to start."
+                e.paused -> "Paused: nothing is sent or received."
+                else -> "On, in a group with $others other ${if (others == 1) "machine" else "machines"}. Tap the paperclip in the bar to send what you copied."
+            }))
+            val cb = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            cb.addView(pill("Machines and pairing", true) { startActivity(Intent(this, com.macsboost.boostbar.clip.ClipBridgeActivity::class.java)) })
+            cb.addView(pill("Send clipboard", false) { ClipHost.sendClipboard(this) })
+            cb.addView(pill("Turn off", false) { ClipHost.setOn(this, false); rebuild() })
+            list.addView(android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(cb) })
+            onOff("Lights in step", cfg.sync) { cfg.sync = it }
+            list.addView(note(if (!cfg.sync) "This phone's lights do their own thing."
+                else if (ClipHost.inStep()) "In step with your other machines: the switch, pattern, colours, speed and brightness are shared."
+                else "The lights fall in step when another of your machines with BoostBar's lights is linked."))
+        }
         val tries = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         tries.addView(pill("Try the bells", false) { Hub.jingle() })
         tries.addView(pill("Try plugging in", false) { preview.scene.effect("plug", 0.6) })
@@ -229,6 +256,7 @@ class MainActivity : Activity(), Hub.Listener {
         onOff("Eyes", pc.eyes) { pc.eyes = it }
         row("Network", listOf("Off", "Time chart", "Slim bar"), pc.net) { pc.net = it }
         row("CPU speed", listOf("Off", "Bar graph", "Slim chart", "Boost gauge"), pc.cpu) { pc.cpu = it }
+        if (ClipHost.on(this)) onOff("Paperclip", pc.clip) { pc.clip = it }
         slider("Dimmer", pc.brightness) { pc.brightness = Math.max(0.15, it) }
         if (home) list.addView(note("The wall switch: hold it for a moment, then flick up for on or down for off. Two quick taps also flip it."))
     }
@@ -280,8 +308,12 @@ class MainActivity : Activity(), Hub.Listener {
             p.edit().clear().commit()
             b.toMap() == a.toMap()
         }
-        check("the wallpaper, the layer over apps, both widgets and the tile are in this install") {
-            listOf(LightsWallpaper::class.java, OverlayService::class.java, SwitchWidget::class.java, PanelWidget::class.java, LightsTile::class.java, Control::class.java)
+        check("ClipBridge is off until it is turned on: opening BoostBar starts no engine and no network") {
+            ClipHost.on(this) || com.macsboost.boostbar.clip.Bridge.engine == null
+        }
+        check("the wallpaper, the layer over apps, both widgets, the tiles and ClipBridge's service are in this install") {
+            listOf(LightsWallpaper::class.java, OverlayService::class.java, SwitchWidget::class.java, PanelWidget::class.java, LightsTile::class.java, Control::class.java,
+                com.macsboost.boostbar.clip.BridgeService::class.java, com.macsboost.boostbar.clip.SendTileService::class.java, com.macsboost.boostbar.clip.BootReceiver::class.java)
                 .all { c -> try { packageManager.getServiceInfo(ComponentName(this, c), 0); true } catch (x: Exception) {
                     try { packageManager.getReceiverInfo(ComponentName(this, c), 0); true } catch (y: Exception) { false } } }
         }

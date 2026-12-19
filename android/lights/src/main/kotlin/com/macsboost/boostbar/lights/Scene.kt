@@ -26,6 +26,10 @@ class Scene(seed: Long = 42) {
     private val rnd = LRand(seed xor 0x5DEECE66DL)
     /** Where the switch was last drawn (left, top, right, bottom), for touches; empty when it isn't shown. */
     val switchRect = FloatArray(4)
+    /** Where the paperclip was last drawn, for taps; empty when it isn't shown. */
+    val clipRect = FloatArray(4)
+    /** The string shared with the person's other machines, when the lights are kept in step; null: this phone's own. */
+    var shared: LightEngine? = null
     var barBottom = 0f; private set
     private var fx = ""; private var fxT = 0.0; private var fxLevel = 0.0
     private var blink = 0.0; private var nextBlink = 3.0; private var dizzy = 0.0
@@ -102,7 +106,7 @@ class Scene(seed: Long = 42) {
     /** Move everything on by dt seconds. gx, gy: which way is down on the screen (0, 1 with the phone upright). */
     fun step(dt: Double, gx: Float, gy: Float, pc: Pieces, cfg: LightsConfig) {
         engine.pattern = cfg.pattern; engine.palette = cfg.palette; engine.speed = cfg.speed; engine.intensity = cfg.intensity
-        engine.step(dt)
+        if (shared == null) engine.step(dt)
         if (fx.isNotEmpty()) { fxT += dt; if (fxT > FX_SECONDS[fx] ?: 3.0) fx = "" }
         val target = Math.toDegrees(Math.atan2(gx.toDouble(), gy.toDouble())).toFloat().coerceIn(-70f, 70f)
         val f = dt.toFloat()
@@ -133,7 +137,7 @@ class Scene(seed: Long = 42) {
     }
 
     private fun bulbColor(i: Int, n: Int, power: Boolean): Pair<LRGB, Double> {
-        val l = engine.leds[i]
+        val l = shared?.let { if (it.leds.isEmpty()) null else it.leds[i % it.leds.size] } ?: engine.leds[i]
         if (!power) return Pair(l.c, 0.0)
         when (fx) {
             "plug", "unplug" -> {            // a sweep, then the string filled to the battery level, the last lit bulb pulsing
@@ -194,7 +198,7 @@ class Scene(seed: Long = 42) {
 
     /** The slim BoostBar strip under the status bar: the wall switch, the eyes, the network meter, the CPU meter. */
     private fun drawBar(p: Painter, pc: Pieces, cfg: LightsConfig, r: Readings) {
-        switchRect.fill(0f); barBottom = 0f
+        switchRect.fill(0f); clipRect.fill(0f); barBottom = 0f
         if (!pc.bar) return
         val hgt = 24 * dp; val gap = 9 * dp; val pad = 8 * dp
         val wSw = if (pc.sw) 14 * dp else 0f
@@ -202,7 +206,8 @@ class Scene(seed: Long = 42) {
         val wNet = when (pc.net) { 1 -> 46 * dp; 2 -> 30 * dp; else -> 0f }
         val cores = Math.max(1, r.cores.size)
         val wCpu = when (pc.cpu) { 1 -> cores * 4.5f * dp + 4 * dp; 2 -> 40 * dp; 3 -> 28 * dp; else -> 0f }
-        val parts = listOf(wSw, wEyes, wNet, wCpu).filter { it > 0 }
+        val wClip = if (pc.clip) 14 * dp else 0f
+        val parts = listOf(wSw, wEyes, wNet, wCpu, wClip).filter { it > 0 }
         val total = parts.sum() + gap * (parts.size - 1) + pad * 2
         val y = top + (if (pc.lights != 0) (if (pc.wires) 30 else 16) * dp else 4 * dp)
         var x = (w - total) / 2
@@ -278,8 +283,34 @@ class Scene(seed: Long = 42) {
                     p.circle(gx, gy, 1.8f * dp, 0xFFFFFFFF.toInt())
                 }
             }
+            x += wCpu + gap
+        }
+        if (pc.clip) {                             // ClipBridge's paperclip, the desktop's shape
+            val u = 0.75f * dp; val ox = x + wClip / 2 - 12 * u; val oy = cy - 12 * u
+            clipRect[0] = x - 8 * dp; clipRect[1] = y - 10 * dp; clipRect[2] = x + wClip + 8 * dp; clipRect[3] = y + hgt + 10 * dp
+            val col = when (r.clip) { 1 -> 0xFFFFFFFF.toInt(); 2 -> 0xFFB9C2CF.toInt(); else -> 0xFF6B7584.toInt() }
+            var n = 0
+            fun pt(px: Double, py: Double) { clipPts[n * 2] = ox + (px * u).toFloat(); clipPts[n * 2 + 1] = oy + (py * u).toFloat(); n++ }
+            fun arc(cx: Double, cyy: Double, rad: Double, from: Double, to: Double) {
+                for (k in 0..8) { val t = from + (to - from) * k / 8; pt(cx + Math.cos(t) * rad, cyy + Math.sin(t) * rad) }
+            }
+            pt(8.0, 7.9)
+            arc(12.0, 16.4, 4.0, Math.PI, 0.0)               // round the bottom
+            arc(13.25, 6.4, 2.75, 0.0, -Math.PI)             // over the top
+            arc(12.0, 15.4, 1.5, Math.PI, 0.0)               // the inner loop
+            pt(13.5, 8.9)
+            p.polyline(clipPts, n, 1.8f * u, col)
+            if (r.clip == 2) p.line(ox + 5 * u, oy + 21 * u, ox + 19 * u, oy + 3 * u, 1.6f * u, 0xFFFF453A.toInt())    // paused
+            if (r.clipProgress >= 0f) {                      // a copy on its way: a ring that fills
+                n = 0
+                val end = (r.clipProgress.coerceIn(0.02f, 1f) * 32).toInt()
+                for (k in 0..end) { val t = -Math.PI / 2 + 2 * Math.PI * k / 32; clipPts[n * 2] = x + wClip / 2 + (Math.cos(t) * 9.5 * dp).toFloat(); clipPts[n * 2 + 1] = cy + (Math.sin(t) * 9.5 * dp).toFloat(); n++ }
+                if (n >= 2) p.polyline(clipPts, n, 1.6f * dp, 0xFF3D8BFD.toInt())
+            }
         }
     }
+
+    private val clipPts = FloatArray(80)
 
     private val chartPts = FloatArray(80)
     private fun chart(p: Painter, v: FloatArray, x: Float, y: Float, cw: Float, ch: Float, argb: Int) {

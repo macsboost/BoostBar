@@ -11,10 +11,11 @@ class Pieces(
     var eyes: Boolean = false,
     var net: Int = 0,                 // 0 off, 1 time chart, 2 slim bar
     var cpu: Int = 0,                 // 0 off, 1 bar graph (a bar per core), 2 slim chart, 3 boost gauge
-    var brightness: Double = 1.0
+    var brightness: Double = 1.0,
+    var clip: Boolean = false         // ClipBridge's paperclip in the bar
 ) {
-    fun copy() = Pieces(lights, bottom, wires, snow, sw, eyes, net, cpu, brightness)
-    val bar get() = sw || eyes || net != 0 || cpu != 0
+    fun copy() = Pieces(lights, bottom, wires, snow, sw, eyes, net, cpu, brightness, clip)
+    val bar get() = sw || eyes || net != 0 || cpu != 0 || clip
     val anything get() = lights != 0 || snow || bar
 }
 
@@ -33,12 +34,13 @@ class LightsConfig {
     var intensity = 0.7
     var bells = true                                   // sleigh bells on a hard shake
     var charging = true                                // the charging animations
+    var sync = true                                    // keep the lights in step with the person's other machines
     var hideUntil = 0L                                 // over apps: hidden until this time (ms), "Hide for an hour"
 
     fun of(p: Place): Pieces = when (p) {
         Place.home -> home
         Place.apps -> apps
-        Place.lock -> if (lockSame) home.copy().also { it.sw = false; it.eyes = false; it.net = 0; it.cpu = 0; it.brightness = home.brightness * 0.6 } else lock
+        Place.lock -> if (lockSame) home.copy().also { it.sw = false; it.eyes = false; it.net = 0; it.cpu = 0; it.clip = false; it.brightness = home.brightness * 0.6 } else lock
     }
 
     /** The ready-made looks: everything for the home screen in one tap. */
@@ -59,10 +61,10 @@ class LightsConfig {
         m["power"] = power.toString(); m["lockSame"] = lockSame.toString()
         m["pattern"] = pattern.name; m["palette"] = palette.name
         m["speed"] = speed.toString(); m["intensity"] = intensity.toString()
-        m["bells"] = bells.toString(); m["charging"] = charging.toString(); m["hideUntil"] = hideUntil.toString()
+        m["bells"] = bells.toString(); m["charging"] = charging.toString(); m["sync"] = sync.toString(); m["hideUntil"] = hideUntil.toString()
         for ((k, p) in listOf("home" to home, "apps" to apps, "lock" to lock))
             m[k] = listOf(p.lights, if (p.bottom) 1 else 0, if (p.wires) 1 else 0, if (p.snow) 1 else 0, if (p.sw) 1 else 0,
-                if (p.eyes) 1 else 0, p.net, p.cpu, Math.round(p.brightness * 100)).joinToString(",")
+                if (p.eyes) 1 else 0, p.net, p.cpu, Math.round(p.brightness * 100), if (p.clip) 1 else 0).joinToString(",")
         return m
     }
 
@@ -72,15 +74,15 @@ class LightsConfig {
             fun b(k: String, d: Boolean) = m[k]?.let { it == "true" } ?: d
             fun pieces(k: String, d: Pieces): Pieces {
                 val a = m[k]?.split(",")?.mapNotNull { it.trim().toIntOrNull() } ?: return d
-                if (a.size != 9) return d
-                return Pieces(a[0].coerceIn(0, 2), a[1] == 1, a[2] == 1, a[3] == 1, a[4] == 1, a[5] == 1, a[6].coerceIn(0, 2), a[7].coerceIn(0, 3), (a[8] / 100.0).coerceIn(0.1, 1.0))
+                if (a.size < 9) return d
+                return Pieces(a[0].coerceIn(0, 2), a[1] == 1, a[2] == 1, a[3] == 1, a[4] == 1, a[5] == 1, a[6].coerceIn(0, 2), a[7].coerceIn(0, 3), (a[8] / 100.0).coerceIn(0.1, 1.0), a.getOrNull(9) == 1)
             }
             c.power = b("power", c.power); c.lockSame = b("lockSame", c.lockSame)
             c.pattern = LightPattern.values().firstOrNull { it.name == m["pattern"] } ?: c.pattern
             c.palette = LightPalette.values().firstOrNull { it.name == m["palette"] } ?: c.palette
             c.speed = m["speed"]?.toDoubleOrNull()?.coerceIn(0.0, 1.0) ?: c.speed
             c.intensity = m["intensity"]?.toDoubleOrNull()?.coerceIn(0.1, 1.0) ?: c.intensity
-            c.bells = b("bells", c.bells); c.charging = b("charging", c.charging)
+            c.bells = b("bells", c.bells); c.charging = b("charging", c.charging); c.sync = b("sync", c.sync)
             c.hideUntil = m["hideUntil"]?.toLongOrNull() ?: 0L
             c.home = pieces("home", c.home); c.apps = pieces("apps", c.apps); c.lock = pieces("lock", c.lock)
             return c
@@ -98,6 +100,8 @@ class Readings {
     var lookX = 0f                               // where the eyes look, -1...1
     var lookY = 0f
     var armed = false                            // the switch is held, waiting for a flick
+    var clip = 0                                 // ClipBridge: 0 off or no machines, 1 on, 2 paused
+    var clipProgress = -1f                       // a copy on its way, 0...1; below 0: none
 
     fun push(a: FloatArray, v: Float) { System.arraycopy(a, 1, a, 0, a.size - 1); a[a.size - 1] = v.coerceIn(0f, 1f) }
 }

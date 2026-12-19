@@ -12,9 +12,9 @@ name: BoostBar Android
 on:
   push:
     branches: [main]
-    paths: ['android/**', '.github/workflows/android.yml']
+    paths: ['android/**', 'clipbridge/android/core/**', 'clipbridge/vectors/**', '.github/workflows/android.yml']
   pull_request:
-    paths: ['android/**', '.github/workflows/android.yml']
+    paths: ['android/**', 'clipbridge/android/core/**', 'clipbridge/vectors/**', '.github/workflows/android.yml']
   workflow_dispatch:
 
 permissions:
@@ -93,5 +93,6 @@ jobs:
           name: boostbar-android-selftest-api${{ matrix.api }}
           path: |
             device-selftest.txt
+            device-clipbridge-selftest.txt
             device-screen.png
           if-no-files-found: ignore

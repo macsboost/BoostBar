@@ -8,4 +8,7 @@
     <string name="widget_panel">BoostBar controls</string>
     <string name="widget_switch_about">A wall switch for the holiday lights.</string>
     <string name="widget_panel_about">The light switch, snow, over apps, hide for an hour, and the four looks.</string>
+    <string name="clip_name">ClipBridge</string>
+    <string name="share_label">Send with ClipBridge</string>
+    <string name="tile_label">Send clipboard</string>
 </resources>
