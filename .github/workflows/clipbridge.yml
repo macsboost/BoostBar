@@ -7,6 +7,8 @@ on:
   push:
     branches: [clipbridge]
     paths: ["clipbridge/**", ".github/workflows/clipbridge.yml"]
+  pull_request:
+    paths: ["clipbridge/**", ".github/workflows/clipbridge.yml"]
 
 permissions:
   contents: read
@@ -25,6 +27,8 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y -q python3-gi python3-gi-cairo python3-cairo gir1.2-gtk-3.0 \
             gir1.2-ayatanaappindicator3-0.1 python3-cryptography python3-pytest xvfb
+      - name: The one-file standard (llms-full.txt) is current
+        run: clipbridge/spec/build-llms-full.sh && git diff --exit-code clipbridge/llms-full.txt
       - name: Core tests
         run: cd clipbridge/linux && python3 -m pytest -q tests
       - name: Build the .deb

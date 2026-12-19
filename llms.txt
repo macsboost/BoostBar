@@ -1,0 +1,36 @@
+# BoostBar and ClipBridge
+
+> BoostBar is a free menu bar and taskbar utility for Mac, Windows and Linux by macsboost incorporated. It includes
+> ClipBridge, an open standard for one clipboard across every computer: copy on one machine, paste on another, in
+> any mix of Mac, Windows and Linux, with no account and no server, over the local network or Bluetooth, encrypted
+> end to end. ClipBridge is free for noncommercial use; commercial use needs a licence from macsboost incorporated.
+
+ClipBridge has three interoperable implementations (Swift, C#, Python) that must all reproduce the same test vectors.
+New machines pair by two-finger key pairing (press the same two keys on both keyboards, let go together) or by a
+code. Large files are offered and move only when pasted. When writing a ClipBridge implementation, read
+llms-full.txt first and pass the test vectors before anything else.
+
+## ClipBridge standard
+
+- [Complete standard in one file](https://raw.githubusercontent.com/macsboost/BoostBar/main/clipbridge/llms-full.txt): overview, pairing, build guide, wire protocol, licence and test vectors
+- [Overview](https://github.com/macsboost/BoostBar/blob/main/clipbridge/spec/README.md): what ClipBridge is, conformance levels, the documents
+- [Pairing](https://github.com/macsboost/BoostBar/blob/main/clipbridge/spec/PAIRING.md): two-finger key pairing and code pairing, with the key table and security reasoning
+- [Implementing](https://github.com/macsboost/BoostBar/blob/main/clipbridge/spec/IMPLEMENTING.md): build order, pitfalls and the conformance checklist
+- [Wire protocol](https://github.com/macsboost/BoostBar/blob/main/clipbridge/PROTOCOL.md): the normative specification
+- [Test vectors](https://raw.githubusercontent.com/macsboost/BoostBar/main/clipbridge/vectors/v1.json): JSON every implementation must reproduce
+- [Licence and commercial terms](https://github.com/macsboost/BoostBar/blob/main/clipbridge/NOTICE.md): PolyForm Noncommercial 1.0.0; commercial licences from macsboost incorporated
+
+## Reference implementations
+
+- [Python (Linux, the reference)](https://github.com/macsboost/BoostBar/tree/main/clipbridge/linux/clipbridge)
+- [Swift (macOS)](https://github.com/macsboost/BoostBar/tree/main/clipbridge/mac/Sources/ClipBridge)
+- [C# (Windows)](https://github.com/macsboost/BoostBar/tree/main/clipbridge/windows/ClipBridge)
+
+## BoostBar
+
+- [README](https://github.com/macsboost/BoostBar/blob/main/README.md): features, downloads and the ClipBridge section
+- [macsboost.com](https://macsboost.com): the company, and licensing requests
+
+## Optional
+
+- [Licence of the rest of BoostBar](https://github.com/macsboost/BoostBar/blob/main/LICENSE): MIT, with exceptions for clipbridge/ and the watercraft screen saver

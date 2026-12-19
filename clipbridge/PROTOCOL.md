@@ -1,5 +1,10 @@
 # ClipBridge protocol, version 1
 
+> Part of the [ClipBridge open standard](spec/README.md): this is its normative wire protocol. Start with the
+> [overview](spec/README.md); pairing is explained for people and implementers in [spec/PAIRING.md](spec/PAIRING.md),
+> and [spec/IMPLEMENTING.md](spec/IMPLEMENTING.md) gives a build order and the conformance checklist. Free for
+> noncommercial use; commercial use needs a licence from macsboost incorporated ([NOTICE.md](NOTICE.md)).
+
 The same protocol runs over TCP (the local network, or another network through a forwarded port) and over
 Bluetooth. Since 0.4.11 there is no relay: no server carries clipboard data or helps machines find each other.
 Three cores implement
