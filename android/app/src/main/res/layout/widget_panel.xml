@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="match_parent"
+    android:background="@drawable/widget_bg" android:orientation="horizontal" android:padding="8dp">
+    <ImageView android:id="@+id/sw" android:layout_width="56dp" android:layout_height="match_parent"
+        android:scaleType="fitCenter" android:src="@drawable/ic_switch_on" android:contentDescription="Light switch" />
+    <LinearLayout android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:orientation="vertical" android:paddingStart="6dp">
+      <LinearLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:orientation="horizontal">
+        <TextView android:id="@+id/title" android:layout_width="wrap_content" android:layout_height="match_parent" android:gravity="center_vertical" android:paddingEnd="8dp" android:text="BoostBar" android:textColor="#FFFFD166" android:textSize="13sp" android:textStyle="bold" />
+        <TextView android:id="@+id/status" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center_vertical" android:text="Lights on" android:textColor="#FFA9B4C2" android:textSize="12sp" />
+      </LinearLayout>
+      <LinearLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1.3" android:orientation="horizontal">
+        <TextView android:id="@+id/snow" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:layout_margin="3dp" android:background="@drawable/chip_bg" android:gravity="center" android:text="Snow: off" android:textColor="#FFE6ECF3" android:textSize="12sp" android:maxLines="1" />
+        <TextView android:id="@+id/apps" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:layout_margin="3dp" android:background="@drawable/chip_bg" android:gravity="center" android:text="Over apps: off" android:textColor="#FFE6ECF3" android:textSize="12sp" android:maxLines="1" />
+        <TextView android:id="@+id/hide" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:layout_margin="3dp" android:background="@drawable/chip_bg" android:gravity="center" android:text="Hide 1 hour" android:textColor="#FFE6ECF3" android:textSize="12sp" android:maxLines="1" />
+      </LinearLayout>
+      <LinearLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1.3" android:orientation="horizontal">
+        <TextView android:id="@+id/look_classic" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:layout_margin="3dp" android:background="@drawable/chip_bg" android:gravity="center" android:text="Classic" android:textColor="#FFE6ECF3" android:textSize="12sp" android:maxLines="1" />
+        <TextView android:id="@+id/look_full" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:layout_margin="3dp" android:background="@drawable/chip_bg" android:gravity="center" android:text="Full show" android:textColor="#FFE6ECF3" android:textSize="12sp" android:maxLines="1" />
+        <TextView android:id="@+id/look_quiet" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:layout_margin="3dp" android:background="@drawable/chip_bg" android:gravity="center" android:text="Quiet" android:textColor="#FFE6ECF3" android:textSize="12sp" android:maxLines="1" />
+        <TextView android:id="@+id/look_meters" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:layout_margin="3dp" android:background="@drawable/chip_bg" android:gravity="center" android:text="Meters" android:textColor="#FFE6ECF3" android:textSize="12sp" android:maxLines="1" />
+      </LinearLayout>
+    </LinearLayout>
+</LinearLayout>
