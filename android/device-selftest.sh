@@ -21,6 +21,7 @@ grep -q "RESULT PASS" device-selftest.txt
 # ClipBridge inside BoostBar: its own self-test (the shared test messages with Android's cryptography, the
 # Keystore-sealed store, the picture provider)
 adb logcat -c
+adb shell am force-stop com.macsboost.boostbar      # a fresh start, so the request is read when the screen is made
 adb shell am start -n com.macsboost.boostbar/.MainActivity --ez clipselftest true
 i=0
 while [ $i -lt 120 ]; do
