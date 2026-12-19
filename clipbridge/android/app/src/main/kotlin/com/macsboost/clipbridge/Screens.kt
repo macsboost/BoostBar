@@ -29,6 +29,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import com.macsboost.clipbridge.core.Engine
 import com.macsboost.clipbridge.core.Hold
 import com.macsboost.clipbridge.core.JObj
 import com.macsboost.clipbridge.core.SelfTest
@@ -67,6 +68,8 @@ class MainActivity : Activity(), Bridge.Listener {
     private lateinit var machines: LinearLayout
     private lateinit var pause: Button
     private lateinit var leave: Button
+    private lateinit var sendLimit: Button
+    private lateinit var receiveLimit: Button
     private lateinit var logView: TextView
     private val refresh = Runnable { render() }
 
@@ -92,11 +95,17 @@ class MainActivity : Activity(), Bridge.Listener {
         col.addView(machines)
         leave = button("Leave Group…") { confirm("Leave the group?", "This phone stops sharing a clipboard with the other machines. They keep theirs.") { Bridge.io { it.leaveGroup() } } }
         col.addView(leave, margins(MATCH, WRAP, top = dp(8)))
+        col.addView(label("Copy size", 18f, bold = true), margins(MATCH, WRAP, top = dp(18)))
+        col.addView(label("Bigger copies than these are not sent from this phone, or not taken by it. The other machines are told, and it shows in the notification.", 13f, DIM))
+        sendLimit = button("") { pickLimit(true) }
+        col.addView(sendLimit, margins(MATCH, WRAP, top = dp(4)))
+        receiveLimit = button("") { pickLimit(false) }
+        col.addView(receiveLimit, margins(MATCH, WRAP, top = dp(8)))
         col.addView(label("Troubleshooting", 18f, bold = true), margins(MATCH, WRAP, top = dp(18)))
         col.addView(button("Run Self-Test") { selfTest(true) }, margins(MATCH, WRAP, top = dp(4)))
         logView = label("", 11f, DIM).apply { typeface = Typeface.MONOSPACE; setTextIsSelectable(true) }
         col.addView(logView, margins(MATCH, WRAP, top = dp(8)))
-        col.addView(label("ClipBridge for Android ${BuildConfig.VERSION_NAME}, Core level with two-finger key pairing. " +
+        col.addView(label("ClipBridge for Android ${BuildConfig.VERSION_NAME}, Core level with two-number pairing. " +
             "Copyright 2026 Mac McAlpine and macsboost incorporated. Free for noncommercial use under the PolyForm Noncommercial " +
             "License 1.0.0; commercial use needs a licence from macsboost incorporated.", 12f, DIM), margins(MATCH, WRAP, top = dp(18)))
         col.addView(button("macsboost.com") {
@@ -118,6 +127,22 @@ class MainActivity : Activity(), Bridge.Listener {
     private fun confirm(title: String, message: String, yes: () -> Unit) {
         AlertDialog.Builder(this).setTitle(title).setMessage(message)
             .setPositiveButton("Yes") { _, _ -> yes() }.setNegativeButton("Cancel", null).show()
+    }
+
+    private fun mb(n: Long) = if (n >= 1024) "1 GB" else "$n MB"
+
+    /** The largest copy to send, or to accept: 16 MB to 1 GB. Sending offers only what this phone's memory can hold. */
+    private fun pickLimit(sending: Boolean) {
+        val e = Bridge.engine ?: return
+        val choices = if (sending) Bridge.sendChoices(e) else Engine.LIMIT_CHOICES_MB
+        val now = if (sending) e.sendLimitMb() else e.receiveLimitMb()
+        val note = if (sending && choices.size < Engine.LIMIT_CHOICES_MB.size) " (this phone can hold up to ${mb(choices.last())})" else ""
+        AlertDialog.Builder(this).setTitle((if (sending) "Largest copy to send" else "Largest copy to accept") + note)
+            .setSingleChoiceItems(choices.map { mb(it) }.toTypedArray(), choices.indexOf(now)) { d, i ->
+                val v = choices[i]
+                Bridge.io { if (sending) it.setSendLimitMb(v) else it.setReceiveLimitMb(v) }
+                d.dismiss()
+            }.setNegativeButton("Cancel", null).show()
     }
 
     private fun sendNow() {
@@ -150,6 +175,8 @@ class MainActivity : Activity(), Bridge.Listener {
             }
         }
         pause.text = if (e.paused) "Resume" else "Pause"
+        sendLimit.text = "Largest copy to send: ${mb(Math.min(e.sendLimitMb(), e.sendLimit() / Engine.MB))}"
+        receiveLimit.text = "Largest copy to accept: ${mb(e.receiveLimitMb())}"
         leave.visibility = if (e.group != null) View.VISIBLE else View.GONE
         machines.removeAllViews()
         if (members.isEmpty()) machines.addView(label("No other machines yet.", 14f, DIM))
@@ -223,8 +250,9 @@ class MainActivity : Activity(), Bridge.Listener {
     companion object { const val NOTIFY = "android.permission.POST_NOTIFICATIONS" }
 }
 
-/** Add a Machine. Two-finger key pairing on a drawn keyboard (the person presses the same two key positions as on
- *  the computer, holds, and lets go together), the radar of what is in range, and codes for machines that are apart.
+/** Add a Machine. Two-number pairing: the phone draws the ten number keys, and the person presses the same two
+ *  numbers here and on the computer's top row, holds, and lets go together (two-finger key pairing of the standard,
+ *  with the phone's keys limited to the numbers). The radar of what is in range, and codes for machines that are apart.
  *  Keys are read only while this screen is open and in front; nothing is announced once it closes. */
 class PairActivity : Activity(), Bridge.Listener {
     private val tracker = Hold.Tracker()
@@ -279,7 +307,7 @@ class PairActivity : Activity(), Bridge.Listener {
 
     override fun onConfigurationChanged(newConfig: Configuration) { super.onConfigurationChanged(newConfig); arrange() }
 
-    /** Upright: the radar above the keyboard. Sideways: the radar beside it, so the keys are as big as they can be. */
+    /** Upright: the radar above the number keys. Sideways: the radar beside them. */
     private fun arrange() {
         for (v in listOf<View>(radar, keyboard, status, result, code, showCode, typeCode)) (v.parent as? ViewGroup)?.removeView(v)
         val wide = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
@@ -296,8 +324,8 @@ class PairActivity : Activity(), Bridge.Listener {
         val root = LinearLayout(this).apply { setPadding(dp(12), dp(12), dp(12), dp(12)) }
         if (wide) {
             root.orientation = LinearLayout.HORIZONTAL
-            root.addView(info, margins(0, MATCH, 0.36f))
-            root.addView(keyboard, margins(0, MATCH, 0.64f, left = dp(10)))
+            root.addView(info, margins(0, MATCH, 0.45f))
+            root.addView(keyboard, margins(0, MATCH, 0.55f, left = dp(10)))
         } else {
             root.orientation = LinearLayout.VERTICAL
             root.addView(info, margins(MATCH, 0, 1f))
@@ -376,7 +404,7 @@ class PairActivity : Activity(), Bridge.Listener {
         status.text = when {
             !open || e.hold == null -> "Opening…"
             n == 0 -> "Open Add a Machine on the other machine and put it next to this phone. Waiting for it…"
-            n == 1 -> "1 other machine is ready. Put one finger on each of any two keys, the same two on both keyboards. Press all four together, hold a second or two, let go together." +
+            n == 1 -> "1 other machine is ready. Pick two numbers. Press them here and on the computer's top row of numbers (not the keypad at the side) at the same moment, hold a second or two, and let go together." +
                 (if (tries != null && tries < Hold.TRIES) "  $tries ${if (tries == 1) "try" else "tries"} left." else "")
             else -> "$n other machines are on their pairing screen: close all but one."
         }

@@ -81,9 +81,9 @@ class RadarView(context: Context) : View(context) {
     }
 }
 
-/** The keyboard drawn for two-finger key pairing: the 48 keys that count, in the places they have on a PC keyboard.
- *  Each key reports its PC scan code, so pressing the keys in the same places as on the computer gives the same
- *  secret, whatever is printed on either keyboard. Several fingers at once are followed separately. */
+/** The keys drawn for pairing on a phone: the ten number keys, in two rows of five, big enough for two fingers.
+ *  Each reports the PC scan code of that key on a computer's top row, so pressing the same two numbers on the phone
+ *  and on the computer gives the same secret. Several fingers at once are followed separately. */
 class KeyboardView(context: Context) : View(context) {
     /** (scan code, time in ms from the touch event's own monotonic clock) */
     var onKeyDown: ((Int, Long) -> Unit)? = null
@@ -101,35 +101,28 @@ class KeyboardView(context: Context) : View(context) {
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val w = MeasureSpec.getSize(widthMeasureSpec)
-        val unit = w / 13f
-        val wanted = (Math.min(unit * 1.25f, 64 * dp) * 5).toInt()
+        val unit = w / 5f
+        val wanted = (Math.min(unit * 0.85f, 96 * dp) * 2).toInt()
         setMeasuredDimension(w, resolveSize(wanted, heightMeasureSpec))
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         keys.clear()
         byPointer.clear()
-        val unit = w / 13f
-        val rowH = h / 5f
-        val gap = Math.max(1.5f * dp, unit * 0.06f)
-        for ((ri, row) in Hold.LAYOUT.withIndex()) {
-            val top = ri * rowH
-            if (ri == 4) {                                   // the space bar
-                keys.add(Key("space", row[0].second, RectF(unit * 3.5f + gap, top + gap, unit * 9.5f - gap, top + rowH - gap)))
-                continue
-            }
-            val left = (w - row.size * unit) / 2f           // shorter rows sit centred, as on a keyboard
-            for ((ki, k) in row.withIndex())
-                keys.add(Key(k.first, k.second, RectF(left + ki * unit + gap, top + gap, left + (ki + 1) * unit - gap, top + rowH - gap)))
-        }
-        text.textSize = Math.min(unit * 0.42f, rowH * 0.4f)
+        val rows = Hold.NUMBERS
+        val unit = w / 5f
+        val rowH = h / rows.size.toFloat()
+        val gap = 4 * dp
+        for ((ri, row) in rows.withIndex()) for ((ki, k) in row.withIndex())
+            keys.add(Key(k.first, k.second, RectF(ki * unit + gap, ri * rowH + gap, (ki + 1) * unit - gap, (ri + 1) * rowH - gap)))
+        text.textSize = Math.min(unit, rowH) * 0.42f
     }
 
     override fun onDraw(canvas: Canvas) {
         val pressed = byPointer.values.map { it.scan }.toSet() + alsoDown
         for (k in keys) {
             cap.color = if (k.scan in pressed) Color.rgb(61, 139, 253) else Color.rgb(44, 50, 60)
-            canvas.drawRoundRect(k.rect, 5 * dp, 5 * dp, cap)
+            canvas.drawRoundRect(k.rect, 10 * dp, 10 * dp, cap)
             canvas.drawText(k.label, k.rect.centerX(), k.rect.centerY() - (text.ascent() + text.descent()) / 2, text)
         }
     }

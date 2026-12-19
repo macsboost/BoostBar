@@ -31,7 +31,13 @@ object Cli {
         val clip = object : Clip {
             override fun writeText(text: String, html: String?, from: String) = say("ev" to "clip", "kind" to "text", "text" to text, "html" to html, "from" to from)
             override fun writeImage(data: ByteArray, mime: String, from: String) =
-                say("ev" to "clip", "kind" to "image", "mime" to mime, "size" to data.size, "sha256" to C.hex(C.sha256(data)), "from" to from)
+                say("ev" to "clip", "kind" to "image", "mime" to mime, "size" to data.size, "sha256" to C.hex(C.sha256(data)), "from" to from, "file" to false)
+            override fun writeImageFile(file: File, mime: String, from: String) {
+                val d = java.security.MessageDigest.getInstance("SHA-256")
+                file.inputStream().use { i -> val b = ByteArray(65536); while (true) { val n = i.read(b); if (n < 0) break; d.update(b, 0, n) } }
+                say("ev" to "clip", "kind" to "image", "mime" to mime, "size" to file.length(), "sha256" to C.hex(d.digest()), "from" to from, "file" to true)
+                file.delete()
+            }
         }
         val ui = object : Ui {
             override fun joinRequest(peer: JObj, sas: String, respond: (Boolean) -> Unit) {
@@ -41,7 +47,7 @@ object Cli {
             override fun removedFromGroup() = say("ev" to "removed")
             override fun log(line: Map<String, Any?>) = say("ev" to "log", "line" to line)
         }
-        val e = Engine(Store(FileStorage(File(dir, "$name.json")), name, "android"), clip, ui)
+        val e = Engine(Store(FileStorage(File(dir, "$name.json")), name, "android"), clip, ui, File(dir, "$name-incoming"))
         val lan = Lan(e, port, loopbackOnly = true)
         say("ev" to "ready", "id" to e.myId, "tcp" to lan.tcpPort)
         while (true) {
@@ -57,6 +63,7 @@ object Cli {
                         val data = ByteArray(a[2].toInt()) { (it * 131 + it / 251).toByte() }
                         say("ev" to "said", "said" to e.clipboardImage(data, a[1], 640, 480), "sha256" to C.hex(C.sha256(data)))
                     }
+                    "limit" -> { if (a[1] == "send") e.setSendLimitMb(a[2].toLong()) else e.setReceiveLimitMb(a[2].toLong()); say("ev" to "limit", "send" to e.sendLimitMb(), "receive" to e.receiveLimitMb()) }
                     "status" -> say("ev" to "status", "members" to e.members().map { it.str("name") }, "linked" to e.linkedCount(),
                         "group" to e.group?.str("id"), "ready" to e.holdReady().size, "tries" to e.hold?.tries)
                     "remove" -> e.removeMember(e.members().first { it.str("name") == a[1] }.str("id"))

@@ -69,14 +69,23 @@ object Bridge {
         engine?.let { return it }
         val app = context.applicationContext
         val store = Store(KeystoreStorage(File(app.filesDir, "state.bin")), deviceName(app), "android")
+        // Big pictures arrive into this folder, not into memory; anything left from an earlier run is cleared.
+        val incoming = File(app.cacheDir, "incoming")
+        try { incoming.listFiles()?.forEach { it.delete() } } catch (x: Exception) { }
         val e = Engine(store, AndroidClip(app), object : Ui {
             override fun stateChanged() = changed()
+            override fun log(line: Map<String, Any?>) {
+                if (line["what"] == "refused a copy") {          // say so where the person will see it
+                    notice = "A copy from ${line["peer_name"] ?: "another machine"} was not taken: ${line["note"]}"
+                    noticeAt = System.currentTimeMillis()
+                }
+            }
             override fun joinRequest(peer: JObj, sas: String, respond: (Boolean) -> Unit) {
                 for (l in listeners) if (l.onJoinRequest(peer, sas, respond)) return
                 respond(false)          // no pairing screen is open to ask the person: never admit without them
             }
             override fun removedFromGroup() = changed()
-        })
+        }, incoming, Runtime.getRuntime().maxMemory() / 3)
         engine = e
         worker.execute { startNetwork() }
         return e
@@ -97,6 +106,9 @@ object Bridge {
         }
         changed()
     }
+
+    /** The limit choices this phone can offer for sending: a copy being sent is held in memory. */
+    fun sendChoices(e: Engine) = Engine.LIMIT_CHOICES_MB.filter { it * Engine.MB <= e.memoryLimit }.ifEmpty { listOf(Engine.LIMIT_CHOICES_MB[0]) }
 
     fun arrived(what: String, from: String) {
         notice = "$what from $from is ready to paste"
@@ -129,6 +141,18 @@ class AndroidClip(private val app: Context) : Clip {
         f.writeBytes(data)
         val uri = Uri.parse("content://${ClipProvider.AUTHORITY}/${f.name}")
         set(ClipData("ClipBridge", arrayOf(mime), ClipData.Item(uri)))
+        Bridge.arrived("A picture", from)
+    }
+
+    /** A big picture that arrived into a file: moved into the provider's folder, never read into memory. */
+    override fun writeImageFile(file: File, mime: String, from: String) {
+        val dir = File(app.cacheDir, ClipProvider.DIR)
+        dir.mkdirs()
+        dir.listFiles()?.forEach { it.delete() }
+        val ext = when (mime) { "image/png" -> "png"; "image/jpeg" -> "jpg"; else -> "gif" }
+        val f = File(dir, "clip-${System.currentTimeMillis()}.$ext")
+        if (!file.renameTo(f)) { file.copyTo(f, overwrite = true); file.delete() }
+        set(ClipData("ClipBridge", arrayOf(mime), ClipData.Item(Uri.parse("content://${ClipProvider.AUTHORITY}/${f.name}"))))
         Bridge.arrived("A picture", from)
     }
 
@@ -209,8 +233,8 @@ object Sender {
         val type = (try { c.contentResolver.getType(uri) } catch (x: Exception) { null }) ?: hint ?: ""
         return try {
             when {
-                type.startsWith("image/") -> image(e, read(c, uri, Engine.LIMIT_NETWORK) ?: return "That picture is too big to send (over 128 MB).", type)
-                type.startsWith("text/") -> e.clipboardText(String(read(c, uri, MAX_TEXT) ?: return "That text is too big to send.", Charsets.UTF_8))
+                type.startsWith("image/") -> image(e, read(c, uri, e.sendLimit()) ?: return "That picture is too big to send: the limit is ${Engine.human(e.sendLimit())}. It can be changed in ClipBridge.", type)
+                type.startsWith("text/") -> e.clipboardText(String(read(c, uri, MAX_TEXT.toLong()) ?: return "That text is too big to send.", Charsets.UTF_8))
                 else -> "Only text and pictures can be sent in this version."
             }
         } catch (x: Exception) {
@@ -221,7 +245,7 @@ object Sender {
         }
     }
 
-    private fun read(c: Context, uri: Uri, max: Int): ByteArray? {
+    private fun read(c: Context, uri: Uri, max: Long): ByteArray? {
         val input = c.contentResolver.openInputStream(uri) ?: throw java.io.IOException("can't open")
         input.use {
             val out = ByteArrayOutputStream()

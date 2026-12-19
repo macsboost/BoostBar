@@ -107,7 +107,9 @@ object Vectors {
             eq("hold pw0", String(pw[0], Charsets.UTF_8), hv.str("pw0"))
             eq("hold pw1", String(pw[1], Charsets.UTF_8), hv.str("pw1"))
             eq("hold keys count", hkeys.all { it in Hold.KEYS } && Hold.KEYS.size == 48 && Hold.LAYOUT.flatten().map { it.second }.toSet() == Hold.KEYS, true)
-            eq("hold mac keys", listOf(Hold.MAC_KEYS[0x03]?.toLong(), Hold.MAC_KEYS[0x26]?.toLong()), listOf(hv.long("mac_f"), hv.long("mac_j")))
+eq("hold number keys", Hold.NUMBERS.flatten().map { it.second } == (0x02..0x0B).toList() && Hold.KEYS.containsAll(Hold.NUMBERS.flatten().map { it.second }) &&
+                Hold.NUMBERS.flatten().map { it.first } == Hold.LAYOUT[0].filter { it.second in 0x02..0x0B }.map { it.first }, true)
+                        eq("hold mac keys", listOf(Hold.MAC_KEYS[0x03]?.toLong(), Hold.MAC_KEYS[0x26]?.toLong()), listOf(hv.long("mac_f"), hv.long("mac_j")))
             eq("hold gen", C.hex(Hold.toBytes(Hold.generator(pw[0]))), hv.str("gen"))
             val sj = Hold.Speke(pw[0], h(hv.str("privJ")))
             val sv = Hold.Speke(pw[0], h(hv.str("privV")))

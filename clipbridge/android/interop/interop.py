@@ -187,6 +187,29 @@ def main():
         return e["kind"] == "text" and e["text"] == "bold move" and e["html"] == "<b>bold</b> move"
     step("formatted text from the reference arrives on Android as text with its HTML", rich_in)
 
+    def limit_receive():
+        k.cmd("limit receive 2"); k.expect("limit")
+        before = k.whats().count("refused a copy")
+        a.local_change_started(); a.clipboard_image(os.urandom(2 * 1024 * 1024 + 1), "image/png", 640, 480)
+        declined = wait(lambda: k.whats().count("refused a copy") == before + 1, 10) and k.queue("clip").empty()
+        k.cmd("limit receive 16"); k.expect("limit")
+        data = os.urandom(6 * 1024 * 1024)             # over 4 MB: written to a file as it arrives, not held in memory
+        a.local_change_started(); a.clipboard_image(data, "image/jpeg", 640, 480)
+        e = k.expect("clip", 20)
+        k.cmd("limit receive 128"); k.expect("limit")
+        return declined and e["file"] is True and e["size"] == len(data) and e["sha256"] == hashlib.sha256(data).hexdigest()
+    step("copy limit: Android declines a picture over what it is set to accept, and takes a 6 MB one into a file", limit_receive)
+
+    def limit_send():
+        n = ca.writes
+        k.cmd("limit send 1"); k.expect("limit")
+        k.cmd("image image/png 1500000")
+        said = k.expect("said")["said"]
+        k.cmd("limit send 128"); k.expect("limit")
+        time.sleep(0.3)
+        return said.startswith("Too big to send") and ca.writes == n
+    step("copy limit: Android does not send a picture over what it is set to send", limit_send)
+
     def files_refused():
         a.local_change_started(); a.clipboard_files([("note.txt", b"hello", 0)])
         ok = wait(lambda: "refused a copy" in k.whats(), 8)
@@ -284,10 +307,10 @@ def main():
         e2.open_hold(); k.cmd("hold-open")
         if not wait(lambda: len(e2.hold_ready()) == 1 and k.status()["ready"] == 1, 10):
             return False
-        r = hold(e2, k, [0x1E, 0x26], 1500, [0x1E, 0x26], 1650)
+        r = hold(e2, k, [0x03, 0x08], 1500, [0x08, 0x03], 1650)     # the 2 and 7 keys, as the phone's number keys give
         return r == ("paired", "paired") and wait(lambda: e2.group and e2.group["id"] == a.group["id"]
                                                   and e2.has_session(k.id) and a.has_session(e2.me["id"]), 20)
-    step("two-finger key pairing: an Android already in a group brings a new reference machine into it", hold_into_group)
+    step("two-number pairing: an Android already in a group brings in a new reference machine (keys 2 and 7)", hold_into_group)
 
     # ---- catching up, and removal ------------------------------------------------------------------------------
     def catch_up():

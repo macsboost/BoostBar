@@ -37,6 +37,12 @@ object Hold {
         "ZXCVBNM,./".map { it.toString() }.zip((0x2C..0x35).toList()),
         listOf("space" to 0x39))
 
+    /** What a phone draws instead: the ten number keys, big enough for two fingers. They are ten of the 48 (the top
+     *  row of a computer keyboard, not its numeric keypad), so nothing changes for the other machine. */
+    val NUMBERS: List<List<Pair<String, Int>>> = listOf(
+        "12345".map { it.toString() }.zip((0x02..0x06).toList()),
+        "67890".map { it.toString() }.zip((0x07..0x0B).toList()))
+
     /** Mac virtual key codes (kVK_ANSI_*) to the scan codes above. Android has no use for it beyond the vectors. */
     val MAC_KEYS: Map<Int, Int> = mapOf(
         0x00 to 0x1E, 0x01 to 0x1F, 0x02 to 0x20, 0x03 to 0x21, 0x04 to 0x23, 0x05 to 0x22, 0x06 to 0x2C, 0x07 to 0x2D,

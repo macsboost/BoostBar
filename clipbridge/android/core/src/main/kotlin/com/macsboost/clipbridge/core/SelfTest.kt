@@ -162,6 +162,25 @@ object SelfTest {
                 a.engine.clipboardImage(pic, "image/png", 4032, 3024)
                 wait(20.0) { (b.last() as? Pair<*, *>)?.let { it.first == "image/png" && (it.second as ByteArray).contentEquals(pic) } == true }
             }
+            step("the copy limit: a copy just over what a machine accepts is declined, one at the limit arrives") {
+                b.engine.setReceiveLimitMb(2)
+                val n = b.count()
+                a.engine.clipboardImage(ByteArray(2 * 1024 * 1024 + 1) { (it * 13).toByte() }, "image/png", 100, 100)
+                val declined = wait { "refused a copy" in b.whats() } && b.count() == n
+                val fits = ByteArray(2 * 1024 * 1024) { (it * 17).toByte() }
+                a.engine.clipboardImage(fits, "image/jpeg", 100, 100)
+                val took = wait(20.0) { (b.last() as? Pair<*, *>)?.let { (it.second as ByteArray).contentEquals(fits) } == true }
+                b.engine.setReceiveLimitMb(Engine.DEFAULT_LIMIT_MB)
+                declined && took
+            }
+            step("the copy limit: a copy over what a machine sends is not sent") {
+                a.engine.setSendLimitMb(1)
+                val n = b.count()
+                val said = a.engine.clipboardImage(ByteArray(1024 * 1024 + 1), "image/png", 10, 10)
+                a.engine.setSendLimitMb(Engine.DEFAULT_LIMIT_MB)
+                Thread.sleep(200)
+                said.startsWith("Too big to send") && b.count() == n
+            }
             step("what was just received is not sent back as a new copy") {
                 a.engine.clipboardText("ping")
                 val got = wait { b.last() == "ping" }

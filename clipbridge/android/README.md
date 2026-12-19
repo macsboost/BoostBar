@@ -3,7 +3,8 @@
 The Android implementation of the [ClipBridge open standard](../spec/README.md), in Kotlin: copy on your Mac, Windows
 or Linux machine and paste on your phone, and the other way round, with no account and no server.
 
-**Level: Core, plus two-finger key pairing over the network** ("Paired by hand" without Bluetooth). Files and
+**Level: Core, plus two-finger key pairing over the network** ("Paired by hand" without Bluetooth), shown on the
+phone as two-number pairing. Files and
 Bluetooth are not built yet. Nothing here has been published; the build only makes an APK to try.
 
 Free for noncommercial use; commercial use needs a licence from macsboost incorporated. See [NOTICE.md](NOTICE.md).
@@ -14,7 +15,8 @@ Free for noncommercial use; commercial use needs a licence from macsboost incorp
 |---|---|
 | Receive | In the background. A copy made on another machine is written to the phone's clipboard, ready to paste: text, formatted text (as text with its HTML) and pictures (PNG, JPEG, GIF). |
 | Send | By one tap, because Android 10 and later let only the app in front (or the keyboard) read the clipboard: the **Send clipboard** Quick Settings tile, the **Send clipboard** action on the ClipBridge notification, **Share → Send with ClipBridge** (text or a picture), **ClipBridge** in the menu for selected text, or the button in the app. |
-| Add a machine | **Two-finger key pairing**: the app draws a keyboard; press the same two key positions as on the computer, hold a second or two, let go together. With a radar of what is in range. Or **Show a Code** / **Type a Code** with the 6-digit number check. |
+| Add a machine | **Two-number pairing**: the app draws the ten number keys; press the same two numbers on the phone and on the computer's top row (not the numeric keypad, which the standard does not count), hold a second or two, let go together. With a radar of what is in range. Or **Show a Code** / **Type a Code** with the 6-digit number check. |
+| Copy size | **Largest copy to send** and **Largest copy to accept**, each 16 MB to 1 GB, 128 MB unless changed. A bigger copy is not sent, or is declined with `cancel`, and the notification says so. |
 | Keys | The member's two P-256 keys and the group secret are kept in a file sealed with an AES-256-GCM key that lives in the Android Keystore. |
 
 ## How Android differs from the desktop apps
@@ -22,8 +24,13 @@ Free for noncommercial use; commercial use needs a licence from macsboost incorp
 - **Sending is never automatic.** A desktop app watches the clipboard; Android does not let a background app read it.
 - **An arriving copy always replaces the phone's clipboard.** The rule "never overwrite a copy the user just made"
   needs a look at the clipboard first, which Android does not allow from the background.
-- **The phone takes copies up to 128 MB**, not the 1 GB the standard asks every member to accept, because a phone
-  holds a copy in memory. Bigger ones are declined with `cancel`.
+- **Two-number pairing is two-finger key pairing with ten of the 48 keys.** The wire protocol is unchanged, and the
+  hold must still match in length and be let go at the same moment. Ten keys give 45 pairs instead of about 1,100,
+  so a machine in the middle has a better chance with its one guess per try than against a full keyboard. A real
+  keyboard attached to the phone still takes any of the 48 keys.
+- **The phone accepts copies up to a limit the person sets** (128 MB unless changed, up to the standard's 1 GB).
+  Pictures over 4 MB arrive straight into a file, so they need no memory; text is held in memory and is also limited
+  by what the phone can hold. What the phone sends is limited the same way, and by its memory.
 - **Files, folders and offers are declined** (`cancel`) until the Files level is built. Formatted text is taken.
 - **`os` in `hello` is `android`**, and `platform` in the member entry is `android`. The standard lists `mac`,
   `windows` and `linux`; the reference apps ignore a value they don't know.
@@ -58,4 +65,4 @@ The version is in `VERSION` (its own number, not `../VERSION`, since this app is
 
 In the order planned: big files through the share sheet and Downloads (the Files level: files, folders, offers
 fetched on demand); then Bluetooth LE. Also not done: reachable from other networks, a speed test started from the
-phone (it answers one started elsewhere), and settings for the keep time and what is sent.
+phone (it answers one started elsewhere), and a setting for the keep time.

@@ -2,6 +2,9 @@
 // PolyForm Noncommercial License 1.0.0; see ../NOTICE.md.
 package com.macsboost.clipbridge.core
 
+import java.io.File
+import java.io.FileOutputStream
+import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -15,6 +18,11 @@ import kotlin.concurrent.thread
 interface Clip {
     fun writeText(text: String, html: String?, from: String)
     fun writeImage(data: ByteArray, mime: String, from: String)
+    /** A big picture that arrived straight into a file (it was never held in memory). The file is the clip's to keep
+     *  or delete. */
+    fun writeImageFile(file: File, mime: String, from: String) {
+        try { writeImage(file.readBytes(), mime, from) } finally { file.delete() }
+    }
 }
 
 interface Ui {
@@ -72,7 +80,12 @@ class RadarItem(val key: String, val label: String, val radius: Double, val kind
 
 /** The ClipBridge engine at the Core level, with two-finger key pairing over the network: member sessions, text and
  *  picture copies, code pairing. A port of the parts of clipbridge/linux/clipbridge/engine.py that those need. */
-class Engine(val store: Store, private val clip: Clip, private val ui: Ui = object : Ui {}) {
+class Engine(val store: Store, private val clip: Clip, private val ui: Ui = object : Ui {},
+             /** Where big pictures are written as they arrive, so they need no memory. Null: everything in memory. */
+             private val spoolDir: File? = null,
+             /** The most one copy may take in memory on this device (text always; pictures when sent, or when small). */
+             memoryLimit: Long = 512L * MB) {
+    val memoryLimit: Long = memoryLimit.coerceIn(MB, 1024L * MB)
     private val lock = Any()
     private val writeLock = Any()               // clipboard writes, so an older copy never lands after a newer one
     val me: Map<String, Any?> = store.me
@@ -95,7 +108,13 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
     @Volatile private var closed = false
 
     class Latest(val meta: Map<String, Any?>, val data: ByteArray, val at: Double, val source: String?)
-    private class Recv(val meta: Map<String, Any?>, val buf: ByteArray, val session: Session, val tr: Transfer) { var got = 0 }
+    /** A copy arriving: into memory (`buf`), or for a big picture into a file, hashed as it comes. */
+    private class Recv(val meta: Map<String, Any?>, val size: Long, val buf: ByteArray?, val file: File?, val out: FileOutputStream?,
+                       val session: Session, val tr: Transfer) {
+        var got = 0L
+        val digest: MessageDigest? = if (out != null) MessageDigest.getInstance("SHA-256") else null
+        fun drop() { try { out?.close() } catch (x: Exception) { }; file?.delete() }
+    }
 
     private val stamp = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS", Locale.US)
 
@@ -115,6 +134,14 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
     val paused get() = store.get("paused") == true
 
     fun setPaused(on: Boolean) { store.set("paused", on); ui.stateChanged() }
+
+    /** The largest copy this machine sends and the largest it accepts, in MB, as the person set them (16 MB to 1 GB;
+     *  128 MB unless changed). Sending is also held to what fits in memory here. */
+    fun sendLimitMb(): Long = store.d.long("send_limit_mb", DEFAULT_LIMIT_MB).coerceIn(1, 1024)
+    fun receiveLimitMb(): Long = store.d.long("receive_limit_mb", DEFAULT_LIMIT_MB).coerceIn(1, 1024)
+    fun setSendLimitMb(mb: Long) { store.set("send_limit_mb", mb.coerceIn(1, 1024)); ui.stateChanged() }
+    fun setReceiveLimitMb(mb: Long) { store.set("receive_limit_mb", mb.coerceIn(1, 1024)); ui.stateChanged() }
+    fun sendLimit(): Long = Math.min(sendLimitMb() * MB, memoryLimit)
 
     fun keepSeconds(): Long = try {
         Math.max(30L, Math.min(KEEP_CHOICES.max(), store.d.long("keep_time", KEEP_DEFAULT)))
@@ -781,16 +808,30 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
                 val kind = m.str("kind")
                 synchronized(lock) { bumpCtr(m.long("ctr")) }      // seen, even when this machine can't take it
                 val okKind = kind == "text" || kind == "rich" || (kind == "image" && m.str("mime") in IMAGE_MIMES)
-                val buf = if (okKind && id.length == 16 && size in 0..LIMIT_RECEIVE)
-                    try { ByteArray(size.toInt()) } catch (x: OutOfMemoryError) { null } else null
-                if (buf == null) {
-                    log("refused a copy", src = s.kind, peer = s.peerId, size = size,
-                        note = if (!okKind) "kind $kind is not taken by this version" else "too big for this device")
+                val limitMb = receiveLimitMb()
+                var why: String? = null
+                var buf: ByteArray? = null
+                var file: File? = null
+                var out: FileOutputStream? = null
+                if (!okKind) why = "kind $kind is not taken by this version"
+                else if (id.length != 16 || size < 0) why = "a start message that makes no sense"
+                else if (size > limitMb * MB) why = "too big: ${human(size)}, and this machine is set to accept up to $limitMb MB"
+                else if (kind == "image" && spoolDir != null && size > SPOOL_OVER) {
+                    try {                                              // a big picture goes straight into a file
+                        spoolDir.mkdirs()
+                        if (spoolDir.usableSpace < size + 32 * MB) why = "too big: ${human(size)}, and there is not that much room on this device"
+                        else { file = File(spoolDir, "$id.part"); out = FileOutputStream(file) }
+                    } catch (x: Exception) { why = "it could not be written here: ${x.message}" }
+                } else if (size > memoryLimit) why = "too big: ${human(size)}, more than this device can hold in memory"
+                else buf = try { ByteArray(size.toInt()) } catch (x: OutOfMemoryError) { why = "too big: ${human(size)}, more than this device can hold in memory"; null }
+                if (why != null) {
+                    log("refused a copy", src = s.kind, peer = s.peerId, size = size, kind = kind, note = why)
+                    ui.stateChanged()
                     return s.sendJson(linkedMapOf("t" to "cancel", "id" to id))
                 }
                 val tr = Transfer(id, "recv", m)
                 tr.peers[s.peerId] = Transfer.PeerState(s.kind, size)
-                synchronized(lock) { recv[id] = Recv(m, buf, s, tr) }
+                synchronized(lock) { recv.put(id, Recv(m, size, buf, file, out, s, tr))?.drop() }
                 ui.transfer(tr)
             }
             "end" -> finishRecv(m.str("id"))
@@ -847,15 +888,23 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
         }
         val r = synchronized(lock) { recv[tid] } ?: return
         if (r.session !== s) return
-        if (r.got + c.len > r.buf.size) return failRecv(tid, "too long")
-        System.arraycopy(c.buf, c.off, r.buf, r.got, c.len)
+        if (r.got + c.len > r.size) return failRecv(tid, "too long")
+        if (r.buf != null) System.arraycopy(c.buf, c.off, r.buf, r.got.toInt(), c.len)
+        else try {
+            r.out!!.write(c.buf, c.off, c.len)
+            r.digest!!.update(c.buf, c.off, c.len)
+        } catch (x: Exception) {
+            sendQuiet(s, linkedMapOf("t" to "cancel", "id" to tid))
+            return failRecv(tid, "could not be written here: ${x.message}")
+        }
         r.got += c.len
-        r.tr.peers[s.peerId]?.done = r.got.toLong()
+        r.tr.peers[s.peerId]?.done = r.got
         ui.transfer(r.tr)
     }
 
     private fun failRecv(tid: String, note: String, state: String = "failed") {
         val r = synchronized(lock) { recv.remove(tid) } ?: return
+        r.drop()
         r.tr.state = state
         r.tr.finished = Session.now()
         ui.transfer(r.tr)
@@ -867,13 +916,16 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
         val tr = r.tr
         val s = r.session
         tr.finished = Session.now()
-        if (r.got != r.buf.size || C.hex(C.sha256(r.buf)) != r.meta.str("sha256")) {
+        try { r.out?.close() } catch (x: Exception) { }
+        val sha = if (r.buf != null) C.hex(C.sha256(r.buf)) else C.hex(r.digest!!.digest())
+        if (r.got != r.size || sha != r.meta.str("sha256")) {
+            r.drop()
             tr.state = "failed"
             ui.transfer(tr)
             log("failed", src = s.kind, peer = s.peerId, size = tr.size, note = "hash mismatch")
             return
         }
-        val what = apply(r.meta, r.buf, s.kind, s.peerId)
+        val what = apply(r.meta, r.buf ?: ByteArray(0), r.file, s.kind, s.peerId)
         tr.state = "done"
         tr.peers[s.peerId]?.state = "done"
         ui.transfer(tr)
@@ -897,7 +949,8 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
     }
 
     /** Applies a complete, verified copy from another member. Returns what was done. */
-    private fun apply(meta: JObj, data: ByteArray, path: String, peer: String): String {
+    private fun apply(meta: JObj, data: ByteArray, file: File?, path: String, peer: String): String {
+        val size = meta.long("size")
         val key = Pair(meta.long("ctr"), meta.str("origin"))
         val sha = meta.str("sha256")
         val what: String
@@ -928,12 +981,15 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
         if (what == "applied") {
             synchronized(writeLock) {
                 if (synchronized(lock) { applied } != key) did = "dropped as old"      // a newer copy got in first
-                else if (!paused) try { write(meta, data) } catch (x: Throwable) { log("failed", peer = peer, note = "writing the clipboard: ${x.message}") }
+                else if (!paused) try {
+                    if (file != null) clip.writeImageFile(file, meta.str("mime", "image/png"), nameOf(meta.str("origin"))) else write(meta, data)
+                } catch (x: Throwable) { log("failed", peer = peer, note = "writing the clipboard: ${x.message}") }
             }
-            if (did == "applied") lastCopy = linkedMapOf("what" to "received", "kind" to meta.str("kind"), "size" to data.size.toLong(),
+            if (did == "applied") lastCopy = linkedMapOf("what" to "received", "kind" to meta.str("kind"), "size" to size,
                 "peer" to nameOf(meta.str("origin")), "at" to nowMs())
         }
-        log(did, src = path, peer = peer, size = data.size.toLong(), sha = sha.take(12), ctr = key.first, kind = meta.str("kind"))
+        if (file != null && (did != "applied" || paused)) file.delete()      // not handed to the clipboard: not kept
+        log(did, src = path, peer = peer, size = size, sha = sha.take(12), ctr = key.first, kind = meta.str("kind"))
         ui.stateChanged()
         return did
     }
@@ -991,7 +1047,10 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
             if (data.isEmpty()) return "Nothing to send."
             if (g == null) { log("seen", src = source, kind = kind, size = data.size.toLong()); return "Not in a group yet: add a machine first." }
             if (paused || !enabled) { log("seen", src = source, kind = kind, size = data.size.toLong()); return "ClipBridge is paused." }
-            if (data.size > LIMIT_NETWORK) { log("too big for network", src = source, kind = kind, size = data.size.toLong()); return "Too big to send (over 128 MB)." }
+            if (data.size > sendLimit()) {
+                log("too big to send", src = source, kind = kind, size = data.size.toLong(), note = "the limit here is ${human(sendLimit())}")
+                return "Too big to send: ${human(data.size.toLong())}, and the limit is ${human(sendLimit())}."
+            }
             val ctr = Math.max(g.long("ctr"), applied.first) + 1
             g["ctr"] = ctr
             store.set("group", g)
@@ -1097,8 +1156,10 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
 
     companion object {
         const val MY_OS = "android"
-        const val LIMIT_NETWORK = 128 * 1024 * 1024              // the largest copy this machine sends
-        const val LIMIT_RECEIVE = 128L * 1024 * 1024             // and takes: a phone holds a copy in memory
+        const val MB = 1024L * 1024
+        const val DEFAULT_LIMIT_MB = 128L                        // largest copy sent, and accepted, unless the person changes it
+        val LIMIT_CHOICES_MB = listOf(16L, 32L, 64L, 128L, 256L, 512L, 1024L)
+        const val SPOOL_OVER = 4L * 1024 * 1024                  // pictures bigger than this arrive into a file
         const val SPEED_MAX = 16L * 1024 * 1024
         const val CATCH_UP = 120.0
         const val CHUNK = 32 * 1024
@@ -1114,6 +1175,13 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
         val IMAGE_MIMES = listOf("image/png", "image/jpeg", "image/gif")
 
         fun nowMs() = System.currentTimeMillis()
+
+        fun human(n: Long): String = when {
+            n >= 1024 * MB -> String.format("%.1f GB", n / (1024.0 * MB))
+            n >= MB -> String.format("%.1f MB", n / MB.toDouble()).replace(".0 MB", " MB")
+            n >= 1024 -> "${n / 1024} KB"
+            else -> "$n bytes"
+        }
 
         /** The same text with or without its formatting: a key from the plain text's hash. */
         fun textKey(meta: JObj): String? = when {
