@@ -110,6 +110,11 @@ class MainActivity : Activity(), Hub.Listener {
 
     private lateinit var chipRow: LinearLayout
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.getBooleanExtra("clipselftest", false)) startActivity(Intent(this, com.macsboost.boostbar.clip.ClipBridgeActivity::class.java).putExtra("selftest", true))
+    }
+
     override fun onResume() { super.onResume(); Hub.acquire(); Hub.add(this); OverlayService.sync(this); com.macsboost.boostbar.clip.BridgeService.start(this); rebuild() }
     override fun onPause() { Hub.remove(this); Hub.release(); super.onPause() }
     override fun onConfig() { rebuild() }

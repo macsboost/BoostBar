@@ -218,6 +218,9 @@ object SelfTest {
             }
             step("a copy reaches every member once") {
                 val caught = wait { c.last() == "ping" }                 // the newest copy, handed to the machine that just connected
+                // every pair linked both ways before the copy is made (on a slow phone the last link can still be coming up)
+                wait { a.engine.hasSession(c.engine.myId) && b.engine.hasSession(c.engine.myId) && c.engine.hasSession(a.engine.myId) && c.engine.hasSession(b.engine.myId) }
+                Thread.sleep(300)
                 val na = a.count(); val nb = b.count(); val nc = c.count()
                 c.engine.clipboardText("from charlie")
                 caught && wait { a.last() == "from charlie" && b.last() == "from charlie" } && a.count() == na + 1 && b.count() == nb + 1 && c.count() == nc
