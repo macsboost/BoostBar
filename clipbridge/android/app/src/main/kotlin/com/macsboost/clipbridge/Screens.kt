@@ -1,0 +1,450 @@
+// ClipBridge for Android. Copyright 2026 Mac McAlpine and macsboost incorporated (https://macsboost.com).
+// PolyForm Noncommercial License 1.0.0; see ../NOTICE.md.
+package com.macsboost.clipbridge
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.app.KeyguardManager
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.text.InputType
+import android.util.Log
+import android.view.Gravity
+import android.view.KeyEvent
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowManager
+import android.widget.Button
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+import com.macsboost.clipbridge.core.Hold
+import com.macsboost.clipbridge.core.JObj
+import com.macsboost.clipbridge.core.SelfTest
+import com.macsboost.clipbridge.core.str
+import java.io.File
+import kotlin.concurrent.thread
+
+private const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
+private const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
+private val DIM = Color.rgb(150, 158, 170)
+private val ACCENT = Color.rgb(61, 139, 253)
+
+private fun Context.dp(n: Int) = (n * resources.displayMetrics.density).toInt()
+
+private fun Context.label(s: String, sp: Float = 15f, color: Int = Color.WHITE, bold: Boolean = false) = TextView(this).apply {
+    text = s; textSize = sp; setTextColor(color)
+    if (bold) typeface = Typeface.DEFAULT_BOLD
+    setPadding(0, dp(4), 0, dp(4))
+}
+
+private fun Context.button(s: String, primary: Boolean = false, onClick: () -> Unit) = Button(this).apply {
+    text = s; isAllCaps = false; textSize = 15f; setTextColor(Color.WHITE)
+    background = GradientDrawable().apply { cornerRadius = dp(10).toFloat(); setColor(if (primary) ACCENT else Color.rgb(44, 50, 60)) }
+    setPadding(dp(14), dp(10), dp(14), dp(10))
+    minHeight = dp(46); minimumHeight = dp(46)
+    setOnClickListener { onClick() }
+}
+
+private fun margins(w: Int, h: Int, weight: Float = 0f, top: Int = 0, left: Int = 0) =
+    LinearLayout.LayoutParams(w, h, weight).apply { topMargin = top; leftMargin = left }
+
+/** The main screen: what ClipBridge is linked to, the machines in the group, sending by hand, and the log. */
+class MainActivity : Activity(), Bridge.Listener {
+    private lateinit var status: TextView
+    private lateinit var last: TextView
+    private lateinit var machines: LinearLayout
+    private lateinit var pause: Button
+    private lateinit var leave: Button
+    private lateinit var logView: TextView
+    private val refresh = Runnable { render() }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        BridgeService.start(this)
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(18), dp(22), dp(18), dp(28)) }
+        col.addView(label("ClipBridge", 26f, bold = true))
+        col.addView(label("One clipboard across your phone, Mac, Windows and Linux machines. No account, no server.", 14f, DIM))
+        status = label("", 16f)
+        col.addView(status, margins(MATCH, WRAP, top = dp(10)))
+        last = label("", 13f, DIM)
+        col.addView(last)
+        col.addView(button("Add a Machine…", primary = true) { startActivity(Intent(this, PairActivity::class.java)) }, margins(MATCH, WRAP, top = dp(12)))
+        col.addView(button("Send Clipboard Now") { sendNow() }, margins(MATCH, WRAP, top = dp(8)))
+        pause = button("Pause") { Bridge.io { it.setPaused(!it.paused) } }
+        col.addView(pause, margins(MATCH, WRAP, top = dp(8)))
+        col.addView(label("Receiving is automatic. To send from another app, copy, then tap the Send clipboard tile in Quick Settings " +
+            "or the action on the ClipBridge notification, or use Share → Send with ClipBridge. Android lets only the app in front read the clipboard, " +
+            "so sending always takes that one tap.", 13f, DIM), margins(MATCH, WRAP, top = dp(10)))
+        col.addView(label("Machines", 18f, bold = true), margins(MATCH, WRAP, top = dp(18)))
+        machines = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        col.addView(machines)
+        leave = button("Leave Group…") { confirm("Leave the group?", "This phone stops sharing a clipboard with the other machines. They keep theirs.") { Bridge.io { it.leaveGroup() } } }
+        col.addView(leave, margins(MATCH, WRAP, top = dp(8)))
+        col.addView(label("Troubleshooting", 18f, bold = true), margins(MATCH, WRAP, top = dp(18)))
+        col.addView(button("Run Self-Test") { selfTest(true) }, margins(MATCH, WRAP, top = dp(4)))
+        logView = label("", 11f, DIM).apply { typeface = Typeface.MONOSPACE; setTextIsSelectable(true) }
+        col.addView(logView, margins(MATCH, WRAP, top = dp(8)))
+        col.addView(label("ClipBridge for Android ${BuildConfig.VERSION_NAME}, Core level with two-finger key pairing. " +
+            "Copyright 2026 Mac McAlpine and macsboost incorporated. Free for noncommercial use under the PolyForm Noncommercial " +
+            "License 1.0.0; commercial use needs a licence from macsboost incorporated.", 12f, DIM), margins(MATCH, WRAP, top = dp(18)))
+        col.addView(button("macsboost.com") {
+            try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://macsboost.com"))) } catch (x: Exception) { }
+        }, margins(WRAP, WRAP, top = dp(4)))
+        setContentView(ScrollView(this).apply { addView(col) })
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(NOTIFY) != PackageManager.PERMISSION_GRANTED) requestPermissions(arrayOf(NOTIFY), 1)
+        if (intent?.getBooleanExtra("selftest", false) == true) selfTest(false)
+    }
+
+    override fun onStart() { super.onStart(); Bridge.add(this); render() }
+    override fun onStop() { Bridge.remove(this); Bridge.main.removeCallbacks(refresh); super.onStop() }
+
+    override fun onState() {
+        Bridge.main.removeCallbacks(refresh)
+        Bridge.main.postDelayed(refresh, 150)
+    }
+
+    private fun confirm(title: String, message: String, yes: () -> Unit) {
+        AlertDialog.Builder(this).setTitle(title).setMessage(message)
+            .setPositiveButton("Yes") { _, _ -> yes() }.setNegativeButton("Cancel", null).show()
+    }
+
+    private fun sendNow() {
+        val clip = try { (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).primaryClip } catch (x: Exception) { null }
+        val app = applicationContext
+        Bridge.io {
+            val said = Sender.clip(app, clip)
+            Bridge.main.post { Toast.makeText(app, said, Toast.LENGTH_SHORT).show() }
+        }
+    }
+
+    private fun render() {
+        val e = Bridge.engine ?: return
+        val members = e.members()
+        val linked = members.count { e.hasSession(it.str("id")) }
+        status.text = when {
+            Bridge.networkNote != null -> Bridge.networkNote
+            e.group == null || members.isEmpty() -> "Not in a group yet. Add a machine to start."
+            e.paused -> "Paused: nothing is sent or received."
+            linked == 0 -> "None of your ${members.size} other ${if (members.size == 1) "machine is" else "machines are"} reachable right now."
+            else -> "Linked to $linked of ${members.size} other ${if (members.size == 1) "machine" else "machines"}."
+        }
+        val lc = e.lastCopy
+        last.text = if (lc == null) "This phone is “${e.me.str("name")}”." else {
+            val what = if (lc.str("kind") == "image") "a picture" else "text"
+            when (lc.str("what")) {
+                "received" -> "Last: $what from ${lc.str("peer")}, ready to paste."
+                "sent" -> "Last: $what sent to ${lc.str("peer")}."
+                else -> "Last: $what not sent yet (no machine was reachable)."
+            }
+        }
+        pause.text = if (e.paused) "Resume" else "Pause"
+        leave.visibility = if (e.group != null) View.VISIBLE else View.GONE
+        machines.removeAllViews()
+        if (members.isEmpty()) machines.addView(label("No other machines yet.", 14f, DIM))
+        for (m in members) {
+            val id = m.str("id")
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            val on = e.hasSession(id)
+            row.addView(label((if (on) "● " else "○ ") + m.str("name") + "  " + m.str("platform"), 15f, if (on) Color.WHITE else DIM), margins(0, WRAP, 1f))
+            row.addView(button("Remove…") {
+                confirm("Remove ${m.str("name")}?", "It is taken out of the group on every machine and refused from then on.") { Bridge.io { it.removeMember(id) } }
+            })
+            machines.addView(row, margins(MATCH, WRAP, top = dp(6)))
+        }
+        logView.text = e.logText(40).reversed().joinToString("\n") { l ->
+            listOf(l.str("time").substringAfter('T').substringBefore('.'), l.str("what"), l.str("src"), l.str("peer_name"), l.str("kind"),
+                if (l["size"] != null) "${l["size"]} B" else "", l.str("note")).filter { it.isNotEmpty() }.joinToString("  ")
+        }
+    }
+
+    /** Every test vector, pairing and syncing between engines inside the app, and this phone's own key store and
+     *  picture provider. Also run by the build on an emulator: `am start ... --ez selftest true`, read from the log. */
+    private fun selfTest(show: Boolean) {
+        val app = applicationContext
+        if (show) Toast.makeText(app, "Running the self-test…", Toast.LENGTH_SHORT).show()
+        thread(name = "cb-selftest") {
+            val lines = ArrayList<String>()
+            var ok = true
+            try {
+                val r = SelfTest.run(assets.open("v1.json").use { it.readBytes() }.toString(Charsets.UTF_8))
+                lines.addAll(r.lines.dropLast(1))
+                ok = r.ok
+                fun check(name: String, f: () -> Boolean) {
+                    val pass = try { f() } catch (x: Throwable) { lines.add("  $name: $x"); false }
+                    lines.add((if (pass) "PASS " else "FAIL ") + name)
+                    if (!pass) ok = false
+                }
+                check("state sealed with an Android Keystore key reads back, and is not readable on disk") {
+                    val f = File(cacheDir, "selftest-state.bin")
+                    val secret = "{\"sign\":\"not-a-real-key-${System.nanoTime()}\"}"
+                    val s = KeystoreStorage(f)
+                    s.save(secret)
+                    val raw = f.readBytes()
+                    val back = KeystoreStorage(f).load()
+                    f.delete()
+                    back == secret && !String(raw, Charsets.ISO_8859_1).contains("not-a-real-key")
+                }
+                check("a received picture can be read through the clipboard provider, and nothing outside its folder") {
+                    val dir = File(cacheDir, ClipProvider.DIR).apply { mkdirs() }
+                    val f = File(dir, "selftest.png")
+                    val data = ByteArray(5000) { (it * 7).toByte() }
+                    f.writeBytes(data)
+                    val got = contentResolver.openInputStream(Uri.parse("content://${ClipProvider.AUTHORITY}/selftest.png"))!!.use { it.readBytes() }
+                    f.delete()
+                    val escaped = try { contentResolver.openInputStream(Uri.parse("content://${ClipProvider.AUTHORITY}/..%2F..%2Ffiles%2Fstate.bin"))?.close(); true } catch (x: Exception) { false }
+                    got.contentEquals(data) && !escaped
+                }
+            } catch (x: Throwable) {
+                lines.add("FAIL self-test stopped: $x")
+                ok = false
+            }
+            lines.add((if (ok) "PASS" else "FAIL") + " self-test on ${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
+            for (l in lines) Log.i("ClipBridgeSelfTest", l)
+            Log.i("ClipBridgeSelfTest", if (ok) "RESULT PASS" else "RESULT FAIL")
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed) AlertDialog.Builder(this).setTitle(if (ok) "Self-test passed" else "Self-test FAILED")
+                    .setMessage(lines.joinToString("\n")).setPositiveButton("OK", null).show()
+            }
+        }
+    }
+
+    companion object { const val NOTIFY = "android.permission.POST_NOTIFICATIONS" }
+}
+
+/** Add a Machine. Two-finger key pairing on a drawn keyboard (the person presses the same two key positions as on
+ *  the computer, holds, and lets go together), the radar of what is in range, and codes for machines that are apart.
+ *  Keys are read only while this screen is open and in front; nothing is announced once it closes. */
+class PairActivity : Activity(), Bridge.Listener {
+    private val tracker = Hold.Tracker()
+    private val hardDown = HashSet<Int>()
+    private lateinit var radar: RadarView
+    private lateinit var keyboard: KeyboardView
+    private lateinit var status: TextView
+    private lateinit var result: TextView
+    private lateinit var code: TextView
+    private lateinit var showCode: Button
+    private lateinit var typeCode: Button
+    private var unlocked = false
+    private var open = false
+    private var asking: AlertDialog? = null
+    private val tick = object : Runnable {
+        override fun run() { render(); Bridge.main.postDelayed(this, 500) }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        BridgeService.start(this)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        radar = RadarView(this)
+        keyboard = KeyboardView(this)
+        status = label("", 15f)
+        result = label("", 15f, Color.rgb(255, 179, 0), bold = true)
+        code = label("", 22f, bold = true).apply { typeface = Typeface.MONOSPACE }
+        showCode = button("Show a Code") { Bridge.io { e -> if (e.inviteOpen() == null) e.startInvite() else e.cancelInvite() } }
+        typeCode = button("Type a Code…") { askCode() }
+        keyboard.onKeyDown = { scan, t -> if (open) tracker.keyDown(scan, t) }
+        keyboard.onKeyUp = { scan, t -> if (open) tracker.keyUp(scan, t)?.let { released(it.first, it.second) } }
+        keyboard.onCancel = { tracker.reset() }
+        arrange()
+        unlocked = savedInstanceState?.getBoolean("unlocked") == true
+        if (!unlocked) {
+            // As the Mac asks for Touch ID: the phone's own lock, before another machine can join the clipboard.
+            val km = getSystemService(KeyguardManager::class.java)
+            @Suppress("DEPRECATION")
+            val ask = if (km != null && km.isDeviceSecure) km.createConfirmDeviceCredentialIntent("Add a machine", "Confirm it's you before another machine joins your clipboard") else null
+            if (ask != null) startActivityForResult(ask, ASK_LOCK) else unlocked = true
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) { super.onSaveInstanceState(outState); outState.putBoolean("unlocked", unlocked) }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != ASK_LOCK) return
+        if (resultCode == RESULT_OK) { unlocked = true; openScreen() } else finish()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) { super.onConfigurationChanged(newConfig); arrange() }
+
+    /** Upright: the radar above the keyboard. Sideways: the radar beside it, so the keys are as big as they can be. */
+    private fun arrange() {
+        for (v in listOf<View>(radar, keyboard, status, result, code, showCode, typeCode)) (v.parent as? ViewGroup)?.removeView(v)
+        val wide = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        val buttons = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        buttons.addView(showCode, margins(0, WRAP, 1f))
+        buttons.addView(typeCode, margins(0, WRAP, 1f, left = dp(8)))
+        val info = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        info.addView(label("Add a Machine", 20f, bold = true))
+        info.addView(status)
+        info.addView(radar, margins(MATCH, 0, 1f))
+        info.addView(result)
+        info.addView(code)
+        info.addView(buttons, margins(MATCH, WRAP, top = dp(4)))
+        val root = LinearLayout(this).apply { setPadding(dp(12), dp(12), dp(12), dp(12)) }
+        if (wide) {
+            root.orientation = LinearLayout.HORIZONTAL
+            root.addView(info, margins(0, MATCH, 0.36f))
+            root.addView(keyboard, margins(0, MATCH, 0.64f, left = dp(10)))
+        } else {
+            root.orientation = LinearLayout.VERTICAL
+            root.addView(info, margins(MATCH, 0, 1f))
+            root.addView(keyboard, margins(MATCH, WRAP, top = dp(8)))
+        }
+        setContentView(root)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        Bridge.add(this)
+        if (unlocked) openScreen()
+    }
+
+    override fun onStop() {
+        closeScreen()
+        Bridge.remove(this)
+        super.onStop()
+    }
+
+    private fun openScreen() {
+        if (open) return
+        open = true
+        tracker.reset()
+        hardDown.clear()
+        Bridge.io { it.openHold() }
+        Bridge.main.removeCallbacks(tick)
+        Bridge.main.post(tick)
+    }
+
+    /** Leaving the screen stops the beacon, forgets any hold in progress and closes an invitation left open. */
+    private fun closeScreen() {
+        if (!open) return
+        open = false
+        tracker.reset()
+        Bridge.main.removeCallbacks(tick)
+        asking?.dismiss()
+        Bridge.io { it.closeHold(); it.cancelInvite() }
+    }
+
+    // A real keyboard attached to the phone works too: Android reports each key's Linux scan code, which is the PC scan
+    // code for these keys. Keys outside the 48 are still followed, because a third key spoils a hold.
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val scan = event.scanCode
+        if (!open || scan <= 0 || event.isSystem || asking?.isShowing == true) return super.dispatchKeyEvent(event)
+        if (event.action == KeyEvent.ACTION_DOWN) {
+            if (event.repeatCount == 0) { hardDown.add(scan); tracker.keyDown(scan, event.eventTime) }
+        } else if (event.action == KeyEvent.ACTION_UP) {
+            hardDown.remove(scan)
+            tracker.keyUp(scan, event.eventTime)?.let { released(it.first, it.second) }
+        }
+        keyboard.alsoDown = HashSet(hardDown)
+        return true
+    }
+
+    private fun released(keys: List<Int>, ms: Long) {
+        result.text = if (ms < Hold.MIN_MS) "" else "Checking…"
+        Bridge.io { e ->
+            e.holdRelease(keys, ms) { r, note ->
+                runOnUiThread {
+                    when (r) {
+                        "paired" -> { result.text = "Paired with $note"; Bridge.main.postDelayed({ finish() }, 1500) }
+                        "closed" -> { result.text = note; Bridge.main.postDelayed({ finish() }, 2500) }
+                        else -> result.text = note
+                    }
+                }
+            }
+        }
+    }
+
+    private fun render() {
+        val e = Bridge.engine ?: return
+        radar.items = e.radar(true)
+        val n = e.holdReady().size
+        val tries = e.hold?.tries
+        status.text = when {
+            !open || e.hold == null -> "Opening…"
+            n == 0 -> "Open Add a Machine on the other machine and put it next to this phone. Waiting for it…"
+            n == 1 -> "1 other machine is ready. Put one finger on each of any two keys, the same two on both keyboards. Press all four together, hold a second or two, let go together." +
+                (if (tries != null && tries < Hold.TRIES) "  $tries ${if (tries == 1) "try" else "tries"} left." else "")
+            else -> "$n other machines are on their pairing screen: close all but one."
+        }
+        val inv = e.inviteOpen()
+        if (inv != null) {
+            val left = Math.max(0, (inv.until - System.currentTimeMillis() / 1000.0).toInt())
+            code.text = "${inv.code.substring(0, 4)} ${inv.code.substring(4)}"
+            showCode.text = "Hide Code ($left s)"
+            if (result.text.isEmpty() || result.text.startsWith("Type this")) result.text = "Type this code on the other machine. Good for one machine."
+        } else {
+            code.text = ""
+            showCode.text = "Show a Code"
+            if (result.text.startsWith("Type this")) result.text = ""
+        }
+    }
+
+    /** Code pairing, this phone showing the code: the person compares the number and approves here. */
+    override fun onJoinRequest(peer: JObj, sas: String, respond: (Boolean) -> Unit): Boolean {
+        if (!open) return false
+        runOnUiThread {
+            var answered = false
+            fun answer(yes: Boolean) { if (!answered) { answered = true; respond(yes) } }
+            if (isFinishing || isDestroyed) return@runOnUiThread answer(false)
+            asking = AlertDialog.Builder(this)
+                .setTitle("${peer.str("name")} wants to join")
+                .setMessage("${sas.substring(0, 3)} ${sas.substring(3)}\n\nApprove only if ${peer.str("name")} (${peer.str("platform")}) shows this same number.")
+                .setPositiveButton("Approve") { _, _ -> answer(true) }
+                .setNegativeButton("Decline") { _, _ -> answer(false) }
+                .setOnDismissListener { answer(false) }
+                .show()
+        }
+        return true
+    }
+
+    /** Code pairing, this phone typing the code shown on another machine. */
+    private fun askCode() {
+        val box = EditText(this).apply {
+            hint = "K7QM 4TZP"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            typeface = Typeface.MONOSPACE; textSize = 22f
+        }
+        asking = AlertDialog.Builder(this).setTitle("Type the code shown on the other machine").setView(box)
+            .setPositiveButton("Join") { _, _ -> join(box.text.toString()) }.setNegativeButton("Cancel", null).show()
+    }
+
+    private fun join(typed: String) {
+        val e = Bridge.engine ?: return
+        result.text = "Looking for the machine showing that code…"
+        thread(name = "cb-join") {                              // waits for the other person to approve: its own thread
+            var number: AlertDialog? = null
+            val r = e.join(typed, 10.0) { sas, peer ->
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed) number = AlertDialog.Builder(this)
+                        .setTitle("${sas.substring(0, 3)} ${sas.substring(3)}")
+                        .setMessage("Check that ${peer.str("name")} shows this same number, then press Approve there.")
+                        .setCancelable(false).show()
+                }
+            }
+            runOnUiThread {
+                try { number?.dismiss() } catch (x: Exception) { }
+                when (r) {
+                    "ok" -> { result.text = "Joined. This phone now shares a clipboard with ${e.members().joinToString(", ") { it.str("name") }}."; Bridge.main.postDelayed({ finish() }, 1800) }
+                    "not found" -> result.text = "No machine is showing that code here. Check the code and that both are on the same network; some networks block machines from talking to each other."
+                    else -> result.text = "Not joined: the other machine declined, or the code was wrong."
+                }
+            }
+        }
+    }
+
+    companion object { const val ASK_LOCK = 7 }
+}

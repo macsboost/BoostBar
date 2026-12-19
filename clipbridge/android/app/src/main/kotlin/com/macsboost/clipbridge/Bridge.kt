@@ -1,0 +1,249 @@
+// ClipBridge for Android. Copyright 2026 Mac McAlpine and macsboost incorporated (https://macsboost.com).
+// PolyForm Noncommercial License 1.0.0; see ../NOTICE.md.
+package com.macsboost.clipbridge
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Log
+import com.macsboost.clipbridge.core.Clip
+import com.macsboost.clipbridge.core.Engine
+import com.macsboost.clipbridge.core.JObj
+import com.macsboost.clipbridge.core.Lan
+import com.macsboost.clipbridge.core.Storage
+import com.macsboost.clipbridge.core.Store
+import com.macsboost.clipbridge.core.Ui
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.security.KeyStore
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.Executors
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+
+/** The one engine of this app, shared by the service, the screens, the tile and the share sheet. */
+object Bridge {
+    const val TAG = "ClipBridge"
+    val main = Handler(Looper.getMainLooper())
+    private val worker = Executors.newSingleThreadExecutor { r -> Thread(r, "cb-app").apply { isDaemon = true } }
+    private val listeners = CopyOnWriteArrayList<Listener>()
+    @Volatile var engine: Engine? = null
+        private set
+    @Volatile private var lan: Lan? = null
+    /** The last copy that arrived, for the notification: "Text from MacBook is ready to paste". */
+    @Volatile var notice: String? = null
+    @Volatile var noticeAt = 0L
+    @Volatile var networkNote: String? = null
+
+    interface Listener {
+        fun onState() {}
+        /** Code pairing: return true when this screen shows the question and will answer it. */
+        fun onJoinRequest(peer: JObj, sas: String, respond: (Boolean) -> Unit): Boolean = false
+    }
+
+    fun add(l: Listener) { listeners.addIfAbsent(l) }
+    fun remove(l: Listener) { listeners.remove(l) }
+    fun changed() { for (l in listeners) try { l.onState() } catch (x: Exception) { } }
+
+    /** Everything that changes the engine or touches the network runs here, never on the main thread. */
+    fun io(f: (Engine) -> Unit) {
+        worker.execute {
+            val e = engine ?: return@execute
+            try { f(e) } catch (x: Throwable) { Log.w(TAG, "task failed", x) }
+        }
+    }
+
+    @Synchronized
+    fun start(context: Context): Engine {
+        engine?.let { return it }
+        val app = context.applicationContext
+        val store = Store(KeystoreStorage(File(app.filesDir, "state.bin")), deviceName(app), "android")
+        val e = Engine(store, AndroidClip(app), object : Ui {
+            override fun stateChanged() = changed()
+            override fun joinRequest(peer: JObj, sas: String, respond: (Boolean) -> Unit) {
+                for (l in listeners) if (l.onJoinRequest(peer, sas, respond)) return
+                respond(false)          // no pairing screen is open to ask the person: never admit without them
+            }
+            override fun removedFromGroup() = changed()
+        })
+        engine = e
+        worker.execute { startNetwork() }
+        return e
+    }
+
+    /** The beacon and the listening port. Tried again whenever the service starts, in case the port was busy. */
+    fun startNetwork() {
+        val e = engine ?: return
+        synchronized(this) {
+            if (lan != null) return
+            try {
+                lan = Lan(e)
+                networkNote = null
+            } catch (x: Exception) {
+                networkNote = "The network could not be opened: ${x.message}"
+                e.log("network", note = networkNote)
+            }
+        }
+        changed()
+    }
+
+    fun arrived(what: String, from: String) {
+        notice = "$what from $from is ready to paste"
+        noticeAt = System.currentTimeMillis()
+        changed()
+    }
+
+    private fun deviceName(c: Context): String {
+        val given = try { Settings.Global.getString(c.contentResolver, "device_name") } catch (x: Exception) { null }
+        val model = if (Build.MODEL.startsWith(Build.MANUFACTURER, ignoreCase = true)) Build.MODEL else "${Build.MANUFACTURER} ${Build.MODEL}"
+        return (given?.takeIf { it.isNotBlank() } ?: model).take(64)
+    }
+}
+
+/** Writing the phone's clipboard. Android lets any app write it, in front or not; reading is what it restricts. */
+class AndroidClip(private val app: Context) : Clip {
+    private val cm get() = app.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+
+    override fun writeText(text: String, html: String?, from: String) {
+        set(if (html != null) ClipData.newHtmlText("ClipBridge", text, html) else ClipData.newPlainText("ClipBridge", text))
+        Bridge.arrived("Text", from)
+    }
+
+    override fun writeImage(data: ByteArray, mime: String, from: String) {
+        val dir = File(app.cacheDir, ClipProvider.DIR)
+        dir.mkdirs()
+        dir.listFiles()?.forEach { it.delete() }                  // one received picture is kept: the newest
+        val ext = when (mime) { "image/png" -> "png"; "image/jpeg" -> "jpg"; else -> "gif" }
+        val f = File(dir, "clip-${System.currentTimeMillis()}.$ext")
+        f.writeBytes(data)
+        val uri = Uri.parse("content://${ClipProvider.AUTHORITY}/${f.name}")
+        set(ClipData("ClipBridge", arrayOf(mime), ClipData.Item(uri)))
+        Bridge.arrived("A picture", from)
+    }
+
+    private fun set(clip: ClipData) {
+        Bridge.main.post {
+            try { cm.setPrimaryClip(clip) } catch (x: Exception) { Bridge.engine?.log("failed", note = "writing the clipboard: ${x.message}") }
+        }
+    }
+}
+
+/** The member's keys and group, sealed with an AES-256-GCM key that lives in the Android Keystore and never leaves
+ *  it. File: 12-byte nonce, then the sealed JSON. */
+class KeystoreStorage(private val file: File) : Storage {
+    private fun key(): SecretKey {
+        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (ks.getKey(ALIAS, null) as? SecretKey)?.let { return it }
+        val g = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        g.init(KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .build())
+        return g.generateKey()
+    }
+
+    override fun load(): String? {
+        if (!file.exists()) return null
+        return try {
+            val b = file.readBytes()
+            val c = Cipher.getInstance("AES/GCM/NoPadding")
+            c.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, b, 0, 12))
+            String(c.doFinal(b, 12, b.size - 12), Charsets.UTF_8)
+        } catch (x: Exception) {
+            // Unreadable (the Keystore key is gone, as after a restore to another phone): keep the file aside and
+            // start as a new member rather than overwrite it.
+            Log.w(Bridge.TAG, "state could not be read", x)
+            try { file.copyTo(File(file.path + ".unreadable"), overwrite = true) } catch (y: Exception) { }
+            null
+        }
+    }
+
+    override fun save(text: String) {
+        val c = Cipher.getInstance("AES/GCM/NoPadding")
+        c.init(Cipher.ENCRYPT_MODE, key())
+        val sealed = c.doFinal(text.toByteArray(Charsets.UTF_8))
+        val tmp = File(file.path + ".tmp")
+        tmp.writeBytes(c.iv + sealed)
+        if (!tmp.renameTo(file)) { file.delete(); tmp.renameTo(file) }
+    }
+
+    companion object { const val ALIAS = "clipbridge-state-v1" }
+}
+
+/** Sending what the person chose: the clipboard (read while a screen of this app is in front), or something shared. */
+object Sender {
+    private const val MAX_TEXT = 8 * 1024 * 1024
+
+    fun clip(c: Context, clip: ClipData?): String {
+        val e = Bridge.engine ?: return "ClipBridge is not running."
+        if (clip == null || clip.itemCount == 0) return "The clipboard is empty."
+        // Password managers mark what they copy; ClipBridge never sends it (as on the other systems).
+        if (clip.description.extras?.getBoolean("android.content.extra.IS_SENSITIVE", false) == true) {
+            e.log("skipped as secret", src = "this machine")
+            return "Not sent: this copy is marked as a password."
+        }
+        val item = clip.getItemAt(0)
+        val text = item.text?.toString()
+        if (!text.isNullOrEmpty()) return e.clipboardText(text)        // text wins when a copy holds both
+        item.uri?.let { return uri(c, it, if (clip.description.mimeTypeCount > 0) clip.description.getMimeType(0) else null) }
+        val coerced = try { item.coerceToText(c)?.toString() } catch (x: Exception) { null }
+        return if (coerced.isNullOrEmpty()) "The clipboard is empty." else e.clipboardText(coerced)
+    }
+
+    fun text(text: String): String = Bridge.engine?.clipboardText(text) ?: "ClipBridge is not running."
+
+    fun uri(c: Context, uri: Uri, hint: String?): String {
+        val e = Bridge.engine ?: return "ClipBridge is not running."
+        val type = (try { c.contentResolver.getType(uri) } catch (x: Exception) { null }) ?: hint ?: ""
+        return try {
+            when {
+                type.startsWith("image/") -> image(e, read(c, uri, Engine.LIMIT_NETWORK) ?: return "That picture is too big to send (over 128 MB).", type)
+                type.startsWith("text/") -> e.clipboardText(String(read(c, uri, MAX_TEXT) ?: return "That text is too big to send.", Charsets.UTF_8))
+                else -> "Only text and pictures can be sent in this version."
+            }
+        } catch (x: Exception) {
+            e.log("failed", src = "this machine", note = "reading what was shared: ${x.message}")
+            "That couldn't be read."
+        } catch (x: OutOfMemoryError) {
+            "That is too big for this phone to send."
+        }
+    }
+
+    private fun read(c: Context, uri: Uri, max: Int): ByteArray? {
+        val input = c.contentResolver.openInputStream(uri) ?: throw java.io.IOException("can't open")
+        input.use {
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(64 * 1024)
+            while (true) {
+                val n = it.read(buf)
+                if (n < 0) break
+                out.write(buf, 0, n)
+                if (out.size() > max) return null
+            }
+            return out.toByteArray()
+        }
+    }
+
+    /** PNG, JPEG and GIF go as they are; anything else (WebP, HEIC, a bitmap) is turned into PNG first. */
+    private fun image(e: Engine, data: ByteArray, type: String): String {
+        val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(data, 0, data.size, o)
+        if (type in Engine.IMAGE_MIMES && o.outWidth > 0) return e.clipboardImage(data, type, o.outWidth, o.outHeight)
+        val bmp = BitmapFactory.decodeByteArray(data, 0, data.size) ?: return "That picture couldn't be read."
+        val png = ByteArrayOutputStream()
+        bmp.compress(Bitmap.CompressFormat.PNG, 100, png)
+        return e.clipboardImage(png.toByteArray(), "image/png", bmp.width, bmp.height)
+    }
+}

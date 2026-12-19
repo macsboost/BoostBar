@@ -1,0 +1,326 @@
+#!/usr/bin/env python3
+"""Interoperation test: the Android core (Kotlin, run on the JVM) against the ClipBridge reference (the Python core in
+clipbridge/linux), on the loopback network with the real beacons, TCP sessions and pairing messages.
+
+    python3 interop.py <java class path of the built core>
+
+Run by the android job in .github/workflows/clipbridge.yml. Prints one PASS or FAIL line per step and exits 1 on any
+failure. Needs python3-cryptography (as the reference does)."""
+import base64
+import hashlib
+import json
+import os
+import queue
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "..", "linux"))
+from clipbridge.engine import Engine, NullUI      # noqa: E402
+from clipbridge.lan import Lan                    # noqa: E402
+from clipbridge.store import Store                # noqa: E402
+
+PORT = 46000 + os.getpid() % 900
+TMP = tempfile.mkdtemp(prefix="cb-interop-")
+RESULTS = []
+REFS = {}
+NODES = []
+
+
+class FakeClip:
+    """As in the reference's own tests: behaves like a clipboard watcher, reporting every change (its own writes too)."""
+    def __init__(self): self.value, self.engine, self.writes = None, None, 0
+    def write_text(self, t):
+        self.value = t; self.writes += 1
+        self.engine.local_change_started(); self.engine.clipboard_changed(t)
+    def write_image(self, data, mime):
+        self.value = (mime, data); self.writes += 1
+        self.engine.local_change_started(); self.engine.clipboard_image(data, mime, 640, 480)
+    def write_files(self, data): self.value = ("files", data); self.writes += 1
+    def write_rich(self, text, html, rtf): self.value = ("rich", text, html, rtf); self.writes += 1
+    def write_offer(self, meta, manifest): self.value = ("offer", meta, manifest); self.writes += 1
+    def user_copies(self, t):
+        self.engine.local_change_started(); self.value = t; self.engine.clipboard_changed(t)
+
+
+class UI(NullUI):
+    def __init__(self): self.sas, self.approve, self.removed = None, True, False
+    def join_request(self, peer, sas, respond): self.sas = sas; respond(self.approve)
+    def removed_from_group(self): self.removed = True
+
+
+def reference(name):
+    clip, ui = FakeClip(), UI()
+    e = Engine(Store(os.path.join(TMP, name + ".json"), name, "linux"), clip, ui)
+    clip.engine = e
+    lan = Lan(e, port=PORT, loopback_only=True)
+    REFS[name] = e
+    return e, clip, ui, lan
+
+
+class Kotlin:
+    """One Android-core member in its own process, driven over standard input and output."""
+    def __init__(self, classpath, name):
+        self.name, self.q, self.log = name, {}, []
+        NODES.append(self)
+        self.p = subprocess.Popen(["java", "-Djava.net.preferIPv4Stack=true", "-cp", classpath,
+                                   "com.macsboost.clipbridge.core.Cli", "node", TMP, name, str(PORT)],
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
+        threading.Thread(target=self._read, daemon=True).start()
+        ready = self.expect("ready", 30)
+        self.id, self.tcp = ready["id"], ready["tcp"]
+
+    def _read(self):
+        for line in self.p.stdout:
+            try:
+                ev = json.loads(line)
+            except ValueError:
+                continue
+            if ev.get("ev") == "log":
+                self.log.append(ev["line"])
+            else:
+                self.queue(ev.get("ev")).put(ev)
+
+    def queue(self, ev):
+        return self.q.setdefault(ev, queue.Queue())
+
+    def cmd(self, line):
+        self.p.stdin.write(line + "\n"); self.p.stdin.flush()
+
+    def expect(self, ev, secs=10, **match):
+        """The next event of this kind."""
+        end = time.time() + secs
+        while time.time() < end:
+            try:
+                e = self.queue(ev).get(timeout=max(0.01, end - time.time()))
+            except queue.Empty:
+                break
+            if all(e.get(k) == v for k, v in match.items()):
+                return e
+        raise AssertionError(f"{self.name}: no '{ev}' {match or ''} within {secs} s")
+
+    def status(self):
+        self.cmd("status")
+        return self.expect("status")
+
+    def whats(self): return [l.get("what") for l in self.log]
+
+    def text(self, t):
+        self.cmd("text " + base64.b64encode(t.encode()).decode())
+        return self.expect("said")["said"]
+
+    def quit(self):
+        try:
+            self.cmd("quit"); self.p.wait(5)
+        except Exception:
+            self.p.kill()
+
+
+def wait(cond, secs=10.0):
+    end = time.time() + secs
+    while time.time() < end:
+        if cond(): return True
+        time.sleep(0.02)
+    return cond()
+
+
+def step(name, f):
+    try:
+        ok = f()
+        note = ""
+    except Exception as x:
+        ok, note = False, f"  ({type(x).__name__}: {x})"
+    RESULTS.append(bool(ok))
+    print(("PASS " if ok else "FAIL ") + name + note, flush=True)
+    return ok
+
+
+def main():
+    cp = sys.argv[1]
+    a, ca, ua, la = reference("alpha")
+    k = Kotlin(cp, "pixel")
+    print(f"reference alpha {a.me['id'][:8]} and Android core pixel {k.id[:8]} on 127.0.0.1, beacon port {PORT}", flush=True)
+
+    def join_reference():
+        code = a.start_invite()
+        k.cmd("join " + code[:4].lower() + "-" + code[4:])
+        sas = k.expect("sas", 12)
+        joined = k.expect("joined", 12)
+        return (sas["sas"] == ua.sas and len(sas["sas"]) == 6 and sas["name"] == "alpha" and joined["result"] == "ok"
+                and wait(lambda: a.invite is None))
+    step("Android joins the reference's group with a code; both show the same 6-digit number", join_reference)
+    step("found by beacon and linked by a member session, both ways",
+         lambda: wait(lambda: a.has_session(k.id) and k.status()["linked"] == 1, 15))
+
+    def text_in():
+        ca.user_copies("from the reference: ünïcödé ✓")
+        e = k.expect("clip", 10)
+        return e["kind"] == "text" and e["text"] == "from the reference: ünïcödé ✓" and e["from"] == "alpha"
+    step("text from the reference arrives on Android", text_in)
+
+    def text_out():
+        n = ca.writes
+        said = k.text("from Android")
+        return said.startswith("Sending to 1") and wait(lambda: ca.value == "from Android") and ca.writes == n + 1
+    step("text from Android arrives on the reference, written once", text_out)
+
+    def image_in():
+        data = os.urandom(300_000)
+        a.local_change_started(); a.clipboard_image(data, "image/png", 640, 480)
+        e = k.expect("clip", 15)
+        return e["kind"] == "image" and e["mime"] == "image/png" and e["sha256"] == hashlib.sha256(data).hexdigest()
+    step("a picture from the reference arrives on Android, byte for byte", image_in)
+
+    def image_out():
+        k.cmd("image image/jpeg 2500000")
+        sha = k.expect("said")["sha256"]
+        return wait(lambda: isinstance(ca.value, tuple) and ca.value[0] == "image/jpeg"
+                    and hashlib.sha256(ca.value[1]).hexdigest() == sha, 20)
+    step("a 2.5 MB picture from Android arrives on the reference, byte for byte", image_out)
+
+    def rich_in():
+        a.local_change_started(); a.clipboard_rich("bold move", html=b"<b>bold</b> move", rtf=b"{\\rtf1 bold move}")
+        e = k.expect("clip", 10)
+        return e["kind"] == "text" and e["text"] == "bold move" and e["html"] == "<b>bold</b> move"
+    step("formatted text from the reference arrives on Android as text with its HTML", rich_in)
+
+    def files_refused():
+        a.local_change_started(); a.clipboard_files([("note.txt", b"hello", 0)])
+        ok = wait(lambda: "refused a copy" in k.whats(), 8)
+        ca.user_copies("after the files")
+        return ok and k.expect("clip", 10)["text"] == "after the files"
+    step("files (not in the Core level) are declined cleanly and the next copy still flows", files_refused)
+
+    # ---- a third member, invited by Android -------------------------------------------------------------------
+    b, cb, ub, lb = reference("bravo")
+
+    def invite_reference():
+        k.cmd("invite")
+        code = k.expect("code")["code"]
+        seen, done = {}, {}
+        threading.Thread(target=lambda: done.update(r=b.join(code, lambda sas, peer: seen.update(sas=sas, name=peer["name"]))),
+                         daemon=True).start()
+        req = k.expect("join_request", 12)
+        k.cmd("approve")
+        return (wait(lambda: "r" in done, 12) and done["r"] == "ok" and req["sas"] == seen["sas"] and req["name"] == "bravo"
+                and seen["name"] == "pixel")
+    step("a reference machine joins with a code shown by Android, approved on Android", invite_reference)
+    step("the member list spreads: all three are linked to each other",
+         lambda: wait(lambda: a.has_session(b.me["id"]) and b.has_session(a.me["id"]) and b.has_session(k.id)
+                      and k.status()["linked"] == 2, 20))
+
+    def mesh():
+        # A member that just joined starts counting copies at 0 and learns the group's counter from the others' hello
+        # (PROTOCOL.md, `hello`); a copy made before that would rightly be dropped as old. Wait for it, as a person would.
+        wait(lambda: b.group.get("ctr", 0) >= a.group.get("ctr", 0), 5)
+        na = ca.writes
+        while not k.queue("clip").empty(): k.queue("clip").get()
+        cb.user_copies("from bravo")
+        e = k.expect("clip", 10)
+        time.sleep(0.5)
+        return e["text"] == "from bravo" and wait(lambda: ca.value == "from bravo") and ca.writes == na + 1 and k.queue("clip").empty()
+    step("a copy made on one member is applied exactly once on the others", mesh)
+
+    def both_at_once():
+        cb.user_copies("same moment, from bravo")
+        k.text("same moment, from Android")
+        time.sleep(2.5)
+        last = list(k.queue("clip").queue)
+        mine = last[-1]["text"] if last else "same moment, from Android"
+        # Android can't see its own clipboard in the background, so what counts is that the two references agree and
+        # that Android either kept its own copy or took the same one they hold.
+        return ca.value == cb.value and ca.value in ("same moment, from bravo", "same moment, from Android") and \
+            (mine == ca.value or ca.value == "same moment, from Android")
+    step("two copies made within a moment on two machines end the same on all members", both_at_once)
+
+    def outsider():
+        o, co, uo, lo = reference("outsider")
+        o.create_group()
+        before = k.whats().count("refused")
+        lo.connect("127.0.0.1", k.tcp)
+        ok = wait(lambda: k.whats().count("refused") > before, 8) and not o.has_session(k.id)
+        lo.close()
+        return ok and k.status()["linked"] == 2
+    step("a machine outside the group is refused before any copy moves", outsider)
+
+    # ---- two-finger key pairing -------------------------------------------------------------------------------
+    def hold(ref, kt, ref_keys, ref_ms, kt_keys, kt_ms):
+        got = {}
+        ref.hold_release(ref_keys, ref_ms, lambda r, note: got.update(r=r, note=note))
+        kt.cmd("hold-release %02x %02x %d" % (kt_keys[0], kt_keys[1], kt_ms))
+        res = kt.expect("hold_result", 20)
+        wait(lambda: "r" in got, 20)
+        return got.get("r"), res["result"]
+
+    k2 = Kotlin(cp, "tablet")
+    d, cd, ud, ld = reference("delta")
+
+    def ready():
+        d.open_hold(); k2.cmd("hold-open")
+        return wait(lambda: len(d.hold_ready()) == 1 and k2.status()["ready"] == 1, 10)
+    step("both pairing screens see exactly one other machine", ready)
+    step("two-finger key pairing: different keys miss on both machines",
+         lambda: hold(d, k2, [0x21, 0x24], 2140, [0x21, 0x25], 2140) == ("miss", "miss") and d.hold["tries"] == 2
+         and k2.status()["tries"] == 2)
+
+    def paired():
+        r = hold(d, k2, [0x21, 0x24], 2140, [0x24, 0x21], 1930)
+        return r == ("paired", "paired") and wait(lambda: d.has_session(k2.id) and k2.status()["linked"] == 1, 15) \
+            and k2.status()["group"] == d.group["id"]
+    step("two-finger key pairing: F and J held together pair a new reference machine and a new Android", paired)
+
+    def after_hold():
+        cd.user_copies("paired by hand")
+        return k2.expect("clip", 10)["text"] == "paired by hand"
+    step("a copy flows across the pair made by two-finger key pairing", after_hold)
+
+    def hold_into_group():
+        # Android is in a group with others, so it must be the inviter and bring the new machine in.
+        e2, ce, ue, le = reference("echo")
+        d.close_hold(); k2.cmd("hold-close")
+        e2.open_hold(); k.cmd("hold-open")
+        if not wait(lambda: len(e2.hold_ready()) == 1 and k.status()["ready"] == 1, 10):
+            return False
+        r = hold(e2, k, [0x1E, 0x26], 1500, [0x1E, 0x26], 1650)
+        return r == ("paired", "paired") and wait(lambda: e2.group and e2.group["id"] == a.group["id"]
+                                                  and e2.has_session(k.id) and a.has_session(e2.me["id"]), 20)
+    step("two-finger key pairing: an Android already in a group brings a new reference machine into it", hold_into_group)
+
+    # ---- catching up, and removal ------------------------------------------------------------------------------
+    def catch_up():
+        nonlocal k
+        k.quit()
+        wait(lambda: not a.has_session(k.id), 10)
+        ca.user_copies("copied while Android was away")
+        time.sleep(1.0)
+        k = Kotlin(cp, "pixel")                     # the same member: its state was kept
+        return k.expect("clip", 25)["text"] == "copied while Android was away"
+    step("a copy made while Android was away arrives when it comes back", catch_up)
+
+    def removal():
+        a.remove_member(k.id)
+        k.expect("removed", 10)
+        return k.status()["group"] is None and wait(lambda: not b.has_session(k.id), 10)
+    step("removed by one member: Android leaves the group and every member drops it", removal)
+
+    for x in (k, k2):
+        x.quit()
+    ok = all(RESULTS)
+    if not ok:                                     # what each Android core logged, to see why
+        for x in NODES:
+            print(f"--- log of {x.name}")
+            for l in x.log[-80:]:
+                print("   ", l)
+        for name, eng in REFS.items():
+            print(f"--- log of the reference {name}")
+            for l in eng.log_lines[-40:]:
+                print("   ", l)
+    print(("PASS" if ok else "FAIL") + f" interoperation with the reference: {sum(RESULTS)} of {len(RESULTS)} steps", flush=True)
+    os._exit(0 if ok else 1)
+
+
+if __name__ == "__main__":
+    main()
