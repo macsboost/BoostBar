@@ -21,6 +21,11 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 -------------------------------------------------------------------------------
+Exception: clipbridge/ (the ClipBridge specification, test vectors and implementations, which BoostBar includes) is
+not under the MIT License above from BoostBar 1.3.182 on. It is licensed under the PolyForm Noncommercial License
+1.0.0, free for noncommercial use, with commercial licences from macsboost incorporated: see clipbridge/LICENSE.md
+and clipbridge/NOTICE.md. Copies obtained up to and including 1.3.181 stay under the MIT License.
+
 Exception: Saver/watercraft (MACSBOOST Watercraft Racing, and the Watercraft Racing screen saver built from it) is
 not under the MIT License above. It is licensed under the PolyForm Noncommercial License 1.0.0: see
 Saver/watercraft/LICENSE.md and Saver/watercraft/NOTICE.md. Other people's code bundled with BoostBar is listed in
