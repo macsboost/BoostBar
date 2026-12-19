@@ -1,0 +1,279 @@
+// ClipBridge for Android. Copyright 2026 Mac McAlpine and macsboost incorporated (https://macsboost.com).
+// PolyForm Noncommercial License 1.0.0; see ../NOTICE.md.
+package com.macsboost.clipbridge.core
+
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
+
+/** The self-test: every entry of vectors/v1.json, then pairing and syncing between engines in this process, joined by
+ *  pipes in memory (no network, so it runs the same on a build machine and on a phone). */
+object SelfTest {
+    class Report(val lines: List<String>, val ok: Boolean) {
+        override fun toString() = lines.joinToString("\n")
+    }
+
+    private class MemPipe : Pipe() {
+        override val kind = "network"
+        lateinit var other: MemPipe
+        private val q = LinkedBlockingQueue<ByteArray>()
+        @Volatile private var closed = false
+        override fun send(b: ByteArray) { if (closed || other.closed) throw PipeClosed("closed"); other.q.put(b) }
+        override fun recv(timeout: Double?): ByteArray {
+            val f = if (timeout == null) q.take() else q.poll((timeout * 1000).toLong(), TimeUnit.MILLISECONDS) ?: throw PipeClosed("timeout")
+            if (f.isEmpty() && closed) throw PipeClosed("closed")
+            return f
+        }
+        override fun close() {
+            if (closed) return
+            closed = true
+            q.put(ByteArray(0))
+            if (!other.closed) { other.closed = true; other.q.put(ByteArray(0)) }
+        }
+    }
+
+    private class MemStorage : Storage {
+        var text: String? = null
+        override fun load() = text
+        override fun save(text: String) { this.text = text }
+    }
+
+    private class Node(name: String) : Clip, Ui {
+        val writes = ArrayList<Any>()                     // text, or (mime, bytes)
+        @Volatile var sas: String? = null
+        @Volatile var approve = true
+        @Volatile var removed = false
+        val engine = Engine(Store(MemStorage(), name, "android"), this, this)
+        override fun writeText(text: String, html: String?, from: String) { synchronized(writes) { writes.add(text) } }
+        override fun writeImage(data: ByteArray, mime: String, from: String) { synchronized(writes) { writes.add(Pair(mime, data)) } }
+        override fun joinRequest(peer: JObj, sas: String, respond: (Boolean) -> Unit) { this.sas = sas; respond(approve) }
+        override fun removedFromGroup() { removed = true }
+        fun last() = synchronized(writes) { writes.lastOrNull() }
+        fun count() = synchronized(writes) { writes.size }
+        fun whats() = engine.logText().map { it["what"] }
+
+        /** A transport that reaches one other node in memory. */
+        fun reach(to: Node) = object : Transport {
+            override val kind = "network"
+            override fun groupChanged() {}
+            override fun inviteChanged() {}
+            override fun close() {}
+            override fun connect(ip: String, port: Int) {}
+            override fun findInvite(ikey: ByteArray, timeout: Double): Pipe? = if (to.engine.inviteOpen() != null) dial("", 0) else null
+            override fun dial(ip: String, port: Int): Pipe? {
+                val a = MemPipe(); val b = MemPipe()
+                a.other = b; b.other = a
+                thread(isDaemon = true) { to.engine.handlePipe(b, false) }
+                return a
+            }
+        }.also { engine.transports.add(it) }
+
+        fun link(to: Node) {
+            val a = MemPipe(); val b = MemPipe()
+            a.other = b; b.other = a
+            thread(isDaemon = true) { to.engine.handlePipe(b, false) }
+            thread(isDaemon = true) { engine.handlePipe(a, true) }
+        }
+    }
+
+    private fun wait(secs: Double = 8.0, cond: () -> Boolean): Boolean {
+        val end = System.nanoTime() + (secs * 1e9).toLong()
+        while (System.nanoTime() < end) { if (cond()) return true; Thread.sleep(20) }
+        return cond()
+    }
+
+    fun run(vectorsJson: String): Report {
+        val lines = ArrayList<String>()
+        var ok = true
+        fun check(name: String, pass: Boolean) { lines.add((if (pass) "PASS " else "FAIL ") + name); if (!pass) ok = false }
+        fun step(name: String, f: () -> Boolean) = check(name, try { f() } catch (x: Throwable) { lines.add("  $name: $x"); false })
+
+        val v = Vectors.check(vectorsJson)
+        lines.add(v.toString())
+        if (!v.ok) ok = false
+
+        // The hold tracker (spec/PAIRING.md 1.4)
+        step("hold tracker: two keys down to the first one up") {
+            val t = Hold.Tracker()
+            t.keyDown(0x21, 1000); t.keyDown(0x21, 1100); t.keyDown(0x24, 1200)
+            val got = t.keyUp(0x24, 3340)
+            got != null && got.first == listOf(0x21, 0x24) && got.second == 2140L && t.keyUp(0x21, 3400) == null
+        }
+        step("hold tracker: a third key spoils the hold until every key is up") {
+            val t = Hold.Tracker()
+            t.keyDown(0x21, 0); t.keyDown(0x24, 10); t.keyDown(0x1E, 500)
+            val a = t.keyUp(0x1E, 600); val b = t.keyUp(0x24, 2000); val c = t.keyUp(0x21, 2010)
+            t.keyDown(0x21, 3000); t.keyDown(0x24, 3000)
+            a == null && b == null && c == null && t.keyUp(0x21, 4000)?.second == 1000L
+        }
+        step("hold candidates: two holds under 300 ms apart share a secret") {
+            (500L..4000L step 37).all { ms -> (0L..299L step 23).all { d ->
+                val x = Hold.candidates(listOf(0x21, 0x24), ms).map { String(it) }
+                val y = Hold.candidates(listOf(0x24, 0x21), ms + d).map { String(it) }
+                x.any { it in y }
+            } }
+        }
+        step("formatted text bundle (CBR1) unpacks to its text and HTML") {
+            val text = "héllo wörld".toByteArray(); val html = "<b>héllo</b> wörld".toByteArray(); val rtf = "{\\rtf1 x}".toByteArray()
+            val man = "{\"parts\":[{\"type\":\"text/plain\",\"size\":${text.size}},{\"type\":\"text/html\",\"size\":${html.size}},{\"type\":\"text/rtf\",\"size\":${rtf.size}}]}".toByteArray()
+            val u = Engine.unpackRich("CBR1".toByteArray() + C.u32be(man.size) + man + text + html + rtf)
+            u != null && u.first == "héllo wörld" && u.second == "<b>héllo</b> wörld" && Engine.unpackRich("CBR1".toByteArray() + C.u32be(man.size) + man + text) == null
+        }
+
+        val a = Node("alpha"); val b = Node("bravo"); val c = Node("charlie"); val out = Node("outsider")
+        try {
+            // Code pairing with matching numbers
+            step("code pairing: the same 6-digit number on both, joined after approval") {
+                val code = a.engine.startInvite()
+                b.reach(a)
+                var shown: String? = null
+                val r = b.engine.join(code.lowercase().chunked(4).joinToString("-"), 3.0) { sas, _ -> shown = sas }
+                r == "ok" && shown != null && shown == a.sas && shown!!.length == 6 && wait { a.engine.invite == null } &&
+                    b.engine.members().map { it.str("name") } == listOf("alpha") && a.engine.members().map { it.str("name") } == listOf("bravo")
+            }
+            step("code pairing: a wrong code is refused, and five wrong ones close the invitation") {
+                a.engine.startInvite()
+                c.reach(a)
+                val r = (1..5).map { c.engine.join("AAAAAAAA", 1.0) { _, _ -> } }
+                val closed = wait { a.engine.invite == null }
+                if (!(r.all { it == "failed" } && closed)) lines.add("  joins: $r, invitation closed: $closed, log: ${a.whats()}")
+                r.all { it == "failed" } && closed && c.engine.group == null
+            }
+            step("code pairing: declined by the person means not joined") {
+                val code = a.engine.startInvite()
+                a.approve = false
+                val r = c.engine.join(code, 2.0) { _, _ -> }
+                a.approve = true
+                a.engine.cancelInvite()
+                r == "failed" && c.engine.group == null && a.engine.members().size == 1
+            }
+            step("member session: both sides linked") {
+                b.link(a)
+                wait { a.engine.hasSession(b.engine.myId) && b.engine.hasSession(a.engine.myId) }
+            }
+            step("text each way, applied exactly once") {
+                a.engine.clipboardText("from alpha ✓")
+                val one = wait { b.last() == "from alpha ✓" }
+                b.engine.clipboardText("from bravo")
+                one && wait { a.last() == "from bravo" } && a.count() == 1 && b.count() == 1
+            }
+            step("a 3 MB picture arrives whole") {
+                val pic = ByteArray(3 * 1024 * 1024) { (it * 31 + it / 7).toByte() }
+                a.engine.clipboardImage(pic, "image/png", 4032, 3024)
+                wait(20.0) { (b.last() as? Pair<*, *>)?.let { it.first == "image/png" && (it.second as ByteArray).contentEquals(pic) } == true }
+            }
+            step("the copy limit: a copy just over what a machine accepts is declined, one at the limit arrives") {
+                b.engine.setReceiveLimitMb(2)
+                val n = b.count()
+                a.engine.clipboardImage(ByteArray(2 * 1024 * 1024 + 1) { (it * 13).toByte() }, "image/png", 100, 100)
+                val declined = wait { "refused a copy" in b.whats() } && b.count() == n
+                val fits = ByteArray(2 * 1024 * 1024) { (it * 17).toByte() }
+                a.engine.clipboardImage(fits, "image/jpeg", 100, 100)
+                val took = wait(20.0) { (b.last() as? Pair<*, *>)?.let { (it.second as ByteArray).contentEquals(fits) } == true }
+                b.engine.setReceiveLimitMb(Engine.DEFAULT_LIMIT_MB)
+                declined && took
+            }
+            step("the copy limit: a copy over what a machine sends is not sent") {
+                a.engine.setSendLimitMb(1)
+                val n = b.count()
+                val said = a.engine.clipboardImage(ByteArray(1024 * 1024 + 1), "image/png", 10, 10)
+                a.engine.setSendLimitMb(Engine.DEFAULT_LIMIT_MB)
+                Thread.sleep(200)
+                said.startsWith("Too big to send") && b.count() == n
+            }
+            step("what was just received is not sent back as a new copy") {
+                a.engine.clipboardText("ping")
+                val got = wait { b.last() == "ping" }
+                val na = a.count()
+                val said = b.engine.clipboardText("ping")
+                Thread.sleep(300)
+                got && said == "Already on your other machines." && a.count() == na
+            }
+            step("an outsider is refused before any copy moves") {
+                out.engine.createGroup()
+                val before = a.whats().count { it == "refused" }
+                out.link(a)
+                wait { a.whats().count { it == "refused" } == before + 1 } && !a.engine.hasSession(out.engine.myId) && out.count() == 0
+            }
+            step("a second machine joins through bravo, and the member list spreads") {
+                val code = b.engine.startInvite()
+                val t = c.engine.transports.toList()
+                c.engine.transports.clear()
+                c.reach(b)
+                val r = c.engine.join(code, 3.0) { _, _ -> }
+                c.engine.transports.addAll(0, t)
+                val known = wait { a.engine.members().size == 2 }       // alpha hears of charlie from bravo
+                c.link(a); c.link(b)
+                r == "ok" && known && wait { a.engine.members().size == 2 && a.engine.hasSession(c.engine.myId) && c.engine.hasSession(b.engine.myId) }
+            }
+            step("a copy reaches every member once") {
+                val caught = wait { c.last() == "ping" }                 // the newest copy, handed to the machine that just connected
+                val na = a.count(); val nb = b.count(); val nc = c.count()
+                c.engine.clipboardText("from charlie")
+                caught && wait { a.last() == "from charlie" && b.last() == "from charlie" } && a.count() == na + 1 && b.count() == nb + 1 && c.count() == nc
+            }
+            step("a removed member is dropped by everyone and leaves the group") {
+                a.engine.removeMember(c.engine.myId)
+                wait { c.removed && c.engine.group == null && b.engine.members().size == 1 && !b.engine.hasSession(c.engine.myId) }
+            }
+
+            // Two-finger key pairing between two fresh machines, over the same in-memory pipes
+            val d = Node("delta"); val e = Node("echo")
+            try {
+                d.reach(e); e.reach(d)
+                fun press(keysD: List<Int>, msD: Long, keysE: List<Int>, msE: Long): Pair<String, String> {
+                    var rd: String? = null; var re: String? = null
+                    val hd = d.engine.hold!!; val he = e.engine.hold!!
+                    d.engine.holdSeen(e.engine.holdFlag(), he.sid, Pair("mem", 1), null)
+                    e.engine.holdSeen(d.engine.holdFlag(), hd.sid, Pair("mem", 1), null)
+                    d.engine.holdRelease(keysD, msD) { r, _ -> rd = r }
+                    e.engine.holdRelease(keysE, msE) { r, _ -> re = r }
+                    wait(15.0) { rd != null && re != null }
+                    return Pair(rd ?: "nothing", re ?: "nothing")
+                }
+                step("two-finger key pairing: different keys miss, and a try is used on both") {
+                    d.engine.openHold(); e.engine.openHold()
+                    val r = press(listOf(0x21, 0x24), 2140, listOf(0x21, 0x25), 2140)
+                    r == Pair("miss", "miss") && d.engine.hold?.tries == 2 && e.engine.hold?.tries == 2 && d.engine.members().isEmpty()
+                }
+                step("two-finger key pairing: a hold too different in length misses") {
+                    press(listOf(0x21, 0x24), 1000, listOf(0x21, 0x24), 2000) == Pair("miss", "miss") && d.engine.hold?.tries == 1
+                }
+                step("two-finger key pairing: the third miss closes the screen") {
+                    press(listOf(0x02, 0x03), 900, listOf(0x04, 0x05), 900) == Pair("closed", "closed") && d.engine.hold == null && e.engine.hold == null
+                }
+                step("two-finger key pairing: the same keys let go together pair the machines") {
+                    d.engine.openHold(); e.engine.openHold()
+                    val r = press(listOf(0x24, 0x21), 2140, listOf(0x21, 0x24), 1905)
+                    r == Pair("paired", "paired") && d.engine.members().map { it.str("name") } == listOf("echo") &&
+                        e.engine.members().map { it.str("name") } == listOf("delta") && d.engine.hold == null &&
+                        d.engine.group?.str("id") == e.engine.group?.str("id")
+                }
+                step("two-finger key pairing: refused with two other machines on their pairing screen") {
+                    d.engine.openHold()
+                    d.engine.holdSeen(0, C.randomBytes(7), Pair("mem", 1), null)
+                    d.engine.holdSeen(0, C.randomBytes(7), Pair("mem", 1), null)
+                    var res: String? = null; var note = ""
+                    d.engine.holdRelease(listOf(0x21, 0x24), 1500) { r, n -> res = r; note = n }
+                    val tries = d.engine.hold?.tries
+                    d.engine.closeHold()
+                    res == "refused" && note.startsWith("2 other machines") && tries == 3
+                }
+                step("two-finger key pairing: keys outside the 48 and short holds are not tried") {
+                    d.engine.openHold()
+                    d.engine.holdSeen(0, C.randomBytes(7), Pair("mem", 1), null)
+                    var r1: String? = null; var r2: String? = null
+                    d.engine.holdRelease(listOf(0x2A, 0x21), 1500) { r, _ -> r1 = r }       // 0x2A is left Shift
+                    d.engine.holdRelease(listOf(0x21, 0x24), 499) { r, _ -> r2 = r }
+                    val tries = d.engine.hold?.tries
+                    d.engine.closeHold()
+                    r1 == "refused" && r2 == "refused" && tries == 3
+                }
+            } finally { d.engine.close(); e.engine.close() }
+        } finally {
+            a.engine.close(); b.engine.close(); c.engine.close(); out.engine.close()
+        }
+        lines.add(if (ok) "PASS self-test" else "FAIL self-test")
+        return Report(lines, ok)
+    }
+}
