@@ -1,0 +1,317 @@
+// BoostBar for Android. Copyright (c) 2026 Mac McAlpine / MacsBoost. MIT License (see the LICENSE file at the top).
+package com.macsboost.boostbar
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.app.WallpaperManager
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.net.Uri
+import android.os.Bundle
+import android.os.SystemClock
+import android.provider.Settings
+import android.util.Log
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.SeekBar
+import android.widget.TextView
+import com.macsboost.boostbar.lights.LightPalette
+import com.macsboost.boostbar.lights.LightPattern
+import com.macsboost.boostbar.lights.LightsConfig
+import com.macsboost.boostbar.lights.LightsSelfTest
+import com.macsboost.boostbar.lights.Pieces
+import com.macsboost.boostbar.lights.Place
+import com.macsboost.boostbar.lights.Readings
+import com.macsboost.boostbar.lights.Scene
+
+/** The one screen: a live preview of the phone on top (its switch works), then where, a look, and the pieces. */
+class MainActivity : Activity(), Hub.Listener {
+    private var place = Place.home
+    private lateinit var preview: Preview
+    private lateinit var list: LinearLayout
+    private var d = 1f
+
+    private fun dp(v: Int) = (v * d).toInt()
+
+    /** A small phone showing exactly what the chosen place will show. */
+    inner class Preview(c: Context) : View(c) {
+        val scene = Scene(42)
+        private val painter = CanvasPainter()
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private var last = 0L
+        private val gesture = SwitchGesture(resources.displayMetrics.density) { on -> Hub.setPower(on ?: !Hub.cfg.power) }
+
+        override fun onTouchEvent(e: MotionEvent): Boolean {
+            if (gesture.touch(e, scene.switchRect)) parent.requestDisallowInterceptTouchEvent(true)
+            return true
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            val now = SystemClock.uptimeMillis()
+            val dt = if (last == 0L) 0.033 else ((now - last) / 1000.0).coerceIn(0.001, 0.1)
+            last = now
+            val cfg = Hub.cfg; val pc = cfg.of(place)
+            val r = dp(22).toFloat()
+            paint.color = when (place) { Place.lock -> 0xFF0B1626.toInt(); Place.apps -> 0xFFE9EDF2.toInt(); else -> 0xFF14365F.toInt() }
+            canvas.drawRoundRect(0f, 0f, width.toFloat(), height.toFloat(), r, r, paint)
+            if (place == Place.apps) {                    // a stand-in for an app's page
+                paint.color = 0xFFCBD3DC.toInt()
+                for (i in 0 until 5) canvas.drawRoundRect(dp(18).toFloat(), dp(70 + i * 26).toFloat(), width - dp(if (i % 2 == 0) 18 else 80).toFloat(), dp(82 + i * 26).toFloat(), 6f, 6f, paint)
+            } else if (place == Place.home) {             // a stand-in for the icons
+                val n = 4; val s = dp(34); val gap = (width - n * s) / (n + 1f)
+                for (row in 0 until 2) for (i in 0 until n) {
+                    paint.color = intArrayOf(0xFF4F8DF7.toInt(), 0xFF39B37A.toInt(), 0xFFF2A33A.toInt(), 0xFFE0566F.toInt())[(i + row) % 4]
+                    val x = gap + i * (s + gap); val y = dp(96) + row * (s + dp(26)).toFloat()
+                    canvas.drawRoundRect(x, y, x + s, y + s, dp(9).toFloat(), dp(9).toFloat(), paint)
+                }
+            }
+            scene.layout(width, height, d * 0.8f, dp(16).toFloat(), r, pc)
+            scene.step(dt, Hub.gx, Hub.gy, pc, cfg)
+            painter.canvas = canvas
+            scene.draw(painter, pc, cfg, Hub.readings)
+            painter.canvas = null
+            postInvalidateDelayed(LightsWallpaper.FRAME_MS)
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        Hub.init(applicationContext)
+        d = resources.displayMetrics.density
+        if (intent.getBooleanExtra("selftest", false)) { selfTest(); }
+        if (intent.getStringExtra("place") == "apps") place = Place.apps
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(0xFF10151C.toInt()); fitsSystemWindows = true }
+        val chips = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER; setPadding(dp(12), dp(10), dp(12), dp(6)) }
+        root.addView(chips)
+        preview = Preview(this)
+        root.addView(preview, LinearLayout.LayoutParams(dp(210), dp(300)).apply { gravity = Gravity.CENTER_HORIZONTAL; bottomMargin = dp(8) })
+        list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), 0, dp(14), dp(24)) }
+        root.addView(ScrollView(this).apply { addView(list) }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        setContentView(root)
+        chipRow = chips
+        rebuild()
+    }
+
+    private lateinit var chipRow: LinearLayout
+
+    override fun onResume() { super.onResume(); Hub.acquire(); Hub.add(this); OverlayService.sync(this); rebuild() }
+    override fun onPause() { Hub.remove(this); Hub.release(); super.onPause() }
+    override fun onConfig() { rebuild() }
+    override fun onEffect(name: String, level: Double) = preview.scene.effect(name, level)
+    override fun onKnock(strength: Float) = preview.scene.knock(strength)
+
+    // ---- the pieces of the screen -------------------------------------------------------------------------------
+    private fun pill(text: String, on: Boolean, tap: () -> Unit) = TextView(this).apply {
+        this.text = text; textSize = 14f; setTextColor(if (on) 0xFF10151C.toInt() else 0xFFD5DCE5.toInt()); gravity = Gravity.CENTER
+        typeface = if (on) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+        background = GradientDrawable().apply { cornerRadius = dp(18).toFloat(); setColor(if (on) 0xFFFFD166.toInt() else 0xFF222B36.toInt()) }
+        setPadding(dp(14), dp(8), dp(14), dp(8)); minHeight = dp(40)
+        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { setMargins(dp(4), dp(4), dp(4), dp(4)) }
+        setOnClickListener { tap() }
+    }
+
+    private fun heading(t: String) = TextView(this).apply {
+        text = t; textSize = 12f; setTextColor(0xFF8A96A6.toInt()); typeface = Typeface.DEFAULT_BOLD; letterSpacing = 0.08f
+        setPadding(dp(4), dp(16), 0, dp(4))
+    }
+
+    private fun note(t: String) = TextView(this).apply { text = t; textSize = 13f; setTextColor(0xFFA9B4C2.toInt()); setPadding(dp(4), dp(4), dp(4), dp(6)) }
+
+    /** One row: a name, and the choices beside it. Tapping a choice sets it at once. */
+    private fun row(name: String, choices: List<String>, chosen: Int, pick: (Int) -> Unit) {
+        val r = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        r.addView(TextView(this).apply { text = name; textSize = 15f; setTextColor(Color.WHITE) }, LinearLayout.LayoutParams(dp(92), ViewGroup.LayoutParams.WRAP_CONTENT))
+        val opts = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        for ((i, c) in choices.withIndex()) opts.addView(pill(c, i == chosen) { pick(i); Hub.changed() })
+        r.addView(android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(opts) }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        list.addView(r)
+    }
+
+    private fun onOff(name: String, v: Boolean, set: (Boolean) -> Unit) = row(name, listOf("Off", "On"), if (v) 1 else 0) { set(it == 1) }
+
+    private fun slider(name: String, v: Double, set: (Double) -> Unit) {
+        val r = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; minimumHeight = dp(48) }
+        r.addView(TextView(this).apply { text = name; textSize = 15f; setTextColor(Color.WHITE) }, LinearLayout.LayoutParams(dp(92), ViewGroup.LayoutParams.WRAP_CONTENT))
+        r.addView(SeekBar(this).apply {
+            max = 100; progress = (v * 100).toInt()
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) { if (fromUser) set(p / 100.0) }
+                override fun onStartTrackingTouch(s: SeekBar?) {}
+                override fun onStopTrackingTouch(s: SeekBar?) { Hub.changed() }
+            })
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        list.addView(r)
+    }
+
+    private fun wallpaperSet(): Boolean = try {
+        WallpaperManager.getInstance(this).wallpaperInfo?.packageName == packageName
+    } catch (x: Exception) { false }
+
+    private fun button(t: String, tap: () -> Unit) = list.addView(pill(t, true, tap))
+
+    private fun rebuild() {
+        if (!::list.isInitialized) return
+        val cfg = Hub.cfg
+        chipRow.removeAllViews()
+        for ((p, t) in listOf(Place.home to "Home screen", Place.apps to "Over apps", Place.lock to "Lock screen"))
+            chipRow.addView(pill(t, p == place) { place = p; rebuild() })
+        list.removeAllViews()
+        preview.contentDescription = "Preview of the ${place.name} lights. The light switch in it works: hold it, then flick up or down."
+
+        when (place) {
+            Place.home -> {
+                if (!wallpaperSet()) {
+                    list.addView(note("The lights are a live wallpaper: they sit behind your icons. Android asks you to confirm it."))
+                    button("Set as wallpaper") { setWallpaper() }
+                }
+                list.addView(heading("LOOK"))
+                val looks = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                for ((k, t) in listOf("classic" to "Classic", "full" to "Full show", "quiet" to "Quiet", "meters" to "Meters"))
+                    looks.addView(pill(t, false) { cfg.applyLook(k); Hub.changed() })
+                list.addView(android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(looks) })
+                pieces(cfg.home, true)
+            }
+            Place.apps -> {
+                if (!Hub.canOverlay()) {
+                    list.addView(note("To show anything over other apps, Android needs you to allow it for BoostBar. Touches pass straight through; it never reads what is on screen."))
+                    button("Allow over other apps") {
+                        try { startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))) } catch (x: Exception) { }
+                    }
+                } else {
+                    list.addView(note("Shown over every app at up to 80% strength (Android's limit for things touches pass through). A notification stays up while it is on, with Hide for an hour."))
+                    if (cfg.hideUntil > System.currentTimeMillis()) button("Hidden for now. Show again") { cfg.hideUntil = 0; Hub.changed() }
+                }
+                pieces(cfg.apps, false)
+            }
+            Place.lock -> {
+                list.addView(note("The lock screen shows the wallpaper, so it needs BoostBar set as the wallpaper for the lock screen too."))
+                row("Lock screen", listOf("Same as home, dimmer", "Its own"), if (cfg.lockSame) 0 else 1) { cfg.lockSame = it == 0 }
+                if (!cfg.lockSame) pieces(cfg.lock, false)
+            }
+        }
+
+        list.addView(heading("FOR EVERY PLACE"))
+        onOff("Light switch", cfg.power) { cfg.power = it }
+        row("Pattern", LightPattern.values().map { it.title }, cfg.pattern.ordinal) { cfg.pattern = LightPattern.values()[it] }
+        row("Colours", LightPalette.values().map { it.title }, cfg.palette.ordinal) { cfg.palette = LightPalette.values()[it] }
+        slider("Speed", cfg.speed) { cfg.speed = it }
+        slider("Brightness", cfg.intensity) { cfg.intensity = it }
+        onOff("Sleigh bells", cfg.bells) { cfg.bells = it }
+        list.addView(note("A hard shake rings sleigh bells while the lights are on and the phone's ringer is on."))
+        onOff("Charging", cfg.charging) { cfg.charging = it }
+        list.addView(note("Plugging in sends a run of light along the string; full and low battery have their own."))
+        val tries = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        tries.addView(pill("Try the bells", false) { Hub.jingle() })
+        tries.addView(pill("Try plugging in", false) { preview.scene.effect("plug", 0.6) })
+        tries.addView(pill("Self-test", false) { showSelfTest() })
+        list.addView(android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(tries) })
+        list.addView(note("Widgets: add \"BoostBar switch\" or \"BoostBar controls\" from your home screen's widget list. There is also a Holiday lights tile for Quick Settings.\n\nBoostBar ${BuildConfig.VERSION_NAME}. The CPU meter shows how fast each core is running; Android does not let apps read how busy the whole phone is."))
+    }
+
+    private fun pieces(pc: Pieces, home: Boolean) {
+        list.addView(heading("PIECES"))
+        row("Lights", listOf("Off", "Top", "All round"), pc.lights) { pc.lights = it }
+        if (pc.lights == 2) onOff("Bottom edge", pc.bottom) { pc.bottom = it }
+        if (pc.lights != 0) onOff("Wires", pc.wires) { pc.wires = it }
+        onOff("Snow", pc.snow) { pc.snow = it }
+        onOff("Wall switch", pc.sw) { pc.sw = it }
+        onOff("Eyes", pc.eyes) { pc.eyes = it }
+        row("Network", listOf("Off", "Time chart", "Slim bar"), pc.net) { pc.net = it }
+        row("CPU speed", listOf("Off", "Bar graph", "Slim chart", "Boost gauge"), pc.cpu) { pc.cpu = it }
+        slider("Dimmer", pc.brightness) { pc.brightness = Math.max(0.15, it) }
+        if (home) list.addView(note("The wall switch: hold it for a moment, then flick up for on or down for off. Two quick taps also flip it."))
+    }
+
+    private fun setWallpaper() {
+        try {
+            startActivity(Intent(WallpaperManager.ACTION_CHANGE_LIVE_WALLPAPER)
+                .putExtra(WallpaperManager.EXTRA_LIVE_WALLPAPER_COMPONENT, ComponentName(this, LightsWallpaper::class.java)))
+        } catch (x: Exception) {
+            try { startActivity(Intent(WallpaperManager.ACTION_LIVE_WALLPAPER_CHOOSER)) } catch (y: Exception) {
+                AlertDialog.Builder(this).setMessage("This phone has no live wallpaper chooser, so the home screen lights cannot be set here. Lights over apps still work.").setPositiveButton("OK", null).show()
+            }
+        }
+    }
+
+    // ---- self-test ----------------------------------------------------------------------------------------------
+    /** The lights' own checks (the patterns against the Mac and Windows numbers among them), then drawing every
+     *  place on this phone's own canvas, and the settings through this phone's store. */
+    private fun runSelfTest(): Pair<List<String>, Boolean> {
+        val rep = LightsSelfTest.run()
+        val lines = ArrayList(rep.lines); var ok = rep.ok
+        fun check(name: String, f: () -> Boolean) {
+            val pass = try { f() } catch (x: Throwable) { lines.add("  $name: $x"); false }
+            lines.add((if (pass) "PASS " else "FAIL ") + name); if (!pass) ok = false
+        }
+        check("draws every place on this phone's canvas") {
+            val bmp = Bitmap.createBitmap(360, 760, Bitmap.Config.ARGB_8888)
+            val painter = CanvasPainter(); painter.canvas = Canvas(bmp)
+            val cfg = LightsConfig(); cfg.apps = Pieces(lights = 1, sw = true, eyes = true, net = 2, cpu = 3)
+            val rd = Readings(); rd.cores = floatArrayOf(0.2f, 0.9f, 0.4f, 0.6f)
+            var lit = 0
+            for (p in Place.values()) {
+                bmp.eraseColor(0)
+                val s = Scene(42); val pc = cfg.of(p)
+                s.layout(360, 760, 1f, 24f, 24f, pc)
+                repeat(30) { s.step(0.033, 0.2f, 0.9f, pc, cfg) }
+                s.draw(painter, pc, cfg, rd)
+                var n = 0
+                for (y in 0 until 760 step 4) for (x in 0 until 360 step 4) if (bmp.getPixel(x, y) != 0) n++
+                if (n > 50) lit++
+            }
+            lit == 3
+        }
+        check("settings survive this phone's store") {
+            val p = getSharedPreferences("selftest", Context.MODE_PRIVATE)
+            val a = LightsConfig(); a.applyLook("quiet"); a.apps = Pieces(lights = 2, cpu = 3); a.lockSame = false
+            val e = p.edit().clear(); for ((k, v) in a.toMap()) e.putString(k, v); e.commit()
+            val b = LightsConfig.fromMap(p.all.mapNotNull { (k, v) -> (v as? String)?.let { k to it } }.toMap())
+            p.edit().clear().commit()
+            b.toMap() == a.toMap()
+        }
+        check("the wallpaper, the layer over apps, both widgets and the tile are in this install") {
+            listOf(LightsWallpaper::class.java, OverlayService::class.java, SwitchWidget::class.java, PanelWidget::class.java, LightsTile::class.java, Control::class.java)
+                .all { c -> try { packageManager.getServiceInfo(ComponentName(this, c), 0); true } catch (x: Exception) {
+                    try { packageManager.getReceiverInfo(ComponentName(this, c), 0); true } catch (y: Exception) { false } } }
+        }
+        check("the switch needs a hold and then a flick, and a plain tap does nothing") {
+            var flips = 0; var last: Boolean? = null
+            val g = SwitchGesture(1f) { flips++; last = it }
+            val rect = floatArrayOf(10f, 10f, 60f, 60f)
+            fun ev(a: Int, y: Float, t: Long) = MotionEvent.obtain(0, t, a, 30f, y, 0)
+            g.touch(ev(MotionEvent.ACTION_DOWN, 40f, 1000), rect); g.touch(ev(MotionEvent.ACTION_UP, 40f, 1050), rect)        // a tap
+            val tapOnly = flips == 0
+            g.touch(ev(MotionEvent.ACTION_DOWN, 40f, 3000), rect); g.touch(ev(MotionEvent.ACTION_MOVE, 5f, 3050), rect)       // a flick with no hold
+            g.touch(ev(MotionEvent.ACTION_UP, 5f, 3060), rect)
+            val noHold = flips == 0
+            g.touch(ev(MotionEvent.ACTION_DOWN, 40f, 6000), rect); Hub.readings.armed = true                                  // held
+            g.touch(ev(MotionEvent.ACTION_MOVE, 5f, 6400), rect); g.touch(ev(MotionEvent.ACTION_UP, 5f, 6450), rect)
+            tapOnly && noHold && flips == 1 && last == true
+        }
+        lines.add(if (ok) "RESULT PASS" else "RESULT FAIL")
+        return lines to ok
+    }
+
+    private fun selfTest() {
+        Thread {
+            val (lines, _) = try { runSelfTest() } catch (x: Throwable) { listOf("  $x", "RESULT FAIL") to false }
+            for (l in lines) Log.i("BoostBarSelfTest", l)
+        }.start()
+    }
+
+    private fun showSelfTest() {
+        val (lines, ok) = runSelfTest()
+        AlertDialog.Builder(this).setTitle(if (ok) "Self-test passed" else "Self-test FAILED").setMessage(lines.joinToString("\n")).setPositiveButton("OK", null).show()
+    }
+}

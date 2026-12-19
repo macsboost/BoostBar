@@ -1,0 +1,293 @@
+// BoostBar for Android. Copyright (c) 2026 Mac McAlpine / MacsBoost. MIT License (see the LICENSE file at the top).
+package com.macsboost.boostbar
+
+import android.appwidget.AppWidgetManager
+import android.content.BroadcastReceiver
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioManager
+import android.media.AudioTrack
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.TrafficStats
+import android.os.BatteryManager
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.provider.Settings
+import android.util.Log
+import com.macsboost.boostbar.lights.LightsConfig
+import com.macsboost.boostbar.lights.Painter
+import com.macsboost.boostbar.lights.Readings
+import java.io.File
+import java.util.concurrent.CopyOnWriteArrayList
+
+/** Draws the lights' shapes on an Android Canvas. */
+class CanvasPainter : Painter {
+    var canvas: Canvas? = null
+    private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND }
+    private val path = Path()
+    private val box = RectF()
+
+    override fun polyline(pts: FloatArray, count: Int, width: Float, argb: Int) {
+        val c = canvas ?: return
+        if (count < 2) return
+        path.rewind(); path.moveTo(pts[0], pts[1])
+        for (i in 1 until count) path.lineTo(pts[i * 2], pts[i * 2 + 1])
+        stroke.color = argb; stroke.strokeWidth = width
+        c.drawPath(path, stroke)
+    }
+    override fun line(x0: Float, y0: Float, x1: Float, y1: Float, width: Float, argb: Int) {
+        stroke.color = argb; stroke.strokeWidth = width
+        canvas?.drawLine(x0, y0, x1, y1, stroke)
+    }
+    override fun circle(cx: Float, cy: Float, r: Float, argb: Int) { fill.color = argb; canvas?.drawCircle(cx, cy, r, fill) }
+    override fun oval(cx: Float, cy: Float, rx: Float, ry: Float, degrees: Float, argb: Int) {
+        val c = canvas ?: return
+        fill.color = argb; box.set(cx - rx, cy - ry, cx + rx, cy + ry)
+        if (degrees == 0f) { c.drawOval(box, fill); return }
+        c.save(); c.rotate(degrees, cx, cy); c.drawOval(box, fill); c.restore()
+    }
+    override fun rect(x: Float, y: Float, w: Float, h: Float, radius: Float, argb: Int) {
+        fill.color = argb; box.set(x, y, x + w, y + h)
+        canvas?.drawRoundRect(box, radius, radius, fill)
+    }
+}
+
+/** Everything the wallpaper, the layer over apps, the widgets and the settings screen share: the settings, the
+ *  meters' readings, which way is down, shakes, and the battery. The sensors and meters run only while something
+ *  that draws is showing. */
+object Hub {
+    const val TAG = "BoostBar"
+    val main = Handler(Looper.getMainLooper())
+    lateinit var app: Context
+        private set
+    @Volatile var cfg = LightsConfig()
+        private set
+    val readings = Readings()
+    @Volatile var gx = 0f
+    @Volatile var gy = 1f
+    private var started = false
+    private var users = 0
+    private val listeners = CopyOnWriteArrayList<Listener>()
+
+    interface Listener {
+        fun onConfig() {}
+        /** "plug", "unplug", "full", "low" or "jingle"; level is the battery, 0...1. */
+        fun onEffect(name: String, level: Double) {}
+        fun onKnock(strength: Float) {}
+    }
+
+    @Synchronized
+    fun init(c: Context) {
+        if (started) return
+        started = true
+        app = c.applicationContext
+        val p = app.getSharedPreferences("lights", Context.MODE_PRIVATE)
+        cfg = LightsConfig.fromMap(p.all.mapNotNull { (k, v) -> (v as? String)?.let { k to it } }.toMap())
+    }
+
+    fun add(l: Listener) { listeners.addIfAbsent(l) }
+    fun remove(l: Listener) { listeners.remove(l) }
+
+    /** Save the settings and tell everything that shows them. */
+    fun changed() {
+        val e = app.getSharedPreferences("lights", Context.MODE_PRIVATE).edit()
+        for ((k, v) in cfg.toMap()) e.putString(k, v)
+        e.apply()
+        for (l in listeners) try { l.onConfig() } catch (x: Exception) { }
+        Widgets.refresh(app)
+        OverlayService.sync(app)
+    }
+
+    fun setPower(on: Boolean) { if (cfg.power != on) { cfg.power = on; changed() } }
+
+    // ---- sensors and meters, on only while something is showing -------------------------------------------------
+    @Synchronized
+    fun acquire() { if (users++ == 0) main.post { startSampling() } }
+
+    @Synchronized
+    fun release() { if (--users <= 0) { users = 0; main.post { stopSampling() } } }
+
+    private var sampling = false
+    private var gravX = 0f; private var gravY = 9.81f; private var gravZ = 0f
+    private var lastShake = 0L; private var lastKnock = 0L
+    private val motion = object : SensorEventListener {
+        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+        override fun onSensorChanged(e: SensorEvent) {
+            val ax = e.values[0]; val ay = e.values[1]; val az = e.values[2]
+            gravX += (ax - gravX) * 0.12f; gravY += (ay - gravY) * 0.12f; gravZ += (az - gravZ) * 0.12f
+            // the screen's x runs right and its y runs down; the sensor reads +9.81 on whichever axis points up
+            gx = (-gravX / 9.81f).coerceIn(-1f, 1f); gy = (gravY / 9.81f).coerceIn(-1f, 1f)
+            val jolt = Math.sqrt(((ax - gravX) * (ax - gravX) + (ay - gravY) * (ay - gravY) + (az - gravZ) * (az - gravZ)).toDouble())
+            val now = SystemClock.uptimeMillis()
+            if (jolt > 15 && now - lastShake > 2500) {               // a hard shake
+                lastShake = now
+                for (l in listeners) l.onKnock(1f)
+                if (cfg.power && cfg.bells) jingle()
+            } else if (jolt > 4.5 && now - lastKnock > 350) {         // a knock or a bump
+                lastKnock = now
+                for (l in listeners) l.onKnock((jolt / 15).toFloat().coerceIn(0.15f, 0.7f))
+            }
+        }
+    }
+    private var lastRx = -1L; private var lastTx = -1L; private var peak = 50_000f
+    private val tick = object : Runnable {
+        override fun run() {
+            if (!sampling) return
+            sampleMeters()
+            main.postDelayed(this, 1000)
+        }
+    }
+    private val net = object : ConnectivityManager.NetworkCallback() {
+        override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+            readings.online = when {
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) -> 0
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL) -> 1      // a sign-in page
+                else -> 2
+            }
+        }
+        override fun onLost(network: Network) { readings.online = 2 }
+    }
+    private var lastLevel = -1; private var wasCharging = false
+    private val battery = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, i: Intent) {
+            if (i.action != Intent.ACTION_BATTERY_CHANGED) return
+            val scale = i.getIntExtra(BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1)
+            val level = i.getIntExtra(BatteryManager.EXTRA_LEVEL, 0) * 100 / scale
+            val charging = i.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0
+            if (lastLevel >= 0 && cfg.charging) {
+                val fx = when {
+                    charging && !wasCharging -> "plug"
+                    !charging && wasCharging -> "unplug"
+                    charging && level >= 100 && lastLevel < 100 -> "full"
+                    !charging && level <= 15 && lastLevel > 15 -> "low"
+                    else -> null
+                }
+                if (fx != null) for (l in listeners) l.onEffect(fx, level / 100.0)
+            }
+            lastLevel = level; wasCharging = charging
+        }
+    }
+
+    private fun startSampling() {
+        if (sampling) return
+        sampling = true
+        try {
+            val sm = app.getSystemService(Context.SENSOR_SERVICE) as SensorManager
+            sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)?.let { sm.registerListener(motion, it, SensorManager.SENSOR_DELAY_GAME) }
+        } catch (x: Exception) { Log.w(TAG, "no motion sensor", x) }
+        try {
+            (app.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager).registerDefaultNetworkCallback(net)
+        } catch (x: Exception) { Log.w(TAG, "no network callback", x) }
+        try { lastLevel = -1; app.registerReceiver(battery, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) } catch (x: Exception) { }
+        lastRx = -1
+        main.post(tick)
+    }
+
+    private fun stopSampling() {
+        if (!sampling) return
+        sampling = false
+        main.removeCallbacks(tick)
+        try { (app.getSystemService(Context.SENSOR_SERVICE) as SensorManager).unregisterListener(motion) } catch (x: Exception) { }
+        try { (app.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager).unregisterNetworkCallback(net) } catch (x: Exception) { }
+        try { app.unregisterReceiver(battery) } catch (x: Exception) { }
+    }
+
+    private val cpuMax = HashMap<Int, Float>(); private val cpuMin = HashMap<Int, Float>()
+    private fun readNumber(path: String): Float? = try { File(path).readText().trim().toFloat() } catch (x: Exception) { null }
+
+    /** Network rates from Android's own counters, and each core's speed (Android does not let an app read how busy
+     *  the whole processor is, so the CPU meter shows how fast each core is running between its slowest and fastest). */
+    private fun sampleMeters() {
+        val rx = TrafficStats.getTotalRxBytes(); val tx = TrafficStats.getTotalTxBytes()
+        if (lastRx >= 0 && rx >= lastRx && tx >= lastTx) {
+            val d = (rx - lastRx).toFloat(); val u = (tx - lastTx).toFloat()
+            peak = Math.max(50_000f, Math.max(peak * 0.97f, Math.max(d, u)))
+            readings.push(readings.down, d / peak); readings.push(readings.up, u / peak)
+        }
+        lastRx = rx; lastTx = tx
+        val n = Runtime.getRuntime().availableProcessors().coerceIn(1, 16)
+        val cores = FloatArray(n)
+        var got = 0; var sum = 0f
+        for (i in 0 until n) {
+            val base = "/sys/devices/system/cpu/cpu$i/cpufreq/"
+            val cur = readNumber(base + "scaling_cur_freq") ?: continue
+            val max = cpuMax.getOrPut(i) { readNumber(base + "cpuinfo_max_freq") ?: cur }
+            val min = cpuMin.getOrPut(i) { readNumber(base + "cpuinfo_min_freq") ?: 0f }
+            cores[i] = if (max > min) ((cur - min) / (max - min)).coerceIn(0f, 1f) else 0f
+            got++; sum += cores[i]
+        }
+        readings.cores = if (got > 0) cores else FloatArray(0)
+        readings.push(readings.cpuHistory, if (got > 0) sum / got else 0f)
+    }
+
+    // ---- sleigh bells ------------------------------------------------------------------------------------------
+    /** Made here, not a recording: a handful of small bells, each a few ringing tones that die away, shaken in a
+     *  quick uneven run. Silent unless the phone's ringer is on. */
+    fun jingle() {
+        try {
+            val am = app.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            if (am.ringerMode != AudioManager.RINGER_MODE_NORMAL) return
+            val rate = 22050
+            val n = (rate * 1.5).toInt()
+            val out = FloatArray(n)
+            val tones = doubleArrayOf(2093.0, 3270.0, 4410.0, 5870.0, 7040.0)
+            var seed = 12345L
+            fun rnd(): Double { seed = seed * 6364136223846793005L + 1442695040888963407L; return ((seed ushr 33) % 10000) / 10000.0 }
+            var at = 0.0
+            while (at < 1.15) {
+                val start = (at * rate).toInt(); val amp = 0.35 + 0.65 * rnd(); val detune = 0.97 + 0.06 * rnd()
+                for (i in 0 until (rate * 0.32).toInt()) {
+                    if (start + i >= n) break
+                    val t = i / rate.toDouble()
+                    var s = 0.0
+                    for ((k, f) in tones.withIndex()) s += Math.sin(2 * Math.PI * f * detune * t) * Math.exp(-t * (11 + 5 * k)) / (1 + k * 0.5)
+                    out[start + i] += (s * amp * Math.min(1.0, t * 900)).toFloat()
+                }
+                at += 0.09 + 0.07 * rnd()
+            }
+            val pcm = ShortArray(n) { (out[it] * 0.22f).coerceIn(-1f, 1f).times(32767).toInt().toShort() }
+            val track = AudioTrack.Builder()
+                .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
+                .setAudioFormat(AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT).setSampleRate(rate).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
+                .setTransferMode(AudioTrack.MODE_STATIC).setBufferSizeInBytes(n * 2).build()
+            track.write(pcm, 0, n)
+            track.play()
+            main.postDelayed({ try { track.release() } catch (x: Exception) { } }, 2200)
+            for (l in listeners) l.onEffect("jingle", 0.0)
+        } catch (x: Exception) {
+            Log.w(TAG, "no sleigh bells", x)
+        }
+    }
+
+    fun canOverlay() = Settings.canDrawOverlays(app)
+
+    fun statusBarHeight(c: Context): Float {
+        val id = c.resources.getIdentifier("status_bar_height", "dimen", "android")
+        return if (id > 0) c.resources.getDimension(id) else 24 * c.resources.displayMetrics.density
+    }
+
+    fun cornerRadius(c: Context): Float {
+        val id = c.resources.getIdentifier("rounded_corner_radius", "dimen", "android")
+        val r = if (id > 0) c.resources.getDimension(id) else 0f
+        return if (r > 0) r else 24 * c.resources.displayMetrics.density
+    }
+
+    fun component(c: Context, cls: Class<*>) = ComponentName(c, cls)
+    fun widgets(c: Context): AppWidgetManager = AppWidgetManager.getInstance(c)
+}
