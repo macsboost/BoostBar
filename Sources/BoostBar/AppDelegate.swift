@@ -323,6 +323,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let self, self.hoverTarget == .clipbridge, HoverPanel.shared.isVisible, let c = clipBridge.hoverContent() else { return }
             HoverPanel.shared.update(c)
         }
+        // a lights change made on another machine: apply it here as if it had been made in Settings
+        LightsSync.shared.onApplied = { [weak self] in
+            self?.applySettings()
+            NotificationCenter.default.post(name: .boostBarStateChanged, object: nil)
+        }
         clipBridge.setUp()
         #endif
         LightsController.shared.reading = { [weak self] m in self?.reading(BoostMetric(rawValue: m) ?? Prefs.boostMetric) ?? 0 }

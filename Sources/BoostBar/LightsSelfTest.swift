@@ -305,8 +305,91 @@ enum LightsSelfTest {
                   e(0) == 0 && e(1) == 1 && abs(e(0.5) - 0.5) < 1e-9 && e(0.05) < 0.01 && e(0.95) > 0.99
                   && abs(e(0.3) + e(0.7) - 1) < 1e-9 && (0..<100).allSatisfy { e(Double($0 + 1) / 100) >= e(Double($0) / 100) })
         }
+        syncChecks(check)
         print(fails == 0 ? "lights self-test: all passed" : "lights self-test: \(fails) FAILED")
         exit(fails == 0 ? 0 : 1)
+    }
+
+    // MARK: In step with other machines (LightsSync.swift; the same checks and numbers as Windows and Android)
+
+    private static func syncChecks(_ check: (String, Bool) -> Void) {
+        // the shared string: these numbers must come out the same on every platform
+        for (p, ms, want) in [(1, 25_000, 484_435_509), (0, 125_000, 385_356_785), (3, 601_500, 625_796_322), (6, 59_990, 528_581_350)] {
+            let got = SharedString.vector(pattern: p, afterMs: ms)
+            print("CHECK shared \(p) \(ms) \(got)")
+            check("shared string: pattern \(p) after \(ms) ms gives \(want) (got \(got))", got == want)
+        }
+        do {
+            let s = LightsState(n: 1, by: "a", pattern: 0, palette: 0, speed: 0.5, intensity: 0.7, seed: 77, t0: 5000)
+            let jump = SharedString(); jump.advance(s, groupNowMs: 705_000)
+            let walk = SharedString()
+            var t = 5000
+            while t < 705_000 { walk.advance(s, groupNowMs: t); t += 16 }
+            walk.advance(s, groupNowMs: 705_000)
+            check("shared string: a machine that joins late shows what one that ran all along does", jump.engine.checksum == walk.engine.checksum)
+        }
+        do {
+            let base = LightsState(n: 5, by: "b", pattern: 1, palette: 0, speed: 0.5, intensity: 0.7, seed: 9, t0: 1)
+            var older = base; older.n = 4; older.by = "z"
+            var tieHigh = base; tieHigh.by = "c"
+            var tieLow = base; tieLow.by = "a"
+            check("the newest change wins: the larger number, then the larger machine id",
+                  !older.newer(than: base) && tieHigh.newer(than: base) && !tieLow.newer(than: base) && !base.newer(than: base))
+            let back = LightsState(base.body)
+            check("a state goes out and comes back the same", back == base && LightsState(["k": "state", "n": 0]) == nil)
+        }
+        do {
+            // two machines whose clocks are 12.345 s apart, joined by a pretend link
+            final class Box { var s = LightsState(); var applied = 0; var sent: [[String: Any]] = []; var saved: String? }
+            var t = 2_000_000_000_000
+            let a = LightsSync(), b = LightsSync(), ba = Box(), bb = Box()
+            ba.s = LightsState(n: 0, by: "", on: true, pattern: 1, palette: 2, speed: 0.4, intensity: 0.8, seed: 0, t0: 0)
+            bb.s = LightsState(n: 0, by: "", on: true, pattern: 3, palette: 0, speed: 0.9, intensity: 0.3, seed: 0, t0: 0)
+            for (x, box, id, skew) in [(a, ba, "a", 0), (b, bb, "b", 12_345)] {
+                x.allowed = { true }; x.linked = { true }; x.hasLights = { true }; x.me = { id }
+                x.clock = { t + skew }
+                x.read = { box.s }
+                x.write = { box.s.on = $0.on; box.s.pattern = $0.pattern; box.s.palette = $0.palette; box.s.speed = $0.speed; box.s.intensity = $0.intensity }
+                x.onApplied = { box.applied += 1 }
+                x.load = { box.saved }; x.save = { box.saved = $0 }
+            }
+            // what is sent waits on the wire until it is delivered, so both can speak before either hears
+            var wire: [(to: LightsSync, from: String, body: [String: Any])] = []
+            func deliver() { while !wire.isEmpty { let m = wire.removeFirst(); m.to.receive(m.from, m.body) } }
+            a.send = { body, _ in ba.sent.append(body); wire.append((to: b, from: "a", body: body)) }
+            b.send = { body, _ in bb.sent.append(body); wire.append((to: a, from: "b", body: body)) }
+            a.peerUp("b"); b.peerUp("a"); deliver()
+            for _ in 0..<3 { t += 1000; a.tick(); b.tick(); deliver() }
+            check("both make a state when they meet, and both end on the one from the larger id",
+                  a.held == b.held && a.held.by == "b" && a.held.pattern == 3 && ba.s.pattern == 3 && ba.applied == 1 && bb.applied == 0)
+            check("each knows how far the other's clock is ahead", a.offset("b") == 12_345 && b.offset("a") == -12_345 && a.groupNow == b.groupNow)
+            t += 61_234
+            let ca = a.sharedChecksum(), cb = b.sharedChecksum()
+            var la = [LightEngine.Led](repeating: .init(), count: 200), lb = [LightEngine.Led](repeating: .init(), count: 150)
+            check("both show the same string at the same moment, bulb i showing shared bulb i mod 96",
+                  ca == cb && a.fill(&la) && b.fill(&lb) && la[5].c == la[101].c && la[5].b == la[101].b && la[37].c == lb[37].c && la[37].b == lb[37].b)
+            // a change on a: b takes it, and taking it sends nothing back
+            ba.sent = []; bb.sent = []
+            ba.s.pattern = 6; ba.s.on = false; ba.s.speed = 0.37
+            t += 1000; a.tick()
+            let made = ba.sent.filter { $0["k"] as? String == "state" }.count
+            deliver()
+            t += 1000; b.tick(); deliver(); b.tick(); a.tick(); deliver()
+            check("a change made here goes out once, and the other machine takes it",
+                  made == 1 && b.held == a.held && a.held.n == 2 && bb.s.pattern == 6 && !bb.s.on && abs(bb.s.speed - 0.37) < 1e-9 && bb.applied == 1)
+            check("taking an incoming change sends no change back", !bb.sent.contains { $0["k"] as? String == "state" } && ba.sent.filter { $0["k"] as? String == "state" }.count == 1)
+            // what is kept survives a restart; an older state from elsewhere is answered with ours
+            let c = LightsSync(), bc = Box()
+            c.allowed = { true }; c.linked = { true }; c.me = { "c" }; c.clock = { t }
+            c.load = { bb.saved }; c.save = { bc.saved = $0 }
+            c.read = { bc.s }; c.write = { _ in }
+            c.send = { body, _ in bc.sent.append(body) }
+            c.loadHeld()
+            var stale = c.held; stale.n = 1; stale.by = "zz"
+            c.receive("x", stale.body)
+            check("the held state is kept over a restart, and an older one is answered with it",
+                  c.held == b.held && bc.sent.count == 1 && LightsState(bc.sent[0]) == b.held)
+        }
     }
 
     // MARK: Pictures

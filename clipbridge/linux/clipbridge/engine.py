@@ -33,6 +33,7 @@ EAGER_FILE_COUNT = 500
 OFFER_MAX = 64 * 1024 ** 3              # most that one paste may fetch
 OFFER_FILE_COUNT = 20000
 CATCH_UP = 120.0                        # a copy this new is sent to a member that (re)connects: 2 minutes from the copy
+EXT_MAX = 1024                          # extension message bodies (PROTOCOL.md section 14): at most this many bytes
 MANIFEST_MAX = 64 * 1024 * 1024         # 0.4.20: room for a list of several hundred thousand files
 RICH_MAX = 2 * 1024 * 1024              # formatting (HTML and RTF together) beyond this is left out
 RICH_BLUETOOTH = 32 * 1024              # formatted text bigger than this goes as plain text over Bluetooth
@@ -328,6 +329,8 @@ class Engine:
         self.ble_links = {}           # peer_id -> times a Bluetooth link to it was made, for the stability check
         self.last_speed_note = None   # why the last speed test did not run, for the window
         self.role_override = {}       # peer_id -> (id of the member that connects over Bluetooth, until or 0 = until changed)
+        self.on_ext = None            # (peer_id, ns, body): another feature's small message (PROTOCOL.md section 14)
+        self.on_peer_up = None        # (peer_id): a member's session is up and it has said hello
         threading.Thread(target=self._keepalive, daemon=True).start()
         threading.Thread(target=self._where_loop, daemon=True).start()
 
@@ -368,6 +371,25 @@ class Engine:
         lan = [f"{ip}:{port}" for ip in portmap.local_addresses()] if port else []
         pub = self.portmap.address() if self.portmap and self.reachable_enabled() else None
         return {"t": "where", "lan": lan[:8], "pub": pub}
+
+    # ---- extensions (PROTOCOL.md section 14) -------------------------------------------------------------------
+    def send_ext(self, ns, body, to=None):
+        """Sends a small message of another feature of the app that hosts ClipBridge to one member (`to`), or to every
+        connected member. One link per member (the network's before Bluetooth). Nothing over 1024 bytes is sent."""
+        try:
+            raw = json.dumps(body, separators=(",", ":")).encode()
+        except (TypeError, ValueError):
+            return False
+        if len(raw) > EXT_MAX:
+            return False
+        with self.lock:
+            lists = [self.sessions.get(to, [])] if to is not None else list(self.sessions.values())
+        msg = {"t": "ext", "ns": ns, "b": body}
+        for ss in lists:
+            s = next((x for x in ss if x.kind == "network"), ss[0] if ss else None)
+            if s is not None:
+                threading.Thread(target=self._send_quiet, args=(s, msg), daemon=True).start()
+        return True
 
     def _send_where(self):
         msg = self.my_where()
@@ -1313,6 +1335,18 @@ class Engine:
                     lat["meta"]["ctr"] > hc or (lat["meta"]["ctr"] == hc and lat["meta"]["origin"] != ho)):
                 # newer, or made on the same counter while apart: the receiver keeps whichever was made later
                 threading.Thread(target=self._send_to_session, args=(s, lm, ld, None), daemon=True).start()
+            if self.on_peer_up:
+                try:
+                    self.on_peer_up(s.peer_id)
+                except Exception:
+                    pass
+        elif t == "ext":                            # another feature's small message (section 14)
+            b, ns = m.get("b"), m.get("ns")
+            if isinstance(b, dict) and isinstance(ns, str) and ns and self.on_ext:
+                try:
+                    self.on_ext(s.peer_id, ns, b)
+                except Exception:
+                    pass
         elif t == "start":
             size = int(m["size"])
             limit = LIMIT_NETWORK_MAX if s.kind == "network" else (

@@ -222,6 +222,17 @@ final class ClipBridgeHost: NSObject, EngineUI {
         self.dir = dir
         self.clip = clip; self.lan = lan; self.ble = ble; self.portmap = pm
         engine = e
+        // the holiday lights keep in step with the other machines over these sessions (LightsSync.swift); no controls
+        let sync = LightsSync.shared
+        sync.me = { [weak e] in e?.meId ?? "" }
+        sync.linked = { [weak self] in self?.running ?? false }
+        sync.send = { [weak e] body, to in e?.sendExt(LightsSync.ns, body, to: to) }
+        e.onPeerUp = { peer in DispatchQueue.main.async { LightsSync.shared.peerUp(peer) } }
+        e.onExt = { peer, ns, body in
+            guard ns == LightsSync.ns else { return }        // another feature's: not ours
+            DispatchQueue.main.async { LightsSync.shared.receive(peer, body) }
+        }
+        sync.attach()
         let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev"
         e.log(["what": "started", "note": "ClipBridge in BoostBar \(v), macOS \(ProcessInfo.processInfo.operatingSystemVersionString)"])
     }

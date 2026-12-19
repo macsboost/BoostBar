@@ -825,6 +825,7 @@ namespace BoostBar
             if (timer == null) { timer = new System.Windows.Forms.Timer { Interval = 33 }; timer.Tick += (s, e) => Step(); }
             FineTimer(Animating);
             timer.Interval = Animating ? 16 : 33; timer.Start();
+            LightsSync.Shared.Check();      // a change made here goes to the other machines
         }
 
         static LightScene Make(Screen s, double scale, LightLook look, LightScene.Span[] spans) =>
@@ -1083,7 +1084,9 @@ namespace BoostBar
                 else { gauge.Fill(frameLeds, mode); scaleBrightness = false; }
             }
             // Reduce Motion: the pattern holds still (the stream, DMX and the gauge still show what they're sent)
-            if (source == LightSource.Pattern) { if (!reduceMotion) Engine.Step(step); frameLeds = (Led[])Engine.Leds.Clone(); }
+            // in step with the other machines (LightsSync): every machine shows the same string, worked out from a shared clock
+            if (source == LightSource.Pattern && LightPrefs.Source == LightSource.Pattern && !reduceMotion && LightsSync.Shared.Fill(frameLeds)) { }
+            else if (source == LightSource.Pattern) { if (!reduceMotion) Engine.Step(step); frameLeds = (Led[])Engine.Leds.Clone(); }
 
             if (LightPrefs.Physics && !reduceMotion) { if (SwingAll(step) || (quiet >= 45 && PointerOverString())) moved = true; }
             else foreach (var d in displays) d.Scene.StillSwing();
@@ -1598,9 +1601,97 @@ namespace BoostBar
                 Check("DMX: four channels a bulb reads RGBW", d4[0].B == 1 && d4[1].C.Equals(new LRGB(255, 0, 0)));
             }
             catch (Exception e) { o.Add("FAIL exception " + e); fails++; }
+            try { SyncChecks(o, Check); } catch (Exception e) { o.Add("FAIL exception in the sync checks " + e); fails++; }
             o.Add(fails == 0 ? "lights self-test: all passed" : "lights self-test: " + fails + " FAILED");
             File.WriteAllLines(file, o);
             return fails == 0 ? 0 : 1;
+        }
+
+        // ---- in step with other machines (LightsSync.cs; the same checks and numbers as the Mac and Android) ----
+        sealed class SyncBox { public LightsState S = new LightsState(); public int Applied; public List<Dictionary<string, object>> Sent = new List<Dictionary<string, object>>(); public string Saved; }
+
+        static int States(List<Dictionary<string, object>> l) => l.Count(m => m.TryGetValue("k", out var k) && (k as string) == "state");
+
+        static void SyncChecks(List<string> o, Action<string, bool> Check)
+        {
+            // the shared string: these numbers must come out the same on every platform
+            foreach (var v in new[] { new long[] { 1, 25000, 484435509 }, new long[] { 0, 125000, 385356785 }, new long[] { 3, 601500, 625796322 }, new long[] { 6, 59990, 528581350 } })
+            {
+                var got = SharedString.Vector((int)v[0], v[1]);
+                o.Add("CHECK shared " + v[0] + " " + v[1] + " " + got);
+                Check("shared string: pattern " + v[0] + " after " + v[1] + " ms gives " + v[2] + " (got " + got + ")", got == v[2]);
+            }
+            {
+                var s = new LightsState { N = 1, By = "a", Pattern = 0, Palette = 0, Speed = 0.5, Intensity = 0.7, Seed = 77, T0 = 5000 };
+                var jump = new SharedString(); jump.Advance(s, 705000);
+                var walk = new SharedString();
+                for (long t = 5000; t < 705000; t += 16) walk.Advance(s, t);
+                walk.Advance(s, 705000);
+                Check("shared string: a machine that joins late shows what one that ran all along does", jump.Engine.Checksum == walk.Engine.Checksum);
+            }
+            {
+                var bs = new LightsState { N = 5, By = "b", Pattern = 1, Seed = 9, T0 = 1 };
+                var older = bs.Copy(); older.N = 4; older.By = "z";
+                var tieHigh = bs.Copy(); tieHigh.By = "c";
+                var tieLow = bs.Copy(); tieLow.By = "a";
+                Check("the newest change wins: the larger number, then the larger machine id",
+                      !older.NewerThan(bs) && tieHigh.NewerThan(bs) && !tieLow.NewerThan(bs) && !bs.NewerThan(bs));
+                var back = LightsState.From(Json.Parse(Json.Write(bs.Body())));
+                Check("a state goes out and comes back the same", back != null && back.Equal(bs) && LightsState.From(new Dictionary<string, object> { ["k"] = "state", ["n"] = 0 }) == null);
+            }
+            {
+                // two machines whose clocks are 12.345 s apart, joined by a pretend link
+                long now = 2000000000000;
+                LightsSync a = new LightsSync(), b = new LightsSync();
+                SyncBox ba = new SyncBox(), bb = new SyncBox();
+                ba.S = new LightsState { Pattern = 1, Palette = 2, Speed = 0.4, Intensity = 0.8 };
+                bb.S = new LightsState { Pattern = 3, Palette = 0, Speed = 0.9, Intensity = 0.3 };
+                var wire = new List<Tuple<LightsSync, string, Dictionary<string, object>>>();
+                void Deliver() { while (wire.Count > 0) { var m = wire[0]; wire.RemoveAt(0); m.Item1.Receive(m.Item2, m.Item3); } }
+                void Set(LightsSync x, SyncBox box, string id, long skew, LightsSync other)
+                {
+                    x.Allowed = () => true; x.Linked = () => true; x.HasLights = () => true; x.Me = () => id;
+                    x.Clock = () => now + skew;
+                    x.Read = () => box.S;
+                    x.Write = st => { box.S.On = st.On; box.S.Pattern = st.Pattern; box.S.Palette = st.Palette; box.S.Speed = st.Speed; box.S.Intensity = st.Intensity; };
+                    x.OnApplied = () => box.Applied++;
+                    x.Load = () => box.Saved; x.Save = t => box.Saved = t;
+                    // what is sent goes through JSON and waits on the wire, so both can speak before either hears
+                    x.Send = (body, to) => { box.Sent.Add(body); wire.Add(Tuple.Create(other, id, Json.Parse(Json.Write(body)))); };
+                }
+                Set(a, ba, "a", 0, b); Set(b, bb, "b", 12345, a);
+                a.PeerUp("b"); b.PeerUp("a"); Deliver();
+                for (var i = 0; i < 3; i++) { now += 1000; a.Tick(); b.Tick(); Deliver(); }
+                Check("both make a state when they meet, and both end on the one from the larger id",
+                      a.Held.Equal(b.Held) && a.Held.By == "b" && a.Held.Pattern == 3 && ba.S.Pattern == 3 && ba.Applied == 1 && bb.Applied == 0);
+                Check("each knows how far the other's clock is ahead", a.Offset("b") == 12345 && b.Offset("a") == -12345 && a.GroupNow == b.GroupNow);
+                now += 61234;
+                long ca = a.SharedChecksum(), cb = b.SharedChecksum();
+                Led[] la = new Led[200], lb = new Led[150];
+                Check("both show the same string at the same moment, bulb i showing shared bulb i mod 96",
+                      ca == cb && a.Fill(la) && b.Fill(lb) && la[5].C.Equals(la[101].C) && la[5].B == la[101].B && la[37].C.Equals(lb[37].C) && la[37].B == lb[37].B);
+                // a change on a: b takes it, and taking it sends nothing back
+                ba.Sent.Clear(); bb.Sent.Clear();
+                ba.S.Pattern = 6; ba.S.On = false; ba.S.Speed = 0.37;
+                now += 1000; a.Tick();
+                var made = States(ba.Sent);
+                Deliver();
+                now += 1000; b.Tick(); Deliver(); b.Tick(); a.Tick(); Deliver();
+                Check("a change made here goes out once, and the other machine takes it",
+                      made == 1 && b.Held.Equal(a.Held) && a.Held.N == 2 && bb.S.Pattern == 6 && !bb.S.On && Math.Abs(bb.S.Speed - 0.37) < 1e-9 && bb.Applied == 1);
+                Check("taking an incoming change sends no change back", States(bb.Sent) == 0 && States(ba.Sent) == 1);
+                // what is kept survives a restart; an older state from elsewhere is answered with it
+                var c = new LightsSync(); var bc = new SyncBox();
+                c.Allowed = () => true; c.Linked = () => true; c.Me = () => "c"; c.Clock = () => now;
+                c.Load = () => bb.Saved; c.Save = t => bc.Saved = t;
+                c.Read = () => bc.S; c.Write = st => { };
+                c.Send = (body, to) => bc.Sent.Add(body);
+                c.LoadHeld();
+                var stale = c.Held.Copy(); stale.N = 1; stale.By = "zz";
+                c.Receive("x", Json.Parse(Json.Write(stale.Body())));
+                Check("the held state is kept over a restart, and an older one is answered with it",
+                      c.Held.Equal(b.Held) && bc.Sent.Count == 1 && LightsState.From(bc.Sent[0]) != null && LightsState.From(bc.Sent[0]).Equal(b.Held));
+            }
         }
 
         static unsafe void Paste(LightScene scene, Graphics g, double y, double S)

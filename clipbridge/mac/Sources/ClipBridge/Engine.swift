@@ -658,7 +658,7 @@ final class Engine {
     /// Send an extension message to one member, or to every connected member. One link per member (the network's
     /// before Bluetooth). Bodies are kept small: nothing over 1024 bytes is sent.
     func sendExt(_ ns: String, _ body: [String: Any], to peer: String? = nil) {
-        guard let raw = try? JSONSerialization.data(withJSONObject: body), raw.count <= 1024 else { return }
+        guard JSONSerialization.isValidJSONObject(body), let raw = try? JSONSerialization.data(withJSONObject: body), raw.count <= 1024 else { return }
         lock.lock()
         let lists = peer.map { [sessions[$0] ?? []] } ?? Array(sessions.values)
         lock.unlock()
