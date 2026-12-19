@@ -26,6 +26,17 @@ object LightsSelfTest {
             val got = LightEngine.desktopRun(p)
             check("pattern ${p.name} matches the Mac and Windows (${LightEngine.DESKTOP_CHECKSUMS[p]})") { got == LightEngine.DESKTOP_CHECKSUMS[p] }
         }
+        // the shared string (for lights in step with the desktop): the numbers every platform must get
+        for ((pat, ms, want) in listOf(Triple(1, 25_000L, 484435509L), Triple(0, 125_000L, 385356785L), Triple(3, 601_500L, 625796322L), Triple(6, 59_990L, 528581350L))) {
+            val got = SharedString.vector(pat, ms)
+            check("shared string, pattern $pat after $ms ms ($want)") { got == want }
+        }
+        check("shared string: joining late lands on the same lights as running all along") {
+            val s = LightsState(n = 1, by = "a", pattern = 0, seed = 77, t0 = 5000)
+            val a = SharedString(); a.advance(s, 705_000)
+            val b = SharedString(); var t = 5000L; while (t < 705_000) { b.advance(s, t); t += 16 }; b.advance(s, 705_000)
+            a.engine.checksum == b.engine.checksum
+        }
         check("every pattern and palette keeps every bulb in range") {
             LightPattern.values().all { pat -> LightPalette.values().all { pal ->
                 val e = LightEngine(7); e.resize(45); e.pattern = pat; e.palette = pal
