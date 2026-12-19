@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">BoostBar</string>
+    <string name="wallpaper_name">BoostBar holiday lights</string>
+    <string name="wallpaper_about">Holiday lights that hang and swing round your home screen, with a wall switch, eyes and meters.</string>
+    <string name="tile_name">Holiday lights</string>
+    <string name="widget_switch">BoostBar switch</string>
+    <string name="widget_panel">BoostBar controls</string>
+    <string name="widget_switch_about">A wall switch for the holiday lights.</string>
+    <string name="widget_panel_about">The light switch, snow, over apps, hide for an hour, and the four looks.</string>
+</resources>
