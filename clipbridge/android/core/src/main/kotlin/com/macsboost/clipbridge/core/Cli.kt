@@ -1,0 +1,82 @@
+// ClipBridge for Android. Copyright 2026 Mac McAlpine and macsboost incorporated (https://macsboost.com).
+// PolyForm Noncommercial License 1.0.0; see ../NOTICE.md.
+package com.macsboost.clipbridge.core
+
+import java.io.File
+import kotlin.concurrent.thread
+
+/** The core on a computer, for the build:
+ *    selftest <vectors/v1.json>       every test vector, then pairing and syncing in this process
+ *    node <state dir> <name> [port]   one member on the loopback network, driven by lines on standard input and
+ *                                     answering with one JSON line per event (used by interop/interop.py, which
+ *                                     runs it against the Python reference) */
+object Cli {
+    @JvmStatic
+    fun main(args: Array<String>) {
+        when (args.getOrNull(0)) {
+            "selftest" -> {
+                val r = SelfTest.run(File(args[1]).readText())
+                println(r)
+                System.exit(if (r.ok) 0 else 1)
+            }
+            "node" -> node(File(args[1]), args[2], args.getOrNull(3)?.toInt() ?: Lan.PORT)
+            else -> { System.err.println("usage: selftest <v1.json> | node <dir> <name> [port]"); System.exit(2) }
+        }
+    }
+
+    private fun say(vararg kv: Pair<String, Any?>) = synchronized(System.out) { println(Json.write(linkedMapOf(*kv))); System.out.flush() }
+
+    private fun node(dir: File, name: String, port: Int) {
+        var pending: ((Boolean) -> Unit)? = null
+        val clip = object : Clip {
+            override fun writeText(text: String, html: String?, from: String) = say("ev" to "clip", "kind" to "text", "text" to text, "html" to html, "from" to from)
+            override fun writeImage(data: ByteArray, mime: String, from: String) =
+                say("ev" to "clip", "kind" to "image", "mime" to mime, "size" to data.size, "sha256" to C.hex(C.sha256(data)), "from" to from, "file" to false)
+            override fun writeImageFile(file: File, mime: String, from: String) {
+                val d = java.security.MessageDigest.getInstance("SHA-256")
+                file.inputStream().use { i -> val b = ByteArray(65536); while (true) { val n = i.read(b); if (n < 0) break; d.update(b, 0, n) } }
+                say("ev" to "clip", "kind" to "image", "mime" to mime, "size" to file.length(), "sha256" to C.hex(d.digest()), "from" to from, "file" to true)
+                file.delete()
+            }
+        }
+        val ui = object : Ui {
+            override fun joinRequest(peer: JObj, sas: String, respond: (Boolean) -> Unit) {
+                pending = respond
+                say("ev" to "join_request", "sas" to sas, "name" to peer.str("name"))
+            }
+            override fun removedFromGroup() = say("ev" to "removed")
+            override fun log(line: Map<String, Any?>) = say("ev" to "log", "line" to line)
+        }
+        val e = Engine(Store(FileStorage(File(dir, "$name.json")), name, "android"), clip, ui, File(dir, "$name-incoming"))
+        val lan = Lan(e, port, loopbackOnly = true)
+        say("ev" to "ready", "id" to e.myId, "tcp" to lan.tcpPort)
+        while (true) {
+            val line = readLine() ?: break
+            val a = line.trim().split(" ")
+            try {
+                when (a[0]) {
+                    "invite" -> say("ev" to "code", "code" to e.startInvite())
+                    "approve" -> pending?.invoke(a.getOrNull(1) != "no")
+                    "join" -> thread { say("ev" to "joined", "result" to e.join(a[1], 8.0) { sas, peer -> say("ev" to "sas", "sas" to sas, "name" to peer.str("name")) }) }
+                    "text" -> say("ev" to "said", "said" to e.clipboardText(String(C.unb64(a[1]), Charsets.UTF_8)))
+                    "image" -> {
+                        val data = ByteArray(a[2].toInt()) { (it * 131 + it / 251).toByte() }
+                        say("ev" to "said", "said" to e.clipboardImage(data, a[1], 640, 480), "sha256" to C.hex(C.sha256(data)))
+                    }
+                    "limit" -> { if (a[1] == "send") e.setSendLimitMb(a[2].toLong()) else e.setReceiveLimitMb(a[2].toLong()); say("ev" to "limit", "send" to e.sendLimitMb(), "receive" to e.receiveLimitMb()) }
+                    "status" -> say("ev" to "status", "members" to e.members().map { it.str("name") }, "linked" to e.linkedCount(),
+                        "group" to e.group?.str("id"), "ready" to e.holdReady().size, "tries" to e.hold?.tries)
+                    "remove" -> e.removeMember(e.members().first { it.str("name") == a[1] }.str("id"))
+                    "hold-open" -> { e.openHold(); say("ev" to "hold", "open" to true) }
+                    "hold-close" -> { e.closeHold(); say("ev" to "hold", "open" to false) }
+                    "hold-release" -> e.holdRelease(listOf(a[1].toInt(16), a[2].toInt(16)), a[3].toLong()) { r, note -> say("ev" to "hold_result", "result" to r, "note" to note) }
+                    "quit" -> break
+                }
+            } catch (x: Exception) {
+                say("ev" to "error", "error" to x.toString())
+            }
+        }
+        e.close()
+        System.exit(0)
+    }
+}

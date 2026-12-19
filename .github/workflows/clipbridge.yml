@@ -1,7 +1,8 @@
 name: ClipBridge Beta
 
-# Builds the three standalone ClipBridge test apps (clipbridge/) and runs their self-tests. Each must reproduce the
-# shared test messages in clipbridge/vectors/v1.json. The apps are uploaded as build artifacts; nothing is released.
+# Builds the three standalone ClipBridge test apps (clipbridge/) and the Android app, and runs their self-tests. Each
+# must reproduce the shared test messages in clipbridge/vectors/v1.json. The apps are uploaded as build artifacts;
+# nothing is released.
 on:
   workflow_dispatch:
   push:
@@ -152,3 +153,76 @@ jobs:
           path: |
             build/ClipBridge-Beta-Windows.zip
             build/clipbridge-win-render
+
+  # The Android app (clipbridge/android, Kotlin). Its core has no Android in it, so it is tested here on the JVM:
+  # the shared test messages, pairing and syncing in one process, then against the Python reference over the
+  # loopback network. The APK is a debug build, signed with a key made for this run; nothing is published.
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Install the reference's Python library
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q python3-cryptography
+      - name: Self-test (every shared test message, then pairing and syncing in one process)
+        working-directory: clipbridge/android
+        run: ./gradlew --no-daemon :core:selftest
+      - name: Interoperation with the reference (beacons, sessions, copies, code and key pairing)
+        working-directory: clipbridge/android
+        run: ./gradlew --no-daemon :core:interop
+      - name: Build the APK
+        working-directory: clipbridge/android
+        run: |
+          ./gradlew --no-daemon :app:assembleDebug
+          v=$(cat VERSION)
+          mkdir -p ../../build/clipbridge-android
+          cp app/build/outputs/apk/debug/app-debug.apk "../../build/clipbridge-android/ClipBridge-Android-$v-debug.apk"
+          ls -l ../../build/clipbridge-android
+      - uses: actions/upload-artifact@v4
+        with:
+          name: clipbridge-android
+          path: build/clipbridge-android/*.apk
+          if-no-files-found: error
+
+  # The same self-test inside the app, on Android itself (an emulator): the shared test messages with Android's own
+  # cryptography, the Keystore-sealed store and the picture provider. Android 10 is the oldest the app supports.
+  android-emulator:
+    needs: android
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [29, 34]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: clipbridge-android
+          path: apk
+      - name: Let the emulator use hardware acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Self-test in the app on Android (API ${{ matrix.api }})
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          arch: x86_64
+          target: default
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot
+          script: sh clipbridge/android/interop/device-selftest.sh apk/ClipBridge-Android-*-debug.apk
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: clipbridge-android-selftest-api${{ matrix.api }}
+          path: device-selftest.txt
+          if-no-files-found: ignore
