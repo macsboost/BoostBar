@@ -684,7 +684,9 @@ namespace ClipBridge
         /// The `where` note: where members can reach this machine directly (PROTOCOL.md section 8).
         public D MyWhere()
         {
-            var lan = ListenPort > 0 ? ClipBridge.PortMap.LocalAddresses().Take(8).Select(a => (object)$"{a}:{ListenPort}").ToList() : new List<object>();
+            // IPv4 (up to 8) first, then up to 4 IPv6 as [addr]:port, which receivers from before IPv6 drop
+            var lan = ListenPort > 0 ? ClipBridge.PortMap.LocalAddresses().Take(8).Select(a => (object)$"{a}:{ListenPort}")
+                .Concat(ClipBridge.PortMap.LocalAddresses6().Select(a => (object)$"[{a}]:{ListenPort}")).ToList() : new List<object>();
             var pub = ReachableEnabled ? PortMap?.Address : null;
             return new D { ["t"] = "where", ["lan"] = lan, ["pub"] = pub };
         }
@@ -728,16 +730,12 @@ namespace ClipBridge
             foreach (var s in targets) try { s.SendJson(w); } catch { }
         }
 
-        static bool AddrOk(string a)
-        {
-            if (a == null || a.Length >= 64) return false;
-            var p = a.Split(':');
-            return p.Length == 2 && p[0].Length > 0 && ushort.TryParse(p[1], out _);
-        }
+        static bool AddrOk(string a) => NetAddr.ParseHostPort(a) != null;
 
         void GotWhere(string mid, D m)
         {
-            var lan = ((m.TryGetValue("lan", out var lo) ? lo : null) as System.Collections.IEnumerable)?.Cast<object>().Select(x => x as string).Where(AddrOk).Take(8).ToList() ?? new List<string>();
+            var lan = ((m.TryGetValue("lan", out var lo) ? lo : null) as System.Collections.IEnumerable)?.Cast<object>().Select(x => x as string).Where(AddrOk).ToList() ?? new List<string>();
+            lan = lan.Where(x => !x.StartsWith("[")).Take(8).Concat(lan.Where(x => x.StartsWith("[")).Take(4)).ToList();
             var pub = m.Str("pub"); if (!AddrOk(pub)) pub = null;
             var addrs = Store.Get("addrs") as D ?? new D();
             var old = addrs.TryGetValue(mid, out var ov) ? ov as D : null;
@@ -754,18 +752,19 @@ namespace ClipBridge
             if (!HasSession(mid, "network")) DialWhere(mid);
         }
 
-        /// Tries a member's addresses from its last `where` note: the local ones first, then the public one.
+        /// Tries a member's addresses from its last `where` note: local IPv4, then local IPv6, then the public one.
         void DialWhere(string mid)
         {
             var lanT = Transports.OfType<Lan>().FirstOrDefault();
             var a = (Store.Get("addrs") as D)?.TryGetValue(mid, out var v) == true ? v as D : null;
             if (lanT == null || a == null) return;
             var list = ((a.TryGetValue("lan", out var l) ? l : null) as System.Collections.IEnumerable)?.Cast<object>().Select(x => x as string).ToList() ?? new List<string>();
+            list = list.Where(x => x != null && !x.StartsWith("[")).Concat(list.Where(x => x != null && x.StartsWith("["))).ToList();
             if (AddrOk(a.Str("pub"))) list.Add(a.Str("pub"));
-            foreach (var addr in list.Where(AddrOk))
+            foreach (var addr in list)
             {
-                var p = addr.Split(':');
-                lanT.Connect(p[0], int.Parse(p[1]));
+                var hp = NetAddr.ParseHostPort(addr);
+                if (hp != null) lanT.Connect(hp.Item1, hp.Item2);
             }
         }
 
