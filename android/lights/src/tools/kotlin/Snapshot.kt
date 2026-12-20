@@ -74,6 +74,10 @@ fun main(a: Array<String>) {
     picture(File(dir, "home-charging.png"), cfg.home, cfg, "home", fx = "plug")
     picture(File(dir, "home-clip.png"), cfg.home.copy().also { it.clip = true; it.lights = 1 }, cfg, "home", clip = 1, progress = 0.6f)
     picture(File(dir, "home-clip-paused.png"), cfg.home.copy().also { it.clip = true; it.lights = 1 }, cfg, "home", clip = 2)
+    for ((name, size) in listOf("home-bar-small.png" to 0.6, "home-bar-large.png" to 1.8)) {
+        val big = LightsConfig.fromMap(cfg.toMap()); big.barSize = size
+        picture(File(dir, name), big.home.copy().also { it.clip = true; it.lights = 1 }, big, "home", clip = 1)
+    }
     picture(File(dir, "home-offline-gauge.png"), cfg.home.copy().also { it.cpu = 3; it.net = 2; it.lights = 1 }, cfg, "home", online = 2)
     picture(File(dir, "apps-top.png"), Pieces(lights = 1, net = 2, cpu = 2), cfg, "apps")
     picture(File(dir, "lock.png"), cfg.of(Place.lock), cfg, "lock")

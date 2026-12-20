@@ -62,9 +62,11 @@ class SwitchGesture(private val density: Float, private val flip: (Boolean?) -> 
     companion object { const val HOLD_MS = 200L }
 }
 
-/** A long press inside a rectangle (the eyes: the About page; the meters: the app): held still for half a second. It
- *  fires while still held, with a little buzz, and a plain tap or a swipe does nothing. */
-class LongPressIn(private val density: Float, private val view: View? = null, private val act: () -> Unit) {
+/** A long press inside a rectangle (the eyes: the About page; the rest of the bar: the app's settings): held still
+ *  for half a second. It fires while still held, with a little buzz, and a plain tap or a swipe does nothing. A press
+ *  that starts inside one of `except` (the switch, the eyes, the paperclip) is left to them. */
+class LongPressIn(private val density: Float, private val view: View? = null, private val except: () -> List<FloatArray> = { emptyList() },
+                  private val act: () -> Unit) {
     private var x = 0f; private var y = 0f; private var armed = false
     private val fire = Runnable { if (armed) { armed = false; try { view?.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS) } catch (x: Exception) { }; act() } }
 
@@ -72,7 +74,8 @@ class LongPressIn(private val density: Float, private val view: View? = null, pr
     fun touch(e: MotionEvent, r: FloatArray): Boolean {
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                armed = r[2] > r[0] && e.x >= r[0] && e.x <= r[2] && e.y >= r[1] && e.y <= r[3]
+                fun inside(q: FloatArray) = q[2] > q[0] && e.x >= q[0] && e.x <= q[2] && e.y >= q[1] && e.y <= q[3]
+                armed = inside(r) && except().none { inside(it) }
                 if (armed) { x = e.x; y = e.y; Hub.main.removeCallbacks(fire); Hub.main.postDelayed(fire, HOLD_MS) }
             }
             MotionEvent.ACTION_MOVE -> if (armed && Math.hypot((e.x - x).toDouble(), (e.y - y).toDouble()) > 12 * density) { armed = false; Hub.main.removeCallbacks(fire) }
@@ -84,7 +87,7 @@ class LongPressIn(private val density: Float, private val view: View? = null, pr
     companion object { const val HOLD_MS = 500L }
 }
 
-/** Open BoostBar's own screen (a long press on the meters). */
+/** Open BoostBar's settings screen (a long press on the bar). */
 fun openApp(c: Context) {
     try { c.startActivity(Intent(c, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)) }
     catch (x: Exception) { Log.w(Hub.TAG, "the app could not be opened from here", x) }
@@ -118,7 +121,7 @@ class LightsWallpaper : WallpaperService() {
         private val frame = Runnable { draw() }
         private val clipTap = TapIn()
         private val eyesPress = LongPressIn(resources.displayMetrics.density) { Hub.openAbout(this@LightsWallpaper) }
-        private val metersPress = LongPressIn(resources.displayMetrics.density) { openApp(this@LightsWallpaper) }
+        private val barPress = LongPressIn(resources.displayMetrics.density, null, { listOf(scene.eyesRect, scene.switchRect, scene.clipRect) }) { openApp(this@LightsWallpaper) }
 
         override fun onCreate(surfaceHolder: SurfaceHolder?) {
             super.onCreate(surfaceHolder)
@@ -152,7 +155,7 @@ class LightsWallpaper : WallpaperService() {
             gesture.touch(e, scene.switchRect)
             if (clipTap.tap(e, scene.clipRect)) ClipHost.sendClipboard(this@LightsWallpaper)
             eyesPress.touch(e, scene.eyesRect)
-            metersPress.touch(e, scene.metersRect)
+            barPress.touch(e, scene.barRect)
             val w = Math.max(1, surfaceHolder.surfaceFrame.width()); val h = Math.max(1, surfaceHolder.surfaceFrame.height())
             Hub.readings.lookX = ((e.x - w / 2f) / (w / 2f)).coerceIn(-1f, 1f)          // the eyes follow the finger
             Hub.readings.lookY = ((e.y - scene.barBottom) / (h / 3f)).coerceIn(-1f, 1f)
@@ -297,14 +300,14 @@ class OverlayService : Service(), Hub.Listener {
     }
 
     /** Over apps, everything touch-able in the bar needs its own small window that takes touches (the layer itself
-     *  lets every touch through): the switch (hold, then flick), the eyes (long press: the About page) and the meters
-     *  (long press: the app). Each sits exactly over what it covers and goes when that isn't shown. */
+     *  lets every touch through): the switch (hold, then flick), the eyes (long press: the About page) and the rest of
+     *  the bar (long press: the app's settings). The bar's window comes first, so the switch's and the eyes' lie on top. Each sits exactly over what it covers and goes when that isn't shown. */
     private fun placePads() {
         val v = view ?: return
         val d = resources.displayMetrics.density
+        placePad("bar", v.scene.barRect) { LongPressIn(d, v, { listOf(v.scene.eyesRect, v.scene.switchRect) }) { openApp(this) }.let { g -> { e: MotionEvent, r: FloatArray -> g.touch(e, r) } } }
         placePad("switch", v.scene.switchRect) { SwitchGesture(d) { on -> Hub.setPower(on ?: !Hub.cfg.power) }.let { g -> { e: MotionEvent, r: FloatArray -> g.touch(e, r) } } }
         placePad("eyes", v.scene.eyesRect) { LongPressIn(d, v) { Hub.openAbout(this) }.let { g -> { e: MotionEvent, r: FloatArray -> g.touch(e, r) } } }
-        placePad("meters", v.scene.metersRect) { LongPressIn(d, v) { openApp(this) }.let { g -> { e: MotionEvent, r: FloatArray -> g.touch(e, r) } } }
     }
 
     private fun placePad(key: String, r: FloatArray, make: () -> (MotionEvent, FloatArray) -> Boolean) {

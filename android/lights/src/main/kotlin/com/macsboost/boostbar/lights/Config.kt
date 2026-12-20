@@ -35,6 +35,7 @@ class LightsConfig {
     var bells = true                                   // sleigh bells on a hard shake
     var bellSound = "ad"                               // "ad" (the bells with the ClipBridge line), "bells", or "custom"
     var bellName = ""                                  // the custom sound's file name, to show
+    var barSize = 1.0                                  // the bar's size, 0.6 ... 1.8 of normal
     var charging = true                                // the charging animations
     var sync = true                                    // keep the lights in step with the person's other machines
     var hideUntil = 0L                                 // over apps: hidden until this time (ms), "Hide for an hour"
@@ -64,7 +65,7 @@ class LightsConfig {
         m["pattern"] = pattern.name; m["palette"] = palette.name
         m["speed"] = speed.toString(); m["intensity"] = intensity.toString()
         m["bells"] = bells.toString(); m["charging"] = charging.toString(); m["sync"] = sync.toString(); m["hideUntil"] = hideUntil.toString()
-        m["bellSound"] = bellSound; m["bellName"] = bellName
+        m["bellSound"] = bellSound; m["bellName"] = bellName; m["barSize"] = barSize.toString()
         for ((k, p) in listOf("home" to home, "apps" to apps, "lock" to lock))
             m[k] = listOf(p.lights, if (p.bottom) 1 else 0, if (p.wires) 1 else 0, if (p.snow) 1 else 0, if (p.sw) 1 else 0,
                 if (p.eyes) 1 else 0, p.net, p.cpu, Math.round(p.brightness * 100), if (p.clip) 1 else 0).joinToString(",")
@@ -89,6 +90,7 @@ class LightsConfig {
             c.hideUntil = m["hideUntil"]?.toLongOrNull() ?: 0L
             c.bellSound = m["bellSound"]?.takeIf { it == "ad" || it == "bells" || it == "custom" } ?: c.bellSound
             c.bellName = m["bellName"] ?: ""
+            c.barSize = m["barSize"]?.toDoubleOrNull()?.coerceIn(0.6, 1.8) ?: c.barSize
             c.home = pieces("home", c.home); c.apps = pieces("apps", c.apps); c.lock = pieces("lock", c.lock)
             return c
         }

@@ -273,6 +273,10 @@ class MainActivity : Activity(), Hub.Listener {
             }
         }
 
+        list.addView(heading("BAR"))
+        slider("Bar size", (Hub.cfg.barSize - 0.6) / 1.2) { Hub.cfg.barSize = 0.6 + it * 1.2; preview.invalidate() }
+        list.addView(note("The preview above shows the size as you slide. Long press the eyes for the About page, or anywhere else on the bar for these settings."))
+
         list.addView(heading("FOR EVERY PLACE"))
         onOff("Light switch", cfg.power) { cfg.power = it }
         row("Pattern", LightPattern.values().map { it.title }, cfg.pattern.ordinal) { cfg.pattern = LightPattern.values()[it] }
@@ -303,7 +307,15 @@ class MainActivity : Activity(), Hub.Listener {
         tries.addView(pill("Try plugging in", false) { preview.scene.effect("plug", 0.6) })
         tries.addView(pill("Self-test", false) { showSelfTest() })
         list.addView(android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(tries) })
+        val about = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        about.addView(pill("About BoostBar", false) { Hub.openAbout(this) })
+        about.addView(pill("Release notes", false) { openReleaseNotes() })
+        list.addView(android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(about) })
         list.addView(note("Widgets: add \"BoostBar switch\" or \"BoostBar controls\" from your home screen's widget list. There is also a Holiday lights tile for Quick Settings.\n\nBoostBar ${BuildConfig.VERSION_NAME}. The CPU meter shows how fast each core is running; Android does not let apps read how busy the whole phone is."))
+    }
+
+    private fun openReleaseNotes() {
+        try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/macsboost/BoostBar/releases"))) } catch (x: Exception) { }
     }
 
     // ---- your own bell sound ---------------------------------------------------------------------------------
