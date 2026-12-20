@@ -5,14 +5,18 @@
 #           layout, motion, drawing and settings; then pictures of what the phone draws, and the APK.
 # emulator: the same self-test inside the app on Android itself (10, the oldest supported, and 14), drawing on
 #           Android's own canvas, with a screenshot of the app.
-#
-# Nothing is published from here: the APK is a build artifact only.
+# release:  on main only, after both of the above: builds the release APK signed with the BoostBar key (repository
+#           secrets ANDROID_KEYSTORE_BASE64 and ANDROID_KEYSTORE_PASSWORD) and puts BoostBar-Android.apk and its
+#           .sha256 on the GitHub release for the desktop VERSION (scripts/release-draft.sh: a draft until Publish
+#           Release publishes it; added to that release if it is already published and has no APK yet). Without the
+#           secrets it attaches nothing. Pull requests only build and test.
 name: BoostBar Android
 
 on:
   push:
     branches: [main]
-    paths: ['android/**', 'clipbridge/android/core/**', 'clipbridge/vectors/**', '.github/workflows/android.yml']
+    # VERSION too: a new desktop release gets the Android app as well
+    paths: ['android/**', 'clipbridge/android/core/**', 'clipbridge/vectors/**', '.github/workflows/android.yml', 'VERSION']
   pull_request:
     paths: ['android/**', 'clipbridge/android/core/**', 'clipbridge/vectors/**', '.github/workflows/android.yml']
   workflow_dispatch:
@@ -96,3 +100,48 @@ jobs:
             device-clipbridge-selftest.txt
             device-screen.png
           if-no-files-found: ignore
+
+  release:
+    needs: [lights, emulator]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: write
+    concurrency: android-release
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Build the signed release APK
+        id: build
+        working-directory: android
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${KEYSTORE_BASE64:-}" || -z "${KEYSTORE_PASSWORD:-}" ]]; then
+            echo "::notice::No Android signing key (ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD): nothing attached to the release."
+            echo "signed=no" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/boostbar.jks"
+          export BOOSTBAR_KEYSTORE="$RUNNER_TEMP/boostbar.jks" BOOSTBAR_KEYSTORE_PASSWORD="$KEYSTORE_PASSWORD"
+          ./gradlew --no-daemon :app:assembleRelease
+          rm -f "$RUNNER_TEMP/boostbar.jks"
+          apk=app/build/outputs/apk/release/app-release.apk
+          [[ -f "$apk" ]] || { echo "::error::No signed APK was made."; exit 1; }
+          tools="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
+          "$tools/apksigner" verify --print-certs "$apk" | head -3
+          mkdir -p ../build/release
+          cp "$apk" ../build/release/BoostBar-Android.apk
+          (cd ../build/release && sha256sum BoostBar-Android.apk > BoostBar-Android.apk.sha256 && cat BoostBar-Android.apk.sha256)
+          echo "Android $(cat VERSION) for the desktop release v$(tr -d '[:space:]' < ../VERSION)"
+          echo "signed=yes" >> "$GITHUB_OUTPUT"
+      - name: Put it on the release
+        if: steps.build.outputs.signed == 'yes'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./scripts/release-draft.sh --wait 60 "v$(tr -d '[:space:]' < VERSION)" build/release/BoostBar-Android.apk build/release/BoostBar-Android.apk.sha256
