@@ -65,6 +65,32 @@ class CanvasPainter : Painter {
         fill.color = argb; box.set(x, y, x + w, y + h)
         canvas?.drawRoundRect(box, radius, radius, fill)
     }
+    override fun polygon(pts: FloatArray, count: Int, argb: Int) {
+        val c = canvas ?: return
+        if (count < 3) return
+        path.rewind(); path.moveTo(pts[0], pts[1])
+        for (i in 1 until count) path.lineTo(pts[i * 2], pts[i * 2 + 1])
+        path.close(); fill.color = argb; c.drawPath(path, fill)
+    }
+    private val shade = Paint(Paint.ANTI_ALIAS_FLAG)
+    override fun gradientOval(cx: Float, cy: Float, rx: Float, ry: Float, top: Int, bottom: Int) {
+        shade.shader = android.graphics.LinearGradient(cx, cy - ry, cx, cy + ry, top, bottom, android.graphics.Shader.TileMode.CLAMP)
+        box.set(cx - rx, cy - ry, cx + rx, cy + ry); canvas?.drawOval(box, shade)
+    }
+    override fun strokeOval(cx: Float, cy: Float, rx: Float, ry: Float, width: Float, argb: Int) {
+        stroke.color = argb; stroke.strokeWidth = width; box.set(cx - rx, cy - ry, cx + rx, cy + ry); canvas?.drawOval(box, stroke)
+    }
+    private val clipPath = Path()
+    override fun clipOval(cx: Float, cy: Float, rx: Float, ry: Float) {
+        val c = canvas ?: return
+        c.save(); clipPath.rewind(); clipPath.addOval(cx - rx, cy - ry, cx + rx, cy + ry, Path.Direction.CW); c.clipPath(clipPath)
+    }
+    override fun unclip() { try { canvas?.restore() } catch (x: Exception) { } }
+    private val type = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER; typeface = android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD) }
+    override fun text(s: String, cx: Float, cy: Float, size: Float, argb: Int) {
+        type.color = argb; type.textSize = size
+        canvas?.drawText(s, cx, cy - (type.ascent() + type.descent()) / 2, type)
+    }
 }
 
 /** Everything the wallpaper, the layer over apps, the widgets and the settings screen share: the settings, the
@@ -146,7 +172,7 @@ object Hub {
             }
         }
     }
-    private var lastRx = -1L; private var lastTx = -1L; private var peak = 50_000f
+    private var lastRx = -1L; private var lastTx = -1L; private var peak = 50_000f; private var fastDown = 0
     private val tick = object : Runnable {
         override fun run() {
             if (!sampling) return
@@ -164,7 +190,9 @@ object Hub {
         }
         override fun onLost(network: Network) { readings.online = 2 }
     }
-    private var lastLevel = -1; private var wasCharging = false
+    private var lastLevel = -1; private var wasCharging = false; private var batteryTemp = 0.0
+    /** When the screen (wallpaper or bar) was last touched, for the eyes' sleepy, bored and startled moods. */
+    @Volatile var lastTouch = SystemClock.uptimeMillis()
     private val battery = object : BroadcastReceiver() {
         override fun onReceive(context: Context, i: Intent) {
             if (i.action != Intent.ACTION_BATTERY_CHANGED) return
@@ -182,6 +210,8 @@ object Hub {
                 if (fx != null) for (l in listeners) l.onEffect(fx, level / 100.0)
             }
             lastLevel = level; wasCharging = charging
+            readings.battery = level; readings.charging = charging
+            batteryTemp = i.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) / 10.0
         }
     }
 
@@ -220,8 +250,18 @@ object Hub {
             val d = (rx - lastRx).toFloat(); val u = (tx - lastTx).toFloat()
             peak = Math.max(50_000f, Math.max(peak * 0.97f, Math.max(d, u)))
             readings.push(readings.down, d / peak); readings.push(readings.up, u / peak)
+            readings.pushRates(u.toDouble(), d.toDouble())              // bytes a second, as the Mac's meter keeps
+            // a big download just finished (10 s or more over 1 MB/s, then quiet): happy, as on the Mac
+            if (d > 1_000_000f) fastDown++ else { if (d < 100_000f && fastDown >= 10) for (l in listeners) l.onEffect("happy", 1.0); if (d < 100_000f) fastDown = 0 }
         }
         lastRx = rx; lastTx = tx
+        readings.wall = System.currentTimeMillis() / 1000.0
+        readings.idle = (SystemClock.uptimeMillis() - lastTouch) / 1000.0
+        // running hot: Android's own thermal status where it has one (Android 10+), else a warm battery
+        readings.hot = try {
+            val pm = app.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
+            pm.currentThermalStatus >= android.os.PowerManager.THERMAL_STATUS_SEVERE || batteryTemp >= 45.0
+        } catch (x: Throwable) { batteryTemp >= 45.0 }
         val n = Runtime.getRuntime().availableProcessors().coerceIn(1, 16)
         val cores = FloatArray(n)
         var got = 0; var sum = 0f
@@ -317,7 +357,56 @@ object Hub {
     // ---- the About page ----------------------------------------------------------------------------------------
     /** A long press on the eyes: MacsBoost's About page in the browser (the Amazon shop button and the energy drink
      *  tip live on that page, not in the app). */
+    /** Steps a second for the lights, the snow and the eyes: 30, as on the Mac; 15 in battery saver. */
+    fun frameRate(): Double = try {
+        if ((app.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager).isPowerSaveMode) 15.0 else 30.0
+    } catch (x: Exception) { 30.0 }
+
+    /** What the eyes need from the phone that the drawing can't know: the month, for the Santa hat. */
+    fun dressEyes(s: com.macsboost.boostbar.lights.Scene) { s.eyes.month = java.util.Calendar.getInstance().get(java.util.Calendar.MONTH) + 1 }
+
+    // ---- the photo behind the lights (Settings ▸ Background) ------------------------------------------------------
+    fun photoFile(): File = File(app.filesDir, "backdrop.jpg")
+    private var photo: android.graphics.Bitmap? = null; private var photoStamp = 0L
+    private val photoPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+    private val photoSrc = android.graphics.Rect(); private val photoDst = RectF()
+
+    /** Fill the screen with the person's photo, centre-cropped and dimmed, when one is chosen; false if none. */
+    fun drawBackdrop(c: Canvas, lock: Boolean): Boolean {
+        if (!cfg.photo) return false
+        val f = photoFile()
+        if (!f.exists()) return false
+        if (photo == null || f.lastModified() != photoStamp) {
+            photoStamp = f.lastModified()
+            photo = try { android.graphics.BitmapFactory.decodeFile(f.path) } catch (x: Throwable) { null }
+        }
+        val b = photo ?: return false
+        val k = Math.max(c.width.toFloat() / b.width, c.height.toFloat() / b.height)
+        val sw = (c.width / k).toInt(); val sh = (c.height / k).toInt()
+        photoSrc.set((b.width - sw) / 2, (b.height - sh) / 2, (b.width + sw) / 2, (b.height + sh) / 2)
+        photoDst.set(0f, 0f, c.width.toFloat(), c.height.toFloat())
+        c.drawBitmap(b, photoSrc, photoDst, photoPaint)
+        val dim = (cfg.photoDim / 100.0 + if (lock) 0.25 else 0.0).coerceIn(0.0, 0.85)
+        c.drawColor(((dim * 255).toInt() shl 24))
+        return true
+    }
+
+    /** Copy a picked photo in, scaled to at most 2560 px on its long side, so it keeps working if the original moves. */
+    fun takePhoto(uri: android.net.Uri): Boolean = try {
+        val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        app.contentResolver.openInputStream(uri)?.use { android.graphics.BitmapFactory.decodeStream(it, null, opts) }
+        var sample = 1
+        while (Math.max(opts.outWidth, opts.outHeight) / sample > 2560) sample *= 2
+        val bmp = app.contentResolver.openInputStream(uri)?.use { android.graphics.BitmapFactory.decodeStream(it, null, android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }) }
+        if (bmp == null) false else {
+            val tmp = File(app.filesDir, "backdrop.tmp")
+            tmp.outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, it) }
+            tmp.renameTo(photoFile()); photo = null; true
+        }
+    } catch (x: Exception) { Log.w(TAG, "photo not taken", x); false }
+
     fun openAbout(c: Context) {
+        for (l in listeners) l.onEffect("hearts", 1.0)          // the tip page: hearts, as the Mac's tip button
         val url = "https://biz-cord.com/boostbar/about.html?ref=boostbar&from=app&platform=android&v=" + BuildConfig.VERSION_NAME
         try {
             c.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))

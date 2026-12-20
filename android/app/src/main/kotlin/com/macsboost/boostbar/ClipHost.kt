@@ -118,6 +118,15 @@ object ClipHost : Bridge.Listener, Hub.Listener {
     // the paperclip in the bar
     override fun onState() {
         val e = Bridge.engine
+        val isOn = on(Hub.app)
+        Hub.readings.clipOn = isOn
+        // ClipBridge on: the paperclip goes on every bar (once; after that it is the person's own setting, as on the Mac)
+        if (isOn && !Hub.cfg.clipDefaulted) {
+            val c = Hub.cfg
+            c.home.clip = true; c.apps.clip = true; c.lock.clip = true; c.clipDefaulted = true
+            Hub.main.post { Hub.changed() }
+        }
+        if (!isOn && Hub.cfg.clipDefaulted) { Hub.cfg.clipDefaulted = false; Hub.main.post { Hub.changed() } }   // on again: on again
         Hub.readings.clip = when {
             e == null || !on(Hub.app) || e.group == null -> 0
             e.paused -> 2

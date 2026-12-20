@@ -13,6 +13,13 @@ object LightsSelfTest {
         override fun circle(cx: Float, cy: Float, r: Float, argb: Int) = ok(cx, cy, r)
         override fun oval(cx: Float, cy: Float, rx: Float, ry: Float, degrees: Float, argb: Int) = ok(cx, cy, rx, ry, degrees)
         override fun rect(x: Float, y: Float, w: Float, h: Float, radius: Float, argb: Int) = ok(x, y, w, h)
+        override fun polygon(pts: FloatArray, count: Int, argb: Int) = ok(*pts.copyOf(count * 2))
+        override fun gradientOval(cx: Float, cy: Float, rx: Float, ry: Float, top: Int, bottom: Int) = ok(cx, cy, rx, ry)
+        override fun strokeOval(cx: Float, cy: Float, rx: Float, ry: Float, width: Float, argb: Int) = ok(cx, cy, rx, ry)
+        override fun clipOval(cx: Float, cy: Float, rx: Float, ry: Float) { clips++; ok(cx, cy, rx, ry) }
+        override fun unclip() { clips-- }
+        override fun text(s: String, cx: Float, cy: Float, size: Float, argb: Int) = ok(cx, cy, size)
+        var clips = 0
     }
 
     fun run(): Report {
@@ -167,6 +174,28 @@ object LightsSelfTest {
             same && c.of(Place.lock).eyes && c.of(Place.lock).lights == 1
         }
         check("nothing is drawn over other apps until it is chosen") { !LightsConfig().apps.anything }
+        check("the snow and lights step 30 times a second, whatever the frames do (15 in battery saver)") {
+            val pc = Pace(); var steps = 0; var t = 0.0
+            val rnd = LRand(3)
+            while (t < 10.0) { steps += pc.due(t); t += 0.008 + rnd.next() * 0.05 }       // ragged frames, 8 to 58 ms apart
+            val slow = Pace(15.0); var s2 = 0; var t2 = 0.0
+            while (t2 < 10.0) { s2 += slow.due(t2); t2 += slow.delayMs(t2) / 1000.0 }
+            Math.abs(steps - 300) <= 3 && Math.abs(s2 - 150) <= 2
+        }
+        check("the eyes take the Mac's moods: angry after 20 s of a busy CPU, sad offline, happy on the charger") {
+            val e = Eyes(); val r = Readings(); r.cores = floatArrayOf(0.95f, 0.95f); r.battery = 80; r.charging = false
+            val tr = e.travel()
+            var alarmed = false
+            for (i in 0 until 30 * 3) { e.step(1.0 / 30, r, tr[0], tr[1], 0f); if (e.face.pupilScale < 0.6f) alarmed = true }
+            r.cores = floatArrayOf(0.85f, 0.85f)
+            for (i in 0 until 30 * 20) e.step(1.0 / 30, r, tr[0], tr[1], 0f)
+            val angry = e.face.slant > 0.25f
+            r.cores = floatArrayOf(0.1f); for (i in 0 until 30 * 3) e.step(1.0 / 30, r, tr[0], tr[1], 0f)
+            r.online = 2; for (i in 0 until 30 * 2) e.step(1.0 / 30, r, tr[0], tr[1], 0f)
+            val sad = e.face.slant < -0.25f
+            r.online = 0; r.charging = true; for (i in 0 until 30) e.step(1.0 / 30, r, tr[0], tr[1], 0f)
+            alarmed && angry && sad && e.face.smile
+        }
         lines.add(if (ok) "PASS lights self-test" else "FAIL lights self-test")
         return Report(lines, ok)
     }

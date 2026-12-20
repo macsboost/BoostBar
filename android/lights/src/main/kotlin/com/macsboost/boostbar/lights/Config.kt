@@ -10,7 +10,7 @@ class Pieces(
     var sw: Boolean = false,          // the mini wall switch in the bar
     var eyes: Boolean = false,
     var net: Int = 0,                 // 0 off, 1 time chart, 2 slim bar
-    var cpu: Int = 0,                 // 0 off, 1 bar graph (a bar per core), 2 slim chart, 3 boost gauge
+    var cpu: Int = 0,                 // 0 off, 1 bar graph (a bar per core), 2 slim bar, 3 boost gauge (the Mac's three)
     var brightness: Double = 1.0,
     var clip: Boolean = false         // ClipBridge's paperclip in the bar
 ) {
@@ -41,6 +41,54 @@ class LightsConfig {
     var sync = true                                    // keep the lights in step with the person's other machines
     var hideUntil = 0L                                 // over apps: hidden until this time (ms), "Hide for an hour"
 
+    // the Mac's bulb settings (LightPrefs in Lights.swift), the same ranges and defaults
+    var retro = false                                  // Style: realistic or 8-bit retro
+    var warmWhite = false                              // warm-white bulbs: a fourth, warm white light makes the white
+    var glass = 85.0                                   // Bulb glass, 0...100 %: lower lets the background show through
+    var transparency = 0.0                             // 0...90 %: fades the whole string, wire and glow included
+    var glow = 70.0                                    // 0...100 %
+    var bulbSize = 100.0                               // 60...160 %
+    var spacing = 100.0                                // 60...200 %
+    var droop = 14.0                                   // Droop between hooks, 0...30
+    var filament = 0.25                                // Filament glow, 0...1 s (LEDs and the strip switch at once)
+    var plate = -0.6                                   // the meters' Backdrop, -1 black ... 1 white (the Mac's default)
+    // snow, as on the Mac
+    var snowOwnSwitch = false                          // on: snow is its own switch and falls with the lights off
+    var snowAmount = 2                                 // 1 light, 2 medium, 3 heavy
+    // the wallpaper's background
+    var photo = false                                  // the person's own photo under the lights and snow
+    var photoDim = 25.0                                // 0...60 %
+    var clipDefaulted = false                          // the paperclip was put on every bar once when ClipBridge went on
+    // the eyes, as the Mac's Settings ▸ Eyes
+    var eyeSize = 1                                    // 0 small, 1 medium, 2 large
+    var googly = true
+    var eyeBlink = true
+    var santa = 0                                      // the Santa hat: 0 in December, 1 always, 2 never
+    var moodsOff = ""                                  // the moods switched off, by name, comma-separated
+
+    /** The number settings, by name, for storing. */
+    fun nums(): Map<String, Double> = linkedMapOf("glass" to glass, "transparency" to transparency, "glow" to glow, "bulbSize" to bulbSize,
+        "spacing" to spacing, "droop" to droop, "filament" to filament, "plate" to plate, "photoDim" to photoDim)
+
+    /** Set one number setting, kept in its range. */
+    fun setNum(k: String, v: Double) {
+        when (k) {
+            "glass" -> glass = v.coerceIn(0.0, 100.0); "transparency" -> transparency = v.coerceIn(0.0, 90.0)
+            "glow" -> glow = v.coerceIn(0.0, 100.0); "bulbSize" -> bulbSize = v.coerceIn(60.0, 160.0)
+            "spacing" -> spacing = v.coerceIn(60.0, 200.0); "droop" -> droop = v.coerceIn(0.0, 30.0)
+            "filament" -> filament = v.coerceIn(0.0, 1.0); "plate" -> plate = v.coerceIn(-1.0, 1.0)
+            "photoDim" -> photoDim = v.coerceIn(0.0, 60.0)
+        }
+    }
+
+    /** Snow falls: snow is chosen there, and the lights are on, or snow has its own switch. */
+    fun snowing(pc: Pieces) = pc.snow && (power || snowOwnSwitch)
+    fun moodOn(e: Emotion) = e.name !in moodsOff.split(',')
+    fun setMood(e: Emotion, on: Boolean) {
+        val off = moodsOff.split(',').filter { it.isNotEmpty() && it != e.name }.toMutableList(); if (!on) off.add(e.name)
+        moodsOff = off.joinToString(",")
+    }
+
     fun of(p: Place): Pieces = when (p) {
         Place.home -> home
         Place.apps -> apps
@@ -67,6 +115,11 @@ class LightsConfig {
         m["speed"] = speed.toString(); m["intensity"] = intensity.toString()
         m["bells"] = bells.toString(); m["charging"] = charging.toString(); m["sync"] = sync.toString(); m["hideUntil"] = hideUntil.toString()
         m["bellSound"] = bellSound; m["bellName"] = bellName; m["barSize"] = barSize.toString(); m["bulb"] = bulb.name
+        for ((k, v) in nums()) m[k] = v.toString()
+        m["retro"] = retro.toString(); m["warmWhite"] = warmWhite.toString(); m["snowOwnSwitch"] = snowOwnSwitch.toString()
+        m["snowAmount"] = snowAmount.toString(); m["photo"] = photo.toString(); m["clipDefaulted"] = clipDefaulted.toString()
+        m["eyeSize"] = eyeSize.toString(); m["googly"] = googly.toString(); m["eyeBlink"] = eyeBlink.toString()
+        m["santa"] = santa.toString(); m["moodsOff"] = moodsOff
         for ((k, p) in listOf("home" to home, "apps" to apps, "lock" to lock))
             m[k] = listOf(p.lights, if (p.bottom) 1 else 0, if (p.wires) 1 else 0, if (p.snow) 1 else 0, if (p.sw) 1 else 0,
                 if (p.eyes) 1 else 0, p.net, p.cpu, Math.round(p.brightness * 100), if (p.clip) 1 else 0).joinToString(",")
@@ -93,6 +146,13 @@ class LightsConfig {
             c.bellName = m["bellName"] ?: ""
             c.barSize = m["barSize"]?.toDoubleOrNull()?.coerceIn(0.6, 1.8) ?: c.barSize
             c.bulb = BulbType.values().firstOrNull { it.name == m["bulb"] } ?: c.bulb
+            for ((k, _) in c.nums()) m[k]?.toDoubleOrNull()?.let { c.setNum(k, it) }
+            c.retro = b("retro", c.retro); c.warmWhite = b("warmWhite", c.warmWhite); c.snowOwnSwitch = b("snowOwnSwitch", c.snowOwnSwitch)
+            c.snowAmount = m["snowAmount"]?.toIntOrNull()?.coerceIn(1, 3) ?: c.snowAmount
+            c.photo = b("photo", c.photo); c.clipDefaulted = b("clipDefaulted", c.clipDefaulted)
+            c.eyeSize = (m["eyeSize"]?.toIntOrNull() ?: c.eyeSize).coerceIn(0, 2); c.googly = b("googly", c.googly)
+            c.eyeBlink = b("eyeBlink", c.eyeBlink); c.santa = (m["santa"]?.toIntOrNull() ?: c.santa).coerceIn(0, 2)
+            c.moodsOff = m["moodsOff"] ?: c.moodsOff
             c.home = pieces("home", c.home); c.apps = pieces("apps", c.apps); c.lock = pieces("lock", c.lock)
             return c
         }
@@ -111,6 +171,19 @@ class Readings {
     var armed = false                            // the switch is held, waiting for a flick
     var clip = 0                                 // ClipBridge: 0 off or no machines, 1 on, 2 paused
     var clipProgress = -1f                       // a copy on its way, 0...1; below 0: none
+    var clipOn = false                           // ClipBridge is switched on (the paperclip shows only then)
+    var battery = -1                             // percent; below 0 unknown
+    var charging = true
+    var hot = false                              // the phone running hot (battery temperature or thermal status)
+    var idle = 0.0                               // seconds since the screen was last touched
+    var wall = 0.0                               // wall-clock seconds (UTC), for the once-a-minute battery reminder
+    val upBps = DoubleArray(30)                  // network, bytes a second, one a second, oldest first (as the Mac keeps)
+    val downBps = DoubleArray(30)
+
+    fun pushRates(up: Double, down: Double) {
+        System.arraycopy(upBps, 1, upBps, 0, 29); upBps[29] = Math.max(0.0, up)
+        System.arraycopy(downBps, 1, downBps, 0, 29); downBps[29] = Math.max(0.0, down)
+    }
 
     fun push(a: FloatArray, v: Float) { System.arraycopy(a, 1, a, 0, a.size - 1); a[a.size - 1] = v.coerceIn(0f, 1f) }
 }
