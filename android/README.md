@@ -20,7 +20,10 @@ print in the **Holiday Lights Check** workflow.
 - **Network**: time chart or slim bar; an amber frame for a sign-in page, red for no internet.
 - **CPU speed**: a bar per core, a slim chart, or the boost gauge. Android does not let an app read how busy the
   whole phone is, so this shows how fast each core is running between its slowest and fastest speed.
-- **Tilt and knocks**, **sleigh bells** on a hard shake, **charging** animations.
+- **Tilt and knocks**, **sleigh bells** on a hard shake (recorded bells with the ClipBridge line by default, the
+  sleigh bells alone, or your own sound file up to 30 seconds), **charging** animations.
+- **Long presses**: the eyes open MacsBoost's About page in the browser (Shop at Amazon and the energy drink tip live
+  there, not in the app); the network or CPU meter opens BoostBar.
 - **Widgets**: *BoostBar switch* (1×1) and *BoostBar controls* (4×2), plus a Quick Settings tile.
 - **ClipBridge** (off until turned on): one clipboard across this phone and your Mac, Windows and Linux machines,
   as in BoostBar on the desktop. Receives in the background; sends from the paperclip in the bar, the *Send
@@ -36,7 +39,7 @@ print in the **Holiday Lights Check** workflow.
   machines find and link each other over IPv6 (IPv4 is still used whenever it works).
 - A copy of one picture file (PNG, JPEG or GIF, up to 8 MB; 1 MB over Bluetooth) arrives as the picture. Other files
   are not taken yet.
-- **Lights in step**: with ClipBridge on, the switch, pattern, colours, speed and brightness are shared with the
+- **Sync** (in the lights settings): with ClipBridge on, the switch, pattern, colours, speed and brightness are shared with the
   lights on your other machines, and every machine shows the same lights at the same moment
   (`docs/lights-sync.md`). A machine driven by a NightDriver stream, DMX or a gauge is left out of the shared pattern.
 

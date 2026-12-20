@@ -52,6 +52,7 @@ fun picture(file: File, pc: Pieces, cfg: LightsConfig, kind: String, gx: Float =
     }
     g.color = Color(if (kind == "apps") 0x333333 else 0xFFFFFF); g.font = g.font.deriveFont(30f); g.drawString("2:14", 44, 62)      // a status bar
     val s = Scene(5)
+    s.bulbType = cfg.bulb
     s.layout(W, H, dp, 84f, 90f, pc)
     val r = Readings(); r.cores = floatArrayOf(.35f, .7f, .2f, .92f, .55f, .15f, .8f, .4f); r.online = online; r.clip = clip; r.clipProgress = progress
     for (i in 0 until 40) { r.push(r.down, (0.45 + 0.4 * Math.sin(i * 0.5)).toFloat()); r.push(r.up, (0.15 + 0.1 * Math.cos(i * 0.8)).toFloat()); r.push(r.cpuHistory, (0.4 + 0.3 * Math.sin(i * 0.35)).toFloat()) }
@@ -74,6 +75,14 @@ fun main(a: Array<String>) {
     picture(File(dir, "home-charging.png"), cfg.home, cfg, "home", fx = "plug")
     picture(File(dir, "home-clip.png"), cfg.home.copy().also { it.clip = true; it.lights = 1 }, cfg, "home", clip = 1, progress = 0.6f)
     picture(File(dir, "home-clip-paused.png"), cfg.home.copy().also { it.clip = true; it.lights = 1 }, cfg, "home", clip = 2)
+    for ((name, size) in listOf("home-bar-small.png" to 0.6, "home-bar-large.png" to 1.8)) {
+        val big = LightsConfig.fromMap(cfg.toMap()); big.barSize = size
+        picture(File(dir, name), big.home.copy().also { it.clip = true; it.lights = 1 }, big, "home", clip = 1)
+    }
+    for (b in BulbType.values()) {
+        val k = LightsConfig.fromMap(cfg.toMap()); k.bulb = b
+        picture(File(dir, "bulb-${b.name}.png"), k.home.copy().also { it.lights = 1 }, k, "home")
+    }
     picture(File(dir, "home-offline-gauge.png"), cfg.home.copy().also { it.cpu = 3; it.net = 2; it.lights = 1 }, cfg, "home", online = 2)
     picture(File(dir, "apps-top.png"), Pieces(lights = 1, net = 2, cpu = 2), cfg, "apps")
     picture(File(dir, "lock.png"), cfg.of(Place.lock), cfg, "lock")

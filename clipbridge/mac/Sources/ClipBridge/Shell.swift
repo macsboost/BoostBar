@@ -875,6 +875,13 @@ final class Shell: NSObject, EngineUI, NSMenuDelegate {
             l.font = .systemFont(ofSize: 15, weight: .medium)
             p.contentView?.addSubview(l)
             p.center()
+            // Closed with its close button while it shows the invite code: the code is withdrawn (as on Windows).
+            // Without this the next tick found the invitation still open and brought the panel straight back.
+            NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: p, queue: .main) { [weak self] _ in
+                guard let self else { return }
+                if self.noteKey == "invite" { self.engine.cancelInvite() }
+                self.noteKey = ""
+            }
             notePanel = p
             noteLabel = l
         }

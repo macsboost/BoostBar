@@ -98,6 +98,9 @@ namespace BoostBar
         /// Whether snow may fall: with its own switch, that switch alone (lights or not); otherwise the lights have to
         /// be up and switched on, so the light switch turns the snow off too.
         public static bool SnowActive => SnowOn && (SnowOwnSwitch || (Enabled && On));
+        /// Keep the lights in step with the other machines of the ClipBridge group (LightsSync.cs). Read ten times a
+        /// second, so a change takes effect at once.
+        public static bool Sync { get => Prefs.GetBool("lights.sync", true); set => Prefs.SetBool("lights.sync", value); }
         /// Once per install: strings along the top of each app window became the default in 1.3.163, so they come on
         /// once for everyone (even where they had been turned off). After that the user's choice stands.
         /// Also once per install, the first time BoostBar runs in a December: light snow, switched on. After that the

@@ -222,7 +222,7 @@ final class ClipBridgeHost: NSObject, EngineUI {
         self.dir = dir
         self.clip = clip; self.lan = lan; self.ble = ble; self.portmap = pm
         engine = e
-        // the holiday lights keep in step with the other machines of the group over these sessions (LightsSync.swift); no controls
+        // the holiday lights keep in step with the other machines of the group over these sessions (LightsSync.swift); Settings ▸ Lights turns it off
         let sync = LightsSyncHost.shared
         sync.me = { [weak e] in e?.meId ?? "" }
         sync.groupId = { [weak self, weak e] in
@@ -230,6 +230,8 @@ final class ClipBridgeHost: NSObject, EngineUI {
             let id = strv(g["id"])
             return id.isEmpty ? nil : id
         }
+        sync.others = { [weak e] in e?.members().map { strv($0["id"]) }.filter { !$0.isEmpty } ?? [] }
+        sync.linked = { [weak e] peer in e?.hasSession(peer) ?? false }
         sync.send = { [weak e] body, to in e?.sendExt(LightsSync.ns, body, to: to) }
         e.onPeerUp = { peer in DispatchQueue.main.async { LightsSyncHost.shared.peerUp(peer) } }
         e.onPeerDown = { peer in DispatchQueue.main.async { LightsSyncHost.shared.peerDown(peer) } }
@@ -655,6 +657,13 @@ final class ClipBridgeHost: NSObject, EngineUI {
             l.font = .systemFont(ofSize: 15, weight: .medium)
             p.contentView?.addSubview(l)
             p.center()
+            // Closed with its close button while it shows the invite code: the code is withdrawn (as on Windows).
+            // Without this the next tick found the invitation still open and brought the panel straight back.
+            NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: p, queue: .main) { [weak self] _ in
+                guard let self else { return }
+                if self.noteKey == "invite" { self.engine?.cancelInvite() }
+                self.noteKey = ""
+            }
             notePanel = p
             noteLabel = l
         }

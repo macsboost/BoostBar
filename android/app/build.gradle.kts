@@ -38,9 +38,24 @@ android {
         }
     }
 
+    // Release signing: the key comes from the build machine, never from the repository. CI writes it from the
+    // ANDROID_KEYSTORE_BASE64 and ANDROID_KEYSTORE_PASSWORD secrets (alias "boostbar"); without them a release build
+    // is left unsigned and the release job attaches nothing. Every release must use the same key, or phones refuse
+    // the update.
+    val keystore = System.getenv("BOOSTBAR_KEYSTORE")?.let { file(it) }?.takeIf { it.exists() }
+    signingConfigs {
+        if (keystore != null) create("release") {
+            storeFile = keystore
+            storePassword = System.getenv("BOOSTBAR_KEYSTORE_PASSWORD")
+            keyAlias = System.getenv("BOOSTBAR_KEY_ALIAS") ?: "boostbar"
+            keyPassword = System.getenv("BOOSTBAR_KEYSTORE_PASSWORD")
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
+            if (keystore != null) signingConfig = signingConfigs.getByName("release")
         }
     }
 

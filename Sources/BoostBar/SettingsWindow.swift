@@ -248,6 +248,16 @@ private final class Pane: NSViewController {
         add(t, indent: indent)
     }
 
+    /// A note whose words follow the app's state.
+    func note(indent: Bool = false, get: @escaping () -> String) {
+        let t = NSTextField(wrappingLabelWithString: get())
+        t.font = .systemFont(ofSize: 11)
+        t.textColor = .secondaryLabelColor
+        t.preferredMaxLayoutWidth = Self.innerWidth - (indent ? 20 : 0)
+        refreshers.append { [weak t] in t?.stringValue = get() }
+        add(t, indent: indent)
+    }
+
     @discardableResult
     func check(_ title: String, indent: Bool = false,
                get: @escaping () -> Bool, set: @escaping (Bool) -> Void,
@@ -1288,6 +1298,14 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             p.popup("Switch look", items: ["Toggle", "Decorator"], get: { LightPrefs.switchStyle }, set: { LightPrefs.switchStyle = $0; changed() })
             p.popup("Switch does", items: ["Turns the lights on and off", "Hangs the lights and takes them down"],
                     get: { LightPrefs.switchMode }, set: { LightPrefs.switchMode = $0; changed() })
+            #if !APPSTORE
+            // in step with the other machines of the ClipBridge group (LightsSync.swift): read every tick, so no restart
+            p.check("Sync", get: { LightPrefs.sync }, set: { LightPrefs.sync = $0; changed(); p.refresh() })
+            p.note {
+                let what = "Same lights at the same moment on the machines in your ClipBridge group."
+                return LightsSyncHost.shared.hasGroup ? what : what + " Needs ClipBridge and another machine in its group."
+            }
+            #endif
             p.header("Snow")
             p.check("Snow", get: { LightPrefs.snowOn }, set: { LightPrefs.snowOn = $0; changed() })
             p.popup("Amount", items: ["Light", "Medium", "Heavy", "Use the weather"],

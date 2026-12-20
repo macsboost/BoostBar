@@ -62,6 +62,37 @@ class SwitchGesture(private val density: Float, private val flip: (Boolean?) -> 
     companion object { const val HOLD_MS = 200L }
 }
 
+/** A long press inside a rectangle (the eyes: the About page; the rest of the bar: the app's settings): held still
+ *  for half a second. It fires while still held, with a little buzz, and a plain tap or a swipe does nothing. A press
+ *  that starts inside one of `except` (the switch, the eyes, the paperclip) is left to them. */
+class LongPressIn(private val density: Float, private val view: View? = null, private val except: () -> List<FloatArray> = { emptyList() },
+                  private val act: () -> Unit) {
+    private var x = 0f; private var y = 0f; private var armed = false
+    private val fire = Runnable { if (armed) { armed = false; try { view?.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS) } catch (x: Exception) { }; act() } }
+
+    /** Returns true while the touch belongs to this rectangle. */
+    fun touch(e: MotionEvent, r: FloatArray): Boolean {
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                fun inside(q: FloatArray) = q[2] > q[0] && e.x >= q[0] && e.x <= q[2] && e.y >= q[1] && e.y <= q[3]
+                armed = inside(r) && except().none { inside(it) }
+                if (armed) { x = e.x; y = e.y; Hub.main.removeCallbacks(fire); Hub.main.postDelayed(fire, HOLD_MS) }
+            }
+            MotionEvent.ACTION_MOVE -> if (armed && Math.hypot((e.x - x).toDouble(), (e.y - y).toDouble()) > 12 * density) { armed = false; Hub.main.removeCallbacks(fire) }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { val was = armed; armed = false; Hub.main.removeCallbacks(fire); return was }
+        }
+        return armed
+    }
+
+    companion object { const val HOLD_MS = 500L }
+}
+
+/** Open BoostBar's settings screen (a long press on the bar). */
+fun openApp(c: Context) {
+    try { c.startActivity(Intent(c, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)) }
+    catch (x: Exception) { Log.w(Hub.TAG, "the app could not be opened from here", x) }
+}
+
 /** A plain tap inside a rectangle (the paperclip): down and up inside it within 400 ms. */
 class TapIn {
     private var downAt = 0L
@@ -89,6 +120,8 @@ class LightsWallpaper : WallpaperService() {
         private val gesture = SwitchGesture(resources.displayMetrics.density) { on -> Hub.setPower(on ?: !Hub.cfg.power) }
         private val frame = Runnable { draw() }
         private val clipTap = TapIn()
+        private val eyesPress = LongPressIn(resources.displayMetrics.density) { Hub.openAbout(this@LightsWallpaper) }
+        private val barPress = LongPressIn(resources.displayMetrics.density, null, { listOf(scene.eyesRect, scene.switchRect, scene.clipRect) }) { openApp(this@LightsWallpaper) }
 
         override fun onCreate(surfaceHolder: SurfaceHolder?) {
             super.onCreate(surfaceHolder)
@@ -121,6 +154,8 @@ class LightsWallpaper : WallpaperService() {
             lastTouch = SystemClock.uptimeMillis()
             gesture.touch(e, scene.switchRect)
             if (clipTap.tap(e, scene.clipRect)) ClipHost.sendClipboard(this@LightsWallpaper)
+            eyesPress.touch(e, scene.eyesRect)
+            barPress.touch(e, scene.barRect)
             val w = Math.max(1, surfaceHolder.surfaceFrame.width()); val h = Math.max(1, surfaceHolder.surfaceFrame.height())
             Hub.readings.lookX = ((e.x - w / 2f) / (w / 2f)).coerceIn(-1f, 1f)          // the eyes follow the finger
             Hub.readings.lookY = ((e.y - scene.barBottom) / (h / 3f)).coerceIn(-1f, 1f)
@@ -143,7 +178,7 @@ class LightsWallpaper : WallpaperService() {
                 c = holder.lockCanvas()
                 if (c != null) {
                     c.drawColor(if (lock) 0xFF0B1626.toInt() else 0xFF14365F.toInt())
-                    scene.layout(c.width, c.height, resources.displayMetrics.density, Hub.statusBarHeight(this@LightsWallpaper), Hub.cornerRadius(this@LightsWallpaper), pc)
+                    scene.bulbType = cfg.bulb; scene.layout(c.width, c.height, resources.displayMetrics.density, Hub.statusBarHeight(this@LightsWallpaper), Hub.cornerRadius(this@LightsWallpaper), pc)
                     scene.shared = ClipHost.shared()
                     scene.step(dt, Hub.gx, Hub.gy, pc, cfg)
                     painter.canvas = c
@@ -168,7 +203,7 @@ class LightsWallpaper : WallpaperService() {
  *  Runs as a service the person can see and stop from its notification. */
 class OverlayService : Service(), Hub.Listener {
     private var view: LayerView? = null
-    private var touch: View? = null
+    private val pads = HashMap<String, View>()
     private var screenOn = true
     private val screen = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -196,13 +231,13 @@ class OverlayService : Service(), Hub.Listener {
             val dt = if (last == 0L) 0.033 else ((now - last) / 1000.0).coerceIn(0.001, 0.1)
             last = now
             val cfg = Hub.cfg; val pc = cfg.of(Place.apps)
-            scene.layout(width, height, resources.displayMetrics.density, Hub.statusBarHeight(context), Hub.cornerRadius(context), pc)
+            scene.bulbType = cfg.bulb; scene.layout(width, height, resources.displayMetrics.density, Hub.statusBarHeight(context), Hub.cornerRadius(context), pc)
             scene.shared = ClipHost.shared()
             scene.step(dt, Hub.gx, Hub.gy, pc, cfg)
             painter.canvas = canvas
             scene.draw(painter, pc, cfg, Hub.readings)
             painter.canvas = null
-            placeSwitch()
+            placePads()
             Hub.main.removeCallbacks(frame); Hub.main.postDelayed(frame, LightsWallpaper.FRAME_MS)
         }
     }
@@ -264,27 +299,34 @@ class OverlayService : Service(), Hub.Listener {
         }
     }
 
-    /** The switch over apps needs its own small window that takes touches; it sits exactly over the drawn switch. */
-    private fun placeSwitch() {
+    /** Over apps, everything touch-able in the bar needs its own small window that takes touches (the layer itself
+     *  lets every touch through): the switch (hold, then flick), the eyes (long press: the About page) and the rest of
+     *  the bar (long press: the app's settings). The bar's window comes first, so the switch's and the eyes' lie on top. Each sits exactly over what it covers and goes when that isn't shown. */
+    private fun placePads() {
         val v = view ?: return
-        val r = v.scene.switchRect
+        val d = resources.displayMetrics.density
+        placePad("bar", v.scene.barRect) { LongPressIn(d, v, { listOf(v.scene.eyesRect, v.scene.switchRect) }) { openApp(this) }.let { g -> { e: MotionEvent, r: FloatArray -> g.touch(e, r) } } }
+        placePad("switch", v.scene.switchRect) { SwitchGesture(d) { on -> Hub.setPower(on ?: !Hub.cfg.power) }.let { g -> { e: MotionEvent, r: FloatArray -> g.touch(e, r) } } }
+        placePad("eyes", v.scene.eyesRect) { LongPressIn(d, v) { Hub.openAbout(this) }.let { g -> { e: MotionEvent, r: FloatArray -> g.touch(e, r) } } }
+    }
+
+    private fun placePad(key: String, r: FloatArray, make: () -> (MotionEvent, FloatArray) -> Boolean) {
         val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
-        val want = r[2] > r[0]
-        val t = touch
-        if (!want) { if (t != null) { try { wm.removeView(t) } catch (x: Exception) { }; touch = null }; return }
+        val t = pads[key]
+        if (r[2] <= r[0]) { if (t != null) { try { wm.removeView(t) } catch (x: Exception) { }; pads.remove(key) }; return }
         val x = r[0].toInt(); val y = r[1].toInt(); val w = (r[2] - r[0]).toInt(); val h = (r[3] - r[1]).toInt()
         if (t != null) {
             val lp = t.layoutParams as WindowManager.LayoutParams
             if (lp.x != x || lp.y != y || lp.width != w || lp.height != h) { lp.x = x; lp.y = y; lp.width = w; lp.height = h; try { wm.updateViewLayout(t, lp) } catch (e: Exception) { } }
             return
         }
-        val gesture = SwitchGesture(resources.displayMetrics.density) { on -> Hub.setPower(on ?: !Hub.cfg.power) }
+        val handle = make()
         val pad = View(this)
         pad.setOnTouchListener { p, e ->
-            // the gesture works in the layer's coordinates: this window's corner is the switch area's corner
+            // the gestures work in the layer's coordinates: this window's corner is the area's corner
             val lp = p.layoutParams as WindowManager.LayoutParams
             val moved = MotionEvent.obtain(e); moved.offsetLocation(lp.x.toFloat(), lp.y.toFloat())
-            gesture.touch(moved, v.scene.switchRect); moved.recycle()
+            handle(moved, r); moved.recycle()
             true
         }
         val lp = WindowManager.LayoutParams(w, h, type(), WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
@@ -292,7 +334,7 @@ class OverlayService : Service(), Hub.Listener {
         lp.gravity = Gravity.TOP or Gravity.START; lp.x = x; lp.y = y
         lp.layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= 30) WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
             else WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-        try { wm.addView(pad, lp); touch = pad } catch (x: Exception) { Log.w(Hub.TAG, "switch window not shown", x) }
+        try { wm.addView(pad, lp); pads[key] = pad } catch (x: Exception) { Log.w(Hub.TAG, "$key window not shown", x) }
     }
 
     override fun onEffect(name: String, level: Double) { view?.scene?.effect(name, level) }
@@ -303,8 +345,8 @@ class OverlayService : Service(), Hub.Listener {
         try { unregisterReceiver(screen) } catch (x: Exception) { }
         val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         view?.let { it.setRunning(false); try { wm.removeView(it) } catch (x: Exception) { } }
-        touch?.let { try { wm.removeView(it) } catch (x: Exception) { } }
-        view = null; touch = null
+        for (p in pads.values) try { wm.removeView(p) } catch (x: Exception) { }
+        pads.clear(); view = null
         super.onDestroy()
     }
 

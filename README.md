@@ -359,6 +359,7 @@ macOS asks once to let BoostBar find devices on your local network. `BoostBar --
 - **The switch:** a toggle or a decorator-style rocker on the bar. It turns the lights on and off, or reels the string in and hangs it back up.
 - **Snow:** light to heavy, or let the weather gauge decide: it snows on your desktop when it snows outside, and the real wind blows the flakes sideways. The pointer stirs the falling snow and sheds little eddies, near flakes more than far ones, and snow can pile up in drifts.
 - **Gauge mode:** any BoostBar reading can drive the string as a bargraph.
+- **In step:** with ClipBridge on, your machines in its group show the same lights at the same moment and share the switch, pattern, colours, speed and brightness (Mac, Windows and Android; direct download only on the Mac). Untick **Sync** in Settings ▸ Lights to give one machine its own lights.
 
 <p align="center">
   <img src="docs/media/holiday-lights-windows.jpg" width="640" alt="Hidden-wire bulbs around the edge of the screen, and strings of lights along the top of two overlapping app windows">

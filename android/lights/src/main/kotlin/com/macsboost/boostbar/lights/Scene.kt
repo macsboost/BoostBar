@@ -28,8 +28,15 @@ class Scene(seed: Long = 42) {
     val switchRect = FloatArray(4)
     /** Where the paperclip was last drawn, for taps; empty when it isn't shown. */
     val clipRect = FloatArray(4)
+    /** Where the eyes were last drawn, for a long press (the About page); empty when they aren't shown. */
+    val eyesRect = FloatArray(4)
+    /** The whole bar as last drawn, for a long press anywhere but the eyes, the switch and the paperclip (open the
+     *  app's settings). */
+    val barRect = FloatArray(4)
     /** The string shared with the person's other machines, when the lights are kept in step; null: this phone's own. */
     var shared: LightEngine? = null
+    /** The kind of bulb to lay out and draw (set from the settings before layout). */
+    var bulbType = BulbType.c9
     var barBottom = 0f; private set
     private var fx = ""; private var fxT = 0.0; private var fxLevel = 0.0
     private var blink = 0.0; private var nextBlink = 3.0; private var dizzy = 0.0
@@ -37,7 +44,7 @@ class Scene(seed: Long = 42) {
 
     /** Lay the string out for a screen. `topInset` is the height of the status bar; `corner` the screen's corner radius. */
     fun layout(width: Int, height: Int, density: Float, topInset: Float, corner: Float, pc: Pieces) {
-        val key = "$width,$height,$density,$topInset,$corner,${pc.lights},${pc.bottom},${pc.wires}"
+        val key = "$width,$height,$density,$topInset,$corner,${pc.lights},${pc.bottom},${pc.wires},$bulbType"
         if (key == laidOut) return
         laidOut = key
         w = width; h = height; dp = density; top = topInset
@@ -72,7 +79,8 @@ class Scene(seed: Long = 42) {
                 straight(width - x0, y0 + r, width - x0, yb, -1f, 0f)
             }
         }
-        val spacing = 27 * dp; val span = spacing * 4; val sag = if (pc.wires) 7 * dp else 0f
+        val spacing = bulbType.spacing * dp; val span = 27 * dp * 4
+        val sag = if (pc.wires && bulbType != BulbType.strip) 7 * dp else 0f
         val list = ArrayList<Bulb>()
         wire = FloatArray(pts.size * 2); wirePts = 0
         var s = 0f; var next = spacing / 2
@@ -85,7 +93,7 @@ class Scene(seed: Long = 42) {
             if (s >= next) {
                 next += spacing
                 // without wires the bulb's socket sits just off the edge and the glass pokes straight in
-                if (pc.wires) list.add(Bulb(x, y, Float.NaN))
+                if (pc.wires || bulbType == BulbType.strip) list.add(Bulb(x, y, if (bulbType == BulbType.strip) Math.toDegrees(Math.atan2(p[2].toDouble(), p[3].toDouble())).toFloat() else Float.NaN))
                 else list.add(Bulb(p[0] - p[2] * 7 * dp, p[1] - p[3] * 7 * dp, Math.toDegrees(Math.atan2(p[2].toDouble(), p[3].toDouble())).toFloat()))
             }
         }
@@ -166,26 +174,43 @@ class Scene(seed: Long = 42) {
         val bright = pc.brightness
         for (k in flakes) p.circle(k.x, k.y, k.size * (0.6f + 0.4f * k.depth), ((70 + 170 * k.depth).toInt() shl 24) or 0xFFFFFF)
         if (pc.lights != 0) {
-            if (pc.wires && wirePts > 1) {
+            val t = bulbType
+            if (t == BulbType.strip && wirePts > 1) {                       // the strip itself: a flat dark tape
+                p.polyline(wire, wirePts, 6.5f * dp, 0xFF101A14.toInt())
+                p.polyline(wire, wirePts, 4.5f * dp, 0xFF1E2E24.toInt())
+            } else if (pc.wires && wirePts > 1) {
                 p.polyline(wire, wirePts, 2.2f * dp, 0xFF14251B.toInt())
                 p.polyline(wire, wirePts, 1.0f * dp, 0xFF2F5A40.toInt())
             }
             val n = bulbs.size
-            val len = 9.5f * dp
+            val socket = Math.min(4.5f, t.hang * 0.5f) * dp
             for ((i, b) in bulbs.withIndex()) {
                 val (c, lit0) = bulbColor(i, n, power)
                 val lit = (lit0 * bright).coerceIn(0.0, 1.0)
                 val a = Math.toRadians(b.angle.toDouble())
                 val dx = Math.sin(a).toFloat(); val dy = Math.cos(a).toFloat()
+                // icicles: drops of three lengths, each on its own little wire
+                val len = (t.hang + (if (t == BulbType.icicle) (i * 7 % 3) * 7f else 0f)) * dp
                 val cx = b.ax + dx * len; val cy = b.ay + dy * len
                 if (lit > 0.03) {
-                    p.circle(cx, cy, 15 * dp, c.argb(1.0, (34 * lit).toInt()))
-                    p.circle(cx, cy, 9.5f * dp, c.argb(1.0, (70 * lit).toInt()))
+                    p.circle(cx, cy, 15 * dp * t.halo, c.argb(1.0, (34 * lit).toInt()))
+                    p.circle(cx, cy, 9.5f * dp * t.halo, c.argb(1.0, (70 * lit).toInt()))
                 }
-                p.line(b.ax, b.ay, b.ax + dx * 4.5f * dp, b.ay + dy * 4.5f * dp, 4.2f * dp, 0xFF1D3326.toInt())      // the socket
-                p.oval(cx, cy, 4.3f * dp, 6.4f * dp, -b.angle, c.argb(0.24 + 0.76 * lit))                             // the glass
-                if (lit > 0.3) p.oval(cx, cy, 2.2f * dp, 3.6f * dp, -b.angle, blend(c, lit))                          // the hot core
-                p.circle(cx - 1.4f * dp, cy - 2f * dp, 1.1f * dp, ((60 + 120 * lit).toInt() shl 24) or 0xFFFFFF)       // the highlight
+                when (t) {
+                    BulbType.strip -> {                                     // a square LED on the tape
+                        p.rect(cx - t.rx * dp, cy - t.ry * dp, 2 * t.rx * dp, 2 * t.ry * dp, 0.6f * dp, c.argb(0.3 + 0.7 * lit))
+                        if (lit > 0.3) p.circle(cx, cy, 1.2f * dp, blend(c, lit))
+                    }
+                    else -> {
+                        if (t == BulbType.icicle) p.line(b.ax, b.ay, cx - dx * 2 * dp, cy - dy * 2 * dp, 0.9f * dp, 0xFF2F5A40.toInt())
+                        val sx = if (t == BulbType.icicle) cx - dx * (t.ry + 1.5f) * dp else b.ax
+                        val sy = if (t == BulbType.icicle) cy - dy * (t.ry + 1.5f) * dp else b.ay
+                        p.line(sx, sy, sx + dx * socket, sy + dy * socket, (if (t == BulbType.c9 || t == BulbType.globe) 4.2f else 3f) * dp * Math.max(0.6f, t.halo), 0xFF1D3326.toInt())  // the socket
+                        p.oval(cx, cy, t.rx * dp, t.ry * dp, -b.angle, c.argb(0.24 + 0.76 * lit))                     // the glass
+                        if (lit > 0.3) p.oval(cx, cy, t.rx * 0.5f * dp, t.ry * 0.56f * dp, -b.angle, blend(c, lit))    // the hot core
+                        if (t.rx > 2.5f) p.circle(cx - t.rx * 0.33f * dp, cy - t.ry * 0.31f * dp, Math.max(0.6f, t.rx * 0.26f) * dp, ((60 + 120 * lit).toInt() shl 24) or 0xFFFFFF)  // the highlight
+                    }
+                }
             }
         }
         drawBar(p, pc, cfg, r)
@@ -198,8 +223,9 @@ class Scene(seed: Long = 42) {
 
     /** The slim BoostBar strip under the status bar: the wall switch, the eyes, the network meter, the CPU meter. */
     private fun drawBar(p: Painter, pc: Pieces, cfg: LightsConfig, r: Readings) {
-        switchRect.fill(0f); clipRect.fill(0f); barBottom = 0f
+        switchRect.fill(0f); clipRect.fill(0f); eyesRect.fill(0f); barRect.fill(0f); barBottom = 0f
         if (!pc.bar) return
+        val dp = this.dp * cfg.barSize.toFloat().coerceIn(0.6f, 1.8f)        // the bar's own size, set in the app
         val hgt = 24 * dp; val gap = 9 * dp; val pad = 8 * dp
         val wSw = if (pc.sw) 14 * dp else 0f
         val wEyes = if (pc.eyes) 26 * dp else 0f
@@ -209,9 +235,10 @@ class Scene(seed: Long = 42) {
         val wClip = if (pc.clip) 14 * dp else 0f
         val parts = listOf(wSw, wEyes, wNet, wCpu, wClip).filter { it > 0 }
         val total = parts.sum() + gap * (parts.size - 1) + pad * 2
-        val y = top + (if (pc.lights != 0) (if (pc.wires) 30 else 16) * dp else 4 * dp)
+        val y = top + (if (pc.lights != 0) ((if (pc.wires) 30 else 16) + (if (bulbType == BulbType.icicle) 14 else 0)) * this.dp else 4 * this.dp)
         var x = (w - total) / 2
         p.rect(x, y, total, hgt, 9 * dp, 0xD10F1318.toInt())
+        barRect[0] = x; barRect[1] = y - 6 * dp; barRect[2] = x + total; barRect[3] = y + hgt + 6 * dp
         barBottom = y + hgt
         x += pad
         val cy = y + hgt / 2
@@ -228,6 +255,7 @@ class Scene(seed: Long = 42) {
             x += wSw + gap
         }
         if (pc.eyes) {
+            eyesRect[0] = x - 6 * dp; eyesRect[1] = y - 10 * dp; eyesRect[2] = x + wEyes + 6 * dp; eyesRect[3] = y + hgt + 10 * dp
             val sad = r.online == 2
             for (e in 0..1) {
                 val ex = x + 6.5f * dp + e * 13 * dp
