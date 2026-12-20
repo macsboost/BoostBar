@@ -50,6 +50,33 @@ UDP, 19 bytes, every 2 s and on change, to multicast `239.255.77.66` and to broa
 A member connects by TCP to the sender of a matching group beacon. A joiner connects to the sender of a matching
 invite beacon. Each app listens for TCP on 47866 if free, else any port.
 
+### IPv6 (added December 2026, still version 1)
+Some networks give machines no usable IPv4 (phone hotspots and newer networks that are IPv6 only; there both
+machines hold only 464XLAT stand-in addresses in `192.0.0.0/24`, which carry beacons but not TCP between them).
+Everything below is added to IPv4, which is unchanged and preferred when both work. An implementation without it
+still talks to one with it over IPv4 or Bluetooth.
+
+- **Beacon.** The same 19-byte packet, at the same times, is also sent over UDP to the link-local multicast group
+  `ff02::7766`, port `47866`, out of every interface that is up, can multicast and has an IPv6 link-local address
+  (one send per interface, choosing it as the multicast interface). The group address is ClipBridge's own and is not
+  assigned by IANA; a later version may add an assigned one alongside it.
+- **Answer straight back.** A machine that hears a beacon from another machine (any type, its own instance ignored)
+  sends its own current beacons to that sender's address and port 47866, by unicast, over the family the beacon came
+  on, at most once every 2 s per sender address. This reaches machines whose multicast does not (an Android phone's
+  hotspot interface is hidden from apps). Answers are never answered: a machine answers an address only after
+  hearing a beacon from it, and the 2 s limit bounds the exchange to one beacon each way per 2 s.
+- **Listening.** TCP listens on IPv4 and IPv6 on the same port (one dual-stack socket where the system allows it,
+  else two sockets). UDP listens on port 47866 for IPv6 too (`[::]`) and joins `ff02::7766` on each interface above;
+  interfaces that come and go are joined when seen (looked at again every 30 s at most).
+- **Dialing.** A machine connects to the address a beacon came from. An IPv6 link-local address (`fe80::/10`) is only
+  meaningful with the interface it arrived on, so the receiver keeps that scope (`fe80::1%en0`, scope id 7) and
+  dials with it. Addresses compare equal only with the same scope.
+- **Never used:** `192.0.0.0/24` (464XLAT) is not advertised in `where` and not dialed; IPv4-mapped IPv6 addresses
+  (`::ffff:a.b.c.d`) received by a dual-stack socket are treated as the IPv4 address they hold.
+- Everything else is unchanged: the session rules (one network session per member; if both an IPv4 and an IPv6
+  connection come up the existing rule keeps one), the refusal of an address after 5 failed connections in 10
+  minutes (counted per address, scope ignored), pairing, and the `where` note's meaning (section 5).
+
 ### Bluetooth
 A machine that can advertise publishes one GATT service per id it answers to (its group id, and the invite id
 while an invitation is open) and advertises those ids. Each service has two characteristics:
@@ -129,7 +156,7 @@ same way the older one stays.
 | `t` | Fields | Meaning |
 |---|---|---|
 | `members` | `group_id`, `members` (entries), `removed` (id to ms) | Sent first on every session and on every change. Merge: add unknown entries whose id matches their keys; add unknown removals. A member that finds itself removed leaves the group. |
-| `where` | `lan`, `pub` | 0.4.11, sent after `hello` on every link (network and Bluetooth) and again when this machine's addresses change: where members can reach it over TCP. `lan`: up to 8 `"ip:port"` on its local networks; `pub`: `"ip:port"` forwarded on its router to its listening port, or null (section 8). A member with no network connection to the sender dials those addresses, the local ones first, and again every 30 s; it keeps the last note it got, so it can dial them after the two have parted. |
+| `where` | `lan`, `pub` | 0.4.11, sent after `hello` on every link (network and Bluetooth) and again when this machine's addresses change: where members can reach it over TCP. `lan`: up to 8 `"ip:port"` on its local networks (IPv4, never `192.0.0.0/24`), then (December 2026) up to 4 IPv6 written `"[addr]:port"`, global and unique-local only (never link-local, which means nothing off one interface); receivers that predate IPv6 already drop any entry with more than one `:`, and the IPv4 entries come first so a receiver that keeps only the first 8 keeps them all; `pub`: `"ip:port"` forwarded on its router to its listening port, or null (section 8). A member with no network connection to the sender dials those addresses, the local IPv4 ones first, then the local IPv6 ones, then the public one, and again every 30 s; it keeps the last note it got, so it can dial them after the two have parted. |
 | `hello` | `ctr`, `origin`, `port`, `os` | `os` is `mac`, `windows` or `linux` (0.4.3 and later). The newest copy this side has applied. The receiver raises its own copy counter to at least `ctr` (0.4.9: a member that just joined starts at 0, and before this its copies were dropped as old everywhere until it saw a newer copy). If the receiver holds a newer copy made less than 2 minutes ago (by its `ts`) it sends it, so a copy made while the link was down can still be pasted when it comes back; it also sends a copy with the same counter from a different origin, and the receiver keeps whichever was made later (see Order below). (0.4.21 used 10 s; earlier versions the keep time. The same copy is never sent twice on one connection.) `port` is the sender's TCP listening port: a member that accepted the connection records that address so it does not dial the same member again while this connection lives. |
 | `start` | `id` (16 hex), `ctr`, `origin`, `kind`, `size`, `sha256`, `ts` (ms), and for text `chars`, `words`, `lines`, or for a picture `mime`, `width`, `height` | A copy begins. |
 | `end` | `id` | All pieces sent. |
