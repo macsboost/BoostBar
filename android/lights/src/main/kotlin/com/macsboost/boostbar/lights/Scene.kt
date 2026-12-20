@@ -28,6 +28,10 @@ class Scene(seed: Long = 42) {
     val switchRect = FloatArray(4)
     /** Where the paperclip was last drawn, for taps; empty when it isn't shown. */
     val clipRect = FloatArray(4)
+    /** Where the eyes were last drawn, for a long press (the About page); empty when they aren't shown. */
+    val eyesRect = FloatArray(4)
+    /** Where the network and CPU meters were last drawn (one area round both), for a long press (open the app). */
+    val metersRect = FloatArray(4)
     /** The string shared with the person's other machines, when the lights are kept in step; null: this phone's own. */
     var shared: LightEngine? = null
     var barBottom = 0f; private set
@@ -198,7 +202,7 @@ class Scene(seed: Long = 42) {
 
     /** The slim BoostBar strip under the status bar: the wall switch, the eyes, the network meter, the CPU meter. */
     private fun drawBar(p: Painter, pc: Pieces, cfg: LightsConfig, r: Readings) {
-        switchRect.fill(0f); clipRect.fill(0f); barBottom = 0f
+        switchRect.fill(0f); clipRect.fill(0f); eyesRect.fill(0f); metersRect.fill(0f); barBottom = 0f
         if (!pc.bar) return
         val hgt = 24 * dp; val gap = 9 * dp; val pad = 8 * dp
         val wSw = if (pc.sw) 14 * dp else 0f
@@ -228,6 +232,7 @@ class Scene(seed: Long = 42) {
             x += wSw + gap
         }
         if (pc.eyes) {
+            eyesRect[0] = x - 6 * dp; eyesRect[1] = y - 10 * dp; eyesRect[2] = x + wEyes + 6 * dp; eyesRect[3] = y + hgt + 10 * dp
             val sad = r.online == 2
             for (e in 0..1) {
                 val ex = x + 6.5f * dp + e * 13 * dp
@@ -242,6 +247,11 @@ class Scene(seed: Long = 42) {
                 }
             }
             x += wEyes + gap
+        }
+        if (pc.net != 0 || pc.cpu != 0) {
+            metersRect[0] = x - 4 * dp; metersRect[1] = y - 10 * dp
+            metersRect[2] = x + (if (pc.net != 0) wNet else 0f) + (if (pc.net != 0 && pc.cpu != 0) gap else 0f) + (if (pc.cpu != 0) wCpu else 0f) + 4 * dp
+            metersRect[3] = y + hgt + 10 * dp
         }
         if (pc.net != 0) {
             val frame = when (r.online) { 2 -> 0xFFFF4040.toInt(); 1 -> 0xFFFFB300.toInt(); else -> 0 }

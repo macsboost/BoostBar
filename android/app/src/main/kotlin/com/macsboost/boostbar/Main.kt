@@ -52,10 +52,12 @@ class MainActivity : Activity(), Hub.Listener {
         private var last = 0L
         private val gesture = SwitchGesture(resources.displayMetrics.density) { on -> Hub.setPower(on ?: !Hub.cfg.power) }
         private val clipTap = TapIn()
+        private val eyesPress = LongPressIn(resources.displayMetrics.density, this) { Hub.openAbout(context) }
 
         override fun onTouchEvent(e: MotionEvent): Boolean {
             if (gesture.touch(e, scene.switchRect)) parent.requestDisallowInterceptTouchEvent(true)
             if (clipTap.tap(e, scene.clipRect)) ClipHost.sendClipboard(context)
+            if (eyesPress.touch(e, scene.eyesRect)) parent.requestDisallowInterceptTouchEvent(true)
             return true
         }
 
@@ -110,6 +112,8 @@ class MainActivity : Activity(), Hub.Listener {
 
     private lateinit var chipRow: LinearLayout
 
+    companion object { const val PICK_BELLS = 41 }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         if (intent.getBooleanExtra("clipselftest", false)) startActivity(Intent(this, com.macsboost.boostbar.clip.ClipBridgeActivity::class.java).putExtra("selftest", true))
@@ -129,6 +133,38 @@ class MainActivity : Activity(), Hub.Listener {
         setPadding(dp(14), dp(8), dp(14), dp(8)); minHeight = dp(40)
         layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { setMargins(dp(4), dp(4), dp(4), dp(4)) }
         setOnClickListener { tap() }
+    }
+
+    /** The main button of a section, with BoostBar's sweeping glare (as on the About page's buttons) while it is
+     *  the thing to do next. */
+    inner class GlareButton(text: String, private val glare: Boolean, tap: () -> Unit) : TextView(this@MainActivity) {
+        private val band = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val clip = android.graphics.Path()
+        private val started = SystemClock.uptimeMillis()
+        init {
+            this.text = text; textSize = 16f; setTextColor(0xFF10151C.toInt()); gravity = Gravity.CENTER; typeface = Typeface.DEFAULT_BOLD
+            background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(0xFFFFE08A.toInt(), 0xFFFFB020.toInt(), 0xFFFF8C00.toInt()))
+                .apply { cornerRadius = dp(22).toFloat() }
+            setPadding(dp(20), dp(12), dp(20), dp(12)); minHeight = dp(52)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { setMargins(dp(4), dp(6), dp(4), dp(6)) }
+            setOnClickListener { tap() }
+        }
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val reduce = try { Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f } catch (x: Exception) { false }
+            if (!glare || reduce || width == 0) return
+            // the same sweep as the web page: across in the first 28% of every 3.2 seconds
+            val t = ((SystemClock.uptimeMillis() - started) % 3200L) / 3200f
+            if (t < 0.28f) {
+                val bw = width * 0.4f
+                val x = -bw * 1.5f + (width + bw * 2.5f) * (t / 0.28f)
+                band.shader = android.graphics.LinearGradient(x, 0f, x + bw, 0f, intArrayOf(0x00FFFFFF, 0xA6FFFFFF.toInt(), 0x00FFFFFF), null, android.graphics.Shader.TileMode.CLAMP)
+                clip.rewind(); clip.addRoundRect(0f, 0f, width.toFloat(), height.toFloat(), dp(22).toFloat(), dp(22).toFloat(), android.graphics.Path.Direction.CW)
+                canvas.save(); canvas.clipPath(clip); canvas.skew(-0.36f, 0f); canvas.translate(height * 0.18f, 0f)
+                canvas.drawRect(x, -height.toFloat(), x + bw, height * 2f, band); canvas.restore()
+            }
+            postInvalidateOnAnimation()
+        }
     }
 
     private fun heading(t: String) = TextView(this).apply {
@@ -177,7 +213,33 @@ class MainActivity : Activity(), Hub.Listener {
         for ((p, t) in listOf(Place.home to "Home screen", Place.apps to "Over apps", Place.lock to "Lock screen"))
             chipRow.addView(pill(t, p == place) { place = p; rebuild() })
         list.removeAllViews()
-        preview.contentDescription = "Preview of the ${place.name} lights. The light switch in it works: hold it, then flick up or down."
+        preview.contentDescription = "Preview of the ${place.name} lights. The light switch in it works: hold it, then flick up or down. A long press on the eyes opens the About page."
+        // ClipBridge first, above the lights
+        list.addView(heading("CLIPBRIDGE").apply { setPadding(dp(4), dp(4), 0, dp(4)) })
+        if (!ClipHost.on(this)) {
+            list.addView(note("One clipboard across this phone and your Mac, Windows and Linux machines, on your own network: no account, no server. It also keeps these lights in step with the lights on those machines. Off until you turn it on; while on, a notification stays up."))
+            list.addView(GlareButton("Turn on ClipBridge", true) { ClipHost.setOn(this, true); cfg.home.clip = true; Hub.changed(); startActivity(Intent(this, com.macsboost.boostbar.clip.ClipBridgeActivity::class.java)) })
+        } else {
+            val e = com.macsboost.boostbar.clip.Bridge.engine
+            val others = e?.members()?.size ?: 0
+            list.addView(note(when {
+                e == null || e.group == null -> "On. No machines yet: add one to start."
+                e.paused -> "Paused: nothing is sent or received."
+                else -> "On, in a group with $others other ${if (others == 1) "machine" else "machines"}. Tap the paperclip in the bar to send what you copied."
+            }))
+            val alone = e == null || e.group == null
+            // not in a group yet: the next step is adding a machine, so that button is the big glaring one
+            list.addView(GlareButton(if (alone) "Add a machine" else "Machines and pairing", alone) {
+                startActivity(Intent(this, com.macsboost.boostbar.clip.ClipBridgeActivity::class.java)) })
+            val cb = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            cb.addView(pill("Send clipboard", false) { ClipHost.sendClipboard(this) })
+            cb.addView(pill("Turn off", false) { ClipHost.setOn(this, false); rebuild() })
+            list.addView(android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(cb) })
+            onOff("Lights in step", cfg.sync) { cfg.sync = it }
+            list.addView(note(if (!cfg.sync) "This phone's lights do their own thing."
+                else if (ClipHost.inStep()) "In step with your other machines: the switch, pattern, colours, speed and brightness are shared."
+                else "The lights fall in step when another of your machines with BoostBar's lights is linked."))
+        }
 
         when (place) {
             Place.home -> {
@@ -218,37 +280,59 @@ class MainActivity : Activity(), Hub.Listener {
         slider("Speed", cfg.speed) { cfg.speed = it }
         slider("Brightness", cfg.intensity) { cfg.intensity = it }
         onOff("Sleigh bells", cfg.bells) { cfg.bells = it }
-        list.addView(note("A hard shake rings sleigh bells while the lights are on and the phone's ringer is on."))
+        if (cfg.bells) {
+            val custom = Hub.customBellFile().exists()
+            row("Bell sound", listOf("Bells + ClipBridge", "Sleigh bells", if (custom && cfg.bellName.isNotEmpty()) "Your sound" else "Your own sound…"),
+                when (cfg.bellSound) { "bells" -> 1; "custom" -> 2; else -> 0 }) {
+                when (it) {
+                    0 -> cfg.bellSound = "ad"
+                    1 -> cfg.bellSound = "bells"
+                    else -> if (custom) cfg.bellSound = "custom" else pickBells()
+                }
+            }
+            if (cfg.bellSound == "custom" && custom) {
+                list.addView(note("Your sound: ${cfg.bellName.ifEmpty { "chosen file" }}"))
+                button("Choose another sound") { pickBells() }
+            }
+        }
+        list.addView(note("A hard shake rings the bells while the lights are on and the phone's ringer is on. Your own sound can be any audio file up to 30 seconds."))
         onOff("Charging", cfg.charging) { cfg.charging = it }
         list.addView(note("Plugging in sends a run of light along the string; full and low battery have their own."))
-        list.addView(heading("CLIPBRIDGE"))
-        if (!ClipHost.on(this)) {
-            list.addView(note("One clipboard across this phone and your Mac, Windows and Linux machines, on your own network: no account, no server. It also keeps these lights in step with the lights on those machines. Off until you turn it on; while on, a notification stays up."))
-            button("Turn on ClipBridge") { ClipHost.setOn(this, true); cfg.home.clip = true; Hub.changed(); startActivity(Intent(this, com.macsboost.boostbar.clip.ClipBridgeActivity::class.java)) }
-        } else {
-            val e = com.macsboost.boostbar.clip.Bridge.engine
-            val others = e?.members()?.size ?: 0
-            list.addView(note(when {
-                e == null || e.group == null -> "On. No machines yet: add one to start."
-                e.paused -> "Paused: nothing is sent or received."
-                else -> "On, in a group with $others other ${if (others == 1) "machine" else "machines"}. Tap the paperclip in the bar to send what you copied."
-            }))
-            val cb = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-            cb.addView(pill("Machines and pairing", true) { startActivity(Intent(this, com.macsboost.boostbar.clip.ClipBridgeActivity::class.java)) })
-            cb.addView(pill("Send clipboard", false) { ClipHost.sendClipboard(this) })
-            cb.addView(pill("Turn off", false) { ClipHost.setOn(this, false); rebuild() })
-            list.addView(android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(cb) })
-            onOff("Lights in step", cfg.sync) { cfg.sync = it }
-            list.addView(note(if (!cfg.sync) "This phone's lights do their own thing."
-                else if (ClipHost.inStep()) "In step with your other machines: the switch, pattern, colours, speed and brightness are shared."
-                else "The lights fall in step when another of your machines with BoostBar's lights is linked."))
-        }
         val tries = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        tries.addView(pill("Try the bells", false) { Hub.jingle() })
+        tries.addView(pill("Try the bells", false) { Hub.jingle(trying = true) })
         tries.addView(pill("Try plugging in", false) { preview.scene.effect("plug", 0.6) })
         tries.addView(pill("Self-test", false) { showSelfTest() })
         list.addView(android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(tries) })
         list.addView(note("Widgets: add \"BoostBar switch\" or \"BoostBar controls\" from your home screen's widget list. There is also a Holiday lights tile for Quick Settings.\n\nBoostBar ${BuildConfig.VERSION_NAME}. The CPU meter shows how fast each core is running; Android does not let apps read how busy the whole phone is."))
+    }
+
+    // ---- your own bell sound ---------------------------------------------------------------------------------
+    private fun pickBells() {
+        try {
+            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("audio/*"), PICK_BELLS)
+        } catch (x: Exception) {
+            AlertDialog.Builder(this).setMessage("This phone has no file picker for sounds.").setPositiveButton("OK", null).show()
+        }
+    }
+
+    @Deprecated("Activity result, the plain platform way (this app has no support libraries)")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        @Suppress("DEPRECATION") super.onActivityResult(requestCode, resultCode, data)
+        val uri = data?.data
+        if (requestCode != PICK_BELLS || resultCode != RESULT_OK || uri == null) return
+        var name = uri.lastPathSegment?.substringAfterLast('/') ?: "sound"
+        try {
+            contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst() && !c.isNull(0)) name = c.getString(0)
+            }
+        } catch (x: Exception) { }
+        Thread {
+            val why = Hub.useCustomBells(uri, name)
+            Hub.main.post {
+                if (why != null) AlertDialog.Builder(this).setTitle("Can't use that sound").setMessage(why).setPositiveButton("OK", null).show()
+                else { rebuild(); Hub.jingle(trying = true) }
+            }
+        }.start()
     }
 
     private fun pieces(pc: Pieces, home: Boolean) {
