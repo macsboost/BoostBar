@@ -220,12 +220,12 @@ class Lan(private val e: Engine, private val port: Int = PORT, private val loopb
                 val ip = pk.address?.hostAddress ?: continue
                 val typ = data[4].toInt()
                 val tag = data.copyOfRange(5, 13)
+                val p = ((data[13].toInt() and 0xff) shl 8) or (data[14].toInt() and 0xff)
                 if (typ in 1..3) {
                     answer(ip)
                     val what = when (typ) { 1 -> "a group beacon"; 2 -> "an invitation"; else -> "a pairing screen" }
                     note("heard $ip $typ", "heard $what from $ip (port $p), answered it directly")
                 }
-                val p = ((data[13].toInt() and 0xff) shl 8) or (data[14].toInt() and 0xff)
                 when (typ) {
                     3 -> e.holdSeen(tag[0].toInt(), tag.copyOfRange(1, 8), Pair(ip, p), null)
                     2 -> {
