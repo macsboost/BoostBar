@@ -10,6 +10,10 @@
 #           .sha256 on the GitHub release for the desktop VERSION (scripts/release-draft.sh: a draft until Publish
 #           Release publishes it; added to that release if it is already published and has no APK yet). Without the
 #           secrets it attaches nothing. Pull requests only build and test.
+# beta:     on main only, after the tests: the debug APK goes on the "android-beta" pre-release as
+#           BoostBar-Android-<version>-debug.apk (with its .sha256), replacing the files there. biz-cord.com's download
+#           button is updated from it (biz-cord: the "BoostBar Android download" workflow). A pre-release is never
+#           "latest", so the desktop updaters don't see it.
 name: BoostBar Android
 
 on:
@@ -145,3 +149,39 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: ./scripts/release-draft.sh --wait 60 "v$(tr -d '[:space:]' < VERSION)" build/release/BoostBar-Android.apk build/release/BoostBar-Android.apk.sha256
+
+  beta:
+    needs: [lights, emulator]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    concurrency: android-beta
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: boostbar-android
+          path: apk
+      - name: Put the debug APK on the android-beta pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          v="$(cat android/VERSION)"
+          name="BoostBar-Android-$v-debug.apk"
+          mkdir -p out
+          cp apk/*-debug.apk "out/$name"
+          (cd out && sha256sum "$name" > "$name.sha256" && cat "$name.sha256")
+          printf '%s\n' "$v" > out/VERSION
+          notes="BoostBar for Android $v (beta, debug-signed). Built from $GITHUB_SHA. Android 10 or later. Install the APK; Android asks you to allow installs from your browser or files app."
+          if ! gh release view android-beta >/dev/null 2>&1; then
+            gh release create android-beta --prerelease --target "$GITHUB_SHA" --title "BoostBar for Android (beta)" --notes "$notes" out/*
+          else
+            # keep only the newest APK on it
+            for old in $(gh release view android-beta --json assets --jq '.assets[].name'); do gh release delete-asset android-beta "$old" -y; done
+            gh release upload android-beta out/* --clobber
+            gh release edit android-beta --prerelease --notes "$notes"
+          fi
+          echo "https://github.com/$GITHUB_REPOSITORY/releases/download/android-beta/$name"
