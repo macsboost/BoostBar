@@ -74,6 +74,15 @@ class BridgeService : Service() {
             Log.w(Bridge.TAG, "could not go to the foreground", x)
         }
         if (intent?.action == ACTION_PAUSE) Bridge.io { it.setPaused(!it.paused) }
+        if (intent?.action == ACTION_SAVE) {
+            val id = intent?.getStringExtra("id")
+            val app = applicationContext
+            if (id != null) Thread {
+                Bridge.main.post { Toast.makeText(app, "Saving to Downloads…", Toast.LENGTH_SHORT).show() }
+                val said = FileWork.saveToDownloads(app, id)
+                Bridge.main.post { Toast.makeText(app, said, Toast.LENGTH_LONG).show() }
+            }.start()
+        }
         Bridge.io { Bridge.startNetwork() }
         return START_STICKY
     }
@@ -121,6 +130,14 @@ class BridgeService : Service() {
             .setContentIntent(open)
             .addAction(Notification.Action.Builder(icon, "Send clipboard", send).build())
             .addAction(Notification.Action.Builder(icon, if (e?.paused == true) "Resume" else "Pause", pause).build())
+            .apply {
+                val nf = FileWork.newest
+                if (nf != null && System.currentTimeMillis() - nf.second < 15 * 60_000) {
+                    val save = PendingIntent.getService(this@BridgeService, 3, Intent(this@BridgeService, BridgeService::class.java)
+                        .setAction(ACTION_SAVE).putExtra("id", nf.first), flags)
+                    addAction(Notification.Action.Builder(icon, "Save to Downloads", save).build())
+                }
+            }
             .build()
     }
 
@@ -128,6 +145,7 @@ class BridgeService : Service() {
         const val CHANNEL = "clipbridge"
         const val NOTE_ID = 2
         const val ACTION_PAUSE = "com.macsboost.boostbar.clip.PAUSE"
+        const val ACTION_SAVE = "com.macsboost.boostbar.clip.SAVE"
 
         /** Starts ClipBridge, if the person has switched it on in BoostBar. */
         fun start(c: Context) {
@@ -233,10 +251,15 @@ class ShareActivity : Activity() {
         }
         @Suppress("DEPRECATION")
         val stream: Uri? = if (i?.action == Intent.ACTION_SEND) i.getParcelableExtra(Intent.EXTRA_STREAM) else null
+        @Suppress("DEPRECATION")
+        val streams: List<Uri> = if (i?.action == Intent.ACTION_SEND_MULTIPLE) i.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM) ?: emptyList() else emptyList()
         val type = i?.type
         Bridge.io {
             val said = when {
-                stream != null -> Sender.uri(app, stream, type)      // read now, while this app holds leave to
+                streams.isNotEmpty() -> FileWork.sendShared(app, streams)        // several items: files (PROTOCOL.md section 9)
+                // one picture up to 32 MB, or text, goes as itself; anything else as a file
+                stream != null && (type?.startsWith("image/") == true || type?.startsWith("text/") == true) -> Sender.uri(app, stream, type)
+                stream != null -> FileWork.sendShared(app, listOf(stream))      // read now, while this app holds leave to
                 !text.isNullOrEmpty() -> Sender.text(text)
                 else -> "Nothing to send."
             }
@@ -248,29 +271,45 @@ class ShareActivity : Activity() {
     }
 }
 
-/** Serves the one received picture to the app that pastes it. Nothing else can be read through it. */
+/** Serves what arrived to the app that pastes it: the newest received picture (content://…/<name>), files that
+ *  arrived (content://…/r/<copy>/<path>), and files offered for pasting (content://…/o/<copy>/<n>/<name>), which are
+ *  fetched from the machine that copied them when an app first opens one. Nothing else can be read through it. */
 class ClipProvider : ContentProvider() {
     override fun onCreate() = true
 
     private fun file(uri: Uri): File {
+        val seg = uri.pathSegments
+        if (seg.size >= 3 && seg[0] == "r") {
+            val root = Bridge.engine?.receivedDir ?: throw FileNotFoundException()
+            return FileWork.fileIn(File(root, seg[1]), seg.drop(2).joinToString("/")) ?: throw FileNotFoundException()
+        }
+        if (seg.size >= 3 && seg[0] == "o") {
+            val o = FileWork.fetch(seg[1]) ?: throw FileNotFoundException("that copy is no longer offered")
+            if (o.tops == null) throw FileNotFoundException("the files could not be fetched: ${o.why}")
+            val f = o.files.getOrNull(seg[2].toIntOrNull() ?: -1) ?: throw FileNotFoundException()
+            return FileWork.fileIn(o.dest, f.rel) ?: throw FileNotFoundException("${f.rel} did not arrive")
+        }
         val dir = File(context!!.cacheDir, DIR).canonicalFile
         val f = File(dir, uri.lastPathSegment ?: throw FileNotFoundException()).canonicalFile
         if (f.parentFile != dir || !f.isFile) throw FileNotFoundException()
         return f
     }
 
-    override fun getType(uri: Uri): String? = when (uri.lastPathSegment?.substringAfterLast('.')) {
-        "png" -> "image/png"; "jpg" -> "image/jpeg"; "gif" -> "image/gif"; else -> null
-    }
+    override fun getType(uri: Uri): String? = typeOf(uri.lastPathSegment ?: "")
 
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor =
         ParcelFileDescriptor.open(file(uri), ParcelFileDescriptor.MODE_READ_ONLY)
 
     override fun query(uri: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?): Cursor? {
-        val f = try { file(uri) } catch (x: Exception) { return null }
+        // An offered file is described without fetching it: its name and size are known from the list.
+        val seg = uri.pathSegments
+        val offered = if (seg.size >= 3 && seg[0] == "o") FileWork.offers[seg[1]]?.files?.getOrNull(seg[2].toIntOrNull() ?: -1) else null
+        val name: String; val size: Long
+        if (offered != null) { name = offered.rel.substringAfterLast('/'); size = offered.size }
+        else { val f = try { file(uri) } catch (x: Exception) { return null }; name = f.name; size = f.length() }
         val cols = projection ?: arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)
         val c = MatrixCursor(cols, 1)
-        c.addRow(cols.map { when (it) { OpenableColumns.DISPLAY_NAME -> f.name; OpenableColumns.SIZE -> f.length(); else -> null } })
+        c.addRow(cols.map { when (it) { OpenableColumns.DISPLAY_NAME -> name; OpenableColumns.SIZE -> size; else -> null } })
         return c
     }
 
@@ -281,5 +320,14 @@ class ClipProvider : ContentProvider() {
     companion object {
         const val AUTHORITY = "com.macsboost.boostbar.clip"
         const val DIR = "received"
+
+        fun received(id: String, rel: String): Uri = Uri.Builder().scheme("content").authority(AUTHORITY).appendPath("r").appendPath(id)
+            .apply { for (p in rel.split("/")) appendPath(p) }.build()
+
+        fun offered(id: String, i: Int, name: String): Uri = Uri.Builder().scheme("content").authority(AUTHORITY)
+            .appendPath("o").appendPath(id).appendPath(i.toString()).appendPath(name).build()
+
+        fun typeOf(name: String): String = android.webkit.MimeTypeMap.getSingleton()
+            .getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase()) ?: "application/octet-stream"
     }
 }

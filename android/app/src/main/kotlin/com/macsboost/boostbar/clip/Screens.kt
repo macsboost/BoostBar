@@ -123,6 +123,12 @@ class ClipBridgeActivity : Activity(), Bridge.Listener {
         col.addView(last)
         col.addView(button("Add a Machine…", primary = true) { startActivity(Intent(this, PairActivity::class.java)) }, margins(MATCH, WRAP, top = dp(12)))
         col.addView(button("Send Clipboard Now") { sendNow() }, margins(MATCH, WRAP, top = dp(8)))
+        // files and folders (PROTOCOL.md sections 9 and 11): small copies go at once, bigger ones when pasted
+        val sendRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        sendRow.addView(button("Send Files…") { pick(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+            .setType("*/*").putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true), PICK_FILES) }, margins(0, WRAP, 1f))
+        sendRow.addView(button("Send a Folder…") { pick(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), PICK_FOLDER) }, margins(0, WRAP, 1f, left = dp(8)))
+        col.addView(sendRow, margins(MATCH, WRAP, top = dp(8)))
         pause = button("Pause") { Bridge.io { it.setPaused(!it.paused) } }
         col.addView(pause, margins(MATCH, WRAP, top = dp(8)))
         bluetooth = button("") {
@@ -205,6 +211,24 @@ class ClipBridgeActivity : Activity(), Bridge.Listener {
             .setPositiveButton("Yes") { _, _ -> yes() }.setNegativeButton("Cancel", null).show()
     }
 
+
+    private fun pick(i: Intent, code: Int) {
+        try { startActivityForResult(i, code) } catch (x: Exception) { Toast.makeText(this, "This phone has no file picker.", Toast.LENGTH_SHORT).show() }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (resultCode != RESULT_OK || data == null) return
+        val app = applicationContext
+        val uris = ArrayList<android.net.Uri>()
+        data.clipData?.let { c -> for (k in 0 until c.itemCount) c.getItemAt(k).uri?.let { uris.add(it) } }
+        if (uris.isEmpty()) data.data?.let { uris.add(it) }
+        if (uris.isEmpty()) return
+        Bridge.io {
+            val said = if (requestCode == PICK_FOLDER) FileWork.sendFolder(app, uris[0]) else FileWork.sendPicked(app, uris)
+            Bridge.main.post { Toast.makeText(app, said, Toast.LENGTH_LONG).show() }
+        }
+    }
 
     private fun sendNow() {
         val clip = try { (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).primaryClip } catch (x: Exception) { null }
@@ -330,6 +354,8 @@ class ClipBridgeActivity : Activity(), Bridge.Listener {
     companion object {
         const val NOTIFY = "android.permission.POST_NOTIFICATIONS"
         const val ASK_BLE = 1
+        const val PICK_FILES = 2
+        const val PICK_FOLDER = 3
     }
 }
 

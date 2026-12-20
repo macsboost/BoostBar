@@ -212,12 +212,83 @@ def main():
         return said.startswith("Too big to send") and ca.writes == n
     step("copy limit: Android does not send a picture over what it is set to send", limit_send)
 
-    def files_refused():
-        a.local_change_started(); a.clipboard_files([("note.txt", b"hello", 0)])
-        ok = wait(lambda: "refused a copy" in k.whats(), 8)
+    # ---- files and folders (PROTOCOL.md sections 9 and 11) -----------------------------------------------------
+    def tree(root, spec):
+        """Makes files under root: {relative path: bytes}; returns the top-level paths."""
+        for rel, data in spec.items():
+            p = os.path.join(root, *rel.split("/"))
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, "wb") as f:
+                f.write(data)
+        return sorted({os.path.join(root, rel.split("/")[0]) for rel in spec})
+
+    def digests(spec):
+        return sorted((rel, hashlib.sha256(d).hexdigest()) for rel, d in spec.items())
+
+    def files_in():
+        spec = {"Trip/notes.txt": "ünïcödé notes".encode(), "Trip/maps/route.gpx": os.urandom(40_000), "photo.jpg": os.urandom(200_000)}
+        root = tempfile.mkdtemp(dir=TMP)
+        a.local_change_started(); a.clipboard_paths(tree(root, spec))
+        e = k.expect("clip", 15)
+        got = sorted((f["name"], f["sha256"]) for f in e["files"])
+        return e["kind"] == "files" and sorted(e["tops"]) == ["Trip", "photo.jpg"] and got == digests(spec)
+    step("a small copy of files and a folder from the reference arrives on Android, under exact names", files_in)
+
+    def offer_in():
+        spec = {"Big/video.mp4": os.urandom(12 * 1024 * 1024), "Big/sub/b.bin": os.urandom(300_000), "readme.txt": b"hi"}
+        root = tempfile.mkdtemp(dir=TMP)
+        a.local_change_started(); a.clipboard_paths(tree(root, spec))
+        e = k.expect("clip", 15)
+        if e["kind"] != "offer" or e["count"] != 3:
+            return False
+        k.cmd("fetch")
+        f = k.expect("fetched", 60)
+        got = sorted((x["name"], x["sha256"]) for x in f["files"])
+        return f["note"] is None and got == digests(spec)
+    step("a 12 MB copy from the reference is offered, and fetched by Android when pasted, byte for byte", offer_in)
+
+    def files_out():
+        spec = {"Notes/a.txt": b"from the phone", "Notes/empty/.keep": b"", "pic.png": os.urandom(100_000)}
+        root = tempfile.mkdtemp(dir=TMP)
+        k.cmd("files " + " ".join(tree(root, spec)))
+        said = k.expect("said")["said"]
+        if not wait(lambda: isinstance(ca.value, tuple) and ca.value[0] == "files", 15):
+            return False
+        from clipbridge.engine import unpack_bundle
+        files, dirs = unpack_bundle(ca.value[1])
+        got = sorted((n, hashlib.sha256(d).hexdigest()) for n, d, _ in files)
+        return said.startswith("Sending") and got == digests(spec) and "Notes/empty" in dirs
+    step("a small copy of files and folders from Android arrives on the reference as one bundle", files_out)
+
+    def offer_out():
+        spec = {"Album/one.jpg": os.urandom(6 * 1024 * 1024), "Album/two.jpg": os.urandom(5 * 1024 * 1024)}
+        root = tempfile.mkdtemp(dir=TMP)
+        k.cmd("files " + " ".join(tree(root, spec)))
+        said = k.expect("said")["said"]
+        if not wait(lambda: isinstance(ca.value, tuple) and ca.value[0] == "offer", 15):
+            return False
+        dest = tempfile.mkdtemp(dir=TMP)
+        tops, why = a.fetch_offer(ca.value[1], ca.value[2], dest)
+        got = []
+        for d, _, fs in os.walk(dest):
+            for n in fs:
+                p = os.path.join(d, n)
+                got.append((os.path.relpath(p, dest).replace(os.sep, "/"), hashlib.sha256(open(p, "rb").read()).hexdigest()))
+        return "ready to paste" in said and why is None and sorted(got) == digests(spec)
+    step("an 11 MB copy from Android is offered, and the reference fetches it when pasted, byte for byte", offer_out)
+
+    def big_picture_out():
+        k.cmd("image image/png 34000000")
+        k.expect("said")
+        from clipbridge.engine import parse_manifest
+        return wait(lambda: isinstance(ca.value, tuple) and ca.value[0] == "offer"
+                    and [f[0] for f in parse_manifest(ca.value[2])[0]] == ["Picture.png"], 30)
+    step("a 34 MB picture from Android goes as a file, Picture.png, sent when pasted", big_picture_out)
+
+    def after_files():
         ca.user_copies("after the files")
-        return ok and k.expect("clip", 10)["text"] == "after the files"
-    step("files (not in the Core level) are declined cleanly and the next copy still flows", files_refused)
+        return k.expect("clip", 10)["text"] == "after the files"
+    step("the next copy still flows after files", after_files)
 
     # ---- a third member, invited by Android -------------------------------------------------------------------
     b, cb, ub, lb = reference("bravo")

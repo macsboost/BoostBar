@@ -29,7 +29,20 @@ object Cli {
 
     private fun node(dir: File, name: String, port: Int, ipv4: Boolean = true) {
         var pending: ((Boolean) -> Unit)? = null
+        var lastOffer: Pair<JObj, ByteArray>? = null
+        fun described(tops: List<File>): List<Map<String, Any?>> = tops.flatMap { t ->
+            t.walkTopDown().filter { it.isFile }.map { f ->
+                linkedMapOf("name" to f.relativeTo(t.parentFile).path.replace(File.separatorChar, '/'), "size" to f.length(),
+                    "sha256" to C.hex(C.sha256(f.readBytes())))
+            }.toList()
+        }
         val clip = object : Clip {
+            override fun writeFiles(tops: List<File>, dir: File, from: String) =
+                say("ev" to "clip", "kind" to "files", "tops" to tops.map { it.name }, "files" to described(tops), "from" to from)
+            override fun writeOffer(meta: JObj, files: List<FileEntry>, dirs: List<String>, from: String) {
+                lastOffer = Pair(meta, Files.manifest(files, dirs))
+                say("ev" to "clip", "kind" to "offer", "count" to files.size, "total" to files.sumOf { it.size }, "from" to from)
+            }
             override fun writeText(text: String, html: String?, from: String) = say("ev" to "clip", "kind" to "text", "text" to text, "html" to html, "from" to from)
             override fun writeImage(data: ByteArray, mime: String, from: String) =
                 say("ev" to "clip", "kind" to "image", "mime" to mime, "size" to data.size, "sha256" to C.hex(C.sha256(data)), "from" to from, "file" to false)
@@ -48,7 +61,8 @@ object Cli {
             override fun removedFromGroup() = say("ev" to "removed")
             override fun log(line: Map<String, Any?>) = say("ev" to "log", "line" to line)
         }
-        val e = Engine(Store(FileStorage(File(dir, "$name.json")), name, "android"), clip, ui, File(dir, "$name-incoming"))
+        val e = Engine(Store(FileStorage(File(dir, "$name.json")), name, "android"), clip, ui, File(dir, "$name-incoming"),
+            filesDir = File(dir, "$name-files"))
         val lan = Lan(e, port, loopbackOnly = true, ipv4 = ipv4)
         say("ev" to "ready", "id" to e.myId, "tcp" to lan.tcpPort)
         while (true) {
@@ -72,6 +86,30 @@ object Cli {
                     "image" -> {
                         val data = ByteArray(a[2].toInt()) { (it * 131 + it / 251).toByte() }
                         say("ev" to "said", "said" to e.clipboardImage(data, a[1], 640, 480), "sha256" to C.hex(C.sha256(data)))
+                    }
+                    // files <path>...: send these files and folders, as the share sheet does
+                    "files" -> {
+                        val files = ArrayList<LocalFile>(); val dirs = ArrayList<String>()
+                        for (p in a.drop(1)) {
+                            val top = File(p)
+                            if (top.isDirectory) {
+                                for (f in top.walkTopDown().sortedBy { it.path }) {
+                                    val rel = top.name + (if (f == top) "" else "/" + f.relativeTo(top).path.replace(File.separatorChar, '/'))
+                                    if (f.isDirectory) dirs.add(rel) else files.add(LocalFile(rel, f.path, f.length(), f.lastModified()))
+                                }
+                            } else files.add(LocalFile(top.name, top.path, top.length(), top.lastModified()))
+                        }
+                        say("ev" to "said", "said" to e.clipboardPaths(files, dirs))
+                    }
+                    // fetch: fetch the files last offered for pasting, as a paste here does
+                    "fetch" -> thread {
+                        val o = lastOffer
+                        if (o == null) say("ev" to "fetched", "note" to "nothing offered")
+                        else {
+                            val dest = File(dir, "$name-fetched-" + System.nanoTime())
+                            val (tops, why) = e.fetchOffer(o.first, o.second, dest)
+                            say("ev" to "fetched", "tops" to tops?.map { it.name }, "files" to (tops?.let { described(it) } ?: emptyList<Any>()), "note" to why)
+                        }
                     }
                     "limit" -> { if (a[1] == "send") e.setSendLimitMb(a[2].toLong()) else e.setReceiveLimitMb(a[2].toLong()); say("ev" to "limit", "send" to e.sendLimitMb(), "receive" to e.receiveLimitMb()) }
                     "status" -> say("ev" to "status", "members" to e.members().map { it.str("name") }, "linked" to e.linkedCount(),

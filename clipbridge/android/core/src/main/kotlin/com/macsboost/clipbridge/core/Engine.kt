@@ -4,6 +4,8 @@ package com.macsboost.clipbridge.core
 
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
+import java.io.InputStream
 import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -23,6 +25,14 @@ interface Clip {
     fun writeImageFile(file: File, mime: String, from: String) {
         try { writeImage(file.readBytes(), mime, from) } finally { file.delete() }
     }
+    /** Copied files that arrived (PROTOCOL.md section 9): the top-level files and folders, in `dir`, which the engine
+     *  deletes when the keep time runs out (filesGone). */
+    fun writeFiles(tops: List<File>, dir: File, from: String) {}
+    /** Files offered for pasting (section 11): put them on the clipboard without their data, and fetch them with
+     *  Engine.fetchOffer when they are pasted. */
+    fun writeOffer(meta: JObj, files: List<FileEntry>, dirs: List<String>, from: String) {}
+    /** Received files the keep time has run out on, about to be deleted: empty the clipboard if it still holds them. */
+    fun filesGone(dir: File) {}
 }
 
 interface Ui {
@@ -84,8 +94,36 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
              /** Where big pictures are written as they arrive, so they need no memory. Null: everything in memory. */
              private val spoolDir: File? = null,
              /** The most one copy may take in memory on this device (text always; pictures when sent, or when small). */
-             memoryLimit: Long = 512L * MB) {
+             memoryLimit: Long = 512L * MB,
+             /** Where copied files live: Received (copies that arrived), Copied (pictures and shared items kept while
+              *  offered) and the offers made here. Null: files are not taken (a single picture file still is). */
+             val filesDir: File? = null) {
     val memoryLimit: Long = memoryLimit.coerceIn(MB, 1024L * MB)
+    /** How files this machine sends are read: plain paths, plus content addresses on Android. */
+    @Volatile var opener: FileOpener = FileOpener.Plain
+    val receivedDir get() = filesDir?.let { File(it, "Received") }
+    val copiedDir get() = filesDir?.let { File(it, "Copied") }
+    private class Offered(val entries: List<LocalFile>, val at: Double, var last: Double, val total: Long)
+    private val offers = HashMap<String, Offered>()               // copy id -> files offered here
+    private val serving = ConcurrentHashMap<String, Transfer>()   // fetch id -> a fetch being served
+    private class Recent(val rel: String, val size: Long, val mtime: Long, val path: String, val at: Double)
+    private val recent = ArrayList<Recent>()                       // files received lately, for reuse (section 11)
+    /** A fetch running here: its files and where each stands. */
+    private class Job(val files: List<FileEntry>, val pl: Placer, val tr: Transfer, val origin: String) {
+        val have = LongArray(files.size)
+        val state = Array(files.size) { "todo" }                  // todo | done | skip
+        val notes = arrayOfNulls<String>(files.size)
+        val tries = IntArray(files.size)
+        @Volatile var last = Session.now()
+    }
+    /** One attempt of a fetch: the session it runs on and the file being written. */
+    private class Attempt(val s: Session, val job: Job) {
+        val done = CountDownLatch(1)
+        @Volatile var end: String? = null
+        var cur: Triple<Int, FileOutputStream, MessageDigest>? = null
+        @Volatile var last = Session.now()
+    }
+    private val attempts = ConcurrentHashMap<String, Attempt>()
     private val lock = Any()
     private val writeLock = Any()               // clipboard writes, so an older copy never lands after a newer one
     val me: Map<String, Any?> = store.me
@@ -124,6 +162,8 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
     private val stamp = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS", Locale.US)
 
     init {
+        receivedDir?.let { try { it.deleteRecursively() } catch (x: Exception) { } }      // received files go at start
+        loadOffers()
         thread(isDaemon = true, name = "cb-keepalive") { keepaliveLoop() }
         thread(isDaemon = true, name = "cb-where") { whereLoop() }
     }
@@ -892,6 +932,7 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
     private fun whereLoop() {
         while (!closed) {
             try { Thread.sleep(30000) } catch (x: InterruptedException) { return }
+            try { pruneReceived(); pruneOffers() } catch (x: Exception) { }
             try {
                 if (group == null || !enabled) continue
                 val w = myWhere()
@@ -923,7 +964,8 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
                 val ho = m.str("origin")
                 val lc = lat.meta.long("ctr")
                 // only on the path copies to this member take, and never a copy too big for Bluetooth over it
-                if (route(s.peerId) != s.kind || (s.kind == "bluetooth" && lat.data.size > LIMIT_BLUETOOTH)) return
+                if (route(s.peerId) != s.kind || (s.kind == "bluetooth" && (lat.data.size > LIMIT_BLUETOOTH ||
+                        lat.meta.str("kind") == "offer" || (lat.meta.str("kind") == "files" && lat.data.size > Files.BLUETOOTH)))) return
                 if (nowMs() - lat.meta.long("ts") < CATCH_UP * 1000 && (lc > hc || (lc == hc && lat.meta.str("origin") != ho)))
                     // newer, or made on the same counter while apart: the receiver keeps whichever was made later
                     thread(isDaemon = true) { sendToSession(s, lat.meta, lat.data, null) }
@@ -944,17 +986,20 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
                 // ("hash mismatch"), and the copy was lost.
                 synchronized(lock) { recv[id] }?.let { cur -> if (cur.session !== s && Session.now() - cur.started < 30) return }
                 val oneFile = kind == "files" && m.long("count", 1) == 1L && size <= ONE_FILE_MAX
-                val okKind = kind == "text" || kind == "rich" || (kind == "image" && m.str("mime") in IMAGE_MIMES) || oneFile
+                val takesFiles = filesDir != null
+                val okKind = kind == "text" || kind == "rich" || (kind == "image" && m.str("mime") in IMAGE_MIMES) || oneFile ||
+                    (takesFiles && kind == "files") || (takesFiles && kind == "offer" && s.kind == "network")
                 val limitMb = receiveLimitMb()
                 var why: String? = null
                 var buf: ByteArray? = null
                 var file: File? = null
                 var out: FileOutputStream? = null
-                if (!okKind) why = if (kind == "files") "only a single picture file of up to ${human(ONE_FILE_MAX)} is taken by this version"
+                if (!okKind) why = if (kind == "offer" && takesFiles) "files sent when pasted come over the network only"
+                    else if (kind == "files" || kind == "offer") "only a single picture file of up to ${human(ONE_FILE_MAX)} is taken by this version"
                     else "kind $kind is not taken by this version"
                 else if (id.length != 16 || size < 0) why = "a start message that makes no sense"
                 else if (size > limitMb * MB) why = "too big: ${human(size)}, and this machine is set to accept up to $limitMb MB"
-                else if (kind == "image" && spoolDir != null && size > SPOOL_OVER) {
+                else if ((kind == "image" || (kind == "files" && takesFiles)) && spoolDir != null && size > SPOOL_OVER) {
                     try {                                              // a big picture goes straight into a file
                         spoolDir.mkdirs()
                         if (spoolDir.usableSpace < size + 32 * MB) why = "too big: ${human(size)}, and there is not that much room on this device"
@@ -1009,8 +1054,9 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
                 }
             }
             "speed_stop" -> { speedStop.add(m.str("id")); speedIn.remove(m.str("id")) }
-            // Files are offered by other members only; this machine offers none yet.
-            "fetch" -> s.sendJson(linkedMapOf("t" to "fcancel", "fid" to m.str("fid"), "note" to "no longer available"))
+            "fetch" -> thread(isDaemon = true, name = "cb-serve") { serveFetch(s, m) }
+            "fstart", "ffile", "fdone", "fsame", "fskip", "fend" -> fetchMsg(s, m.str("t"), m)
+            "fcancel" -> { serving[m.str("fid")]?.cancelled = true; fetchMsg(s, "fcancel", m) }
             else -> { }     // apple_pairs, expect, ble_role, trace and the rest are for other levels
         }
     }
@@ -1024,6 +1070,7 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
             sendQuiet(s, linkedMapOf("t" to "speed_got", "id" to tid, "bytes" to inc[0]))
             return
         }
+        attempts[tid]?.let { a -> if (a.s === s) fetchChunk(a, c.buf, c.off, c.len); return }
         val r = synchronized(lock) { recv[tid] } ?: return
         if (r.session !== s) return
         if (r.got + c.len > r.size) return failRecv(tid, "too long")
@@ -1065,8 +1112,8 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
         }
         var meta = r.meta
         var data = r.buf ?: ByteArray(0)
-        if (meta.str("kind") == "files") {
-            // One picture file, put on the clipboard as the picture (this version keeps no files).
+        if (meta.str("kind") == "files" && filesDir == null) {
+            // One picture file, put on the clipboard as the picture (an engine with nowhere to keep files).
             val pic = singlePicture(data)
             if (pic == null) {
                 tr.state = "failed"
@@ -1136,13 +1183,14 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
             synchronized(writeLock) {
                 if (synchronized(lock) { applied } != key) did = "dropped as old"      // a newer copy got in first
                 else if (!paused) try {
-                    if (file != null) clip.writeImageFile(file, meta.str("mime", "image/png"), nameOf(meta.str("origin"))) else write(meta, data)
+                    if (meta.str("kind") == "files") writeFilesCopy(meta, data, file)
+                    else if (file != null) clip.writeImageFile(file, meta.str("mime", "image/png"), nameOf(meta.str("origin"))) else write(meta, data)
                 } catch (x: Throwable) { log("failed", peer = peer, note = "writing the clipboard: ${x.message}") }
             }
             if (did == "applied") lastCopy = linkedMapOf("what" to "received", "kind" to meta.str("kind"), "size" to size,
                 "peer" to nameOf(meta.str("origin")), "at" to nowMs())
         }
-        if (file != null && (did != "applied" || paused)) file.delete()      // not handed to the clipboard: not kept
+        if (file != null && (did != "applied" || paused || meta.str("kind") == "files")) file.delete()      // not handed on: not kept
         log(did, src = path, peer = peer, size = size, sha = sha.take(12), ctr = key.first, kind = meta.str("kind"))
         ui.stateChanged()
         return did
@@ -1153,6 +1201,13 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
         when (meta.str("kind")) {
             "image" -> clip.writeImage(data, meta.str("mime", "image/png"), from)
             "rich" -> unpackRich(data)?.let { clip.writeText(it.first, it.second, from) }
+            "offer" -> {
+                val man = Files.parseManifest(data)
+                if (man == null) log("failed", peer = meta.str("origin"), note = "the list of offered files could not be read")
+                else if (sessionFor(meta.str("origin"), "network") == null)
+                    log("note", peer = meta.str("origin"), note = "files offered for pasting can't be fetched: no network link to that machine")
+                else clip.writeOffer(meta, man.first, man.second, from)
+            }
             else -> clip.writeText(String(data, Charsets.UTF_8), null, from)
         }
     }
@@ -1174,15 +1229,12 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
             log("seen", src = source, note = "picture in a format not sent ($mime)")
             return "That picture's format can't be sent."
         }
-        if (data.size > PICTURE_PUSH) {
-            // the standard sends a picture over 32 MB as a file, when pasted; this version can't make that offer yet
-            log("seen", src = source, size = data.size.toLong(), note = "picture over ${human(PICTURE_PUSH)}: goes as a file, sent when pasted, which this version can't send yet")
-            return "Pictures over 32 MB are sent as files when pasted, which this phone can't do yet."
-        }
+        if (data.size > PICTURE_PUSH) return clipboardPictures(listOf(Pair(data, mime)), source)
         return offer("image", data, linkedMapOf("mime" to mime, "width" to width.toLong(), "height" to height.toLong()), source)
     }
 
-    private fun offer(kind: String, data: ByteArray, summary: Map<String, Any?>, source: String): String {
+    private fun offer(kind: String, data: ByteArray, summary: Map<String, Any?>, source: String,
+                      after: ((Map<String, Any?>) -> Unit)? = null): String {
         val sha = C.hex(C.sha256(data))
         val now = Session.now()
         val meta = LinkedHashMap(summary)
@@ -1218,6 +1270,7 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
             applied = Pair(ctr, myId)
             latest = Latest(meta, data, now, source)
             for (k in echoKeys(meta)) wrote[k] = now
+            after?.invoke(meta)
             prev = outCurrent
         }
         if (prev != null && prev.state == "active") prev.cancelled = true     // a new copy cancels the older transfer
@@ -1232,7 +1285,8 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
             val mid = m.str("id")
             val path = route(mid) ?: continue                       // the fastest path connected: network, then Bluetooth
             val s = sessionFor(mid, path) ?: continue
-            if (path == "bluetooth" && data.size > LIMIT_BLUETOOTH) { tooBig += 1; continue }
+            if (path == "bluetooth" && (data.size > LIMIT_BLUETOOTH || meta.str("kind") == "offer" ||
+                    (meta.str("kind") == "files" && data.size > Files.BLUETOOTH))) { tooBig += 1; continue }
             tr.peers[mid] = Transfer.PeerState(path, data.size.toLong())
             plan.add(s)
         }
@@ -1297,6 +1351,428 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
         } catch (x: Exception) {
             peer?.state = "failed"
         }
+    }
+
+    // ---- copied files (PROTOCOL.md sections 9, 11 and 12) ------------------------------------------------
+    /** Copied files and folders the person chose to send: [files] with their names relative to the copy, and every
+     *  folder (parents first). A small copy goes at once; a bigger one is offered, and sent to a machine when it is
+     *  pasted there. Returns what happened, in words for the person. */
+    fun clipboardPaths(files: List<LocalFile>, dirs: List<String> = emptyList(), source: String = "this machine", note: String? = null): String {
+        if (files.isEmpty() && dirs.isEmpty()) return "No files to send."
+        if (filesDir == null) return "Files can't be sent from here."
+        val total = files.sumOf { it.size }
+        if (note != null) log("note", src = source, note = note)
+        if (total <= Math.min(Files.EAGER, sendLimit()) && files.size <= Files.EAGER_COUNT) {
+            val bundle = try { Files.pack(files, dirs, opener) } catch (x: Exception) {
+                log("failed", src = source, note = "reading the files: ${x.message}")
+                return "The files couldn't be read: ${x.message}"
+            }
+            return offer("files", bundle, linkedMapOf("count" to files.size.toLong(), "lines" to files.size.toLong()), source)
+        }
+        if (total > Files.OFFER_MAX || files.size > Files.OFFER_COUNT) {
+            log("seen", src = source, size = total, note = "too much to copy: ${files.size} files, ${human(total)}")
+            return "Too much to send: ${files.size} files, ${human(total)}. The most is ${Files.OFFER_COUNT} files and ${human(Files.OFFER_MAX)}."
+        }
+        val man = Files.manifest(files.map { FileEntry(it.rel, it.size, it.mtime) }, dirs)
+        val said = offer("offer", man, linkedMapOf("count" to files.size.toLong(), "lines" to files.size.toLong(), "total" to total), source) { meta ->
+            offers[meta.str("id")] = Offered(files, Session.now(), 0.0, total)
+        }
+        pruneOffers()
+        return if (said.startsWith("Sending")) "${files.size} ${if (files.size == 1) "file" else "files"} (${human(total)}) ready to paste on your other machines." else said
+    }
+
+    /** One big picture, or several pictures, go as files (as on the desktops): "Picture.png" or "Picture 1.png"... */
+    fun clipboardPictures(pics: List<Pair<ByteArray, String>>, source: String = "this machine"): String {
+        val dir = copiedDir ?: return "Pictures over ${human(PICTURE_PUSH)} are sent as files, which can't be sent from here."
+        val ok = pics.filter { it.first.isNotEmpty() && it.second in IMAGE_MIMES }
+        if (ok.isEmpty()) return "That picture's format can't be sent."
+        cleanCopied()
+        val folder = File(dir, SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date()) + "-" + C.hex(C.randomBytes(3)))
+        val files = ArrayList<LocalFile>()
+        try {
+            folder.mkdirs()
+            for ((i, p) in ok.withIndex()) {
+                val ext = when (p.second) { "image/jpeg" -> "jpg"; "image/gif" -> "gif"; else -> "png" }
+                val f = File(folder, (if (ok.size == 1) "Picture" else "Picture ${i + 1}") + "." + ext)
+                f.writeBytes(p.first)
+                files.add(LocalFile(f.name, f.path, f.length(), f.lastModified()))
+            }
+        } catch (x: Exception) { return "The picture could not be kept to send: ${x.message}" }
+        log("note", src = source, note = if (ok.size > 1) "${ok.size} pictures sent as files" else "picture sent as a file: over ${human(PICTURE_PUSH)}")
+        return clipboardPaths(files, emptyList(), source)
+    }
+
+    /** A folder of this machine's own (in Copied) to keep shared items in while they are offered. */
+    fun newCopiedFolder(): File? = copiedDir?.let {
+        cleanCopied()
+        File(it, SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date()) + "-" + C.hex(C.randomBytes(3))).also { f -> f.mkdirs() }
+    }
+
+    /** Removes what was kept to send longer ago than a day (offers last 15 minutes after their last progress). */
+    fun cleanCopied(olderThan: Double = 86400.0) {
+        val root = copiedDir ?: return
+        val live = synchronized(lock) { offers.values.flatMap { o -> o.entries.map { it.path } } }
+        for (d in root.listFiles() ?: return) {
+            if ((System.currentTimeMillis() - d.lastModified()) / 1000.0 > olderThan && live.none { it.startsWith(d.path) }) d.deleteRecursively()
+        }
+    }
+
+    /** A small copy of files arrived: unpacked into Received/<copy> under exact names, and put on the clipboard. */
+    private fun writeFilesCopy(meta: JObj, data: ByteArray, file: File?) {
+        val root = receivedDir ?: return
+        val dest = File(root, meta.str("id").ifEmpty { C.hex(C.randomBytes(8)) })
+        dest.deleteRecursively()
+        dest.mkdirs()
+        val got = try {
+            (file?.inputStream() ?: data.inputStream()).use { Files.unpack(it, file?.length() ?: data.size.toLong(), dest) }
+        } catch (x: Exception) { log("failed", peer = meta.str("origin"), note = "the files could not be written: ${x.message}"); null }
+        if (got == null) { dest.deleteRecursively(); log("failed", peer = meta.str("origin"), note = "the files did not arrive whole"); return }
+        if (got.second.isNotEmpty()) log("note", peer = meta.str("origin"), note = "kept in a .zip (names the disk refused): " + got.second.joinToString("; "))
+        clip.writeFiles(got.first, dest, nameOf(meta.str("origin")))
+    }
+
+    /** Received files the keep time has run out on go (and at start). */
+    private fun pruneReceived() {
+        val root = receivedDir ?: return
+        for (d in root.listFiles() ?: return) {
+            if ((System.currentTimeMillis() - d.lastModified()) / 1000.0 > keepSeconds() + 5 && fetchingInto(d).not()) {
+                try { clip.filesGone(d) } catch (x: Throwable) { }
+                d.deleteRecursively()
+            }
+        }
+    }
+
+    private val fetching = ConcurrentHashMap.newKeySet<String>()
+    private fun fetchingInto(d: File) = d.path in fetching
+
+    // offers made here, kept on disk so they are still served after a restart
+    private fun loadOffers() {
+        val dir = filesDir ?: return
+        try {
+            val o = Json.obj(File(dir, "offers.json").readText())
+            for ((k, v) in o) {
+                @Suppress("UNCHECKED_CAST") val e = v as? JObj ?: continue
+                val entries = e.list("entries").mapNotNull { x ->
+                    val l = x as? List<*> ?: return@mapNotNull null
+                    if (l.size < 4) null else LocalFile(l[0].toString(), l[1].toString(), (l[2] as Number).toLong(), (l[3] as Number).toLong())
+                }
+                offers[k] = Offered(entries, (e["at"] as? Number)?.toDouble() ?: 0.0, (e["last"] as? Number)?.toDouble() ?: 0.0, e.long("total"))
+            }
+        } catch (x: Exception) { }
+        try {
+            for (x in Json.obj("{\"r\":" + File(dir, "recent.json").readText() + "}").list("r")) {
+                @Suppress("UNCHECKED_CAST") val e = x as? JObj ?: continue
+                recent.add(Recent(e.str("rel"), e.long("size"), e.long("mtime"), e.str("path"), (e["at"] as? Number)?.toDouble() ?: 0.0))
+            }
+        } catch (x: Exception) { }
+        pruneOffers()
+    }
+
+    private fun offerAlive(o: Offered) = Session.now() - Math.max(o.at, o.last) <= Files.OFFER_WINDOW
+
+    private fun pruneOffers() {
+        val dir = filesDir ?: return
+        synchronized(lock) {
+            offers.entries.removeAll { !offerAlive(it.value) }
+            recent.removeAll { Session.now() - it.at > Files.OFFER_WINDOW || !File(it.path).exists() }
+            saveSide(File(dir, "offers.json"), Json.write(offers.mapValues { (_, o) ->
+                linkedMapOf("entries" to o.entries.map { listOf(it.rel, it.path, it.size, it.mtime) }, "at" to o.at, "last" to o.last, "total" to o.total) }))
+            saveSide(File(dir, "recent.json"), Json.write(linkedMapOf("r" to recent.map {
+                linkedMapOf("rel" to it.rel, "size" to it.size, "mtime" to it.mtime, "path" to it.path, "at" to it.at) })).let {
+                it.substring(5, it.length - 1) })
+        }
+    }
+
+    private fun saveSide(f: File, text: String) {
+        try {
+            f.parentFile?.mkdirs()
+            val t = File(f.path + ".tmp")
+            t.writeText(text)
+            if (!t.renameTo(f)) { f.delete(); t.renameTo(f) }
+        } catch (x: Exception) { }
+    }
+
+    private fun hashOf(input: InputStream?, n: Long): MessageDigest? {
+        val h = MessageDigest.getInstance("SHA-256")
+        if (n == 0L) return h
+        val i = input ?: return null
+        try {
+            i.use {
+                val b = ByteArray(1 shl 16)
+                var left = n
+                while (left > 0) {
+                    val r = it.read(b, 0, Math.min(b.size.toLong(), left).toInt())
+                    if (r < 0) return null
+                    h.update(b, 0, r)
+                    left -= r
+                }
+            }
+        } catch (x: Exception) { return null }
+        return h
+    }
+
+    private fun fileSha(f: File, n: Long): MessageDigest? = hashOf(if (f.exists()) f.inputStream() else null, n)
+
+    /** A member pasted files this machine offered: send what it still needs, from where it stopped. Each file is
+     *  checked against what was copied; a changed one is skipped, the rest still go. */
+    private fun serveFetch(s: Session, m: JObj) {
+        val oid = m.str("id")
+        val fid = m.str("fid")
+        if (fid.length != 16) return
+        fun refuse(note: String) { sendQuiet(s, linkedMapOf("t" to "fcancel", "fid" to fid, "note" to note)); log("fetch refused", src = s.kind, peer = s.peerId, note = note) }
+        val o = synchronized(lock) { offers[oid] }
+        if (s.kind != "network") return refuse("files are only sent over the network")
+        if (o == null || !offerAlive(o)) return refuse("that copy is no longer available")
+        val entries = o.entries
+        @Suppress("UNCHECKED_CAST") val needRaw = m["need"] as? List<Any?>
+        val need: List<Triple<Int, Long, String?>> = needRaw?.mapNotNull { x ->
+            val l = x as? List<*> ?: return@mapNotNull null
+            if (l.size < 2) null else Triple((l[0] as? Number)?.toInt() ?: -1, (l[1] as? Number)?.toLong() ?: 0L, l.getOrNull(2) as? String)
+        } ?: entries.indices.map { Triple(it, 0L, null) }
+        o.last = Session.now()
+        pruneOffers()
+        val left = need.filter { it.first in entries.indices }.sumOf { entries[it.first].size - it.second }
+        val tr = Transfer(fid, "send", linkedMapOf("kind" to "files", "size" to Math.max(0L, left), "count" to need.size.toLong()))
+        val peer = Transfer.PeerState(s.kind, Math.max(0L, left))
+        tr.peers[s.peerId] = peer
+        serving[fid] = tr
+        ui.transfer(tr)
+        val tid = C.unhex(fid)
+        var note: String? = null
+        var skipped = 0
+        var lastSave = Session.now()
+        try {
+            s.sendJson(linkedMapOf("t" to "fstart", "fid" to fid))
+            for ((i, off, want) in need) {
+                if (tr.cancelled) { note = "cancelled"; break }
+                val e = entries.getOrNull(i) ?: continue
+                try {
+                    val st = opener.stat(e.path) ?: throw IOException("unreadable")
+                    if (st.first != e.size || (st.second != e.mtime && st.second / 1000 != e.mtime / 1000) || off < 0 || off > e.size) throw IOException("changed")
+                    val h = if (off > 0) hashOf(opener.open(e.path), off) else MessageDigest.getInstance("SHA-256")
+                    if (h == null || (off > 0 && C.hex(h.copyAsClone().digest()) != want)) throw IOException("changed")
+                    if (off == e.size && e.size > 0) { s.sendJson(linkedMapOf("t" to "fsame", "fid" to fid, "i" to i)); continue }
+                    s.sendJson(linkedMapOf("t" to "ffile", "fid" to fid, "i" to i, "off" to off))
+                    (opener.open(e.path) ?: throw IOException("unreadable")).use { input ->
+                        var skip = off
+                        while (skip > 0) { val k = input.skip(skip); if (k <= 0) throw IOException("changed"); skip -= k }
+                        val buf = ByteArray(256 * 1024)
+                        var at = off
+                        while (at < e.size) {
+                            if (tr.cancelled) break
+                            val r = input.read(buf, 0, Math.min(buf.size.toLong(), e.size - at).toInt())
+                            if (r <= 0) throw IOException("changed")
+                            s.sendChunk(tid, buf, 0, r)
+                            h.update(buf, 0, r)
+                            at += r
+                            peer.done += r
+                            ui.transfer(tr)
+                            if (Session.now() - lastSave > 60) { o.last = Session.now(); lastSave = o.last; pruneOffers() }
+                        }
+                    }
+                    if (tr.cancelled) { note = "cancelled"; break }
+                    s.sendJson(linkedMapOf("t" to "fdone", "fid" to fid, "i" to i, "sha256" to C.hex(h.digest())))
+                } catch (x: IOException) {
+                    if (x is java.net.SocketException || x.message?.contains("closed") == true) throw x
+                    skipped++
+                    s.sendJson(linkedMapOf("t" to "fskip", "fid" to fid, "i" to i,
+                        "note" to if (x.message == "changed") "${e.rel} changed after it was copied" else "${e.rel} could not be read"))
+                }
+            }
+            if (note != null) s.sendJson(linkedMapOf("t" to "fcancel", "fid" to fid, "note" to note))
+            else s.sendJson(linkedMapOf("t" to "fend", "fid" to fid))
+        } catch (x: Exception) { note = note ?: "could not send: ${x.message}" }
+        o.last = Session.now()
+        pruneOffers()
+        serving.remove(fid)
+        tr.finished = Session.now()
+        tr.state = if (tr.cancelled) "cancelled" else if (note != null) "failed" else "done"
+        peer.state = tr.state
+        ui.transfer(tr)
+        log(if (note == null) "files sent" else "files not sent", src = s.kind, peer = s.peerId, size = peer.done,
+            note = listOfNotNull(note, if (skipped > 0) "$skipped skipped" else null).joinToString("; ").ifEmpty { null })
+        if (note == null) lastCopy = linkedMapOf("what" to "sent", "kind" to "files", "size" to peer.done, "peer" to nameOf(s.peerId), "at" to nowMs())
+        ui.stateChanged()
+    }
+
+    private fun MessageDigest.copyAsClone(): MessageDigest = this.clone() as MessageDigest
+
+    private fun reuse(rel: String, size: Long, mtime: Long): Pair<String, Long>? = synchronized(lock) {
+        recent.lastOrNull { it.rel == rel && it.size == size && it.mtime == mtime && File(it.path).exists() }?.let { Pair(it.path, Math.min(File(it.path).length(), size)) }
+    }
+
+    private fun remember(rel: String, size: Long, mtime: Long, path: String) = synchronized(lock) {
+        recent.removeAll { it.path == path }
+        recent.add(Recent(rel, size, mtime, path, Session.now()))
+        while (recent.size > 5000) recent.removeAt(0)
+    }
+
+    /** Fetches offered files from the machine that copied them into the folder `dest` (made empty), under their exact
+     *  names; anything the disk refuses goes into a .zip in its place. Interruptions are retried, resuming where they
+     *  stopped, for up to 15 minutes without progress. Blocks until done. Returns (top-level files, null) or
+     *  (null, why not). `cancel` set to true stops it. */
+    fun fetchOffer(meta: JObj, manifest: ByteArray, dest: File, started: ((Transfer) -> Unit)? = null): Pair<List<File>?, String?> {
+        val man = Files.parseManifest(manifest) ?: return Pair(null, "the list of files could not be read")
+        val origin = meta.str("origin")
+        val (files, dirs) = man
+        val total = files.sumOf { it.size }
+        val xid = C.hex(C.randomBytes(8))
+        val tr = Transfer(xid, "recv", linkedMapOf("kind" to "files", "size" to total, "count" to files.size.toLong(), "origin" to origin, "ctr" to meta.long("ctr")))
+        val peer = Transfer.PeerState("network", total)
+        tr.peers[origin] = peer
+        dest.mkdirs()
+        fetching.add(dest.parentFile?.path ?: dest.path)
+        fetching.add(dest.path)
+        val pl = try { Placer(dest).also { p -> for (d in dirs) p.addDir(d) } } catch (x: IOException) { return Pair(null, "could not write the files: ${x.message}") }
+        val job = Job(files, pl, tr, origin)
+        var reused = 0L
+        for ((i, f) in files.withIndex()) {
+            val got = reuse(f.rel, f.size, f.mtime) ?: continue
+            try { File(got.first).copyTo(pl.staging(i), overwrite = true); job.have[i] = got.second; reused += got.second } catch (x: Exception) { }
+        }
+        peer.done = job.have.sum()
+        ui.transfer(tr)
+        started?.invoke(tr)
+        var note: String? = null
+        var tries = 0
+        while ("todo" in job.state) {
+            if (tr.cancelled) { note = "cancelled here"; break }
+            if (Session.now() - job.last > Files.OFFER_WINDOW) { note = "nothing arrived for ${(Files.OFFER_WINDOW / 60).toInt()} minutes"; break }
+            val s = sessionFor(origin, "network")
+            if (s == null) { Thread.sleep(1000); continue }
+            val needed = files.indices.filter { job.state[it] == "todo" }.sumOf { files[it].size - job.have[it] }
+            if (dest.usableSpace in 1 until needed + 64 * MB) {
+                log("note", peer = origin, note = "paused: not enough room for ${human(needed)}")
+                Thread.sleep(5000); continue
+            }
+            tries++
+            val fid = C.hex(C.randomBytes(8))
+            val need = ArrayList<List<Any?>>()
+            for (i in files.indices) {
+                if (job.state[i] != "todo") continue
+                var sha: String? = null
+                if (job.have[i] > 0) {
+                    val h = fileSha(pl.staging(i), job.have[i])
+                    if (h == null) job.have[i] = 0 else sha = C.hex(h.digest())
+                }
+                need.add(listOf(i.toLong(), job.have[i], sha))
+            }
+            val a = Attempt(s, job)
+            attempts[fid] = a
+            try {
+                s.sendJson(linkedMapOf("t" to "fetch", "id" to meta.str("id"), "fid" to fid, "need" to need))
+                while (!a.done.await(500, TimeUnit.MILLISECONDS)) {
+                    if (tr.cancelled) { sendQuiet(s, linkedMapOf("t" to "fcancel", "fid" to fid)); break }
+                    if (synchronized(lock) { sessions[origin]?.contains(s) } != true) { a.end = "connection lost"; break }
+                    if (Session.now() - a.last > Files.FETCH_STALL) {
+                        sendQuiet(s, linkedMapOf("t" to "fcancel", "fid" to fid))
+                        a.end = "nothing arrived for ${Files.FETCH_STALL.toInt()} s"; break
+                    }
+                }
+            } catch (x: Exception) { a.end = x.message ?: "failed" }
+            attempts.remove(fid)
+            synchronized(job) { a.cur?.second?.let { try { it.close() } catch (x: Exception) { } }; a.cur = null }
+            val end = a.end
+            if (end != null && end != "ok" && "todo" in job.state) {
+                if ("no longer available" in end || "only sent over the network" in end) { note = end; break }
+                log("fetch interrupted", peer = origin, note = end, size = total)
+                Thread.sleep(1000)
+            }
+        }
+        val failed = note != null
+        val tops = pl.close(keepParts = failed)
+        for (i in files.indices) {
+            val f = files[i]
+            val p = if (job.state[i] == "todo") pl.staging(i) else if (f.rel in pl.created) File(dest, f.rel) else null
+            if (p != null && p.exists() && (job.state[i] == "done" || job.have[i] > 0)) remember(f.rel, f.size, f.mtime, p.path)
+        }
+        pruneOffers()
+        fetching.remove(dest.path); fetching.remove(dest.parentFile?.path ?: dest.path)
+        val done = files.indices.filter { job.state[it] == "done" }
+        val ok = !failed && (done.isNotEmpty() || files.isEmpty())
+        tr.finished = Session.now()
+        tr.state = if (ok) "done" else if (tr.cancelled) "cancelled" else "failed"
+        peer.state = tr.state
+        ui.transfer(tr)
+        val got = done.sumOf { files[it].size }
+        val skipped = files.indices.filter { job.state[it] == "skip" }.map { "${files[it].rel}: ${job.notes[it]}" }
+        log(if (ok) "files fetched" else "fetch failed", src = "network", peer = origin, size = got,
+            note = listOfNotNull(note, if (reused > 0) "reused ${human(reused)}" else null, if (tries > 1) "$tries attempts" else null,
+                skipped.joinToString("; ").ifEmpty { null },
+                pl.zipped.joinToString("; ") { "${it.first} -> ${it.second.name}" }.ifEmpty { null }).joinToString("; ").ifEmpty { null })
+        if (!ok) return Pair(null, note ?: "nothing arrived")
+        lastCopy = linkedMapOf("what" to "received", "kind" to "files", "size" to got, "peer" to nameOf(origin), "at" to nowMs())
+        ui.stateChanged()
+        return Pair(tops, null)
+    }
+
+    /** Messages of a fetch attempt running here. */
+    private fun fetchMsg(s: Session, t: String, m: JObj) {
+        val a = attempts[m.str("fid")] ?: return
+        if (a.s !== s) return
+        val job = a.job
+        a.last = Session.now()
+        when (t) {
+            "fend" -> { a.end = "ok"; a.done.countDown(); return }
+            "fcancel" -> { a.end = m.str("note").ifEmpty { "cancelled on the other machine" }; a.done.countDown(); return }
+            "fstart" -> return
+        }
+        val i = m.long("i", -1).toInt()
+        if (i !in job.files.indices || job.state[i] != "todo") return
+        val f = job.files[i]
+        synchronized(job) {
+            a.cur?.second?.let { try { it.close() } catch (x: Exception) { } }
+            a.cur = null
+            when (t) {
+                "ffile" -> {
+                    val off = m.long("off")
+                    if (off != job.have[i]) {
+                        if (off != 0L) { a.end = "out of step"; a.done.countDown(); return }
+                        job.have[i] = 0
+                    }
+                    val h = if (off > 0) fileSha(job.pl.staging(i), off) ?: run { a.end = "out of step"; a.done.countDown(); return } else MessageDigest.getInstance("SHA-256")
+                    val raf = java.io.RandomAccessFile(job.pl.staging(i), "rw")
+                    raf.setLength(off)
+                    raf.close()
+                    a.cur = Triple(i, FileOutputStream(job.pl.staging(i), true), h)
+                }
+                "fdone", "fsame" -> {
+                    var ok = job.have[i] == f.size
+                    if (ok && f.size == 0L) job.pl.staging(i).createNewFile()
+                    if (ok && t == "fdone") ok = fileSha(job.pl.staging(i), f.size)?.let { C.hex(it.digest()) == m.str("sha256") } == true
+                    if (ok) {
+                        job.state[i] = "done"
+                        try { job.pl.addFile(f.rel, job.pl.staging(i), f.mtime) } catch (x: IOException) { job.state[i] = "skip"; job.notes[i] = "could not be written: ${x.message}" }
+                    } else {
+                        job.tries[i]++
+                        job.have[i] = 0
+                        if (job.tries[i] >= 2) { job.state[i] = "skip"; job.notes[i] = "did not arrive whole" }
+                    }
+                }
+                "fskip" -> {
+                    job.state[i] = "skip"; job.notes[i] = m.str("note").ifEmpty { "skipped" }
+                    job.have[i] = 0
+                    job.pl.staging(i).delete()
+                }
+            }
+            job.last = Session.now()
+        }
+        job.tr.peers[job.origin]?.done = job.have.sum()
+        ui.transfer(job.tr)
+    }
+
+    private fun fetchChunk(a: Attempt, buf: ByteArray, off: Int, len: Int) {
+        val job = a.job
+        synchronized(job) {
+            val cur = a.cur ?: return
+            val i = cur.first
+            if (job.have[i] + len > job.files[i].size) { a.end = "more arrived than was offered"; a.done.countDown(); return }
+            try { cur.second.write(buf, off, len) } catch (x: IOException) { a.end = "could not be written: ${x.message}"; a.done.countDown(); return }
+            job.have[i] += len.toLong()
+            a.last = Session.now(); job.last = a.last
+        }
+        job.tr.peers[job.origin]?.done = job.have.sum()
+        ui.transfer(job.tr)
     }
 
     // ---- log -----------------------------------------------------------------------------------------------

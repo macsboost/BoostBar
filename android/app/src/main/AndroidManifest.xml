@@ -17,6 +17,8 @@
     <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- held while copied files move, so a long transfer isn't stopped (PROTOCOL.md section 11) -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- ClipBridge over Bluetooth Low Energy, for pairing and for text and small pictures when no network links the
          machines. Android 12 and later: "Nearby devices", never used for location. Android 10 and 11 only let an app
          scan for Bluetooth with precise location, so it is asked for there (and only there); ClipBridge does not read
@@ -125,6 +127,16 @@
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="image/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
             </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.PROCESS_TEXT" />

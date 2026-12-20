@@ -9,7 +9,7 @@ The patterns are the desktop's: `lights/…/Engine.kt` is a line-for-line port o
 `Sources/BoostBar/Lights.swift`, and the self-test checks all nine against the numbers the Mac and Windows builds
 print in the **Holiday Lights Check** workflow.
 
-## What is in this version (0.5.0)
+## What is in this version (0.5.1)
 
 - **Home screen and lock screen**: a live wallpaper. Lights along the top or all round, wires on or off, snow.
 - **Over other apps**: off until chosen, each piece chosen separately. Touches pass through; Android limits such a
@@ -27,9 +27,13 @@ print in the **Holiday Lights Check** workflow.
   fastest speed.
 - **Bulbs**: the Mac's settings: Realistic or 8-bit retro, bulb type, warm-white, bulb size, glow, bulb glass,
   transparency, spacing, droop and filament glow.
-- **ClipBridge sizes** follow the standard, as on the Mac and Windows: no size setting. Text and a picture up to
-  32 MB go at once; a bigger picture or files go when pasted (sending those from the phone comes with files support).
-  The phone takes copies up to 1 GB, as far as its memory and storage allow.
+- **ClipBridge files and folders**, as the standard has them (PROTOCOL.md sections 9 and 11): Share → ClipBridge with
+  any file or several, or Send Files… and Send a Folder… in ClipBridge. Up to 8 MB goes at once; bigger copies (up
+  to 64 GB) are offered and sent when pasted, resuming after a cut. Files from your other machines go on the
+  clipboard as links: small copies are already here, bigger ones are fetched when an app opens them, and the
+  notification's Save to Downloads keeps a copy with its folders in Downloads/ClipBridge. A picture over 32 MB goes
+  as a file, Picture.png, as on the desktops. No size setting: the phone takes copies up to 1 GB at once, as far as
+  its memory and storage allow.
 - **Snow** moves 30 times a second (15 in battery saver), with Light/Medium/Heavy and its own switch; it can fall
   over your own photo behind the lights.
 - **Tilt and knocks**, **sleigh bells** on a hard shake (recorded bells with the ClipBridge line by default, the
