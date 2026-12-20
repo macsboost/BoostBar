@@ -1300,9 +1300,9 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
                     get: { LightPrefs.switchMode }, set: { LightPrefs.switchMode = $0; changed() })
             #if !APPSTORE
             // in step with the other machines of the ClipBridge group (LightsSync.swift): read every tick, so no restart
-            p.check("Keep in step with my other machines", get: { LightPrefs.sync }, set: { LightPrefs.sync = $0; changed(); p.refresh() })
+            p.check("Sync", get: { LightPrefs.sync }, set: { LightPrefs.sync = $0; changed(); p.refresh() })
             p.note {
-                let what = "Machines in your ClipBridge group show the same lights at the same moment and share the switch, pattern, colours, speed and brightness."
+                let what = "Same lights at the same moment on the machines in your ClipBridge group."
                 return LightsSyncHost.shared.hasGroup ? what : what + " Needs ClipBridge and another machine in its group."
             }
             #endif

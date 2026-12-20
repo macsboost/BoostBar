@@ -49,7 +49,7 @@ Messages travel as ClipBridge extension messages (`clipbridge/PROTOCOL.md`, sect
 - The newest settings are kept across restarts.
 - A machine shows the shared string once it has met another member and holds settings; on its own it behaves as
   it always has.
-- Each machine has a setting to stay out (Mac and Windows: Settings ▸ Lights ▸ Keep in step with my other machines;
+- Each machine has a setting to stay out (Mac and Windows: Settings ▸ Lights ▸ Sync;
   Android: Lights in step), on unless turned off. Turned off, the machine shows its own lights at once and sends and
   takes nothing. Turned back on, it starts again from its kept settings and treats the members already linked as
   just come up (sends them its newest; a member holding something newer answers with its own).
