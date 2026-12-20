@@ -1083,8 +1083,8 @@ namespace BoostBar
                 else { gauge.Fill(frameLeds, mode); scaleBrightness = false; }
             }
             // Reduce Motion: the pattern holds still (the stream, DMX and the gauge still show what they're sent)
-            // in step with the other machines (LightsSync): every machine shows the same string, worked out from the
-            // group's seed, the shared settings and the group's clock
+            // in step with the other machines (LightsSync): every machine shows the same string, worked out from UTC
+            // time and the shared settings
             LightsSyncHost.Shared.Tick();
             if (source == LightSource.Pattern && LightPrefs.Source == LightSource.Pattern && !reduceMotion && LightsSyncHost.Shared.Fill(frameLeds)) { }
             else if (source == LightSource.Pattern) { if (!reduceMotion) Engine.Step(step); frameLeds = (Led[])Engine.Leds.Clone(); }
@@ -1612,28 +1612,31 @@ namespace BoostBar
         static void SyncChecks(List<string> o, Action<string, bool> Check)
         {
             // the sums and the shared string: these numbers must come out the same on every platform (docs/lights-sync.md)
-            long m1 = SyncMath.Mix(1), m5 = SyncMath.Mix(-5);
-            long gs = SyncMath.GroupSeed("00112233445566778899aabbccddeeff"), ss = SyncMath.SlotSeed(42, 14000000, 3);
+            long m1 = SyncMath.Mix(1), m5 = SyncMath.Mix(-5), ss = SyncMath.SlotSeed(14267460);
             o.Add("CHECK sync mix " + m1 + " " + m5);
-            o.Add("CHECK sync groupSeed " + gs);
             o.Add("CHECK sync slotSeed " + ss);
-            Check("sync sums: mix, group seed, slot seed",
-                  m1 == -7995527694508729151L && m5 == 1635312068028924514L && gs == -2443012293398396471L && ss == 4139567448245037485L);
+            Check("sync sums: mix and slot seed", m1 == -7995527694508729151L && m5 == 1635312068028924514L && ss == 7914713528346773657L);
             const long T = 1797700000000L;
-            foreach (var v in new[] { new[] { 1, 1, 0, T, 514505797 }, new[] { 0, 7, 0, T + 100000, 829103160 },
-                                      new[] { 3, 2, T + 40000, T + 65500, 231574881 }, new[] { 6, 5, T - 500000, T + 125990, 597423419 } })
+            foreach (var v in new[] { new[] { 1, 0, T, 332072219 }, new[] { 0, 0, T + 100000, 651391261 },
+                                      new[] { 3, T + 40000, T + 65500, 505428525 }, new[] { 6, T - 500000, T + 125990, 295107619 } })
             {
-                var got = SharedString.Vector((int)v[0], v[1], v[2], v[3]);
-                o.Add("CHECK sync string " + v[0] + " " + v[1] + " " + got);
-                Check("shared string: pattern " + v[0] + ", change " + v[1] + " (" + v[4] + ", got " + got + ")", got == v[4]);
+                var got = SharedString.Vector((int)v[0], v[1], v[2]);
+                o.Add("CHECK sync string " + v[0] + " " + v[2] + " " + got);
+                Check("shared string: pattern " + v[0] + " at UTC " + v[2] + " (" + v[3] + ", got " + got + ")", got == v[3]);
             }
             {
                 var s = new LightSettings(4, "a", true, 0, 0, 50, 70, T + 3000);
-                var a = new SharedString(9); a.Advance(s, T + 300000);
-                var b = new SharedString(9);
+                var a = new SharedString(); a.Advance(s, T + 300000);
+                var b = new SharedString();
                 for (var t = T; t < T + 300000; t += 16) b.Advance(s, t);
                 b.Advance(s, T + 300000);
                 Check("shared string: joining late lands on the same lights as running all along", a.Engine.Checksum == b.Engine.Checksum);
+            }
+            {
+                var a = new SharedString(); var b = new SharedString();
+                a.Advance(new LightSettings(1, "a", true, 2, 3, 60, 80, T - 900000), T + 77777);
+                b.Advance(new LightSettings(9, "zz", true, 2, 3, 60, 80, T - 5000000), T + 77777);
+                Check("shared string: two machines that never met, with the same settings, show the same lights", a.Engine.Checksum == b.Engine.Checksum);
             }
             {
                 var a = new LightSettings(3, "aa", false, 2, 5, 37, 91, 123456789012L);
@@ -1641,53 +1644,51 @@ namespace BoostBar
                 Check("settings: the newest change wins, then the larger machine id; they survive a message",
                       new LightSettings(4, "aa").NewerThan(a) && new LightSettings(3, "ab").NewerThan(a) && !a.NewerThan(a) &&
                       b != null && b.Same(a) && b.N == 3 && b.By == "aa" && b.At == a.At && LightSettings.FromMap(new Dictionary<string, object> { ["k"] = "set" }) == null);
-                var text = Json.Write(new GroupClock("a").Request(T));
-                var back = SyncNet.Wire(new GroupClock("a").Request(T));
-                Check("messages carry the 64-bit times as whole numbers", text.Contains("\"a\":" + T) && text.Contains("\"g\":" + T) && SyncMath.Num(back["a"]) == T);
+                var big = new LightSettings(1, "a", true, 0, 0, 50, 70, T);
+                var text = Json.Write(big.ToMap());
+                var back = SyncNet.Wire(big.ToMap());
+                Check("messages carry the 64-bit times as whole numbers", text.Contains("\"at\":" + T) && SyncMath.Num(back["at"]) == T);
             }
-            var mesh = new SyncNet(new[] { Tuple.Create("a", 800L), Tuple.Create("b", -350L), Tuple.Create("c", 12345L) }); mesh.LinkAll(); mesh.Run(6000);
-            Check("clock: three machines 12 seconds apart agree within 5 ms, on the lowest id's time",
-                  mesh.Spread() <= 5 && Math.Abs(mesh.Group("a") - mesh.Group("c")) <= 5 && mesh.Nodes["a"].Sync.Clock.Offset == 0.0);
+            var mesh = new SyncNet(new[] { Tuple.Create("a", 0L), Tuple.Create("b", 0L), Tuple.Create("c", 0L) }); mesh.LinkAll(); mesh.Run(3000);
+            Check("three machines meet and settle on one set of settings and the same lights",
+                  mesh.Nodes.Values.Select(n => n.Sync.Cur.N + "/" + n.Sync.Cur.By).Distinct().Count() == 1 &&
+                  mesh.Nodes.Values.Select(n => n.Sync.Engine().Checksum).Distinct().Count() == 1);
             {
-                var before = mesh.Sent("set");
+                var before = mesh.Sent("set"); var ap = mesh.Nodes["a"].Applied;
                 mesh.Nodes["c"].Local = new LightSettings(0, "c", true, 3, 4, 80, 60, 0); mesh.Run(2000);
                 var sets = mesh.Sent("set") - before;
                 var sums = mesh.Nodes.Values.Select(n => n.Sync.Engine().Checksum).Distinct().Count();
-                Check("clock: a change lands on the same step everywhere, and is not sent back",
-                      sets == 2 && sums == 1 && mesh.Nodes.Values.All(n => n.Sync.Cur.Pattern == 3 && n.Sync.Cur.By == "c" && n.Sync.Cur.N == 2) &&
-                      mesh.Nodes["a"].Applied == 3 && mesh.Nodes["c"].Applied == 0);
+                Check("a change lands on the same step everywhere, and is not sent back",
+                      sets == 2 && sums == 1 && mesh.Nodes.Values.All(n => n.Sync.Cur.Pattern == 3 && n.Sync.Cur.By == "c") &&
+                      mesh.Nodes["a"].Applied == ap + 1 && mesh.Nodes["c"].Applied == 0);
             }
             {
                 var before = mesh.Sent("set"); var c = mesh.Nodes["b"];
                 for (var i = 0; i < 100; i++) { c.Local = new LightSettings(0, "b", true, 3, 4, 20 + i % 70, 60, 0); mesh.Run(20); }
                 mesh.Run(1500);
                 var per = (mesh.Sent("set") - before) / 2;          // each change goes to two members
-                Check("clock: a slider dragged for two seconds sends at most three changes a second (" + per + ")",
+                Check("a slider dragged for two seconds sends at most three changes a second (" + per + ")",
                       per >= 2 && per <= 8 && mesh.Nodes.Values.All(n => n.Sync.Cur.Speed == c.Local.Speed));
             }
             {
-                var g0 = mesh.Group("b") - mesh.Now;
-                mesh.Drop("a"); mesh.Run(5000);
-                Check("clock: the lowest machine leaves and group time does not jump",
-                      Math.Abs((mesh.Group("b") - mesh.Now) - g0) <= 5 && mesh.Spread() <= 5 && mesh.Nodes["b"].Sync.Clock.Root == "b");
+                var g = mesh.Nodes["b"].Sync.Engine().Checksum;
+                mesh.Drop("a");
+                var after = mesh.Nodes["b"].Sync.Engine().Checksum;
+                mesh.Run(1000);
+                Check("a machine leaving changes nothing for the others",
+                      g == after && mesh.Nodes.Values.Select(n => n.Sync.Engine().Checksum).Distinct().Count() == 1);
             }
             {
-                var n = new SyncNet(new[] { Tuple.Create("p", 400L), Tuple.Create("m", -900L), Tuple.Create("d", 3000L) }); n.Link("p", "m"); n.Link("m", "d"); n.Run(8000);
-                Check("clock: a chain (phone to one desktop to another) still ends on one time",
-                      n.Spread() <= 5 && n.Nodes["m"].Sync.Clock.Root == "d" && n.Nodes["p"].Sync.Clock.Root == "d");
-            }
-            {
-                var n = new SyncNet(new[] { Tuple.Create("a", 0L), Tuple.Create("b", 250L) }); n.LinkAll(); n.Run(4000);
+                var n = new SyncNet(new[] { Tuple.Create("a", 0L), Tuple.Create("b", 0L) }); n.LinkAll(); n.Run(2000);
                 n.Nodes["b"].Local = new LightSettings(0, "b", true, 6, 2, 30, 90, 0); n.Run(200000);
-                n.Add("z", -4000, new LightSettings(0, "z", true, 1, 1, 50, 70, 0)); n.Link("z", "a"); n.Link("z", "b"); n.Run(8000);
-                Check("clock: a machine that joins late takes the group's settings and shows the same lights",
-                      n.Spread() <= 5 && n.Nodes["z"].Sync.Cur.Pattern == 6 && n.Nodes.Values.Select(x => x.Sync.Engine().Checksum).Distinct().Count() == 1);
+                n.Add("z", 0, new LightSettings(0, "z", true, 1, 1, 50, 70, 0)); n.Link("z", "a"); n.Link("z", "b"); n.Run(2000);
+                Check("a machine that joins late takes the group's settings and shows the same lights",
+                      n.Nodes["z"].Sync.Cur.Pattern == 6 && n.Nodes.Values.Select(x => x.Sync.Engine().Checksum).Distinct().Count() == 1);
             }
             {
-                var n = new SyncNet(new[] { Tuple.Create("a", 0L), Tuple.Create("b", 70L) }); n.LinkAll(); n.Run(10000);
+                var n = new SyncNet(new[] { Tuple.Create("a", 0L), Tuple.Create("b", 70L) }); n.LinkAll(); n.Run(5000);
                 var before = n.Count; n.Run(1800000, 100);
-                Check("clock: nothing is sent while nothing changes, except a clock check per link every ten minutes (" + (n.Count - before) + ")",
-                      n.Count - before >= 8 && n.Count - before <= 16);
+                Check("nothing at all is sent while nothing changes (" + (n.Count - before) + ")", n.Count == before);
             }
             {
                 // what the app shows: bulb i shows shared bulb i mod 96
@@ -1700,7 +1701,7 @@ namespace BoostBar
             }
         }
 
-        /// A pretend network for the sync checks: machines whose clocks differ, and messages that take 5 ms (and go
+        /// A pretend network for the sync checks: machines whose clocks may differ, and messages that take 5 ms (and go
         /// through JSON, as they do between machines).
         sealed class SyncNet
         {
@@ -1720,7 +1721,7 @@ namespace BoostBar
             public void Add(string id, long skew, LightSettings local)
             {
                 var n = new Node { Id = id, Skew = skew, Local = local };
-                n.Sync = new LightsSync(id, "group", () => Now + n.Skew, (peer, body) =>
+                n.Sync = new LightsSync(id, () => Now + n.Skew, (peer, body) =>
                 {
                     var b = Wire(body);
                     foreach (var other in Nodes.Keys.ToList())
@@ -1747,8 +1748,6 @@ namespace BoostBar
                 foreach (var n in Nodes.Values) n.Sync.PeerDown(id);
             }
             public int Sent(string kind) => kinds.TryGetValue(kind, out var c) ? c : 0;
-            public long Group(string id) => Nodes[id].Sync.GroupNow();
-            public long Spread() { var g = Nodes.Values.Select(n => n.Sync.GroupNow()).ToList(); return g.Max() - g.Min(); }
             public void Run(long ms, long step = 10)
             {
                 var end = Now + ms;

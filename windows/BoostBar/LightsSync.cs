@@ -1,11 +1,12 @@
-// Holiday lights in step across machines (docs/lights-sync.md, version 2): a steady group clock and a seed. The
-// machines of a ClipBridge group share the settings (the switch, pattern, palette, speed and intensity) and one clock;
-// each works the same string out for itself from the group's seed, the settings and the group's time. Nothing here has
-// a control: it runs in the background over the member sessions ClipBridge already holds (extension messages named
-// "boostbar.lights", clipbridge/PROTOCOL.md section 14). A port of the Android reference (android/lights/.../Sync.kt):
-// the same structure, the same sums and the same numbers; the Mac has LightsSync.swift. SyncMath, LightSettings,
-// SharedString, GroupClock and LightsSync know nothing about the app or ClipBridge, so the self-test runs them on a
-// pretend network; LightsSyncHost is the app's side.
+// Holiday lights in step across machines (docs/lights-sync.md, version 3: UTC time only). Every machine works the
+// string out for itself from UTC time and the settings (the switch, pattern, palette, speed and intensity); there is
+// no seed and no clock to share, so machines with the same settings show the same lights whether or not they have
+// met. The machines of a ClipBridge group share only the settings. Nothing here has a control: it runs in the
+// background over the member sessions ClipBridge already holds (extension messages named "boostbar.lights",
+// clipbridge/PROTOCOL.md section 14). A port of the Android reference (android/lights/.../Sync.kt): the same
+// structure, the same sums and the same numbers; the Mac has LightsSync.swift. SyncMath, LightSettings, SharedString
+// and LightsSync know nothing about the app or ClipBridge, so the self-test runs them on a pretend network;
+// LightsSyncHost is the app's side.
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -34,19 +35,11 @@ namespace BoostBar
             }
         }
 
-        /// The group's seed: FNV-1a (64-bit) of the ClipBridge group id's UTF-8 bytes. Never sent.
-        public static long GroupSeed(string groupId)
-        {
-            unchecked
-            {
-                var h = 0xCBF29CE484222325UL;
-                foreach (var b in System.Text.Encoding.UTF8.GetBytes(groupId)) { h ^= b; h *= 0x100000001B3UL; }
-                return (long)h;
-            }
-        }
+        /// The engine's seed for one slot of UTC time (never even). Nothing else goes in.
+        public static long SlotSeed(long slot) => Mix(slot) | 1L;
 
-        /// The engine's seed for one slot of one set of settings (never even).
-        public static long SlotSeed(long groupSeed, long slot, long n) => Mix(Mix(Mix(groupSeed) ^ slot) ^ n) | 1L;
+        /// UTC milliseconds since 1970: the only clock.
+        public static long UtcMs() => (DateTime.UtcNow.Ticks - 621355968000000000L) / 10000;
 
         /// Division rounding down (C#'s rounds toward zero).
         public static long FloorDiv(long a, long b)
@@ -90,7 +83,7 @@ namespace BoostBar
         public int Palette;             // LightPalette, by position
         public int Speed = 50;
         public int Intensity = 70;
-        public long At;                 // when it takes effect, in milliseconds of group time
+        public long At;                 // when it takes effect, UTC milliseconds
 
         public LightSettings() { }
         public LightSettings(long n, string by, bool on = true, int pattern = 0, int palette = 0, int speed = 50, int intensity = 70, long at = 0)
@@ -123,32 +116,30 @@ namespace BoostBar
         }
     }
 
-    /// The string every machine shows: 96 bulbs, started afresh at each slot of group time (or at the moment a change
-    /// takes effect, for the rest of that slot) and stepped 30 times a second from there.
+    /// The string every machine shows: 96 bulbs, started afresh at each slot of UTC time (or, for the rest of that slot,
+    /// at the moment a change took effect) and stepped 30 times a second from there. A pure function of the time and the
+    /// settings.
     sealed class SharedString
     {
-        readonly long groupSeed;
         public LightEngine Engine { get; private set; } = new LightEngine(1);
         long slot = long.MinValue;
         long start;
         LightSettings held;
         long done;
 
-        public SharedString(long groupSeed) { this.groupSeed = groupSeed; }
-
-        /// Bring the string to group time. Returns true if it started afresh.
-        public bool Advance(LightSettings s, long groupMs)
+        /// Bring the string to UTC time t. Returns true if it started afresh.
+        public bool Advance(LightSettings s, long t)
         {
-            var sl = SyncMath.FloorDiv(groupMs, SyncMath.SlotMs);
+            var sl = SyncMath.FloorDiv(t, SyncMath.SlotMs);
             var slotStart = sl * SyncMath.SlotMs;
-            var st = s.At > slotStart && s.At <= groupMs ? s.At : slotStart;
-            var want = (groupMs - st) * SyncMath.Steps / 1000;
+            var st = s.At > slotStart && s.At <= t ? s.At : slotStart;
+            var want = (t - st) * SyncMath.Steps / 1000;
             var h = held;
             var fresh = false;
-            if (h == null || sl != slot || st != start || h.N != s.N || !h.Same(s) || want < done - SyncMath.Steps)
+            if (h == null || sl != slot || st != start || !h.Same(s) || want < done - SyncMath.Steps)
             {
                 slot = sl; start = st; held = s.Copy(); done = 0; fresh = true;
-                var e = new LightEngine(unchecked((ulong)SyncMath.SlotSeed(groupSeed, sl, s.N)));
+                var e = new LightEngine(unchecked((ulong)SyncMath.SlotSeed(sl)));
                 e.Resize(SyncMath.Bulbs);
                 e.Pattern = (LightPattern)Math.Max(0, Math.Min(8, s.Pattern));
                 e.Palette = (LightPalette)Math.Max(0, Math.Min(11, s.Palette));
@@ -160,218 +151,74 @@ namespace BoostBar
             return fresh;
         }
 
-        /// A fixed group and fixed moments, with the numbers every platform must get.
-        public static long Vector(int pattern, long n, long at, long groupMs)
+        /// Fixed settings at fixed moments, with the numbers every platform must get.
+        public static long Vector(int pattern, long at, long t)
         {
-            var sh = new SharedString(SyncMath.GroupSeed("00112233445566778899aabbccddeeff"));
-            sh.Advance(new LightSettings(n, "a", true, pattern, 0, 50, 70, at), groupMs);
+            var sh = new SharedString();
+            sh.Advance(new LightSettings(1, "a", true, pattern, 0, 50, 70, at), t);
             return sh.Engine.Checksum;
         }
     }
 
-    /// The group's clock. It starts as this machine's own clock; then the machine follows the connected member that
-    /// leads back to the lowest machine id (the root), so everyone ends on the root's time. A machine that leaves takes
-    /// nothing with it: the others keep their corrections, so group time never jumps.
-    sealed class GroupClock
-    {
-        public const int MaxRank = 6;
-
-        sealed class Peer
-        {
-            public readonly string Id;
-            public string Root, Via = "";
-            public int Rank;
-            public readonly List<double[]> Samples = new List<double[]>();     // [round trip, the offset this machine would need to match it]
-            public Peer(string id) { Id = id; Root = id; }
-            public double? Best()
-            {
-                double[] b = null;
-                foreach (var x in Samples) if (b == null || x[0] < b[0]) b = x;
-                return b?[1];
-            }
-        }
-
-        public readonly string Me;
-        public double Offset { get; private set; }             // group time = this machine's clock + offset
-        public string Root { get; private set; }
-        public int Rank { get; private set; }
-        public string Via { get; private set; } = "";
-        readonly Dictionary<string, Peer> peers = new Dictionary<string, Peer>();
-        double? target;
-        double announced;                                       // the offset the others last heard
-
-        public GroupClock(string me) { Me = me; Root = me; }
-
-        /// Rounded half up, as Java's Math.round.
-        public long Group(long localMs) => localMs + (long)Math.Floor(Offset + 0.5);
-
-        /// A clock check to send. `fresh` asks a follower to measure again (this clock just moved).
-        public Dictionary<string, object> Request(long localMs, bool fresh = false)
-        {
-            announced = Offset;
-            var m = new Dictionary<string, object> { ["k"] = "time", ["a"] = localMs, ["g"] = Group(localMs), ["root"] = Root, ["rank"] = Rank, ["via"] = Via };
-            if (fresh) m["new"] = true;
-            return m;
-        }
-
-        static long Num(object v) => SyncMath.Num(v) ?? 0;
-        static bool IsNew(Dictionary<string, object> m) => SyncMath.Get(m, "new") is bool b && b;
-
-        void Note(string from, Dictionary<string, object> m)
-        {
-            if (!peers.TryGetValue(from, out var p)) peers[from] = p = new Peer(from);
-            var r = SyncMath.Get(m, "root") as string;
-            if (string.IsNullOrEmpty(r)) r = from;
-            var v = SyncMath.Get(m, "via") as string ?? "";
-            if (r != p.Root || v != p.Via || IsNew(m)) p.Samples.Clear();        // its clock may have moved
-            p.Root = r; p.Rank = unchecked((int)Num(SyncMath.Get(m, "rank"))); p.Via = v;
-        }
-
-        /// A check arrived: the answer to send back. `again` says to send that member a check of our own now.
-        public Dictionary<string, object> OnRequest(string from, Dictionary<string, object> m, long localMs, out bool again)
-        {
-            Note(from, m);
-            var changed = Choose();
-            var reply = new Dictionary<string, object> { ["k"] = "time_ok", ["a"] = Num(SyncMath.Get(m, "a")), ["g"] = Group(localMs), ["root"] = Root, ["rank"] = Rank, ["via"] = Via };
-            again = changed || (IsNew(m) && Via == from);
-            return reply;
-        }
-
-        /// An answer arrived. Returns true if who this machine follows changed (tell the others).
-        public bool OnReply(string from, Dictionary<string, object> m, long localMs)
-        {
-            long a = Num(SyncMath.Get(m, "a")), rtt = localMs - a;
-            if (rtt < 0 || rtt > 10000) return false;
-            Note(from, m);
-            var p = peers[from];
-            p.Samples.Add(new[] { (double)rtt, Num(SyncMath.Get(m, "g")) - (a + rtt / 2.0) });
-            while (p.Samples.Count > 5) p.Samples.RemoveAt(0);
-            return Choose();
-        }
-
-        public void PeerUp(string id) { if (!peers.ContainsKey(id)) peers[id] = new Peer(id); }
-        public bool PeerDown(string id) { peers.Remove(id); return Choose(); }
-
-        /// Pick whom to follow. A member that follows this machine counts only as itself.
-        bool Choose()
-        {
-            string bestRoot = Me, bestVia = ""; var bestRank = 0;
-            foreach (var p in peers.Values)
-            {
-                var own = p.Via == Me || p.Rank + 1 > MaxRank;
-                var r = own ? p.Id : p.Root;
-                var k = own ? 1 : p.Rank + 1;
-                if (string.CompareOrdinal(r, bestRoot) < 0 || (r == bestRoot && bestVia.Length > 0 && k < bestRank)) { bestRoot = r; bestRank = k; bestVia = p.Id; }
-            }
-            var changed = bestRoot != Root || bestVia != Via;
-            Root = bestRoot; Rank = bestRank; Via = bestVia;
-            target = Via.Length == 0 ? null : (peers.TryGetValue(Via, out var f) ? f.Best() : null);
-            return changed;
-        }
-
-        /// Move toward the followed clock: corrections under a tenth of a second glide in, larger ones (machines
-        /// meeting for the first time) are taken at once. Returns true when the clock has moved enough that followers
-        /// should hear.
-        public bool Tick(double dtMs)
-        {
-            var t = target;
-            if (t != null)
-            {
-                var diff = t.Value - Offset;
-                if (Math.Abs(diff) < 100) Offset += diff * Math.Min(1.0, dtMs / 1500.0); else Offset = t.Value;
-                if (Math.Abs(t.Value - Offset) < 1) Offset = t.Value;
-            }
-            return Math.Abs(Offset - announced) > 10 && (t == null || Math.Abs(t.Value - Offset) < 1);
-        }
-    }
-
     /// One machine's part in keeping the lights in step. The app gives it: a way to send a small message to one member
-    /// or to all (peer null), this machine's clock, and what to do when the shared settings change.
+    /// or to all (peer null), the UTC clock, and what to do when the shared settings change. Only settings are ever
+    /// sent; nothing at all while nothing changes.
     sealed class LightsSync
     {
-        public const long CheckMs = 600000;
         public const string Ns = "boostbar.lights";
 
         public readonly string Me;
-        public readonly GroupClock Clock;
-        public readonly SharedString Str;
+        public readonly SharedString Str = new SharedString();
         readonly Func<long> nowMs;
         readonly Action<string, Dictionary<string, object>> send;
         readonly Action<LightSettings> apply;
         public LightSettings Cur { get; private set; }               // in effect now (N 0: none yet)
         public LightSettings Next { get; private set; }              // waiting for its moment
         readonly HashSet<string> peers = new HashSet<string>();
-        readonly Dictionary<string, long> checks = new Dictionary<string, long>();   // member -> when the next clock check is due
-        readonly Dictionary<string, int> burst = new Dictionary<string, int>();      // member -> quick checks still to send
         LightSettings pending;                                       // a change made here, not yet sent
         long pendingSince, pendingTouched;
-        long lastTick;
         LightSettings seen;                                          // this machine's own settings when last looked at
         public bool Met { get; private set; }                        // has had another machine to keep in step with
 
-        public LightsSync(string me, string groupId, Func<long> nowMs, Action<string, Dictionary<string, object>> send, Action<LightSettings> apply, LightSettings saved = null)
+        public LightsSync(string me, Func<long> nowMs, Action<string, Dictionary<string, object>> send, Action<LightSettings> apply, LightSettings saved = null)
         {
             Me = me; this.nowMs = nowMs; this.send = send; this.apply = apply;
-            Clock = new GroupClock(me);
-            Str = new SharedString(SyncMath.GroupSeed(groupId));
             Cur = saved ?? new LightSettings();
         }
 
         public LightSettings Latest => Next ?? Cur;
         /// Show the shared string (rather than this machine's own)?
         public bool Active => Met && Cur.N > 0;
-        public long GroupNow() => Clock.Group(nowMs());
 
         /// The shared string at this moment.
-        public LightEngine Engine() { Str.Advance(Cur, GroupNow()); return Str.Engine; }
-
-        int Burst(string id) => burst.TryGetValue(id, out var b) ? b : 0;
+        public LightEngine Engine() { Str.Advance(Cur, nowMs()); return Str.Engine; }
 
         public void PeerUp(string id, LightSettings mine)
         {
             if (id == Me) return;
-            var first = peers.Add(id);
+            peers.Add(id);
             Met = true;
-            Clock.PeerUp(id);
-            if (first || Burst(id) == 0) { burst[id] = 3; checks[id] = nowMs(); }
-            if (Latest.N == 0 && mine != null) Cur = new LightSettings(1, Me, mine.On, mine.Pattern, mine.Palette, mine.Speed, mine.Intensity, GroupNow());
+            if (Latest.N == 0 && mine != null) Cur = new LightSettings(1, Me, mine.On, mine.Pattern, mine.Palette, mine.Speed, mine.Intensity, nowMs());
             if (Latest.N > 0) send(id, Latest.ToMap());
         }
 
-        public void PeerDown(string id)
-        {
-            peers.Remove(id); checks.Remove(id); burst.Remove(id);
-            if (Clock.PeerDown(id)) Announce();
-        }
-
-        void Announce() { var t = nowMs(); send(null, Clock.Request(t, true)); }
+        public void PeerDown(string id) { peers.Remove(id); }
 
         public void OnMessage(string from, Dictionary<string, object> m)
         {
-            if (from == Me || m == null) return;
-            var k = SyncMath.Get(m, "k") as string;
-            if (k == "time")
+            // anything but settings (version 2's clock checks from an older build) is ignored
+            if (from == Me || m == null || (SyncMath.Get(m, "k") as string) != "set") return;
+            var s = LightSettings.FromMap(m);
+            if (s == null) return;
+            if (s.NewerThan(Latest))
             {
-                var reply = Clock.OnRequest(from, m, nowMs(), out var again);
-                send(from, reply);
-                if (again) { burst[from] = Math.Max(Burst(from), 2); checks[from] = nowMs(); }
+                var t = nowMs();
+                pending = null;
+                // its moment has come, or is so far off that a clock must be wrong: take it now (the string itself
+                // still starts at that moment on every machine)
+                if (s.At <= t || s.At > t + 5000) { Next = null; Take(s); } else Next = s;
             }
-            else if (k == "time_ok") { if (Clock.OnReply(from, m, nowMs())) Announce(); }
-            else if (k == "set")
-            {
-                var s = LightSettings.FromMap(m);
-                if (s == null) return;
-                if (s.NewerThan(Latest))
-                {
-                    var g = GroupNow();
-                    pending = null;
-                    // its moment has come, or is so far off that the clocks can't have agreed yet: take it now (the
-                    // string itself still starts at that moment on every machine)
-                    if (s.At <= g || s.At > g + 5000) { Next = null; Take(s); } else Next = s;
-                }
-                else if (Latest.NewerThan(s)) send(from, Latest.ToMap());
-            }
-            // anything else is a newer machine's message: ignored
+            else if (Latest.NewerThan(s)) send(from, Latest.ToMap());
         }
 
         void Take(LightSettings s) { Cur = s; if (s.By != Me) { seen = s.Copy(); apply(s); } }
@@ -390,31 +237,20 @@ namespace BoostBar
             pending = l; pendingTouched = nowMs();
         }
 
-        /// Call often (every frame, or ten times a second).
+        /// Call often (every frame, or a few times a second).
         public void Tick()
         {
             var t = nowMs();
-            var dt = lastTick == 0 ? 0.0 : (double)Math.Max(0, Math.Min(2000, t - lastTick));
-            lastTick = t;
-            if (Clock.Tick(dt)) Announce();
-            foreach (var id in peers)
-            {
-                if (!checks.TryGetValue(id, out var due)) continue;
-                if (t < due) continue;
-                send(id, Clock.Request(t));
-                var left = Burst(id) - 1;
-                if (left > 0) { burst[id] = left; checks[id] = t + 1000; } else { burst[id] = 0; checks[id] = t + CheckMs; }
-            }
             var p = pending;
             if (p != null && (t - pendingTouched >= 250 || t - pendingSince >= 333))
             {
                 pending = null;
-                var s = new LightSettings(Latest.N + 1, Me, p.On, p.Pattern, p.Palette, p.Speed, p.Intensity, GroupNow() + SyncMath.LeadMs);
+                var s = new LightSettings(Latest.N + 1, Me, p.On, p.Pattern, p.Palette, p.Speed, p.Intensity, t + SyncMath.LeadMs);
                 Next = s;
                 if (peers.Count > 0) send(null, s.ToMap());
             }
             var nx = Next;
-            if (nx != null && GroupNow() >= nx.At) { Next = null; Take(nx); }
+            if (nx != null && t >= nx.At) { Next = null; Take(nx); }
         }
     }
 
@@ -439,7 +275,7 @@ namespace BoostBar
         System.Windows.Forms.Timer timer;
 
         /// Called by the ClipBridge host (on the UI thread) once it has an engine: look at things ten times a second
-        /// (the overlay also ticks every frame while it draws), so clock checks and changes go out while the lights are
+        /// (the overlay also ticks every frame while it draws), so changes go out while the lights are
         /// idle or off.
         public void Attach()
         {
@@ -458,7 +294,7 @@ namespace BoostBar
             if (Sync != null && Sync.Me == id && syncGroup == gid) return;
             var saved = Load(gid);
             // an incoming change is written into the lights' settings (each write re-applies them, posted)
-            var s = new LightsSync(id, gid, () => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), (peer, body) => Send?.Invoke(body, peer), ToPrefs, saved);
+            var s = new LightsSync(id, SyncMath.UtcMs, (peer, body) => Send?.Invoke(body, peer), ToPrefs, saved);
             // what was kept is what this PC last showed: a change made here since (while apart) counts as a change
             if (saved != null) s.Local(saved.On, saved.Pattern, saved.Palette, saved.Speed, saved.Intensity);
             Sync = s; syncGroup = gid; kept = saved != null ? saved.N + "/" + saved.By : "";
