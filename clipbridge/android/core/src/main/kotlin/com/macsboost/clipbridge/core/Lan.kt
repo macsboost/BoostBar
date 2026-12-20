@@ -52,6 +52,8 @@ class Lan(private val e: Engine, private val port: Int = PORT, private val loopb
     private var ifacesAt = 0.0
     private val wake = Object()                 // declared before init: the threads started there use it
     private var dirty = false
+    private val replied = ConcurrentHashMap<String, Double>()   // ip -> when this machine last answered its beacon
+    private var ifacesSaid = ""
 
     init {
         val bindTo = if (loopbackOnly) InetAddress.getByName("127.0.0.1") else null
@@ -116,20 +118,51 @@ class Lan(private val e: Engine, private val port: Int = PORT, private val loopb
         } catch (x: Exception) { }
         joined.retainAll(found.map { it.name }.toSet())
         ifaces = found
+        // Said in the log when it changes: which networks the beacons go out on (a phone may not show apps every one).
+        val said = found.joinToString(", ") { n -> n.name + " " + n.inetAddresses.toList().filterIsInstance<Inet4Address>().joinToString(" ") { it.hostAddress ?: "" } }
+        if (said != ifacesSaid && !loopbackOnly) { ifacesSaid = said; e.log("network", note = "beacons go out on: ${said.ifEmpty { "no network" }}") }
     }
 
     // ---- beacon --------------------------------------------------------------------------------------------
     private fun packet(typ: Int, tag: ByteArray) =
         C.ascii("CBR1") + byteArrayOf(typ.toByte()) + tag + C.u16be(tcpPort) + instance
 
-    @Synchronized
-    private fun sendBeacons() {
-        if (stop) return
+    private fun packets(): List<ByteArray> {
         val pkts = ArrayList<ByteArray>()
         val secret = e.groupSecret()
         if (secret != null && e.enabled) pkts.add(packet(1, C.groupTag(secret, C.window(System.currentTimeMillis() / 1000))))
         e.inviteOpen()?.let { pkts.add(packet(2, C.inviteTag(it.key))) }
         e.hold?.let { pkts.add(packet(3, byteArrayOf(e.holdFlag().toByte()) + it.sid)) }
+        return pkts
+    }
+
+    /** Answers a machine whose beacon arrived with this machine's beacons, sent to it alone. A phone sharing its
+     *  connection as a hotspot does not show apps the hotspot's network, so beacons sent to every network never reach
+     *  the machines on it; sent straight back to the address a beacon came from, they do. At most once in 2 s per
+     *  machine, the same rate as beacons. */
+    private fun answer(ip: String) {
+        if (loopbackOnly || stop) return
+        val now = Session.now()
+        val last = replied[ip]
+        if (last != null && now - last < 2) return
+        replied[ip] = now
+        if (replied.size > 64) replied.entries.removeAll { now - it.value > 60 }
+        thread(isDaemon = true, name = "cb-answer") {
+            val pkts = try { packets() } catch (x: Exception) { emptyList() }
+            if (pkts.isEmpty()) return@thread
+            try {
+                java.net.DatagramSocket().use { s ->
+                    val to = InetAddress.getByName(ip)
+                    for (p in pkts) s.send(DatagramPacket(p, p.size, to, port))
+                }
+            } catch (x: Exception) { }
+        }
+    }
+
+    @Synchronized
+    private fun sendBeacons() {
+        if (stop) return
+        val pkts = packets()
         if (pkts.isEmpty()) return
         refreshInterfaces()
         for (n in ifaces) {
@@ -175,6 +208,7 @@ class Lan(private val e: Engine, private val port: Int = PORT, private val loopb
                 val ip = pk.address?.hostAddress ?: continue
                 val typ = data[4].toInt()
                 val tag = data.copyOfRange(5, 13)
+                if (typ in 1..3) answer(ip)
                 val p = ((data[13].toInt() and 0xff) shl 8) or (data[14].toInt() and 0xff)
                 when (typ) {
                     3 -> e.holdSeen(tag[0].toInt(), tag.copyOfRange(1, 8), Pair(ip, p), null)

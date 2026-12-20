@@ -82,6 +82,9 @@ class BleTransport(private val app: Context, private val e: Engine) : Transport 
     private val adverts = LinkedHashMap<String, AdvertiseCallback>()
     private val advertFailed = HashMap<String, Double>()
     private val ports = ConcurrentHashMap<String, BlePeripheralPort>()       // "service id|device address"
+    /** Machines connected to this phone right now (it is their peripheral). Not dialed while they are: Android has one
+     *  radio link per machine, and closing a second connection to it can take down the first. */
+    private val inbound = ConcurrentHashMap.newKeySet<String>()
     private val mtus = ConcurrentHashMap<String, Int>()
     private val notifyLock = Any()
     private val notifyDone = Semaphore(0)
@@ -102,6 +105,8 @@ class BleTransport(private val app: Context, private val e: Engine) : Transport 
         private var over = false
         private var given = false
         @Synchronized fun offer(p: Pipe): Boolean { if (over || given) return false; given = true; q.put(p); return true }
+        /** Still looking: no pipe yet and not given up. */
+        @Synchronized fun open() = !over && !given
         @Synchronized fun finish() { over = true }
     }
 
@@ -204,7 +209,7 @@ class BleTransport(private val app: Context, private val e: Engine) : Transport 
         for (id in adverts.keys.toList()) stopAdvert(ad, id)
         stopScan(ad)
         for (p in ports.values) p.gone()
-        ports.clear(); mtus.clear()
+        ports.clear(); mtus.clear(); inbound.clear()
         try { server?.close() } catch (x: Exception) { }
         server = null
         offered.clear(); adding = null
@@ -338,6 +343,7 @@ class BleTransport(private val app: Context, private val e: Engine) : Transport 
 
         override fun onConnectionStateChange(device: BluetoothDevice, status: Int, newState: Int) {
             if (newState == BluetoothProfile.STATE_CONNECTED) {
+                inbound.add(device.address)
                 // Holds the link for this server: without it Android can drop a central when the advertisement it
                 // came in on stops (the pair's, once the keys have matched).
                 try { server?.connect(device, false) } catch (x: Exception) { }
@@ -345,7 +351,9 @@ class BleTransport(private val app: Context, private val e: Engine) : Transport 
             }
             if (newState != BluetoothProfile.STATE_DISCONNECTED) return
             val addr = device.address
+            inbound.remove(addr)
             mtus.remove(addr)
+            kick()                                           // it may now be dialed, if it should be
             for (k in ports.keys.toList()) if (k.endsWith("|$addr")) ports.remove(k)?.gone()
         }
 
@@ -439,9 +447,18 @@ class BleTransport(private val app: Context, private val e: Engine) : Transport 
         val hit = wanted().firstOrNull { it in uuids } ?: return
         val dev = r.device ?: return
         val addr = dev.address ?: return
+        if (addr in inbound) return                          // it is connected to this phone already: one link is enough
         val group = groupId()
+        val w = waiter
         if (hit == group) { if (!e.bleMayDial(addr)) return }            // invitations and pairs are dialed at once
-        else if (Session.now() - (lastTry[addr] ?: 0.0) < 2) return
+        else {
+            // A join's id is dialed only while the join still waits for a pipe; this phone's own invitation or pair
+            // (as the inviter) whenever the joiner advertises it.
+            val joining = w != null && w.uuid == hit
+            if (joining && !w!!.open()) return
+            if (!joining && hit != myInviteUuid()) return
+            if (Session.now() - (lastTry[addr] ?: 0.0) < 2) return
+        }
         if (dialing.putIfAbsent(addr, true) != null) return
         thread(isDaemon = true, name = "cb-ble-dial") { connect(dev, hit, hit == group) }
     }
@@ -466,6 +483,11 @@ class BleTransport(private val app: Context, private val e: Engine) : Transport 
             val w = waiter
             if (w != null && w.uuid == uuid) {              // this phone is the joiner: the pipe is its own from here,
                 handed = w.offer(p)                         // and closing it ends the connection
+                if (!handed) log("a second connection to ${addr.takeLast(8)} was not needed")
+                return
+            }
+            if (!isGroup && uuid != myInviteUuid()) {       // the join this was for is over: nothing to say on it
+                log("a connection to ${addr.takeLast(8)} came too late to be used")
                 return
             }
             // Connecting on this phone's own open invitation means the joiner is advertising: it speaks first.
