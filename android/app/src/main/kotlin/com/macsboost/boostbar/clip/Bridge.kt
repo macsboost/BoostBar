@@ -97,6 +97,8 @@ object Bridge {
             override fun transfer(t: com.macsboost.clipbridge.core.Transfer) = com.macsboost.boostbar.ClipHost.transfer(t)
         }, incoming, Runtime.getRuntime().maxMemory() / 3)
         engine = e
+        // December 2026: the sizes are fixed, as on the desktops (the settings that chose them are gone)
+        e.setSendLimitMb(Engine.DEFAULT_LIMIT_MB); e.setReceiveLimitMb(Engine.RECEIVE_LIMIT_MB)
         com.macsboost.boostbar.ClipHost.attach(e)
         worker.execute { startNetwork() }
         return e
@@ -123,7 +125,6 @@ object Bridge {
     }
 
     /** The limit choices this phone can offer for sending: a copy being sent is held in memory. */
-    fun sendChoices(e: Engine) = Engine.LIMIT_CHOICES_MB.filter { it * Engine.MB <= e.memoryLimit }.ifEmpty { listOf(Engine.LIMIT_CHOICES_MB[0]) }
 
     fun arrived(what: String, from: String) {
         notice = "$what from $from is ready to paste"

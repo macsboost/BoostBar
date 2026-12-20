@@ -27,6 +27,9 @@ print in the **Holiday Lights Check** workflow.
   fastest speed.
 - **Bulbs**: the Mac's settings: Realistic or 8-bit retro, bulb type, warm-white, bulb size, glow, bulb glass,
   transparency, spacing, droop and filament glow.
+- **ClipBridge sizes** follow the standard, as on the Mac and Windows: no size setting. Text and a picture up to
+  32 MB go at once; a bigger picture or files go when pasted (sending those from the phone comes with files support).
+  The phone takes copies up to 1 GB, as far as its memory and storage allow.
 - **Snow** moves 30 times a second (15 in battery saver), with Light/Medium/Heavy and its own switch; it can fall
   over your own photo behind the lights.
 - **Tilt and knocks**, **sleigh bells** on a hard shake (recorded bells with the ClipBridge line by default, the

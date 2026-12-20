@@ -262,12 +262,6 @@ class MainActivity : Activity(), Hub.Listener {
             cb.addView(pill("Send clipboard", false) { ClipHost.sendClipboard(this) })
             cb.addView(pill("Turn off", false) { ClipHost.setOn(this, false); rebuild() })
             list.addView(android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(cb) })
-            if (e != null) {
-                // the Mac's Big files choices: how big a copy goes right away (and is taken right away)
-                val mbs = listOf(128L, 256L, 512L, 1024L)
-                val cur = mbs.indexOfFirst { it >= e.sendLimitMb() }.let { if (it < 0) 0 else it }
-                row("Send right away", listOf("128 MB", "256 MB", "512 MB", "1 GB"), cur) { e.setSendLimitMb(mbs[it]); e.setReceiveLimitMb(mbs[it]) }
-            }
         }
 
         when (place) {

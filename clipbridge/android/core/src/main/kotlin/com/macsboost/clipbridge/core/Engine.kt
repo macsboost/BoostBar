@@ -150,7 +150,7 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
     /** The largest copy this machine sends and the largest it accepts, in MB, as the person set them (16 MB to 1 GB;
      *  128 MB unless changed). Sending is also held to what fits in memory here. */
     fun sendLimitMb(): Long = store.d.long("send_limit_mb", DEFAULT_LIMIT_MB).coerceIn(1, 1024)
-    fun receiveLimitMb(): Long = store.d.long("receive_limit_mb", DEFAULT_LIMIT_MB).coerceIn(1, 1024)
+    fun receiveLimitMb(): Long = store.d.long("receive_limit_mb", RECEIVE_LIMIT_MB).coerceIn(1, 1024)
     fun setSendLimitMb(mb: Long) { store.set("send_limit_mb", mb.coerceIn(1, 1024)); ui.stateChanged() }
     fun setReceiveLimitMb(mb: Long) { store.set("receive_limit_mb", mb.coerceIn(1, 1024)); ui.stateChanged() }
     fun sendLimit(): Long = Math.min(sendLimitMb() * MB, memoryLimit)
@@ -1174,6 +1174,11 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
             log("seen", src = source, note = "picture in a format not sent ($mime)")
             return "That picture's format can't be sent."
         }
+        if (data.size > PICTURE_PUSH) {
+            // the standard sends a picture over 32 MB as a file, when pasted; this version can't make that offer yet
+            log("seen", src = source, size = data.size.toLong(), note = "picture over ${human(PICTURE_PUSH)}: goes as a file, sent when pasted, which this version can't send yet")
+            return "Pictures over 32 MB are sent as files when pasted, which this phone can't do yet."
+        }
         return offer("image", data, linkedMapOf("mime" to mime, "width" to width.toLong(), "height" to height.toLong()), source)
     }
 
@@ -1320,7 +1325,9 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
     companion object {
         const val MY_OS = "android"
         const val MB = 1024L * 1024
-        const val DEFAULT_LIMIT_MB = 128L                        // largest copy sent, and accepted, unless the person changes it
+        const val DEFAULT_LIMIT_MB = 128L                        // largest copy sent at once (December 2026: fixed, as on the desktops)
+        const val RECEIVE_LIMIT_MB = 1024L                       // largest copy accepted, as the desktops (memory and room permitting)
+        const val PICTURE_PUSH = 32L * 1024 * 1024               // December 2026: a bigger picture goes as a file, sent when pasted
         val LIMIT_CHOICES_MB = listOf(16L, 32L, 64L, 128L, 256L, 512L, 1024L)
         const val SPOOL_OVER = 4L * 1024 * 1024                  // pictures bigger than this arrive into a file
         const val SPEED_MAX = 16L * 1024 * 1024
