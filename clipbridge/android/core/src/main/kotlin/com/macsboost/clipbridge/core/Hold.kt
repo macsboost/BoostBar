@@ -139,6 +139,13 @@ object Hold {
 
     fun presenceUuid(flag: Int, sid: ByteArray) = C.uuidStr(BLE_PREFIX + byteArrayOf(flag.toByte()) + sid)
 
+    /** (in a group with others, screen id) from a Bluetooth service id, or null when it is not a pairing screen's. */
+    fun parsePresence(uuid: String): Pair<Int, ByteArray>? {
+        val b = try { C.unhex(uuid.replace("-", "")) } catch (x: Exception) { return null }
+        if (b.size != 16 || !b.copyOf(8).contentEquals(BLE_PREFIX) || b[8].toInt() !in 0..1) return null
+        return Pair(b[8].toInt(), b.copyOfRange(9, 16))
+    }
+
     fun compare(a: ByteArray, b: ByteArray): Int {                    // as Python compares bytes
         for (i in 0 until minOf(a.size, b.size)) {
             val d = (a[i].toInt() and 0xff) - (b[i].toInt() and 0xff)

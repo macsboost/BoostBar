@@ -16,7 +16,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
-/** What the engine asks of a transport. The network is the only one so far; Bluetooth will be the second. */
+/** What the engine asks of a transport: the network (Lan, here) and Bluetooth (the app's BleTransport). */
 interface Transport {
     val kind: String
     fun groupChanged()
@@ -25,6 +25,8 @@ interface Transport {
     fun findInvite(ikey: ByteArray, timeout: Double): Pipe?
     /** Two-finger key pairing: a connection to a machine whose pairing screen is open, or null. */
     fun dial(ip: String, port: Int): Pipe?
+    /** Two-finger key pairing over Bluetooth: joins on this service id (the pair's), or null. The network has none. */
+    fun findHold(uuid: String, timeout: Double): Pipe? = null
     /** Connect to a member at an address it gave in a `where` note. */
     fun connect(ip: String, port: Int)
     fun close()

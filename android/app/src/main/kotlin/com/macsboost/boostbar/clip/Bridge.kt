@@ -44,6 +44,10 @@ object Bridge {
     @Volatile var engine: Engine? = null
         private set
     @Volatile private var lan: Lan? = null
+    /** Bluetooth, the second way to the other machines. Null until the engine has started. */
+    @Volatile var ble: BleTransport? = null
+        private set
+    @Volatile private var appContext: Context? = null
     /** The last copy that arrived, for the notification: "Text from MacBook is ready to paste". */
     @Volatile var notice: String? = null
     @Volatile var noticeAt = 0L
@@ -71,6 +75,7 @@ object Bridge {
     fun start(context: Context): Engine {
         engine?.let { return it }
         val app = context.applicationContext
+        appContext = app
         com.macsboost.boostbar.Hub.init(app)
         val store = Store(KeystoreStorage(File(app.filesDir, "state.bin")), deviceName(app), "android")
         // Big pictures arrive into this folder, not into memory; anything left from an earlier run is cleared.
@@ -101,13 +106,17 @@ object Bridge {
     fun startNetwork() {
         val e = engine ?: return
         synchronized(this) {
-            if (lan != null) return
-            try {
+            if (lan != null && ble != null) return
+            if (lan == null) try {
                 lan = Lan(e)
                 networkNote = null
             } catch (x: Exception) {
                 networkNote = "The network could not be opened: ${x.message}"
                 e.log("network", note = networkNote)
+            }
+            // Bluetooth stands on its own: it works with no network at all, and the network works without it.
+            if (ble == null) appContext?.let { app ->
+                try { ble = BleTransport(app, e) } catch (x: Throwable) { e.log("bluetooth", note = "could not start: ${x.message ?: x.javaClass.simpleName}") }
             }
         }
         changed()

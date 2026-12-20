@@ -64,12 +64,29 @@ private fun Context.button(s: String, primary: Boolean = false, onClick: () -> U
 private fun margins(w: Int, h: Int, weight: Float = 0f, top: Int = 0, left: Int = 0) =
     LinearLayout.LayoutParams(w, h, weight).apply { topMargin = top; leftMargin = left }
 
+/** Asks for what Bluetooth needs: "Nearby devices" on Android 12 and later. Android 10 and 11 only let an app look
+ *  for Bluetooth devices with precise location, so there the person is told why first, once. */
+private fun Activity.askBluetooth(code: Int, evenIfAsked: Boolean = false) {
+    if (BleTransport.granted(this)) return
+    if (Build.VERSION.SDK_INT >= 31) { requestPermissions(BleTransport.permissions(), code); return }
+    val prefs = getSharedPreferences("clipbridge", Context.MODE_PRIVATE)
+    if (!evenIfAsked && prefs.getBoolean("ble_location_asked", false)) return
+    prefs.edit().putBoolean("ble_location_asked", true).apply()
+    AlertDialog.Builder(this).setTitle("Bluetooth on Android 10 and 11")
+        .setMessage("To find your other machines by Bluetooth, this version of Android makes an app ask for precise location. " +
+            "ClipBridge does not read where you are. Without it your machines can still find this phone, and the network works as before.")
+        .setPositiveButton("Continue") { _, _ -> requestPermissions(BleTransport.permissions(), code) }
+        .setNegativeButton("Not now", null).show()
+}
+
 /** The main screen: what ClipBridge is linked to, the machines in the group, sending by hand, and the log. */
 class ClipBridgeActivity : Activity(), Bridge.Listener {
     private lateinit var status: TextView
     private lateinit var last: TextView
     private lateinit var machines: LinearLayout
     private lateinit var pause: Button
+    private lateinit var bluetooth: Button
+    private lateinit var bluetoothNote: TextView
     private lateinit var leave: Button
     private lateinit var sendLimit: Button
     private lateinit var receiveLimit: Button
@@ -90,6 +107,17 @@ class ClipBridgeActivity : Activity(), Bridge.Listener {
         col.addView(button("Send Clipboard Now") { sendNow() }, margins(MATCH, WRAP, top = dp(8)))
         pause = button("Pause") { Bridge.io { it.setPaused(!it.paused) } }
         col.addView(pause, margins(MATCH, WRAP, top = dp(8)))
+        bluetooth = button("") {
+            val e = Bridge.engine
+            if (e != null) {
+                val on = !e.bluetoothOn
+                Bridge.io { it.setBluetooth(on) }
+                if (on) askBluetooth(ASK_BLE, evenIfAsked = true)
+            }
+        }
+        col.addView(bluetooth, margins(MATCH, WRAP, top = dp(8)))
+        bluetoothNote = label("", 13f, DIM)
+        col.addView(bluetoothNote)
         col.addView(label("Receiving is automatic. To send from another app, copy, then tap the Send clipboard tile in Quick Settings " +
             "or the action on the ClipBridge notification, or use Share → Send with ClipBridge. Android lets only the app in front read the clipboard, " +
             "so sending always takes that one tap.", 13f, DIM), margins(MATCH, WRAP, top = dp(10)))
@@ -108,19 +136,31 @@ class ClipBridgeActivity : Activity(), Bridge.Listener {
         col.addView(button("Run Self-Test") { selfTest(true) }, margins(MATCH, WRAP, top = dp(4)))
         logView = label("", 11f, DIM).apply { typeface = Typeface.MONOSPACE; setTextIsSelectable(true) }
         col.addView(logView, margins(MATCH, WRAP, top = dp(8)))
-        col.addView(label("ClipBridge in BoostBar for Android ${BuildConfig.VERSION_NAME}, Core level with two-number pairing. " +
+        col.addView(label("ClipBridge in BoostBar for Android ${BuildConfig.VERSION_NAME}, Core level with two-number pairing and Bluetooth. " +
             "Copyright 2026 Mac McAlpine and macsboost incorporated. Free for noncommercial use under the PolyForm Noncommercial " +
             "License 1.0.0; commercial use needs a licence from macsboost incorporated.", 12f, DIM), margins(MATCH, WRAP, top = dp(18)))
         col.addView(button("macsboost.com") {
             try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://macsboost.com"))) } catch (x: Exception) { }
         }, margins(WRAP, WRAP, top = dp(4)))
         setContentView(ScrollView(this).apply { addView(col) })
-        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(NOTIFY) != PackageManager.PERMISSION_GRANTED) requestPermissions(arrayOf(NOTIFY), 1)
+        // One request for everything still needed: Android shows only one at a time.
+        val ask = ArrayList<String>()
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(NOTIFY) != PackageManager.PERMISSION_GRANTED) ask.add(NOTIFY)
+        val wantsBle = Bridge.engine?.bluetoothOn != false && !BleTransport.granted(this)
+        if (wantsBle && Build.VERSION.SDK_INT >= 31) ask.addAll(BleTransport.permissions())
+        if (ask.isNotEmpty()) requestPermissions(ask.toTypedArray(), ASK_BLE)
+        else if (wantsBle) askBluetooth(ASK_BLE)
         if (intent?.getBooleanExtra("selftest", false) == true) selfTest(false)
     }
 
     override fun onStart() { super.onStart(); Bridge.add(this); render() }
     override fun onStop() { Bridge.remove(this); Bridge.main.removeCallbacks(refresh); super.onStop() }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        Bridge.ble?.kick()
+        render()
+    }
 
     override fun onState() {
         Bridge.main.removeCallbacks(refresh)
@@ -178,6 +218,9 @@ class ClipBridgeActivity : Activity(), Bridge.Listener {
             }
         }
         pause.text = if (e.paused) "Resume" else "Pause"
+        bluetooth.text = if (e.bluetoothOn) "Bluetooth: On" else "Bluetooth: Off"
+        bluetoothNote.text = "Bluetooth pairs machines side by side and carries text and pictures up to ${Engine.human(Engine.LIMIT_BLUETOOTH)} when no network links them." +
+            (Bridge.ble?.note?.takeIf { it != "On" && it != "Off" && it != "Starting" }?.let { " $it." } ?: "")
         sendLimit.text = "Largest copy to send: ${mb(Math.min(e.sendLimitMb(), e.sendLimit() / Engine.MB))}"
         receiveLimit.text = "Largest copy to accept: ${mb(e.receiveLimitMb())}"
         leave.visibility = if (e.group != null) View.VISIBLE else View.GONE
@@ -187,7 +230,8 @@ class ClipBridgeActivity : Activity(), Bridge.Listener {
             val id = m.str("id")
             val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
             val on = e.hasSession(id)
-            row.addView(label((if (on) "● " else "○ ") + m.str("name") + "  " + m.str("platform"), 15f, if (on) Color.WHITE else DIM), margins(0, WRAP, 1f))
+            val by = when (e.route(id)) { "bluetooth" -> "  · Bluetooth"; else -> "" }
+            row.addView(label((if (on) "● " else "○ ") + m.str("name") + "  " + m.str("platform") + by, 15f, if (on) Color.WHITE else DIM), margins(0, WRAP, 1f))
             row.addView(button("Remove…") {
                 confirm("Remove ${m.str("name")}?", "It is taken out of the group on every machine and refused from then on.") { Bridge.io { it.removeMember(id) } }
             })
@@ -250,7 +294,10 @@ class ClipBridgeActivity : Activity(), Bridge.Listener {
         }
     }
 
-    companion object { const val NOTIFY = "android.permission.POST_NOTIFICATIONS" }
+    companion object {
+        const val NOTIFY = "android.permission.POST_NOTIFICATIONS"
+        const val ASK_BLE = 1
+    }
 }
 
 /** Add a Machine. Two-number pairing: the phone draws the ten number keys, and the person presses the same two
@@ -269,6 +316,7 @@ class PairActivity : Activity(), Bridge.Listener {
     private lateinit var typeCode: Button
     private var unlocked = false
     private var open = false
+    private var askedBluetooth = false
     private var asking: AlertDialog? = null
     private val tick = object : Runnable {
         override fun run() { render(); Bridge.main.postDelayed(this, 500) }
@@ -357,6 +405,13 @@ class PairActivity : Activity(), Bridge.Listener {
         Bridge.io { it.openHold() }
         Bridge.main.removeCallbacks(tick)
         Bridge.main.post(tick)
+        // Bluetooth is how machines side by side find each other with no network between them.
+        if (!askedBluetooth && Bridge.engine?.bluetoothOn != false) { askedBluetooth = true; askBluetooth(ASK_BLE) }
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        Bridge.ble?.kick()
     }
 
     /** Leaving the screen stops the beacon, forgets any hold in progress and closes an invitation left open. */
@@ -406,7 +461,8 @@ class PairActivity : Activity(), Bridge.Listener {
         val tries = e.hold?.tries
         status.text = when {
             !open || e.hold == null -> "Opening…"
-            n == 0 -> "Open Add a Machine on the other machine and put it next to this phone. Waiting for it…"
+            n == 0 -> "Open Add a Machine on the other machine and put it next to this phone. Waiting for it…" +
+                (Bridge.ble?.note?.takeIf { it != "On" && it != "Starting" }?.let { "\nBluetooth: $it." } ?: "")
             n == 1 -> "1 other machine is ready. Pick two numbers. Press them here and on the computer's top row of numbers (not the keypad at the side) at the same moment, hold a second or two, and let go together." +
                 (if (tries != null && tries < Hold.TRIES) "  $tries ${if (tries == 1) "try" else "tries"} left." else "")
             else -> "$n other machines are on their pairing screen: close all but one."
@@ -470,12 +526,15 @@ class PairActivity : Activity(), Bridge.Listener {
                 try { number?.dismiss() } catch (x: Exception) { }
                 when (r) {
                     "ok" -> { result.text = "Joined. This phone now shares a clipboard with ${e.members().joinToString(", ") { it.str("name") }}."; Bridge.main.postDelayed({ finish() }, 1800) }
-                    "not found" -> result.text = "No machine is showing that code here. Check the code and that both are on the same network; some networks block machines from talking to each other."
+                    "not found" -> result.text = "No machine is showing that code here. Check the code, and that the two are on the same network or within Bluetooth range; some networks block machines from talking to each other."
                     else -> result.text = "Not joined: the other machine declined, or the code was wrong."
                 }
             }
         }
     }
 
-    companion object { const val ASK_LOCK = 7 }
+    companion object {
+        const val ASK_LOCK = 7
+        const val ASK_BLE = 8
+    }
 }
