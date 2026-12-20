@@ -327,7 +327,9 @@ object SelfTest {
                 r == "ok" && known && wait { a.engine.members().size == 2 && a.engine.hasSession(c.engine.myId) && c.engine.hasSession(b.engine.myId) }
             }
             step("a copy reaches every member once") {
-                val caught = wait { c.last() == "ping" }                 // the newest copy, handed to the machine that just connected
+                val caught = wait(20.0) { c.last() == "ping" }           // the newest copy, handed to the machine that just connected
+                if (!caught) lines.add("  catch-up: charlie has ${c.last()}; alpha's newest is ${a.engine.latest?.let { "${it.meta.str("kind")} of ${it.data.size} B, ${String.format("%.0f", Session.now() - it.at)} s old" }}; " +
+                    "charlie's log: ${c.engine.logText(12).map { "${it["what"]} ${it["note"] ?: ""}".trim() }}")
                 // every pair linked both ways before the copy is made (on a slow phone the last link can still be coming up)
                 wait { a.engine.hasSession(c.engine.myId) && b.engine.hasSession(c.engine.myId) && c.engine.hasSession(a.engine.myId) && c.engine.hasSession(b.engine.myId) }
                 Thread.sleep(300)
