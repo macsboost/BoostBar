@@ -31,12 +31,16 @@ Messages travel as ClipBridge extension messages (`clipbridge/PROTOCOL.md`, sect
 
 ## Settings
 
-`{"k":"set","n","by","on","pattern","palette","speed","intensity","at"}`
+`{"k":"set","n","by","on","pattern","palette","speed","intensity","at","bulb","glow"}`
 
 - `n` change number (1 up), `by` the member id that made it. Newest wins: larger `n`, then larger `by`.
 - `pattern` and `palette` by position (cycle, twinkle, chase, meteor, scroll, stars, flicker, alternate, steady;
   classic, redgreen, candy, warm, icy, bluesilver, macsboost, rainbow, red, green, blue, cool).
 - `speed`, `intensity`: whole percents, 10 to 100.
+- `bulb` (bulb type by position: c9, c7, mini, led, globe, icicle, strip) and `glow` (0 to 100): the bulb's look,
+  so the machines show the same bulbs. Optional: a machine that doesn't send them (an older build) leaves each
+  receiver's own. Nothing else about the lights is shared: where they go, bulb size, spacing, droop, glass and each
+  machine's own strings stay its own.
 - `at`: UTC ms when it takes effect. The maker sets it 300 ms ahead, so every machine switches together.
 - A receiver holds a newer `set` until its clock reaches `at`, then takes it (writes its own light settings). If
   `at` has passed, or is more than 5 s ahead (a clock is wrong), it takes it at once; `at` itself is never altered.
