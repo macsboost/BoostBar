@@ -30,10 +30,46 @@ enum PortMap {
             var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
             if getnameinfo(a, socklen_t(a.pointee.sa_len), &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST) == 0 {
                 let ip = String(cString: host)
-                if !ip.hasPrefix("169.254.") && !out.contains(ip) { out.append(ip) }
+                // 192.0.0.0/24: 464XLAT stand-ins on IPv6-only networks, which no other machine can reach
+                if !ip.hasPrefix("169.254.") && !ip.hasPrefix("192.0.0.") && !out.contains(ip) { out.append(ip) }
             }
         }
         return out
+    }
+
+    /// This Mac's IPv6 addresses that others on its networks might reach: global and unique-local (not link-local,
+    /// loopback, multicast, deprecated or temporary privacy addresses when a stable one exists). At most 4.
+    static func localAddresses6() -> [String] {
+        var stable: [String] = [], temporary: [String] = []
+        var ifa: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifa) == 0, let first = ifa else { return [] }
+        defer { freeifaddrs(ifa) }
+        for p in sequence(first: first, next: { $0.pointee.ifa_next }) {
+            let f = Int32(bitPattern: p.pointee.ifa_flags)
+            guard let a = p.pointee.ifa_addr, a.pointee.sa_family == UInt8(AF_INET6),
+                  f & IFF_UP != 0, f & IFF_LOOPBACK == 0 else { continue }
+            let b: [UInt8] = a.withMemoryRebound(to: sockaddr_in6.self, capacity: 1) { s in
+                var ad = s.pointee.sin6_addr
+                return withUnsafeBytes(of: &ad) { Array($0) }
+            }
+            if (b[0] == 0xfe && (b[1] & 0xc0) == 0x80) || b[0] == 0xff { continue }      // link-local, multicast
+            if b[0..<10].allSatisfy({ $0 == 0 }) { continue }                              // ::, ::1, mapped
+            var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            guard getnameinfo(a, socklen_t(a.pointee.sa_len), &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST) == 0 else { continue }
+            let ip = NetAddr.bare(String(cString: host))
+            // macOS marks privacy addresses only through an ioctl; a second address on the same /64 is most likely
+            // one, so the first seen per prefix counts as stable
+            let prefix = b[0..<8]
+            if stable.contains(where: { s in PortMap.prefix64(s) == Array(prefix) }) { if !temporary.contains(ip) { temporary.append(ip) } }
+            else if !stable.contains(ip) { stable.append(ip) }
+        }
+        return Array((stable + temporary).prefix(4))
+    }
+
+    static func prefix64(_ ip: String) -> [UInt8] {
+        var in6 = in6_addr()
+        guard inet_pton(AF_INET6, ip, &in6) == 1 else { return [] }
+        return Array(withUnsafeBytes(of: &in6) { Array($0) }[0..<8])
     }
 
     static func defaultGateway() -> String? {

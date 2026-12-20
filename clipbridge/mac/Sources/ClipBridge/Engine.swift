@@ -638,7 +638,8 @@ final class Engine {
 
     /// The `where` note: where members can reach this machine directly (PROTOCOL.md section 8).
     func myWhere() -> [String: Any] {
-        let lan = listenPort.map { p in PortMap.localAddresses().prefix(8).map { "\($0):\(p)" } } ?? []
+        // IPv4 (up to 8) first, then up to 4 IPv6 as [addr]:port, which receivers from before IPv6 drop
+        let lan = listenPort.map { p in PortMap.localAddresses().prefix(8).map { "\($0):\(p)" } + PortMap.localAddresses6().map { "[\($0)]:\(p)" } } ?? []
         var w: [String: Any] = ["t": "where", "lan": lan, "pub": NSNull()]
         if reachableEnabled, let a = portmap?.address { w["pub"] = a }
         return w
@@ -678,11 +679,9 @@ final class Engine {
     }
 
     private func gotWhere(_ mid: String, _ m: [String: Any]) {
-        func ok(_ a: String) -> Bool {
-            let p = a.split(separator: ":")
-            return a.count < 64 && p.count == 2 && UInt16(p[1]) != nil && !p[0].isEmpty
-        }
-        let lan = Array(((m["lan"] as? [String]) ?? []).filter(ok).prefix(8))
+        func ok(_ a: String) -> Bool { NetAddr.parseHostPort(a) != nil }
+        let good = ((m["lan"] as? [String]) ?? []).filter(ok)
+        let lan = Array(good.filter { !$0.hasPrefix("[") }.prefix(8)) + Array(good.filter { $0.hasPrefix("[") }.prefix(4))
         let pub = (m["pub"] as? String).flatMap { ok($0) ? $0 : nil }
         var addrs = (store.get("addrs") as? [String: Any]) ?? [:]
         let old = addrs[mid] as? [String: Any]
@@ -697,13 +696,13 @@ final class Engine {
         if !hasSession(mid, kind: "network") { dialWhere(mid) }
     }
 
-    /// Tries a member's addresses from its last `where` note: the local ones first, then the public one.
+    /// Tries a member's addresses from its last `where` note: local IPv4, then local IPv6, then the public one.
     private func dialWhere(_ mid: String) {
         guard let lan = transports.compactMap({ $0 as? Lan }).first,
               let a = ((store.get("addrs") as? [String: Any]) ?? [:])[mid] as? [String: Any] else { return }
-        for addr in ((a["lan"] as? [String]) ?? []) + ((a["pub"] as? String).map { [$0] } ?? []) {
-            let p = addr.split(separator: ":")
-            if p.count == 2, let port = UInt16(p[1]) { lan.connect(ip: String(p[0]), port: port) }
+        let local = (a["lan"] as? [String]) ?? []
+        for addr in local.filter({ !$0.hasPrefix("[") }) + local.filter({ $0.hasPrefix("[") }) + ((a["pub"] as? String).map { [$0] } ?? []) {
+            if let hp = NetAddr.parseHostPort(addr) { lan.connect(ip: hp.0, port: hp.1) }
         }
     }
 

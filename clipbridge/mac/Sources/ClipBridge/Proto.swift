@@ -42,34 +42,34 @@ final class TcpPipe: Pipe {
     private var closed = false
 
     let peerIP: String?
-    var remoteListen: String?          // "ip:port" this connection was dialed to
+    var remoteListen: String?          // Lan.key(ip, port) this connection was dialed to
 
     init(fd: Int32) {
         self.fd = fd
-        var a = sockaddr_in()
-        var len = socklen_t(MemoryLayout<sockaddr_in>.size)
-        let ok = withUnsafeMutablePointer(to: &a) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getpeername(fd, $0, &len) } } == 0
-        var ipbuf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
-        if ok { inet_ntop(AF_INET, &a.sin_addr, &ipbuf, socklen_t(INET_ADDRSTRLEN)) }
-        peerIP = ok ? String(cString: ipbuf) : nil
+        var st = sockaddr_storage()
+        var len = socklen_t(MemoryLayout<sockaddr_storage>.size)
+        let ok = withUnsafeMutablePointer(to: &st) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getpeername(fd, $0, &len) } } == 0
+        peerIP = ok ? NetAddr.string(&st) : nil
         var one: Int32 = 1
         setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, socklen_t(MemoryLayout<Int32>.size))
         setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
     }
 
+    /// A TCP connection to an IPv4 or IPv6 address given as text; an IPv6 link-local address carries its interface
+    /// ("fe80::1%en0"), which getaddrinfo turns into the scope id.
     static func connect(_ ip: String, _ port: UInt16, timeout: TimeInterval = 5) -> TcpPipe? {
-        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        var hints = addrinfo()
+        hints.ai_flags = AI_NUMERICHOST | AI_NUMERICSERV
+        hints.ai_socktype = SOCK_STREAM
+        hints.ai_family = AF_UNSPEC
+        var res: UnsafeMutablePointer<addrinfo>?
+        guard getaddrinfo(ip, String(port), &hints, &res) == 0, let ai = res else { return nil }
+        defer { freeaddrinfo(res) }
+        let fd = socket(ai.pointee.ai_family, SOCK_STREAM, 0)
         guard fd >= 0 else { return nil }
         var tv = timeval(tv_sec: Int(timeout), tv_usec: 0)
         setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
-        var addr = sockaddr_in()
-        addr.sin_family = sa_family_t(AF_INET)
-        addr.sin_port = port.bigEndian
-        guard inet_pton(AF_INET, ip, &addr.sin_addr) == 1 else { Darwin.close(fd); return nil }
-        let r = withUnsafePointer(to: &addr) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
-        }
-        if r != 0 { Darwin.close(fd); return nil }
+        if Darwin.connect(fd, ai.pointee.ai_addr, ai.pointee.ai_addrlen) != 0 { Darwin.close(fd); return nil }
         var none = timeval(tv_sec: 0, tv_usec: 0)
         setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &none, socklen_t(MemoryLayout<timeval>.size))
         return TcpPipe(fd: fd)
