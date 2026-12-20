@@ -25,6 +25,7 @@ SPEED_PLANS = {"network": (10 * MB, 1 * MB, 20.0, 256 * 1024), "bluetooth": (256
 MY_OS = "linux"
 SPEED_MAX = 16 * MB
 SPEED_CHECK_AFTER = 2.0       # seconds into the first size before deciding it would take too long
+RECV_TAKEOVER = 30.0     # a copy arriving from one member is not taken over by another offering it for this long
 LIMIT_BLUETOOTH = 4 * 1024 * 1024
 LIMIT_BLUETOOTH_FILES = 1024 * 1024     # 0.4.14: files over Bluetooth (about 15 KB/s)
 # 0.4.15
@@ -1372,17 +1373,25 @@ class Engine:
             if size > limit or not ok_kind:
                 s.send_json({"t": "cancel", "id": m["id"]})
                 return
+            with self.lock:
+                cur = self._recv.get(m["id"])
+            # The same copy offered by a second member while it still arrives from the first (catch-up from two
+            # members at once): the first goes on, the second is ignored. Replacing it mid-way made the first one's
+            # end check a half-filled copy (a hash mismatch) and lost the copy.
+            if cur and cur["session"] is not s and time.time() - cur.get("at", 0) < RECV_TAKEOVER:
+                return
             tr = Transfer(m["id"], "recv", m)
             tr.peers[s.peer_id] = {"path": s.kind, "done": 0, "state": "active"}
             with self.lock:
-                self._recv[m["id"]] = {"meta": m, "buf": bytearray(), "session": s, "tr": tr}
+                self._recv[m["id"]] = {"meta": m, "buf": bytearray(), "session": s, "tr": tr, "at": time.time()}
                 self.transfers[m["id"]] = tr
             tr.sample()
             self.ui.transfer(tr)
         elif t == "end":
-            self._finish_recv(m["id"])
+            if self._recv_from(m["id"], s):
+                self._finish_recv(m["id"])
         elif t == "cancel":
-            if m["id"] in self._recv:
+            if self._recv_from(m["id"], s):
                 self._fail_recv(m["id"], "cancelled", state="cancelled")
             tr = self.transfers.get(m["id"])
             if tr and tr.direction == "send" and s.peer_id in tr.peers:
@@ -1491,6 +1500,12 @@ class Engine:
         tr.peers[s.peer_id]["done"] = len(r["buf"])
         tr.sample()
         self.ui.transfer(tr)
+
+    def _recv_from(self, tid, s):
+        """Whether the copy arriving under this id comes from this session (end and cancel act only on their own)."""
+        with self.lock:
+            r = self._recv.get(tid)
+        return r is not None and r["session"] is s
 
     def _fail_recv(self, tid, note, state="failed"):
         with self.lock:

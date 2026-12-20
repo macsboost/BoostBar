@@ -200,7 +200,7 @@ namespace ClipBridge
         public string MeId => Me.Str("id");
         readonly Dictionary<string, List<Session>> sessions = new Dictionary<string, List<Session>>();
         readonly Dictionary<string, Transfer> transfers = new Dictionary<string, Transfer>();
-        sealed class Recv { public D Meta; public MemoryStream Buf = new MemoryStream(); public Session Session; public Transfer Tr; }
+        sealed class Recv { public D Meta; public MemoryStream Buf = new MemoryStream(); public Session Session; public Transfer Tr; public DateTime Started = DateTime.UtcNow; }
         readonly Dictionary<string, Recv> recvs = new Dictionary<string, Recv>();
         // 0.4.15: files sent when pasted
         sealed class OfferEntry
@@ -1342,13 +1342,16 @@ namespace ClipBridge
                     if (m.Str("kind") == "offer") startLimit = s.Kind == "network" ? Limits.ManifestMax : 0;     // 0.4.15: network only
                     if (size > startLimit || !okKind)
                     { try { s.SendJson(new D { ["t"] = "cancel", ["id"] = id }); } catch { } return; }
+                    // The same copy offered by a second member while it still arrives from the first (catch-up from two
+                    // at once): the first goes on. Replacing it mid-way made the first one's end check a half-filled copy.
+                    lock (gate) { if (recvs.TryGetValue(id, out var cur) && cur.Session != s && (DateTime.UtcNow - cur.Started).TotalSeconds < 30) return; }
                     var tr = new Transfer(id, "recv", m);
                     tr.Peers[s.PeerId] = new PeerState(s.Kind);
                     lock (gate) { recvs[id] = new Recv { Meta = m, Session = s, Tr = tr }; transfers[id] = tr; }
                     tr.Sample();
                     UI?.TransferChanged(tr);
                     break;
-                case "end": FinishRecv(id); break;
+                case "end": { bool mine; lock (gate) mine = recvs.TryGetValue(id, out var er) && er.Session == s; if (mine) FinishRecv(id); } break;
                 case "fetch":                               // a member pasted files we offered (0.4.16: resumable)
                     { var fm = m; T.Spawn(() => ServeFetch(s, fm)); }
                     break;
@@ -1368,7 +1371,7 @@ namespace ClipBridge
                     break;
                 case "cancel":
                     bool has; Transfer t2;
-                    lock (gate) { has = recvs.ContainsKey(id); transfers.TryGetValue(id, out t2); }
+                    lock (gate) { has = recvs.TryGetValue(id, out var cr) && cr.Session == s; transfers.TryGetValue(id, out t2); }   // only its own
                     if (has) FailRecv(id, "cancelled", "cancelled");
                     if (t2 != null && t2.Direction == "send") lock (t2.Peers) if (t2.Peers.TryGetValue(s.PeerId, out var ps)) ps.State = "cancelled";
                     break;

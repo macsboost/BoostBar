@@ -140,6 +140,7 @@ func spawn(_ f: @escaping () -> Void) { Thread.detachNewThread(f) }
 final class Recv {
     let meta: [String: Any], session: Session, tr: Transfer
     var buf = Data()
+    let started = Date()
     init(meta: [String: Any], session: Session, tr: Transfer) { self.meta = meta; self.session = session; self.tr = tr }
 }
 
@@ -1487,6 +1488,11 @@ final class Engine {
                 try? s.sendJSON(["t": "cancel", "id": id])
                 return
             }
+            // The same copy offered by a second member while it still arrives from the first (catch-up from two at
+            // once): the first goes on. Replacing it mid-way made the first one's end check a half-filled copy.
+            lock.lock()
+            if let cur = recvs[id], cur.session !== s, Date().timeIntervalSince(cur.started) < 30 { lock.unlock(); return }
+            lock.unlock()
             let tr = Transfer(id: id, direction: "recv", meta: m)
             tr.peers[s.peerId] = PeerState(path: s.kind)
             lock.lock()
@@ -1496,9 +1502,10 @@ final class Engine {
             tr.sample()
             ui?.transfer(tr)
         case "end":
-            finishRecv(id)
+            lock.lock(); let mine = recvs[id]?.session === s; lock.unlock()
+            if mine { finishRecv(id) }      // only the session the copy comes from ends it
         case "cancel":
-            lock.lock(); let has = recvs[id] != nil; let tr = transfers[id]; lock.unlock()
+            lock.lock(); let has = recvs[id]?.session === s; let tr = transfers[id]; lock.unlock()
             if has { failRecv(id, note: "cancelled", state: "cancelled") }
             if let tr = tr, tr.direction == "send" { tr.peers[s.peerId]?.state = "cancelled" }
         case "speed":

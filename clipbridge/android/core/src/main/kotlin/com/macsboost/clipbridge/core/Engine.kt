@@ -116,6 +116,7 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
     private class Recv(val meta: Map<String, Any?>, val size: Long, val buf: ByteArray?, val file: File?, val out: FileOutputStream?,
                        val session: Session, val tr: Transfer) {
         var got = 0L
+        val started = Session.now()
         val digest: MessageDigest? = if (out != null) MessageDigest.getInstance("SHA-256") else null
         fun drop() { try { out?.close() } catch (x: Exception) { }; file?.delete() }
     }
@@ -938,6 +939,10 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
                 val kind = m.str("kind")
                 synchronized(lock) { bumpCtr(m.long("ctr")) }      // seen, even when this machine can't take it
                 // A copy of one file is taken when it turns out to be a picture (checked when it has arrived).
+                // The same copy offered by a second member while it still arrives from the first (catch-up from two
+                // at once): the first goes on. Replacing it mid-way made the first one's end check a half-filled copy
+                // ("hash mismatch"), and the copy was lost.
+                synchronized(lock) { recv[id] }?.let { cur -> if (cur.session !== s && Session.now() - cur.started < 30) return }
                 val oneFile = kind == "files" && m.long("count", 1) == 1L && size <= ONE_FILE_MAX
                 val okKind = kind == "text" || kind == "rich" || (kind == "image" && m.str("mime") in IMAGE_MIMES) || oneFile
                 val limitMb = receiveLimitMb()
@@ -967,9 +972,9 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
                 synchronized(lock) { recv.put(id, Recv(m, size, buf, file, out, s, tr))?.drop() }
                 ui.transfer(tr)
             }
-            "end" -> finishRecv(m.str("id"))
+            "end" -> if (synchronized(lock) { recv[m.str("id")]?.session === s }) finishRecv(m.str("id"))   // only its own
             "cancel" -> {
-                if (synchronized(lock) { recv.containsKey(m.str("id")) }) failRecv(m.str("id"), "cancelled", "cancelled")
+                if (synchronized(lock) { recv[m.str("id")]?.session === s }) failRecv(m.str("id"), "cancelled", "cancelled")
                 val tr = outCurrent
                 if (tr != null && tr.id == m.str("id")) tr.peers[s.peerId]?.state = "cancelled"
             }
