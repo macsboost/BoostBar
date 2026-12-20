@@ -369,9 +369,11 @@ class Engine:
         """The `where` note: where members can reach this machine directly (PROTOCOL.md section 8)."""
         from . import portmap
         port = self.listen_port
-        lan = [f"{ip}:{port}" for ip in portmap.local_addresses()] if port else []
+        lan = [f"{ip}:{port}" for ip in portmap.local_addresses()][:8] if port else []
+        if port:                                  # December 2026: then up to 4 IPv6, after the IPv4 ones
+            lan += [f"[{ip}]:{port}" for ip in portmap.local_addresses6()][:4]
         pub = self.portmap.address() if self.portmap and self.reachable_enabled() else None
-        return {"t": "where", "lan": lan[:8], "pub": pub}
+        return {"t": "where", "lan": lan, "pub": pub}
 
     # ---- extensions (PROTOCOL.md section 14) -------------------------------------------------------------------
     def send_ext(self, ns, body, to=None):
@@ -400,10 +402,10 @@ class Engine:
                 self._send_quiet(ss[0], msg)
 
     def _got_where(self, mid, m):
-        def ok(a):
-            return isinstance(a, str) and len(a) < 64 and a.count(":") == 1 and a.split(":")[1].isdigit()
-        lan = [a for a in (m.get("lan") or []) if ok(a)][:8]
-        pub = m.get("pub") if ok(m.get("pub")) else None
+        from .lan import parse_hostport
+        raw = [a for a in (m.get("lan") or []) if parse_hostport(a)]
+        lan = [a for a in raw if not a.startswith("[")][:8] + [a for a in raw if a.startswith("[")][:4]
+        pub = m.get("pub") if parse_hostport(m.get("pub")) else None
         addrs = self.store.get("addrs", {}) or {}
         if addrs.get(mid, {}).get("lan") != lan or addrs.get(mid, {}).get("pub") != pub:
             self._log(what="where", peer=mid, note=f"reachable at {', '.join(lan + ([pub] if pub else [])) or 'no address'}")
@@ -413,14 +415,19 @@ class Engine:
             self._dial_where(mid)
 
     def _dial_where(self, mid):
-        """Tries a member's addresses from its last `where` note: the local ones first, then the public one."""
+        """Tries a member's addresses from its last `where` note: the local IPv4 ones first, then the local IPv6
+        ones, then the public one."""
+        from .lan import parse_hostport
         lan = next((t for t in self.transports if getattr(t, "kind", "") == "network" and hasattr(t, "connect")), None)
         a = (self.store.get("addrs", {}) or {}).get(mid)
         if not lan or not a:
             return
-        for addr in a.get("lan", []) + ([a["pub"]] if a.get("pub") else []):
-            ip, port = addr.split(":")
-            lan.connect(ip, int(port))
+        local = a.get("lan", [])
+        for addr in [x for x in local if not x.startswith("[")] + [x for x in local if x.startswith("[")] + \
+                ([a["pub"]] if a.get("pub") else []):
+            hp = parse_hostport(addr)
+            if hp:
+                lan.connect(*hp)
 
     def _where_loop(self):
         """Every 30 s: send the `where` note again if this machine's addresses changed, and dial members that have no
