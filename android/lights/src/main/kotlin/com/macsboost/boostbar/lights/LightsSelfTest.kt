@@ -27,20 +27,25 @@ object LightsSelfTest {
             check("pattern ${p.name} matches the Mac and Windows (${LightEngine.DESKTOP_CHECKSUMS[p]})") { got == LightEngine.DESKTOP_CHECKSUMS[p] }
         }
         // lights in step across machines (docs/lights-sync.md): the numbers every platform must get
-        check("sync sums: mix, group seed, slot seed") {
-            SyncMath.mix(1) == -7995527694508729151L && SyncMath.mix(-5) == 1635312068028924514L &&
-                SyncMath.groupSeed("00112233445566778899aabbccddeeff") == -2443012293398396471L && SyncMath.slotSeed(42, 14000000, 3) == 4139567448245037485L
+        check("sync sums: mix and slot seed") {
+            SyncMath.mix(1) == -7995527694508729151L && SyncMath.mix(-5) == 1635312068028924514L && SyncMath.slotSeed(14267460) == 7914713528346773657L
         }
         val T = 1_797_700_000_000L
-        for (v in listOf(longArrayOf(1, 1, 0, T, 514505797), longArrayOf(0, 7, 0, T + 100_000, 829103160),
-                         longArrayOf(3, 2, T + 40_000, T + 65_500, 231574881), longArrayOf(6, 5, T - 500_000, T + 125_990, 597423419))) {
-            val got = SharedString.vector(v[0].toInt(), v[1], v[2], v[3])
-            check("shared string: pattern ${v[0]}, change ${v[1]} (${v[4]})") { got == v[4] }
+        for (v in listOf(longArrayOf(1, 0, T, 332072219), longArrayOf(0, 0, T + 100_000, 651391261),
+                         longArrayOf(3, T + 40_000, T + 65_500, 505428525), longArrayOf(6, T - 500_000, T + 125_990, 295107619))) {
+            val got = SharedString.vector(v[0].toInt(), v[1], v[2])
+            check("shared string: pattern ${v[0]} at UTC ${v[2]} (${v[3]})") { got == v[3] }
         }
         check("shared string: joining late lands on the same lights as running all along") {
             val s = LightSettings(4, "a", true, 0, 0, 50, 70, T + 3000)
-            val a = SharedString(9); a.advance(s, T + 300_000)
-            val b = SharedString(9); var t = T; while (t < T + 300_000) { b.advance(s, t); t += 16 }; b.advance(s, T + 300_000)
+            val a = SharedString(); a.advance(s, T + 300_000)
+            val b = SharedString(); var t = T; while (t < T + 300_000) { b.advance(s, t); t += 16 }; b.advance(s, T + 300_000)
+            a.engine.checksum == b.engine.checksum
+        }
+        check("shared string: two machines that never met, with the same settings, show the same lights") {
+            val a = SharedString(); val b = SharedString()
+            a.advance(LightSettings(1, "a", true, 2, 3, 60, 80, T - 900_000), T + 77_777)
+            b.advance(LightSettings(9, "zz", true, 2, 3, 60, 80, T - 5_000_000), T + 77_777)
             a.engine.checksum == b.engine.checksum
         }
         check("settings: the newest change wins, then the larger machine id; they survive a message") {
@@ -49,42 +54,41 @@ object LightsSelfTest {
             LightSettings(4, "aa").newerThan(a) && LightSettings(3, "ab").newerThan(a) && !a.newerThan(a) &&
                 b.same(a) && b.n == 3L && b.by == "aa" && b.at == a.at && LightSettings.fromMap(mapOf("k" to "set")) == null
         }
-        val mesh = Net(listOf("a" to 800L, "b" to -350L, "c" to 12_345L)); mesh.linkAll(); mesh.run(6000)
-        check("clock: three machines 12 seconds apart agree within 5 ms, on the lowest id's time") { mesh.spread() <= 5 && Math.abs(mesh.group("a") - mesh.group("c")) <= 5 && mesh.nodes["a"]!!.sync.clock.offset == 0.0 }
-        check("clock: a change lands on the same step everywhere, and is not sent back") {
-            val before = mesh.sent("set")
+        val mesh = Net(listOf("a" to 0L, "b" to 0L, "c" to 0L)); mesh.linkAll(); mesh.run(3000)
+        check("three machines meet and settle on one set of settings and the same lights") {
+            mesh.nodes.values.map { it.sync.cur.n to it.sync.cur.by }.toSet().size == 1 && mesh.nodes.values.map { it.sync.engine().checksum }.toSet().size == 1
+        }
+        check("a change lands on the same step everywhere, and is not sent back") {
+            val before = mesh.sent("set"); val ap = mesh.nodes["a"]!!.applied
             mesh.nodes["c"]!!.local = LightSettings(0, "c", true, 3, 4, 80, 60, 0); mesh.run(2000)
             val sets = mesh.sent("set") - before
             val sums = mesh.nodes.values.map { it.sync.engine().checksum }.toSet()
-            sets == 2 && sums.size == 1 && mesh.nodes.values.all { it.sync.cur.pattern == 3 && it.sync.cur.by == "c" && it.sync.cur.n == 2L } &&
-                mesh.nodes["a"]!!.applied == 3 && mesh.nodes["c"]!!.applied == 0
+            sets == 2 && sums.size == 1 && mesh.nodes.values.all { it.sync.cur.pattern == 3 && it.sync.cur.by == "c" } &&
+                mesh.nodes["a"]!!.applied == ap + 1 && mesh.nodes["c"]!!.applied == 0
         }
-        check("clock: a slider dragged for two seconds sends at most three changes a second") {
+        check("a slider dragged for two seconds sends at most three changes a second") {
             val before = mesh.sent("set"); val c = mesh.nodes["b"]!!
             for (i in 0 until 100) { c.local = LightSettings(0, "b", true, 3, 4, 20 + i % 70, 60, 0); mesh.run(20) }
             mesh.run(1500)
             val per = (mesh.sent("set") - before) / 2          // each change goes to two members
             per in 2..8 && mesh.nodes.values.all { it.sync.cur.speed == c.local!!.speed }
         }
-        check("clock: the lowest machine leaves and group time does not jump") {
-            val g0 = mesh.group("b") - mesh.now
-            mesh.drop("a"); mesh.run(5000)
-            Math.abs((mesh.group("b") - mesh.now) - g0) <= 5 && mesh.spread() <= 5 && mesh.nodes["b"]!!.sync.clock.root == "b"
+        check("a machine leaving changes nothing for the others") {
+            val g = mesh.nodes["b"]!!.sync.engine().checksum
+            mesh.drop("a"); val after = mesh.nodes["b"]!!.sync.engine().checksum
+            mesh.run(1000)
+            g == after && mesh.nodes.values.map { it.sync.engine().checksum }.toSet().size == 1
         }
-        check("clock: a chain (phone to one desktop to another) still ends on one time") {
-            val n = Net(listOf("p" to 400L, "m" to -900L, "d" to 3000L)); n.link("p", "m"); n.link("m", "d"); n.run(8000)
-            n.spread() <= 5 && n.nodes["m"]!!.sync.clock.root == "d" && n.nodes["p"]!!.sync.clock.root == "d"
-        }
-        check("clock: a machine that joins late takes the group's settings and shows the same lights") {
-            val n = Net(listOf("a" to 0L, "b" to 250L)); n.linkAll(); n.run(4000)
+        check("a machine that joins late takes the group's settings and shows the same lights") {
+            val n = Net(listOf("a" to 0L, "b" to 0L)); n.linkAll(); n.run(2000)
             n.nodes["b"]!!.local = LightSettings(0, "b", true, 6, 2, 30, 90, 0); n.run(200_000)
-            n.add("z", -4000L, LightSettings(0, "z", true, 1, 1, 50, 70, 0)); n.link("z", "a"); n.link("z", "b"); n.run(8000)
-            n.spread() <= 5 && n.nodes["z"]!!.sync.cur.pattern == 6 && n.nodes.values.map { it.sync.engine().checksum }.toSet().size == 1
+            n.add("z", 0L, LightSettings(0, "z", true, 1, 1, 50, 70, 0)); n.link("z", "a"); n.link("z", "b"); n.run(2000)
+            n.nodes["z"]!!.sync.cur.pattern == 6 && n.nodes.values.map { it.sync.engine().checksum }.toSet().size == 1
         }
-        check("clock: nothing is sent while nothing changes, except a clock check per link every ten minutes") {
-            val n = Net(listOf("a" to 0L, "b" to 70L)); n.linkAll(); n.run(10_000)
+        check("nothing at all is sent while nothing changes") {
+            val n = Net(listOf("a" to 0L, "b" to 70L)); n.linkAll(); n.run(5_000)
             val before = n.count; n.run(1_800_000, 100)
-            n.count - before in 8..16
+            n.count == before
         }
         check("every pattern and palette keeps every bulb in range") {
             LightPattern.values().all { pat -> LightPalette.values().all { pal ->
@@ -167,7 +171,7 @@ object LightsSelfTest {
         return Report(lines, ok)
     }
 
-    /** A pretend network for the sync checks: machines whose clocks differ, and messages that take 5 ms. */
+    /** A pretend network for the sync checks: machines whose clocks may differ, and messages that take 5 ms. */
     class Net(start: List<Pair<String, Long>>) {
         class Node(val id: String, val skew: Long) { lateinit var sync: LightsSync; var local: LightSettings? = null; var applied = 0 }
         private class Msg(val due: Long, val to: String, val from: String, val body: Map<String, Any?>)
@@ -182,7 +186,7 @@ object LightsSelfTest {
 
         fun add(id: String, skew: Long, local: LightSettings?) {
             val n = Node(id, skew); n.local = local
-            n.sync = LightsSync(id, "group", { now + n.skew }, { peer, body ->
+            n.sync = LightsSync(id, { now + n.skew }, { peer, body ->
                 for (o in nodes.keys) if (o != id && (peer == null || peer == o) && linked(id, o)) {
                     queue.add(Msg(now + 5, o, id, body)); count++
                     val k = body["k"] as String; kinds[k] = (kinds[k] ?: 0) + 1
@@ -201,8 +205,6 @@ object LightsSelfTest {
             for (n in nodes.values) n.sync.peerDown(id)
         }
         fun sent(kind: String) = kinds[kind] ?: 0
-        fun group(id: String) = nodes[id]!!.sync.groupNow()
-        fun spread(): Long { val g = nodes.values.map { it.sync.groupNow() }; return g.max() - g.min() }
         fun run(ms: Long, step: Long = 10) {
             val end = now + ms
             while (now < end) {

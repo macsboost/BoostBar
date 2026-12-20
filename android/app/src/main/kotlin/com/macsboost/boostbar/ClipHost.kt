@@ -14,7 +14,8 @@ import com.macsboost.clipbridge.core.Engine
 import com.macsboost.clipbridge.core.Transfer
 
 /** ClipBridge inside BoostBar: whether it is switched on, the paperclip's state for the bar, and the holiday lights
- *  kept in step with the person's other machines over the ClipBridge links (docs/lights-sync.md). ClipBridge's own
+ *  kept in step with the person's other machines (docs/lights-sync.md): the lights come from UTC time and the
+ *  settings alone, and only the settings travel, over the ClipBridge links. ClipBridge's own
  *  code is in the `clip` package (its shell) and in clipbridge/android/core (its core, unchanged). */
 object ClipHost : Bridge.Listener, Hub.Listener {
     private var sync: LightsSync? = null
@@ -65,7 +66,7 @@ object ClipHost : Bridge.Listener, Hub.Listener {
             groupId = gid
             val p = Hub.app.getSharedPreferences("lightsync", Context.MODE_PRIVATE)
             val saved = if (p.getString("group", "") == gid) LightSettings.fromMap(p.all) else null
-            sync = LightsSync(e.myId, gid, { System.currentTimeMillis() },
+            sync = LightsSync(e.myId, { System.currentTimeMillis() },           // UTC: the only clock
                 { peer, body -> e.sendExt(LightsSync.NS, body, peer) },
                 { s -> take(s) }, saved)
             lastSaved = saved?.n ?: 0
