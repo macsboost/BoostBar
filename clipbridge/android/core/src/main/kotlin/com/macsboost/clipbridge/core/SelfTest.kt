@@ -43,8 +43,13 @@ object SelfTest {
         @Volatile var sas: String? = null
         @Volatile var approve = true
         @Volatile var removed = false
-        val engine = Engine(Store(MemStorage(), name, "android"), this, this)
+        val dir = java.io.File(System.getProperty("java.io.tmpdir"), "cb-selftest-$name-${System.nanoTime()}")
+        val engine = Engine(Store(MemStorage(), name, "android"), this, this, filesDir = dir)
         override fun writeText(text: String, html: String?, from: String) { synchronized(writes) { writes.add(text) } }
+        override fun writeFiles(tops: List<java.io.File>, dir: java.io.File, from: String) { synchronized(writes) { writes.add(Pair("files", tops)) } }
+        override fun writeOffer(meta: JObj, files: List<FileEntry>, dirs: List<String>, from: String) {
+            synchronized(writes) { writes.add(Triple("offer", meta, Files.manifest(files, dirs))) }
+        }
         override fun writeImage(data: ByteArray, mime: String, from: String) { synchronized(writes) { writes.add(Pair(mime, data)) } }
         override fun joinRequest(peer: JObj, sas: String, respond: (Boolean) -> Unit) { this.sas = sas; respond(approve) }
         override fun removedFromGroup() { removed = true }
@@ -306,6 +311,27 @@ object SelfTest {
                 val pic = ByteArray(3 * 1024 * 1024) { (it * 31 + it / 7).toByte() }
                 a.engine.clipboardImage(pic, "image/png", 4032, 3024)
                 wait(20.0) { (b.last() as? Pair<*, *>)?.let { it.first == "image/png" && (it.second as ByteArray).contentEquals(pic) } == true }
+            }
+            step("a copy of files and a folder arrives whole, under exact names (section 9)") {
+                val src = java.io.File(a.dir, "src-small").apply { mkdirs() }
+                val f1 = java.io.File(src, "Notes").apply { mkdirs() }.let { java.io.File(it, "ä note.txt") }.apply { writeText("from a") }
+                val f2 = java.io.File(src, "pic.bin").apply { writeBytes(ByteArray(200_000) { (it * 7).toByte() }) }
+                a.engine.clipboardPaths(listOf(LocalFile("Notes/ä note.txt", f1.path, f1.length(), f1.lastModified()),
+                    LocalFile("pic.bin", f2.path, f2.length(), f2.lastModified())), listOf("Notes"))
+                wait(20.0) {
+                    @Suppress("UNCHECKED_CAST") val tops = ((b.last() as? Pair<*, *>)?.takeIf { it.first == "files" }?.second as? List<java.io.File>) ?: return@wait false
+                    tops.map { it.name }.sorted() == listOf("Notes", "pic.bin") &&
+                        java.io.File(tops.first { it.name == "Notes" }, "ä note.txt").readText() == "from a" &&
+                        tops.first { it.name == "pic.bin" }.readBytes().contentEquals(f2.readBytes())
+                }
+            }
+            step("a 10 MB copy of files is offered and fetched when pasted, byte for byte (section 11)") {
+                val big = java.io.File(a.dir, "Video.mp4").apply { parentFile.mkdirs(); writeBytes(ByteArray(10 * 1024 * 1024) { (it * 31 + it / 1000).toByte() }) }
+                a.engine.clipboardPaths(listOf(LocalFile("Video.mp4", big.path, big.length(), big.lastModified())))
+                val got = wait(20.0) { (b.last() as? Triple<*, *, *>)?.first == "offer" }
+                @Suppress("UNCHECKED_CAST") val o = b.last() as Triple<String, JObj, ByteArray>
+                val (tops, why) = b.engine.fetchOffer(o.second, o.third, java.io.File(b.dir, "fetched"))
+                got && why == null && tops?.singleOrNull()?.readBytes()?.contentEquals(big.readBytes()) == true
             }
             step("the copy limit: a copy just over what a machine accepts is declined, one at the limit arrives") {
                 b.engine.setReceiveLimitMb(2)

@@ -333,7 +333,8 @@ Sent at once when the files total at most 8 MB (and at most 500 files); over Blu
 bigger is offered instead (section 11).
 
 Received files are kept in a cache folder (Mac `~/Library/Caches/ClipBridge/Received`, Windows
-`%LOCALAPPDATA%\ClipBridge\Received`, Linux `~/.cache/clipbridge/received`) and put on the clipboard as files, so
+`%LOCALAPPDATA%\ClipBridge\Received`, Linux `~/.cache/clipbridge/received`, Android the app's own
+`clipfiles/Received`) and put on the clipboard as files, so
 they paste wherever the user pastes. They are deleted when the keep time runs out (and the clipboard emptied if it
 still holds them), and at start.
 
@@ -365,7 +366,8 @@ it off. Over Bluetooth a bundle above 32 KB goes as its plain text: same `id`, `
 A bigger copy of files (over 8 MB or 500 files, up to 64 GB and 20,000 files) has `kind` `"offer"`. Its data is
 only the manifest of section 9; `start` carries `count`, `lines` and `total` (bytes of all files). It is sent on
 network sessions only. The receiver puts the files on its clipboard without their data (a pasteboard promise on the
-Mac, Explorer's virtual files on Windows; the Linux app fetches at once) and fetches them when they are pasted.
+Mac, Explorer's virtual files on Windows, links its own provider serves on Android; the Linux app fetches at once)
+and fetches them when they are pasted.
 
 An offer can be started for 15 minutes after the copy; while a fetch makes progress it stays available, and it
 stays available for 15 minutes after the last progress. The machine that copied the files keeps its offers on disk,

@@ -25,6 +25,7 @@ import com.macsboost.clipbridge.core.Lan
 import com.macsboost.clipbridge.core.Storage
 import com.macsboost.clipbridge.core.Store
 import com.macsboost.clipbridge.core.Ui
+import com.macsboost.clipbridge.core.str
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.security.KeyStore
@@ -94,8 +95,12 @@ object Bridge {
                 respond(false)          // no pairing screen is open to ask the person: never admit without them
             }
             override fun removedFromGroup() = changed()
-            override fun transfer(t: com.macsboost.clipbridge.core.Transfer) = com.macsboost.boostbar.ClipHost.transfer(t)
-        }, incoming, Runtime.getRuntime().maxMemory() / 3)
+            override fun transfer(t: com.macsboost.clipbridge.core.Transfer) {
+                FileWork.transferChanged(app, t)
+                com.macsboost.boostbar.ClipHost.transfer(t)
+            }
+        }, incoming, Runtime.getRuntime().maxMemory() / 3, FileWork.root(app))
+        e.opener = ContentOpener(app)
         engine = e
         // December 2026: the sizes are fixed, as on the desktops (the settings that chose them are gone)
         e.setSendLimitMb(Engine.DEFAULT_LIMIT_MB); e.setReceiveLimitMb(Engine.RECEIVE_LIMIT_MB)
@@ -124,8 +129,6 @@ object Bridge {
         changed()
     }
 
-    /** The limit choices this phone can offer for sending: a copy being sent is held in memory. */
-
     fun arrived(what: String, from: String) {
         notice = "$what from $from is ready to paste"
         noticeAt = System.currentTimeMillis()
@@ -141,6 +144,7 @@ object Bridge {
 
 /** Writing the phone's clipboard. Android lets any app write it, in front or not; reading is what it restricts. */
 class AndroidClip(private val app: Context) : Clip {
+    companion object { const val MAX_ITEMS = 100 }
     private val cm get() = app.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
 
     override fun writeText(text: String, html: String?, from: String) {
@@ -170,6 +174,57 @@ class AndroidClip(private val app: Context) : Clip {
         if (!file.renameTo(f)) { file.copyTo(f, overwrite = true); file.delete() }
         set(ClipData("ClipBridge", arrayOf(mime), ClipData.Item(Uri.parse("content://${ClipProvider.AUTHORITY}/${f.name}"))))
         Bridge.arrived("A picture", from)
+    }
+
+    /** Copied files that arrived: each file goes on the clipboard as a link ClipBridge serves (Android's clipboard
+     *  can't hold a folder, so a folder's files go; Save to Downloads keeps the folders). */
+    override fun writeFiles(tops: List<File>, dir: File, from: String) {
+        val id = dir.name
+        val files = tops.flatMap { t -> if (t.isDirectory) t.walkTopDown().filter { it.isFile }.toList() else listOf(t) }.take(MAX_ITEMS)
+        val uris = files.map { ClipProvider.received(id, it.relativeTo(dir).path.replace(File.separatorChar, '/')) }
+        FileWork.newest = Pair(id, System.currentTimeMillis())
+        if (uris.isNotEmpty()) set(clipOf(uris, files.map { ClipProvider.typeOf(it.name) }))
+        val n = tops.sumOf { t -> if (t.isDirectory) t.walkTopDown().count { it.isFile } else 1 }
+        Bridge.arrived("$n ${if (n == 1) "file" else "files"}", from)
+    }
+
+    /** Files offered for pasting: links with no data behind them yet. The first app that opens one has ClipBridge
+     *  fetch the copy (PROTOCOL.md section 11); Save to Downloads fetches and keeps it all. */
+    override fun writeOffer(meta: JObj, files: List<com.macsboost.clipbridge.core.FileEntry>, dirs: List<String>, from: String) {
+        val id = meta.str("id")
+        FileWork.offers[id] = FileWork.Offer(meta, files, dirs, from)
+        while (FileWork.offers.size > 20) FileWork.offers.keys.firstOrNull { it != id }?.let { FileWork.offers.remove(it) }
+        FileWork.newest = Pair(id, System.currentTimeMillis())
+        val shown = files.withIndex().take(MAX_ITEMS)
+        if (shown.isNotEmpty()) set(clipOf(shown.map { ClipProvider.offered(id, it.index, it.value.rel.substringAfterLast('/')) },
+            shown.map { ClipProvider.typeOf(it.value.rel) }))
+        val total = files.sumOf { it.size }
+        notice("${files.size} ${if (files.size == 1) "file" else "files"} (${Engine.human(total)}) from $from: paste, or Save to Downloads")
+    }
+
+    override fun filesGone(dir: File) {
+        FileWork.offers.remove(dir.name)
+        Bridge.main.post {
+            try {
+                val c = cm.primaryClip
+                val u = if (c != null && c.itemCount > 0) c.getItemAt(0).uri else null
+                if (u != null && u.authority == ClipProvider.AUTHORITY && u.pathSegments.getOrNull(1) == dir.name) {
+                    if (Build.VERSION.SDK_INT >= 28) cm.clearPrimaryClip() else cm.setPrimaryClip(ClipData.newPlainText("", ""))
+                }
+            } catch (x: Exception) { }
+        }
+    }
+
+    private fun clipOf(uris: List<Uri>, types: List<String>): ClipData {
+        val c = ClipData("ClipBridge", types.distinct().toTypedArray(), ClipData.Item(uris[0]))
+        for (u in uris.drop(1)) c.addItem(ClipData.Item(u))
+        return c
+    }
+
+    private fun notice(text: String) {
+        Bridge.notice = text
+        Bridge.noticeAt = System.currentTimeMillis()
+        Bridge.changed()
     }
 
     private fun set(clip: ClipData) {
@@ -249,9 +304,9 @@ object Sender {
         val type = (try { c.contentResolver.getType(uri) } catch (x: Exception) { null }) ?: hint ?: ""
         return try {
             when {
-                type.startsWith("image/") -> image(e, read(c, uri, e.sendLimit()) ?: return "That picture is too big to send: the limit is ${Engine.human(e.sendLimit())}. It can be changed in ClipBridge.", type)
+                type.startsWith("image/") -> image(e, read(c, uri, Engine.PICTURE_PUSH) ?: return FileWork.sendShared(c, listOf(uri)), type)
                 type.startsWith("text/") -> e.clipboardText(String(read(c, uri, MAX_TEXT.toLong()) ?: return "That text is too big to send.", Charsets.UTF_8))
-                else -> "Only text and pictures can be sent in this version."
+                else -> FileWork.sendShared(c, listOf(uri))
             }
         } catch (x: Exception) {
             e.log("failed", src = "this machine", note = "reading what was shared: ${x.message}")
