@@ -76,6 +76,74 @@ object SelfTest {
         }
     }
 
+    /** A Bluetooth link in memory: a central's link wired to a peripheral's port, in pieces for this MTU. `replies`
+     *  counts the pieces written with a reply asked for; piece number `drop` (counting from 1) is lost on the way. */
+    private fun bleWire(mtu: Int, opened: (QueuePipe) -> Unit, replies: IntArray? = null, drop: Int = -1): BleCentralLink {
+        lateinit var link: BleCentralLink
+        var n = 0
+        val port = BlePeripheralPort({ piece -> link.got(piece) }, { mtu }, opened)
+        link = BleCentralLink({ piece, reply ->
+            n += 1
+            if (reply && replies != null) replies[0] += 1
+            if (n != drop) port.written(piece)
+        }, { mtu })
+        return link
+    }
+
+    /** Bluetooth in memory between two nodes: each answers to the service ids its engine wants, as the app's
+     *  transport does on the radio (the pairing screen's or the pair's id, an invitation's, the group's). */
+    private class FakeBle(val node: Node) : Transport {
+        override val kind = "bluetooth"
+        lateinit var other: FakeBle
+        @Volatile var waiter: Pair<String, LinkedBlockingQueue<Pipe>>? = null
+        override fun groupChanged() {}
+        override fun inviteChanged() {}
+        override fun close() {}
+        override fun connect(ip: String, port: Int) {}
+        override fun dial(ip: String, port: Int): Pipe? = null
+        override fun findInvite(ikey: ByteArray, timeout: Double): Pipe? = findHold(C.inviteBleUuid(ikey), timeout)
+
+        private fun answers(uuid: String): Boolean {
+            val e = node.engine
+            return uuid == e.holdBleUuid() || uuid == waiter?.first || uuid == e.inviteOpen()?.let { C.inviteBleUuid(it.key) } ||
+                uuid == e.groupSecret()?.let { C.groupBleUuid(it) }
+        }
+
+        /** Connects as a central to the other machine's service, if it has one for this id. */
+        fun central(uuid: String): Pipe? {
+            if (!other.answers(uuid)) return null
+            val link = bleWire(185, { p -> other.accepted(uuid, p) })
+            link.knock()
+            return link.pipe
+        }
+
+        fun accepted(uuid: String, p: QueuePipe) {
+            val w = waiter
+            if (w != null && w.first == uuid) w.second.put(p) else thread(isDaemon = true) { node.engine.handlePipe(p, false) }
+        }
+
+        override fun findHold(uuid: String, timeout: Double): Pipe? {
+            val q = LinkedBlockingQueue<Pipe>()
+            waiter = Pair(uuid, q)
+            try {
+                val end = System.nanoTime() + (timeout * 1e9).toLong()
+                while (System.nanoTime() < end) {
+                    central(uuid)?.let { return it }                          // the other machine advertises the id
+                    q.poll(50, TimeUnit.MILLISECONDS)?.let { return it }      // or it connected to this one
+                }
+                return null
+            } finally { waiter = null }
+        }
+
+        /** A member link over Bluetooth, this side the central. */
+        fun link(): Boolean {
+            val u = node.engine.groupSecret()?.let { C.groupBleUuid(it) } ?: return false
+            val p = central(u) ?: return false
+            thread(isDaemon = true) { node.engine.handlePipe(p, true) }
+            return true
+        }
+    }
+
     private fun wait(secs: Double = 8.0, cond: () -> Boolean): Boolean {
         val end = System.nanoTime() + (secs * 1e9).toLong()
         while (System.nanoTime() < end) { if (cond()) return true; Thread.sleep(20) }
@@ -113,11 +181,68 @@ object SelfTest {
                 x.any { it in y }
             } }
         }
+        step("a files bundle of one PNG, JPEG or GIF reads as that picture; two files, or one that is not a picture, do not") {
+            fun bundle(files: List<Pair<String, ByteArray>>): ByteArray {
+                val man = "{\"files\":[" + files.joinToString(",") { "{\"name\":\"${it.first}\",\"size\":${it.second.size},\"mtime\":1}" } + "],\"dirs\":[]}"
+                val m = man.toByteArray()
+                return "CBF1".toByteArray() + C.u32be(m.size) + m + files.fold(ByteArray(0)) { a, f -> a + f.second }
+            }
+            val png = byteArrayOf(0x89.toByte(), 'P'.code.toByte(), 'N'.code.toByte(), 'G'.code.toByte(), 13, 10, 26, 10) + ByteArray(100) { it.toByte() }
+            val jpg = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte()) + ByteArray(50)
+            val a = Engine.singlePicture(bundle(listOf("Screenshot 2026-12-20.png" to png)))
+            val b = Engine.singlePicture(bundle(listOf("photo.jpg" to jpg)))
+            a?.first == "image/png" && a.second.contentEquals(png) && b?.first == "image/jpeg" &&
+                Engine.singlePicture(bundle(listOf("a.png" to png, "b.png" to png))) == null &&
+                Engine.singlePicture(bundle(listOf("notes.txt" to "hello".toByteArray()))) == null &&
+                Engine.singlePicture(bundle(listOf("a.png" to png)).copyOf(60)) == null
+        }
         step("formatted text bundle (CBR1) unpacks to its text and HTML") {
             val text = "héllo wörld".toByteArray(); val html = "<b>héllo</b> wörld".toByteArray(); val rtf = "{\\rtf1 x}".toByteArray()
             val man = "{\"parts\":[{\"type\":\"text/plain\",\"size\":${text.size}},{\"type\":\"text/html\",\"size\":${html.size}},{\"type\":\"text/rtf\",\"size\":${rtf.size}}]}".toByteArray()
             val u = Engine.unpackRich("CBR1".toByteArray() + C.u32be(man.size) + man + text + html + rtf)
             u != null && u.first == "héllo wörld" && u.second == "<b>héllo</b> wörld" && Engine.unpackRich("CBR1".toByteArray() + C.u32be(man.size) + man + text) == null
+        }
+
+        // Bluetooth framing (PROTOCOL.md section 3), a central's link wired to a peripheral's port in memory
+        step("Bluetooth framing: frames of every size cross both ways in numbered pieces, a reply asked for on every 32nd") {
+            var per: QueuePipe? = null
+            val replies = IntArray(1)
+            val link = bleWire(23, { per = it }, replies)
+            link.knock()
+            val frames = listOf(1, 14, 15, 16, 19, 20, 500, 5000).map { n -> ByteArray(n) { (it * 7 + n).toByte() } }
+            for (f in frames) link.pipe.send(f)
+            val p = per!!
+            val there = frames.all { p.recv(2.0).contentEquals(it) }
+            for (f in frames) p.send(f)
+            val back = frames.all { link.pipe.recv(2.0).contentEquals(it) }
+            var pieces = 1                                                   // the knock
+            for (f in frames) pieces += (f.size + 4 + 18) / 19               // 19 bytes of the stream in each 20-byte piece
+            there && back && replies[0] == pieces / 32 && replies[0] > 0
+        }
+        step("Bluetooth framing: the knock is exactly 00 00 00 00 01 00, and a second knock starts a fresh pipe") {
+            var first: ByteArray? = null
+            val pipes = ArrayList<QueuePipe>()
+            lateinit var port: BlePeripheralPort
+            port = BlePeripheralPort({ }, { 185 }, { pipes.add(it) })
+            val link = BleCentralLink({ piece, _ -> if (first == null) first = piece; port.written(piece) }, { 185 })
+            link.knock()
+            link.pipe.send(byteArrayOf(9, 9))
+            port.written(Ble.KNOCK)                                          // a new connection from the same central
+            port.written(byteArrayOf(1, 0, 0, 0, 1, 7))
+            first!!.contentEquals(Ble.KNOCK) && pipes.size == 2 && pipes[0].closed && pipes[1].recv(1.0).contentEquals(byteArrayOf(7))
+        }
+        step("Bluetooth framing: a missing piece closes the link at once") {
+            val pipes = ArrayList<QueuePipe>()
+            val link = bleWire(23, { pipes.add(it) }, drop = 3)
+            link.knock()
+            link.pipe.send(ByteArray(200))
+            pipes.size == 1 && pipes[0].closed             // and what followed was not taken for a new pipe
+        }
+        step("Bluetooth: a pairing screen's service id reads back as its flag and screen id; other ids do not") {
+            val sid = C.randomBytes(7)
+            val got = Hold.parsePresence(Hold.presenceUuid(1, sid))
+            got != null && got.first == 1 && got.second.contentEquals(sid) && Hold.parsePresence(Ble.RX) == null &&
+                Hold.parsePresence(C.groupBleUuid(C.randomBytes(32))) == null
         }
 
         val a = Node("alpha"); val b = Node("bravo"); val c = Node("charlie"); val out = Node("outsider")
@@ -217,7 +342,9 @@ object SelfTest {
                 r == "ok" && known && wait { a.engine.members().size == 2 && a.engine.hasSession(c.engine.myId) && c.engine.hasSession(b.engine.myId) }
             }
             step("a copy reaches every member once") {
-                val caught = wait { c.last() == "ping" }                 // the newest copy, handed to the machine that just connected
+                val caught = wait(20.0) { c.last() == "ping" }           // the newest copy, handed to the machine that just connected
+                if (!caught) lines.add("  catch-up: charlie has ${c.last()}; alpha's newest is ${a.engine.latest?.let { "${it.meta.str("kind")} of ${it.data.size} B, ${String.format("%.0f", Session.now() - it.at)} s old" }}; " +
+                    "charlie's log: ${c.engine.logText(12).map { "${it["what"]} ${it["note"] ?: ""}".trim() }}")
                 // every pair linked both ways before the copy is made (on a slow phone the last link can still be coming up)
                 wait { a.engine.hasSession(c.engine.myId) && b.engine.hasSession(c.engine.myId) && c.engine.hasSession(a.engine.myId) && c.engine.hasSession(b.engine.myId) }
                 Thread.sleep(300)
@@ -283,6 +410,48 @@ object SelfTest {
                     r1 == "refused" && r2 == "refused" && tries == 3
                 }
             } finally { d.engine.close(); e.engine.close() }
+
+            // Two machines that reach each other only over Bluetooth (in memory, framed as on the radio)
+            val f = Node("foxtrot"); val g = Node("golf")
+            try {
+                val fb = FakeBle(f); val gb = FakeBle(g)
+                fb.other = gb; gb.other = fb
+                f.engine.transports.add(fb); g.engine.transports.add(gb)
+                step("Bluetooth: two-finger key pairing between machines that see each other only over Bluetooth") {
+                    f.engine.openHold(); g.engine.openHold()
+                    f.engine.holdSeen(g.engine.holdFlag(), g.engine.hold!!.sid, null, -60.0)
+                    g.engine.holdSeen(f.engine.holdFlag(), f.engine.hold!!.sid, null, -55.0)
+                    var rf: String? = null; var rg: String? = null
+                    f.engine.holdRelease(listOf(0x02, 0x03), 1500) { r, _ -> rf = r }
+                    g.engine.holdRelease(listOf(0x03, 0x02), 1400) { r, _ -> rg = r }
+                    wait(20.0) { rf != null && rg != null }
+                    if (!(rf == "paired" && rg == "paired")) lines.add("  results: $rf, $rg; logs: ${f.whats()} / ${g.whats()}")
+                    rf == "paired" && rg == "paired" && f.engine.group?.str("id") == g.engine.group?.str("id") &&
+                        f.engine.members().map { it.str("name") } == listOf("golf")
+                }
+                step("Bluetooth: a member link, and text each way over it") {
+                    val linked = fb.link() && wait { f.engine.hasSession(g.engine.myId, "bluetooth") && g.engine.hasSession(f.engine.myId, "bluetooth") }
+                    f.engine.clipboardText("over bluetooth")
+                    val one = wait { g.last() == "over bluetooth" }
+                    g.engine.clipboardText("and back")
+                    linked && one && wait { f.last() == "and back" } && f.engine.radar().firstOrNull()?.linked == "bluetooth"
+                }
+                step("Bluetooth: a 300 KB picture arrives whole; one over 4 MB is not sent over Bluetooth") {
+                    val pic = ByteArray(300 * 1024) { (it * 29 + it / 5).toByte() }
+                    f.engine.clipboardImage(pic, "image/png", 640, 480)
+                    val whole = wait(20.0) { (g.last() as? Pair<*, *>)?.let { (it.second as ByteArray).contentEquals(pic) } == true }
+                    val n = g.count()
+                    val said = f.engine.clipboardImage(ByteArray(4 * 1024 * 1024 + 1) { (it * 3).toByte() }, "image/png", 10, 10)
+                    Thread.sleep(300)
+                    whole && said.startsWith("Too big for Bluetooth") && g.count() == n
+                }
+                step("Bluetooth: a second link to the same member leaves one working link") {
+                    gb.link()
+                    Thread.sleep(800)
+                    f.engine.clipboardText("still linked")
+                    wait { g.last() == "still linked" } && f.engine.hasSession(g.engine.myId, "bluetooth") && g.engine.hasSession(f.engine.myId, "bluetooth")
+                }
+            } finally { f.engine.close(); g.engine.close() }
         } finally {
             a.engine.close(); b.engine.close(); c.engine.close(); out.engine.close()
         }

@@ -106,6 +106,10 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
     @Volatile private var whereSent: Map<String, Any?>? = null
     @Volatile var lastCopy: Map<String, Any?>? = null
     @Volatile private var closed = false
+    /** A Bluetooth device this machine may connect to: which member it turned out to be, and when to try next. */
+    private class BleDev(var seen: Double) { var mid: String? = null; var next = 0.0; var fails = 0; var why: String? = null }
+    private val bleDev = HashMap<String, BleDev>()
+    private val peerOs = ConcurrentHashMap<String, String>()            // member id -> its system, from `hello`
 
     class Latest(val meta: Map<String, Any?>, val data: ByteArray, val at: Double, val source: String?)
     /** A copy arriving: into memory (`buf`), or for a big picture into a file, hashed as it comes. */
@@ -132,6 +136,13 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
     // ---- settings ------------------------------------------------------------------------------------------
     val enabled get() = store.get("enabled") != false
     val paused get() = store.get("paused") == true
+    /** Bluetooth as a second way to reach the other machines. On unless the person switched it off. */
+    val bluetoothOn get() = store.get("bluetooth") != false
+    fun setBluetooth(on: Boolean) {
+        store.set("bluetooth", on)
+        for (t in transports) try { t.groupChanged() } catch (x: Exception) { }
+        ui.stateChanged()
+    }
 
     fun setPaused(on: Boolean) { store.set("paused", on); ui.stateChanged() }
 
@@ -423,6 +434,18 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
     /** 1 when this machine is in a group with other machines (it then brings the other one in). */
     fun holdFlag(): Int = if (members(includeMe = true).size >= 2) 1 else 0
 
+    /** The Bluetooth service id to advertise while the pairing screen is open (the pair's id while a try runs), or null. */
+    fun holdBleUuid(): String? {
+        val h = hold ?: return null
+        return h.pair ?: Hold.presenceUuid(holdFlag(), h.sid)
+    }
+
+    /** The id this machine answers as the inviter while a try runs, so it waits for the joiner to speak. */
+    fun holdInviterUuid(): String? {
+        val h = hold ?: return null
+        return if (h.role == "V") h.pair else null
+    }
+
     /** A machine whose pairing screen is open, from its network beacon. Counted once however it was seen. */
     fun holdSeen(flag: Int, sid: ByteArray, addr: Pair<String, Int>?, rssi: Double?) {
         val h = hold ?: return
@@ -455,8 +478,9 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
             val ss = synchronized(lock) { sessions[mid]?.toList() ?: emptyList() }
             val rtts = ss.mapNotNull { it.rttMs }
             val net = ss.any { it.kind == "network" }
-            val r = if (rtts.isNotEmpty()) Hold.radiusForPing(rtts.min()) else if (net) 0.62 else 0.94
-            out.add(RadarItem(mid, m.str("name"), r, "member", if (net) "network" else null))
+            val ble = ss.any { it.kind == "bluetooth" }
+            val r = if (rtts.isNotEmpty()) Hold.radiusForPing(rtts.min()) else if (ble) 0.34 else if (net) 0.62 else 0.94
+            out.add(RadarItem(mid, m.str("name"), r, "member", if (net) "network" else if (ble) "bluetooth" else null))
         }
         val h = hold
         if (h != null && pairing) {
@@ -517,14 +541,20 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
             }
         } else thread(isDaemon = true, name = "cb-hold-join") {
             val addr = peer.addr
+            val pairId = h.pair
             val end = Session.now() + wait
-            val pipe = if (addr == null) null else firstPipe(wait + 1) { t ->
-                var p: Pipe? = null
-                while (p == null && Session.now() < end) {
-                    p = t.dial(addr.first, addr.second)
-                    if (p == null) Thread.sleep(300)
+            // The network and Bluetooth at once; whichever connection comes first is kept.
+            val pipe = firstPipe(wait + 1) { t ->
+                if (t.kind == "bluetooth") { if (pairId == null) null else t.findHold(pairId, wait) }
+                else if (addr == null) null
+                else {
+                    var p: Pipe? = null
+                    while (p == null && Session.now() < end) {
+                        p = t.dial(addr.first, addr.second)
+                        if (p == null) Thread.sleep(300)
+                    }
+                    p
                 }
-                p
             }
             if (pipe == null) return@thread finish(false, "the other machine didn't answer")
             val ikey = try {
@@ -634,7 +664,13 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
             // Both ends may connect to each other at once. Keep one connection per path: the one started by the
             // member with the smaller id.
             val twin = lst.firstOrNull { it.kind == s.kind }
-            if (twin != null) loser = if (initOf(twin) <= initOf(s)) s else twin
+            if (twin != null) loser = if (s.kind == "bluetooth") {
+                // On Bluetooth: a link not heard from for 10 s gives way to the new one; otherwise the one made by
+                // the preferred central stays, and between two made the same way the older one stays.
+                val pref = if (prefersMeCentral(s.peerId)) myId else s.peerId
+                if (Session.now() - twin.lastRecv > 10) twin
+                else if (initOf(s) == pref && initOf(twin) != pref) twin else s
+            } else if (initOf(twin) <= initOf(s)) s else twin
             lst.add(s)
             lst.sortWith(compareBy({ if (it.kind == "network") 0 else 1 }, { initOf(it) }))
             if (loser === s) { lst.remove(s); if (lst.isEmpty()) sessions.remove(s.peerId) }
@@ -739,6 +775,64 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
         try { s.sendJson(msg) } catch (x: Exception) { }
     }
 
+    // ---- Bluetooth: who connects, and when (PROTOCOL.md section 3) -----------------------------------------
+    /** Which side of a Bluetooth link to this member does the connecting: a Mac is connected to (it can't ask for a
+     *  faster connection); otherwise the member with the smaller id connects. */
+    private fun prefersMeCentral(mid: String): Boolean {
+        val os = peerOs[mid] ?: synchronized(lock) { group?.let { gMembers(it).obj(mid)?.str("platform") } } ?: ""
+        return if (os == "mac" || os == "macos") true else myId < mid
+    }
+
+    /** Asked by a Bluetooth transport before it connects to a device advertising this group: whether to connect now.
+     *  Spaces out tries after short-lived links, doesn't dial a member a live link already reaches, and lets the
+     *  preferred side connect first. Logs only when the answer changes. */
+    fun bleMayDial(dev: String): Boolean {
+        val now = Session.now()
+        var said: String? = null
+        var mid: String? = null
+        val go = synchronized(lock) {
+            val d = bleDev.getOrPut(dev) { BleDev(now) }
+            mid = d.mid
+            val m = d.mid
+            val live = m?.let { id -> sessions[id]?.filter { now - it.lastRecv < 20 } } ?: emptyList()
+            val (why, text) = when {
+                now < d.next -> Pair("wait", "waiting ${(d.next - now).toInt()} s before connecting again")
+                live.any { it.kind == "bluetooth" } -> Pair("linked", "already linked")
+                live.any { it.kind == "network" } -> Pair("net", "not connecting: the network links us, and Bluetooth is the fallback")
+                m == null && gMembersLinked() -> Pair("unknown", "not trying an unknown device: every member is already linked")
+                m != null && !prefersMeCentral(m) && now - d.seen < YIELD_SECONDS -> Pair("yield", "leaving it ${YIELD_SECONDS.toInt()} s to connect to us first")
+                else -> Pair("dial", "connecting")
+            }
+            if (why != d.why) { d.why = why; said = text }
+            why == "dial"
+        }
+        said?.let { log("bluetooth", peer = mid, note = "device ${dev.takeLast(8)}: $it") }
+        return go
+    }
+
+    private fun gMembersLinked(): Boolean {              // under the lock
+        val ms = group?.let { gMembers(it).keys.filter { k -> k != myId } } ?: emptyList()
+        return ms.isNotEmpty() && ms.all { sessions[it]?.isNotEmpty() == true }
+    }
+
+    /** Told by a Bluetooth transport when a link it made ends (or never got going). */
+    fun bleDialDone(dev: String, pipe: Pipe?, started: Double) {
+        val now = Session.now()
+        val mid = pipe?.peerId
+        val lasted = now - started
+        val wait = synchronized(lock) {
+            val d = bleDev.getOrPut(dev) { BleDev(now) }
+            if (mid != null) d.mid = mid
+            if (mid != null && lasted >= 10) d.fails = 0 else d.fails += 1     // a link that got going and lasted, or not
+            val w = if (d.fails == 0) 1 else Math.min(30, 1 shl Math.min(d.fails, 5))
+            d.next = now + w; d.seen = now; d.why = null
+            if (bleDev.size > 64) bleDev.entries.removeAll { now - it.value.seen > 3600 }
+            w
+        }
+        log("bluetooth", peer = mid, note = "device ${dev.takeLast(8)}: " + (if (mid != null) "link ended" else "no link made") +
+            " after ${String.format("%.1f", lasted)} s, next try in $wait s")
+    }
+
     /** Whether a live network connection already goes to the member listening at this address. */
     fun networkLinkTo(key: Pair<String, Int>) = allSessions().any { it.kind == "network" && (it.remoteListen == key || it.pipe.remoteListen == key) }
 
@@ -817,12 +911,15 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
                 val p = m.int("port")
                 val ip = s.pipe.peerIp
                 if (s.kind == "network" && ip != null && p in 1..65535) s.remoteListen = Pair(ip, p)
+                m.str("os").let { if (it.isNotEmpty()) peerOs[s.peerId] = it.take(16) }
                 try { onPeerUp?.invoke(s.peerId) } catch (x: Throwable) { }
                 val lat = latest ?: return
                 if (lat.data.isEmpty()) return
                 val hc = m.long("ctr")
                 val ho = m.str("origin")
                 val lc = lat.meta.long("ctr")
+                // only on the path copies to this member take, and never a copy too big for Bluetooth over it
+                if (route(s.peerId) != s.kind || (s.kind == "bluetooth" && lat.data.size > LIMIT_BLUETOOTH)) return
                 if (nowMs() - lat.meta.long("ts") < CATCH_UP * 1000 && (lc > hc || (lc == hc && lat.meta.str("origin") != ho)))
                     // newer, or made on the same counter while apart: the receiver keeps whichever was made later
                     thread(isDaemon = true) { sendToSession(s, lat.meta, lat.data, null) }
@@ -837,13 +934,16 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
                 val size = m.long("size", -1)
                 val kind = m.str("kind")
                 synchronized(lock) { bumpCtr(m.long("ctr")) }      // seen, even when this machine can't take it
-                val okKind = kind == "text" || kind == "rich" || (kind == "image" && m.str("mime") in IMAGE_MIMES)
+                // A copy of one file is taken when it turns out to be a picture (checked when it has arrived).
+                val oneFile = kind == "files" && m.long("count", 1) == 1L && size <= ONE_FILE_MAX
+                val okKind = kind == "text" || kind == "rich" || (kind == "image" && m.str("mime") in IMAGE_MIMES) || oneFile
                 val limitMb = receiveLimitMb()
                 var why: String? = null
                 var buf: ByteArray? = null
                 var file: File? = null
                 var out: FileOutputStream? = null
-                if (!okKind) why = "kind $kind is not taken by this version"
+                if (!okKind) why = if (kind == "files") "only a single picture file of up to ${human(ONE_FILE_MAX)} is taken by this version"
+                    else "kind $kind is not taken by this version"
                 else if (id.length != 16 || size < 0) why = "a start message that makes no sense"
                 else if (size > limitMb * MB) why = "too big: ${human(size)}, and this machine is set to accept up to $limitMb MB"
                 else if (kind == "image" && spoolDir != null && size > SPOOL_OVER) {
@@ -955,7 +1055,23 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
             log("failed", src = s.kind, peer = s.peerId, size = tr.size, note = "hash mismatch")
             return
         }
-        val what = apply(r.meta, r.buf ?: ByteArray(0), r.file, s.kind, s.peerId)
+        var meta = r.meta
+        var data = r.buf ?: ByteArray(0)
+        if (meta.str("kind") == "files") {
+            // One picture file, put on the clipboard as the picture (this version keeps no files).
+            val pic = singlePicture(data)
+            if (pic == null) {
+                tr.state = "failed"
+                ui.transfer(tr)
+                log("refused a copy", src = s.kind, peer = s.peerId, size = tr.size, kind = "files",
+                    note = "only a single picture file (PNG, JPEG or GIF) is taken by this version")
+                sendQuiet(s, linkedMapOf("t" to "ack", "id" to tid, "what" to "refused", "ctr" to synchronized(lock) { applied.first }))
+                return
+            }
+            meta = LinkedHashMap(meta).also { it["kind"] = "image"; it["mime"] = pic.first; it["size"] = pic.second.size.toLong() }
+            data = pic.second
+        }
+        val what = apply(meta, data, r.file, s.kind, s.peerId)
         tr.state = "done"
         tr.peers[s.peerId]?.state = "done"
         ui.transfer(tr)
@@ -1098,12 +1214,21 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
     private fun sendCopy(meta: Map<String, Any?>, data: ByteArray, source: String): String {
         val tr = Transfer(meta.str("id"), "send", meta)
         val plan = ArrayList<Session>()
+        var tooBig = 0
         for (m in members()) {
             val mid = m.str("id")
-            if (route(mid) != "network") continue
-            val s = sessionFor(mid, "network") ?: continue
-            tr.peers[mid] = Transfer.PeerState("network", data.size.toLong())
+            val path = route(mid) ?: continue                       // the fastest path connected: network, then Bluetooth
+            val s = sessionFor(mid, path) ?: continue
+            if (path == "bluetooth" && data.size > LIMIT_BLUETOOTH) { tooBig += 1; continue }
+            tr.peers[mid] = Transfer.PeerState(path, data.size.toLong())
             plan.add(s)
+        }
+        if (plan.isEmpty() && tooBig > 0) {
+            log("too big for Bluetooth", src = source, kind = meta.str("kind"), size = data.size.toLong(),
+                note = "the limit over Bluetooth is ${human(LIMIT_BLUETOOTH)}; it goes to a machine the network links in the next 2 minutes")
+            lastCopy = linkedMapOf("what" to "not sent", "kind" to meta.str("kind"), "size" to data.size.toLong(), "at" to nowMs())
+            ui.stateChanged()
+            return "Too big for Bluetooth: ${human(data.size.toLong())}, and Bluetooth carries up to ${human(LIMIT_BLUETOOTH)}. It needs the network."
         }
         if (plan.isEmpty()) {
             log("no one reachable", src = source, kind = meta.str("kind"), size = data.size.toLong(), sha = meta.str("sha256").take(12))
@@ -1149,7 +1274,7 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
                     peer?.state = "cancelled"
                     return
                 }
-                val n = Math.min(CHUNK, data.size - i)
+                val n = Math.min(if (s.kind == "bluetooth") CHUNK_BLUETOOTH else CHUNK, data.size - i)
                 s.sendChunk(tid, data, i, n)
                 i += n
                 if (peer != null) { peer.done = i.toLong(); ui.transfer(tr) }
@@ -1193,6 +1318,9 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
         const val SPEED_MAX = 16L * 1024 * 1024
         const val CATCH_UP = 120.0
         const val CHUNK = 32 * 1024
+        const val CHUNK_BLUETOOTH = 2 * 1024                     // pieces of a copy over Bluetooth
+        const val LIMIT_BLUETOOTH = 4L * 1024 * 1024             // the largest copy Bluetooth carries
+        const val YIELD_SECONDS = 20.0                           // how long the other side is left to connect first
         const val KEEP_DEFAULT = 120L
         val KEEP_CHOICES = listOf(120L, 300L, 900L)
         const val INVITE_SECONDS = 120
@@ -1205,6 +1333,29 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
         val IMAGE_MIMES = listOf("image/png", "image/jpeg", "image/gif")
 
         fun nowMs() = System.currentTimeMillis()
+        const val ONE_FILE_MAX = 8L * 1024 * 1024               // a copy of one file is taken up to this size
+
+        /** The picture in a files bundle (PROTOCOL.md section 9) that holds exactly one PNG, JPEG or GIF file, told by
+         *  its first bytes: (mime, bytes). Null for anything else. */
+        fun singlePicture(b: ByteArray): Pair<String, ByteArray>? {
+            if (b.size < 8 || String(b, 0, 4, Charsets.ISO_8859_1) != "CBF1") return null
+            val n = ((b[4].toInt() and 0xff) shl 24) or ((b[5].toInt() and 0xff) shl 16) or ((b[6].toInt() and 0xff) shl 8) or (b[7].toInt() and 0xff)
+            if (n < 2 || 8L + n > b.size) return null
+            val man = try { Json.obj(String(b, 8, n, Charsets.UTF_8)) } catch (x: Exception) { return null }
+            val files = man.list("files")
+            if (files.size != 1) return null
+            @Suppress("UNCHECKED_CAST") val f = files[0] as? JObj ?: return null
+            val size = f.long("size", -1)
+            if (size < 0 || 8L + n + size != b.size.toLong()) return null
+            val data = b.copyOfRange(8 + n, b.size)
+            val mime = when {
+                data.size > 8 && data[0] == 0x89.toByte() && String(data, 1, 3, Charsets.ISO_8859_1) == "PNG" -> "image/png"
+                data.size > 3 && data[0] == 0xFF.toByte() && data[1] == 0xD8.toByte() && data[2] == 0xFF.toByte() -> "image/jpeg"
+                data.size > 6 && String(data, 0, 4, Charsets.ISO_8859_1) == "GIF8" -> "image/gif"
+                else -> return null
+            }
+            return Pair(mime, data)
+        }
 
         fun human(n: Long): String = when {
             n >= 1024 * MB -> String.format("%.1f GB", n / (1024.0 * MB))

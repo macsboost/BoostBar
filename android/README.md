@@ -9,7 +9,7 @@ The patterns are the desktop's: `lights/…/Engine.kt` is a line-for-line port o
 `Sources/BoostBar/Lights.swift`, and the self-test checks all nine against the numbers the Mac and Windows builds
 print in the **Holiday Lights Check** workflow.
 
-## What is in this version (0.2.0)
+## What is in this version (0.3.4)
 
 - **Home screen and lock screen**: a live wallpaper. Lights along the top or all round, wires on or off, snow.
 - **Over other apps**: off until chosen, each piece chosen separately. Touches pass through; Android limits such a
@@ -27,12 +27,18 @@ print in the **Holiday Lights Check** workflow.
   clipboard* tile, the notification, or the share sheet (Android lets only the app in front read the clipboard).
   Two-number and code pairing. The paperclip is the desktop's: plain when on, slashed when paused, a ring while a
   copy is on its way.
+- **ClipBridge over Bluetooth**: pairing with a machine side by side, and text and pictures up to 4 MB, with no
+  network between them (a phone hotspot that keeps its guests apart, or no Wi-Fi at all). The network is used
+  whenever it links the machines. Android 12 and later ask for *Nearby devices*; Android 10 and 11 only let an app
+  look for Bluetooth devices with precise location, so they ask for that, and ClipBridge does not read it.
+- A copy of one picture file (PNG, JPEG or GIF, up to 8 MB; 1 MB over Bluetooth) arrives as the picture. Other files
+  are not taken yet.
 - **Lights in step**: with ClipBridge on, the switch, pattern, colours, speed and brightness are shared with the
   lights on your other machines, and every machine shows the same lights at the same moment
   (`docs/lights-sync.md`). A machine driven by a NightDriver stream, DMX or a gauge is left out of the shared pattern.
 
 Not in this version: notification animations, snow from the weather, your own drawn strings, your own photo behind
-the wallpaper lights, big files and Bluetooth for ClipBridge.
+the wallpaper lights, big files for ClipBridge.
 
 ## Build
 

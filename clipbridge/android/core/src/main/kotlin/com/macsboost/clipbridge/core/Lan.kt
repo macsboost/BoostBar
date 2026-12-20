@@ -16,7 +16,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
-/** What the engine asks of a transport. The network is the only one so far; Bluetooth will be the second. */
+/** What the engine asks of a transport: the network (Lan, here) and Bluetooth (the app's BleTransport). */
 interface Transport {
     val kind: String
     fun groupChanged()
@@ -25,6 +25,8 @@ interface Transport {
     fun findInvite(ikey: ByteArray, timeout: Double): Pipe?
     /** Two-finger key pairing: a connection to a machine whose pairing screen is open, or null. */
     fun dial(ip: String, port: Int): Pipe?
+    /** Two-finger key pairing over Bluetooth: joins on this service id (the pair's), or null. The network has none. */
+    fun findHold(uuid: String, timeout: Double): Pipe? = null
     /** Connect to a member at an address it gave in a `where` note. */
     fun connect(ip: String, port: Int)
     fun close()
@@ -50,6 +52,9 @@ class Lan(private val e: Engine, private val port: Int = PORT, private val loopb
     private var ifacesAt = 0.0
     private val wake = Object()                 // declared before init: the threads started there use it
     private var dirty = false
+    private val replied = ConcurrentHashMap<String, Double>()   // ip -> when this machine last answered its beacon
+    private val said = ConcurrentHashMap<String, Double>()      // what the log last said -> when, so it says it once a minute
+    private var ifacesSaid = ""
 
     init {
         val bindTo = if (loopbackOnly) InetAddress.getByName("127.0.0.1") else null
@@ -76,6 +81,17 @@ class Lan(private val e: Engine, private val port: Int = PORT, private val loopb
         s.reuseAddress = true
         s.bind(if (bindTo != null) InetSocketAddress(bindTo, p) else InetSocketAddress(p), 16)
         return s
+    }
+
+    /** A line for the log, at most once a minute for the same key (beacons come every 2 s; dials every 0.3 s). */
+    private fun note(key: String, text: String) {
+        if (loopbackOnly) return
+        val now = Session.now()
+        val last = said[key]
+        if (last != null && now - last < 60) return
+        said[key] = now
+        if (said.size > 256) said.entries.removeAll { now - it.value > 120 }
+        e.log("network", note = text)
     }
 
     override fun close() {
@@ -114,20 +130,51 @@ class Lan(private val e: Engine, private val port: Int = PORT, private val loopb
         } catch (x: Exception) { }
         joined.retainAll(found.map { it.name }.toSet())
         ifaces = found
+        // Said in the log when it changes: which networks the beacons go out on (a phone may not show apps every one).
+        val said = found.joinToString(", ") { n -> n.name + " " + n.inetAddresses.toList().filterIsInstance<Inet4Address>().joinToString(" ") { it.hostAddress ?: "" } }
+        if (said != ifacesSaid && !loopbackOnly) { ifacesSaid = said; e.log("network", note = "beacons go out on: ${said.ifEmpty { "no network" }}") }
     }
 
     // ---- beacon --------------------------------------------------------------------------------------------
     private fun packet(typ: Int, tag: ByteArray) =
         C.ascii("CBR1") + byteArrayOf(typ.toByte()) + tag + C.u16be(tcpPort) + instance
 
-    @Synchronized
-    private fun sendBeacons() {
-        if (stop) return
+    private fun packets(): List<ByteArray> {
         val pkts = ArrayList<ByteArray>()
         val secret = e.groupSecret()
         if (secret != null && e.enabled) pkts.add(packet(1, C.groupTag(secret, C.window(System.currentTimeMillis() / 1000))))
         e.inviteOpen()?.let { pkts.add(packet(2, C.inviteTag(it.key))) }
         e.hold?.let { pkts.add(packet(3, byteArrayOf(e.holdFlag().toByte()) + it.sid)) }
+        return pkts
+    }
+
+    /** Answers a machine whose beacon arrived with this machine's beacons, sent to it alone. A phone sharing its
+     *  connection as a hotspot does not show apps the hotspot's network, so beacons sent to every network never reach
+     *  the machines on it; sent straight back to the address a beacon came from, they do. At most once in 2 s per
+     *  machine, the same rate as beacons. */
+    private fun answer(ip: String) {
+        if (loopbackOnly || stop) return
+        val now = Session.now()
+        val last = replied[ip]
+        if (last != null && now - last < 2) return
+        replied[ip] = now
+        if (replied.size > 64) replied.entries.removeAll { now - it.value > 60 }
+        thread(isDaemon = true, name = "cb-answer") {
+            val pkts = try { packets() } catch (x: Exception) { emptyList() }
+            if (pkts.isEmpty()) return@thread
+            try {
+                java.net.DatagramSocket().use { s ->
+                    val to = InetAddress.getByName(ip)
+                    for (p in pkts) s.send(DatagramPacket(p, p.size, to, port))
+                }
+            } catch (x: Exception) { }
+        }
+    }
+
+    @Synchronized
+    private fun sendBeacons() {
+        if (stop) return
+        val pkts = packets()
         if (pkts.isEmpty()) return
         refreshInterfaces()
         for (n in ifaces) {
@@ -174,6 +221,11 @@ class Lan(private val e: Engine, private val port: Int = PORT, private val loopb
                 val typ = data[4].toInt()
                 val tag = data.copyOfRange(5, 13)
                 val p = ((data[13].toInt() and 0xff) shl 8) or (data[14].toInt() and 0xff)
+                if (typ in 1..3) {
+                    answer(ip)
+                    val what = when (typ) { 1 -> "a group beacon"; 2 -> "an invitation"; else -> "a pairing screen" }
+                    note("heard $ip $typ", "heard $what from $ip (port $p), answered it directly")
+                }
                 when (typ) {
                     3 -> e.holdSeen(tag[0].toInt(), tag.copyOfRange(1, 8), Pair(ip, p), null)
                     2 -> {
@@ -193,6 +245,7 @@ class Lan(private val e: Engine, private val port: Int = PORT, private val loopb
 
     // ---- connections ---------------------------------------------------------------------------------------
     private fun maybeConnect(ip: String, p: Int) {
+        if (unreachable(ip)) return
         val key = "$ip:$p"
         synchronized(active) {
             val st = active[key]
@@ -202,7 +255,7 @@ class Lan(private val e: Engine, private val port: Int = PORT, private val loopb
         }
         thread(isDaemon = true, name = "cb-dial") {
             try {
-                val pipe = TcpPipe.connect(ip, p, 5.0)
+                val pipe = tcp(ip, p, 5.0)
                 if (pipe != null) {
                     pipe.remoteListen = Pair(ip, p)
                     e.handlePipe(pipe, true)
@@ -216,7 +269,32 @@ class Lan(private val e: Engine, private val port: Int = PORT, private val loopb
 
     override fun connect(ip: String, port: Int) = maybeConnect(ip, port)
 
-    override fun dial(ip: String, port: Int): Pipe? = TcpPipe.connect(ip, port, 3.0)
+    override fun dial(ip: String, port: Int): Pipe? = tcp(ip, port, 3.0)
+
+    /** A TCP connection, or null; why it failed goes in the log ("no route" means this device's own routing would
+     *  not send it there; a timeout, that nothing answered). */
+    /** 192.0.0.0/24: an address a phone or Mac makes up for itself on an IPv6-only network (464XLAT). Beacons from it
+     *  arrive, but nothing can connect to it, so it is not tried. */
+    private fun unreachable(ip: String): Boolean {
+        if (!ip.startsWith("192.0.0.")) return false
+        note("ipv6only $ip", "not connecting to $ip: the network gives this machine and that one IPv6 only, which this version can't use; Bluetooth links them")
+        return true
+    }
+
+    private fun tcp(ip: String, port: Int, secs: Double): TcpPipe? = if (unreachable(ip)) null else try {
+        val s = Socket()
+        s.connect(InetSocketAddress(ip, port), (secs * 1000).toInt())
+        TcpPipe(s)
+    } catch (x: Exception) {
+        val why = when {
+            x is java.net.SocketTimeoutException -> "no answer in ${secs.toInt()} s"
+            x is java.net.NoRouteToHostException -> "no route to it from this device"
+            x is java.net.ConnectException -> "refused or unreachable (${x.message})"
+            else -> x.message ?: x.javaClass.simpleName
+        }
+        note("dial $ip", "connecting to $ip:$port failed: $why")
+        null
+    }
 
     private fun acceptLoop() {
         while (!stop) {
@@ -265,7 +343,7 @@ class Lan(private val e: Engine, private val port: Int = PORT, private val loopb
             waiters.remove(w)
         }
         val a = synchronized(got) { where } ?: return null
-        return TcpPipe.connect(a.first, a.second, 5.0)
+        return tcp(a.first, a.second, 5.0)
     }
 
     companion object {
@@ -283,7 +361,8 @@ class Lan(private val e: Engine, private val port: Int = PORT, private val loopb
                     try {
                         if (!n.isUp || n.isLoopback) continue
                         for (a in n.inetAddresses.toList())
-                            if (a is Inet4Address && !a.isLoopbackAddress && !a.isLinkLocalAddress)
+                            // 192.0.0.0/24 is a phone's own address for its carrier (464XLAT): no other machine reaches it
+                            if (a is Inet4Address && !a.isLoopbackAddress && !a.isLinkLocalAddress && !a.hostAddress.orEmpty().startsWith("192.0.0."))
                                 a.hostAddress?.let { if (it !in out) out.add(it) }
                     } catch (x: Exception) { }
                 }
