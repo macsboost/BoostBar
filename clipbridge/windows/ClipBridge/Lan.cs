@@ -24,6 +24,26 @@ namespace ClipBridge
         public static bool IsXlat(string ip) => ip.StartsWith("192.0.0.");
         public static string HostPort(string ip, int port) => IsV6(ip) ? $"[{ip}]:{port}" : $"{ip}:{port}";
 
+        /// An address typed by the person: "ip", "ip:port", "[v6]:port" or a bare IPv6 address (any address, the
+        /// loopback and link-local ones too). Port 47866 when none is given.
+        public static Tuple<string, int> Typed(string a)
+        {
+            a = (a ?? "").Trim();
+            if (a.StartsWith("["))
+            {
+                int end = a.IndexOf(']');
+                if (end < 0) return null;
+                var host = a.Substring(1, end - 1);
+                int port = Lan.Port;
+                if (end + 1 < a.Length && (a[end + 1] != ':' || !int.TryParse(a.Substring(end + 2), out port))) return null;
+                return IPAddress.TryParse(host, out _) ? Tuple.Create(host, port) : null;
+            }
+            if (IPAddress.TryParse(a, out var whole) && (whole.AddressFamily == AddressFamily.InterNetworkV6 || !a.Contains(":"))) return Tuple.Create(a, Lan.Port);
+            var parts = a.Split(':');
+            if (parts.Length == 2 && IPAddress.TryParse(parts[0], out _) && int.TryParse(parts[1], out var p2)) return Tuple.Create(parts[0], p2);
+            return null;
+        }
+
         /// (ip, port) from "a.b.c.d:port" or "[v6]:port" in a `where` note, or null. Link-local, loopback and
         /// multicast IPv6 are refused (meaningless off one interface), and so is 192.0.0.0/24.
         public static Tuple<string, int> ParseHostPort(string a)
@@ -388,8 +408,7 @@ namespace ClipBridge
         {
             if (!string.IsNullOrEmpty(address))
             {
-                var hp = NetAddr.ParseHostPort(address);
-                if (hp == null && IPAddress.TryParse(address.Trim('[', ']'), out _)) hp = Tuple.Create(address.Trim('[', ']'), Port);
+                var hp = NetAddr.Typed(address);
                 return hp == null ? null : TcpPipe.Connect(hp.Item1, hp.Item2);
             }
             var tag = C.InviteTag(ikey);

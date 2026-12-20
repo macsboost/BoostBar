@@ -176,7 +176,8 @@ namespace ClipBridge
                     || NetAddr.ParseHostPort("10.0.0.7:47866")?.Item1 != "10.0.0.7" || NetAddr.ParseHostPort("[fe80::1]:47866") != null
                     || NetAddr.ParseHostPort("[::1]:47866") != null || NetAddr.ParseHostPort("192.0.0.4:47866") != null
                     || NetAddr.ParseHostPort("[2001:db8::20]47866") != null || NetAddr.Bare("fe80::1%12") != "fe80::1"
-                    || NetAddr.HostPort("2001:db8::5", 1) != "[2001:db8::5]:1" || NetAddr.Text(System.Net.IPAddress.Parse("::ffff:192.168.1.5")) != "192.168.1.5")
+                    || NetAddr.HostPort("2001:db8::5", 1) != "[2001:db8::5]:1" || NetAddr.Typed("[::1]:5")?.Item2 != 5 || NetAddr.Typed("10.0.0.2")?.Item2 != 47866
+                    || NetAddr.Typed("fe80::1%12")?.Item1 != "fe80::1%12" || NetAddr.Text(System.Net.IPAddress.Parse("::ffff:192.168.1.5")) != "192.168.1.5")
                     bad.Add("IPv6 address rules");
                 if (System.Net.Sockets.Socket.OSSupportsIPv6)
                 {
