@@ -27,6 +27,7 @@ import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
 import com.macsboost.boostbar.clip.clearOfBars
+import com.macsboost.boostbar.lights.BulbType
 import com.macsboost.boostbar.lights.LightPalette
 import com.macsboost.boostbar.lights.LightPattern
 import com.macsboost.boostbar.lights.LightsConfig
@@ -81,7 +82,7 @@ class MainActivity : Activity(), Hub.Listener {
                     canvas.drawRoundRect(x, y, x + s, y + s, dp(9).toFloat(), dp(9).toFloat(), paint)
                 }
             }
-            scene.layout(width, height, d * 0.8f, dp(16).toFloat(), r, pc)
+            scene.bulbType = cfg.bulb; scene.layout(width, height, d * 0.8f, dp(16).toFloat(), r, pc)
             scene.shared = ClipHost.shared()
             scene.step(dt, Hub.gx, Hub.gy, pc, cfg)
             painter.canvas = canvas
@@ -280,6 +281,7 @@ class MainActivity : Activity(), Hub.Listener {
 
         list.addView(heading("FOR EVERY PLACE"))
         onOff("Light switch", cfg.power) { cfg.power = it }
+        row("Bulbs", BulbType.values().map { it.title }, cfg.bulb.ordinal) { cfg.bulb = BulbType.values()[it] }
         row("Pattern", LightPattern.values().map { it.title }, cfg.pattern.ordinal) { cfg.pattern = LightPattern.values()[it] }
         row("Colours", LightPalette.values().map { it.title }, cfg.palette.ordinal) { cfg.palette = LightPalette.values()[it] }
         slider("Speed", cfg.speed) { cfg.speed = it }

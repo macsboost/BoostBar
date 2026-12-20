@@ -36,6 +36,7 @@ class LightsConfig {
     var bellSound = "ad"                               // "ad" (the bells with the ClipBridge line), "bells", or "custom"
     var bellName = ""                                  // the custom sound's file name, to show
     var barSize = 1.0                                  // the bar's size, 0.6 ... 1.8 of normal
+    var bulb = BulbType.c9                             // the kind of bulb (the desktop's list, in its order)
     var charging = true                                // the charging animations
     var sync = true                                    // keep the lights in step with the person's other machines
     var hideUntil = 0L                                 // over apps: hidden until this time (ms), "Hide for an hour"
@@ -65,7 +66,7 @@ class LightsConfig {
         m["pattern"] = pattern.name; m["palette"] = palette.name
         m["speed"] = speed.toString(); m["intensity"] = intensity.toString()
         m["bells"] = bells.toString(); m["charging"] = charging.toString(); m["sync"] = sync.toString(); m["hideUntil"] = hideUntil.toString()
-        m["bellSound"] = bellSound; m["bellName"] = bellName; m["barSize"] = barSize.toString()
+        m["bellSound"] = bellSound; m["bellName"] = bellName; m["barSize"] = barSize.toString(); m["bulb"] = bulb.name
         for ((k, p) in listOf("home" to home, "apps" to apps, "lock" to lock))
             m[k] = listOf(p.lights, if (p.bottom) 1 else 0, if (p.wires) 1 else 0, if (p.snow) 1 else 0, if (p.sw) 1 else 0,
                 if (p.eyes) 1 else 0, p.net, p.cpu, Math.round(p.brightness * 100), if (p.clip) 1 else 0).joinToString(",")
@@ -91,6 +92,7 @@ class LightsConfig {
             c.bellSound = m["bellSound"]?.takeIf { it == "ad" || it == "bells" || it == "custom" } ?: c.bellSound
             c.bellName = m["bellName"] ?: ""
             c.barSize = m["barSize"]?.toDoubleOrNull()?.coerceIn(0.6, 1.8) ?: c.barSize
+            c.bulb = BulbType.values().firstOrNull { it.name == m["bulb"] } ?: c.bulb
             c.home = pieces("home", c.home); c.apps = pieces("apps", c.apps); c.lock = pieces("lock", c.lock)
             return c
         }
@@ -111,4 +113,16 @@ class Readings {
     var clipProgress = -1f                       // a copy on its way, 0...1; below 0: none
 
     fun push(a: FloatArray, v: Float) { System.arraycopy(a, 1, a, 0, a.size - 1); a[a.size - 1] = v.coerceIn(0f, 1f) }
+}
+
+/** The kinds of bulb, the same list and order as the desktop's BulbType. For each: the gap between bulbs, how far the
+ *  glass hangs from its socket, the glass's half-width and half-height, and how big its glow is (all in dp). */
+enum class BulbType(val title: String, val spacing: Float, val hang: Float, val rx: Float, val ry: Float, val halo: Float) {
+    c9("C9", 27f, 9.5f, 4.3f, 6.4f, 1.0f),
+    c7("C7", 22f, 8f, 3.3f, 5.3f, 0.85f),
+    mini("Mini", 15f, 5.5f, 2.1f, 3.7f, 0.6f),
+    led("5 mm LED", 12f, 4f, 1.7f, 2.4f, 0.5f),
+    globe("G40 globe", 25f, 9.5f, 5.2f, 5.2f, 0.95f),
+    icicle("Icicle", 14f, 5.5f, 2.1f, 3.7f, 0.6f),
+    strip("LED strip", 9f, 0f, 2.3f, 2.3f, 0.45f)
 }

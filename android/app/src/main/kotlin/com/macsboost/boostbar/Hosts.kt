@@ -178,7 +178,7 @@ class LightsWallpaper : WallpaperService() {
                 c = holder.lockCanvas()
                 if (c != null) {
                     c.drawColor(if (lock) 0xFF0B1626.toInt() else 0xFF14365F.toInt())
-                    scene.layout(c.width, c.height, resources.displayMetrics.density, Hub.statusBarHeight(this@LightsWallpaper), Hub.cornerRadius(this@LightsWallpaper), pc)
+                    scene.bulbType = cfg.bulb; scene.layout(c.width, c.height, resources.displayMetrics.density, Hub.statusBarHeight(this@LightsWallpaper), Hub.cornerRadius(this@LightsWallpaper), pc)
                     scene.shared = ClipHost.shared()
                     scene.step(dt, Hub.gx, Hub.gy, pc, cfg)
                     painter.canvas = c
@@ -231,7 +231,7 @@ class OverlayService : Service(), Hub.Listener {
             val dt = if (last == 0L) 0.033 else ((now - last) / 1000.0).coerceIn(0.001, 0.1)
             last = now
             val cfg = Hub.cfg; val pc = cfg.of(Place.apps)
-            scene.layout(width, height, resources.displayMetrics.density, Hub.statusBarHeight(context), Hub.cornerRadius(context), pc)
+            scene.bulbType = cfg.bulb; scene.layout(width, height, resources.displayMetrics.density, Hub.statusBarHeight(context), Hub.cornerRadius(context), pc)
             scene.shared = ClipHost.shared()
             scene.step(dt, Hub.gx, Hub.gy, pc, cfg)
             painter.canvas = canvas
