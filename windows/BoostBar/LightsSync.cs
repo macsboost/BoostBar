@@ -84,21 +84,33 @@ namespace BoostBar
         public int Speed = 50;
         public int Intensity = 70;
         public long At;                 // when it takes effect, UTC milliseconds
+        /// The bulb's look, shared too: BulbType by position and the glow (0...100). -1 = not sent (an older build): each
+        /// machine keeps its own. Placement, bulb size, spacing and the machine's own strings are never shared.
+        public int Bulb = -1;
+        public int Glow = -1;
 
         public LightSettings() { }
-        public LightSettings(long n, string by, bool on = true, int pattern = 0, int palette = 0, int speed = 50, int intensity = 70, long at = 0)
+        public LightSettings(long n, string by, bool on = true, int pattern = 0, int palette = 0, int speed = 50, int intensity = 70, long at = 0,
+            int bulb = -1, int glow = -1)
         {
-            N = n; By = by; On = on; Pattern = pattern; Palette = palette; Speed = speed; Intensity = intensity; At = at;
+            N = n; By = by; On = on; Pattern = pattern; Palette = palette; Speed = speed; Intensity = intensity; At = at; Bulb = bulb; Glow = glow;
         }
 
         public bool NewerThan(LightSettings o) => N > o.N || (N == o.N && string.CompareOrdinal(By, o.By) > 0);
-        public bool Same(LightSettings o) => On == o.On && Pattern == o.Pattern && Palette == o.Palette && Speed == o.Speed && Intensity == o.Intensity;
-        public LightSettings Copy() => new LightSettings(N, By, On, Pattern, Palette, Speed, Intensity, At);
-        public Dictionary<string, object> ToMap() => new Dictionary<string, object>
+        public bool Same(LightSettings o) => On == o.On && Pattern == o.Pattern && Palette == o.Palette && Speed == o.Speed && Intensity == o.Intensity
+            && Bulb == o.Bulb && Glow == o.Glow;
+        public LightSettings Copy() => new LightSettings(N, By, On, Pattern, Palette, Speed, Intensity, At, Bulb, Glow);
+        public Dictionary<string, object> ToMap()
         {
-            ["k"] = "set", ["n"] = N, ["by"] = By, ["on"] = On, ["pattern"] = Pattern, ["palette"] = Palette,
-            ["speed"] = Speed, ["intensity"] = Intensity, ["at"] = At,
-        };
+            var m = new Dictionary<string, object>
+            {
+                ["k"] = "set", ["n"] = N, ["by"] = By, ["on"] = On, ["pattern"] = Pattern, ["palette"] = Palette,
+                ["speed"] = Speed, ["intensity"] = Intensity, ["at"] = At,
+            };
+            if (Bulb >= 0) m["bulb"] = Bulb;
+            if (Glow >= 0) m["glow"] = Glow;
+            return m;
+        }
 
         static int Clamp(long? v, long def, int lo, int hi) => (int)Math.Max(lo, Math.Min(hi, v ?? def));
 
@@ -112,7 +124,9 @@ namespace BoostBar
             if (n < 1 || by.Length == 0) return null;
             var on = !(SyncMath.Get(m, "on") is bool b && !b);
             return new LightSettings(n.Value, by, on, Clamp(SyncMath.Num(SyncMath.Get(m, "pattern")), 0, 0, 8), Clamp(SyncMath.Num(SyncMath.Get(m, "palette")), 0, 0, 11),
-                Clamp(SyncMath.Num(SyncMath.Get(m, "speed")), 50, 10, 100), Clamp(SyncMath.Num(SyncMath.Get(m, "intensity")), 70, 10, 100), SyncMath.Num(SyncMath.Get(m, "at")) ?? 0);
+                Clamp(SyncMath.Num(SyncMath.Get(m, "speed")), 50, 10, 100), Clamp(SyncMath.Num(SyncMath.Get(m, "intensity")), 70, 10, 100), SyncMath.Num(SyncMath.Get(m, "at")) ?? 0,
+                SyncMath.Get(m, "bulb") == null ? -1 : Clamp(SyncMath.Num(SyncMath.Get(m, "bulb")), 0, 0, 6),
+                SyncMath.Get(m, "glow") == null ? -1 : Clamp(SyncMath.Num(SyncMath.Get(m, "glow")), 70, 0, 100));
         }
     }
 
@@ -198,7 +212,7 @@ namespace BoostBar
             if (id == Me) return;
             peers.Add(id);
             Met = true;
-            if (Latest.N == 0 && mine != null) Cur = new LightSettings(1, Me, mine.On, mine.Pattern, mine.Palette, mine.Speed, mine.Intensity, nowMs());
+            if (Latest.N == 0 && mine != null) Cur = new LightSettings(1, Me, mine.On, mine.Pattern, mine.Palette, mine.Speed, mine.Intensity, nowMs(), mine.Bulb, mine.Glow);
             if (Latest.N > 0) send(id, Latest.ToMap());
         }
 
@@ -225,9 +239,9 @@ namespace BoostBar
 
         /// This machine's own settings, whenever they may have changed. A change goes out once it has rested a quarter
         /// of a second (a slider being dragged sends at most three a second).
-        public void Local(bool on, int pattern, int palette, int speed, int intensity)
+        public void Local(bool on, int pattern, int palette, int speed, int intensity, int bulb = -1, int glow = -1)
         {
-            var l = new LightSettings(0, Me, on, pattern, palette, Math.Max(10, Math.Min(100, speed)), Math.Max(10, Math.Min(100, intensity)), 0);
+            var l = new LightSettings(0, Me, on, pattern, palette, Math.Max(10, Math.Min(100, speed)), Math.Max(10, Math.Min(100, intensity)), 0, bulb, glow);
             var was = seen;
             seen = l;
             if (was == null || was.Same(l)) return;              // only a change made on this machine counts
@@ -245,7 +259,7 @@ namespace BoostBar
             if (p != null && (t - pendingTouched >= 250 || t - pendingSince >= 333))
             {
                 pending = null;
-                var s = new LightSettings(Latest.N + 1, Me, p.On, p.Pattern, p.Palette, p.Speed, p.Intensity, t + SyncMath.LeadMs);
+                var s = new LightSettings(Latest.N + 1, Me, p.On, p.Pattern, p.Palette, p.Speed, p.Intensity, t + SyncMath.LeadMs, p.Bulb, p.Glow);
                 Next = s;
                 if (peers.Count > 0) send(null, s.ToMap());
             }
@@ -300,7 +314,7 @@ namespace BoostBar
             // an incoming change is written into the lights' settings (each write re-applies them, posted)
             var s = new LightsSync(id, SyncMath.UtcMs, (peer, body) => Send?.Invoke(body, peer), ToPrefs, saved);
             // what was kept is what this PC last showed: a change made here since (while apart) counts as a change
-            if (saved != null) s.Local(saved.On, saved.Pattern, saved.Palette, saved.Speed, saved.Intensity);
+            if (saved != null) s.Local(saved.On, saved.Pattern, saved.Palette, saved.Speed, saved.Intensity, saved.Bulb, saved.Glow);
             Sync = s; syncGroup = gid; kept = saved != null ? saved.N + "/" + saved.By : "";
             // the members already linked (the group just came, or the setting was turned back on): their sessions are
             // up, so no peer-up will come for them
@@ -323,7 +337,7 @@ namespace BoostBar
             var s = Sync;
             if (s == null) return;
             var l = FromPrefs();
-            s.Local(l.On, l.Pattern, l.Palette, l.Speed, l.Intensity);
+            s.Local(l.On, l.Pattern, l.Palette, l.Speed, l.Intensity, l.Bulb, l.Glow);
             s.Tick();
             Keep();
         }
@@ -366,7 +380,8 @@ namespace BoostBar
         /// A setting of 0...100 as the whole percent the machines share.
         public static int Percent(double v) => double.IsNaN(v) || double.IsInfinity(v) ? 50 : (int)Math.Max(10, Math.Min(100, Math.Round(v, MidpointRounding.AwayFromZero)));
 
-        public static LightSettings FromPrefs() => new LightSettings(0, "", LightPrefs.On, (int)LightPrefs.Pattern, (int)LightPrefs.Palette, Percent(LightPrefs.Speed), Percent(LightPrefs.Intensity), 0);
+        public static LightSettings FromPrefs() => new LightSettings(0, "", LightPrefs.On, (int)LightPrefs.Pattern, (int)LightPrefs.Palette, Percent(LightPrefs.Speed), Percent(LightPrefs.Intensity), 0,
+            (int)LightPrefs.Type, (int)Math.Max(0, Math.Min(100, Math.Round(LightPrefs.Glow))));
 
         /// Each setting written notifies the app, which re-applies the lights and redraws the switch; only what differs is written.
         static void ToPrefs(LightSettings s)
@@ -376,6 +391,9 @@ namespace BoostBar
             if ((int)LightPrefs.Palette != s.Palette) LightPrefs.Palette = (LightPalette)Math.Max(0, Math.Min(11, s.Palette));
             if (Percent(LightPrefs.Speed) != s.Speed) LightPrefs.Speed = s.Speed;
             if (Percent(LightPrefs.Intensity) != s.Intensity) LightPrefs.Intensity = s.Intensity;
+            // the bulb's look, when the sender shares it (placement, size, spacing and own strings stay this PC's)
+            if (s.Bulb >= 0 && (int)LightPrefs.Type != s.Bulb) LightPrefs.Type = (BulbType)Math.Max(0, Math.Min(6, s.Bulb));
+            if (s.Glow >= 0 && (int)Math.Round(LightPrefs.Glow) != s.Glow) LightPrefs.Glow = s.Glow;
         }
     }
 }

@@ -1,7 +1,8 @@
 import Foundation
 
 // Holiday lights in step across machines (docs/lights-sync.md, version 3: UTC time only). Every machine works the
-// string out for itself from UTC time and the settings (the switch, pattern, palette, speed and intensity); there is no
+// string out for itself from UTC time and the settings (the switch, pattern, palette, speed and intensity, plus the bulb
+// type and glow); there is no
 // seed and no clock to share, so machines with the same settings show the same lights whether or not they have met. The
 // machines of a ClipBridge group share only the settings. Its one control is Settings ▸ Lights ▸ Sync (on unless turned
 // off); it runs in the background over the member sessions ClipBridge already holds (extension messages named
@@ -60,20 +61,30 @@ struct LightSettings {
     var speed = 50
     var intensity = 70
     var at: Int64 = 0                // when it takes effect, UTC milliseconds
+    /// The bulb's look, shared too: BulbType by position and the glow (0...100). -1 = not sent (an older build): each
+    /// machine keeps its own. Placement, bulb size, spacing and the machine's own strings are never shared.
+    var bulb = -1
+    var glow = -1
 
-    init(n: Int64 = 0, by: String = "", on: Bool = true, pattern: Int = 0, palette: Int = 0, speed: Int = 50, intensity: Int = 70, at: Int64 = 0) {
+    init(n: Int64 = 0, by: String = "", on: Bool = true, pattern: Int = 0, palette: Int = 0, speed: Int = 50, intensity: Int = 70, at: Int64 = 0,
+         bulb: Int = -1, glow: Int = -1) {
         self.n = n; self.by = by; self.on = on; self.pattern = pattern; self.palette = palette
-        self.speed = speed; self.intensity = intensity; self.at = at
+        self.speed = speed; self.intensity = intensity; self.at = at; self.bulb = bulb; self.glow = glow
     }
 
     func newer(than o: LightSettings) -> Bool { n > o.n || (n == o.n && by > o.by) }
     func same(_ o: LightSettings) -> Bool {
         on == o.on && pattern == o.pattern && palette == o.palette && speed == o.speed && intensity == o.intensity
+            && bulb == o.bulb && glow == o.glow
     }
     /// The message (the 64-bit numbers go as whole numbers).
     var body: [String: Any] {
-        ["k": "set", "n": NSNumber(value: n), "by": by, "on": on, "pattern": NSNumber(value: pattern), "palette": NSNumber(value: palette),
-         "speed": NSNumber(value: speed), "intensity": NSNumber(value: intensity), "at": NSNumber(value: at)]
+        var b: [String: Any] = ["k": "set", "n": NSNumber(value: n), "by": by, "on": on, "pattern": NSNumber(value: pattern),
+                                "palette": NSNumber(value: palette), "speed": NSNumber(value: speed),
+                                "intensity": NSNumber(value: intensity), "at": NSNumber(value: at)]
+        if bulb >= 0 { b["bulb"] = NSNumber(value: bulb) }
+        if glow >= 0 { b["glow"] = NSNumber(value: glow) }
+        return b
     }
 
     /// From a message (or what was kept); nil if it isn't one.
@@ -81,7 +92,8 @@ struct LightSettings {
         guard let n = SyncMath.num(m["n"]), let by = m["by"] as? String, n >= 1, !by.isEmpty else { return nil }
         func c(_ k: String, _ def: Int64, _ lo: Int, _ hi: Int) -> Int { max(lo, min(hi, Int(truncatingIfNeeded: SyncMath.num(m[k]) ?? def))) }
         self.init(n: n, by: by, on: (m["on"] as? Bool) != false, pattern: c("pattern", 0, 0, 8), palette: c("palette", 0, 0, 11),
-                  speed: c("speed", 50, 10, 100), intensity: c("intensity", 70, 10, 100), at: SyncMath.num(m["at"]) ?? 0)
+                  speed: c("speed", 50, 10, 100), intensity: c("intensity", 70, 10, 100), at: SyncMath.num(m["at"]) ?? 0,
+                  bulb: m["bulb"] == nil ? -1 : c("bulb", 0, 0, 6), glow: m["glow"] == nil ? -1 : c("glow", 70, 0, 100))
     }
 }
 
@@ -162,7 +174,8 @@ final class LightsSync {
         peers.insert(id)
         met = true
         if latest.n == 0, let m = mine {
-            cur = LightSettings(n: 1, by: me, on: m.on, pattern: m.pattern, palette: m.palette, speed: m.speed, intensity: m.intensity, at: nowMs())
+            cur = LightSettings(n: 1, by: me, on: m.on, pattern: m.pattern, palette: m.palette, speed: m.speed, intensity: m.intensity, at: nowMs(),
+                                bulb: m.bulb, glow: m.glow)
         }
         if latest.n > 0 { send(id, latest.body) }
     }
@@ -187,9 +200,9 @@ final class LightsSync {
 
     /// This machine's own settings, whenever they may have changed. A change goes out once it has rested a quarter
     /// of a second (a slider being dragged sends at most three a second).
-    func local(on: Bool, pattern: Int, palette: Int, speed: Int, intensity: Int) {
+    func local(on: Bool, pattern: Int, palette: Int, speed: Int, intensity: Int, bulb: Int = -1, glow: Int = -1) {
         let l = LightSettings(n: 0, by: me, on: on, pattern: pattern, palette: palette, speed: max(10, min(100, speed)),
-                              intensity: max(10, min(100, intensity)), at: 0)
+                              intensity: max(10, min(100, intensity)), at: 0, bulb: bulb, glow: glow)
         let was = seen
         seen = l
         guard let w = was, !w.same(l) else { return }      // only a change made on this machine counts
@@ -205,7 +218,7 @@ final class LightsSync {
         if let p = pending, t - pendingTouched >= 250 || t - pendingSince >= 333 {
             pending = nil
             let s = LightSettings(n: latest.n + 1, by: me, on: p.on, pattern: p.pattern, palette: p.palette, speed: p.speed,
-                                  intensity: p.intensity, at: t + SyncMath.leadMs)
+                                  intensity: p.intensity, at: t + SyncMath.leadMs, bulb: p.bulb, glow: p.glow)
             next = s
             if !peers.isEmpty { send(nil, s.body) }
         }
@@ -266,7 +279,7 @@ final class LightsSyncHost {
                            },
                            saved: saved)
         // what was kept is what this Mac last showed: a change made here since (while apart) counts as a change
-        if let sv = saved { s.local(on: sv.on, pattern: sv.pattern, palette: sv.palette, speed: sv.speed, intensity: sv.intensity) }
+        if let sv = saved { s.local(on: sv.on, pattern: sv.pattern, palette: sv.palette, speed: sv.speed, intensity: sv.intensity, bulb: sv.bulb, glow: sv.glow) }
         sync = s; syncGroup = gid; kept = saved.map { "\($0.n)/\($0.by)" } ?? ""
         // the members already linked (the group just came, or the setting was turned back on): their sessions are
         // up, so no peer-up will come for them
@@ -301,7 +314,7 @@ final class LightsSyncHost {
         refresh()
         guard let s = sync else { return }
         let l = Self.fromPrefs()
-        s.local(on: l.on, pattern: l.pattern, palette: l.palette, speed: l.speed, intensity: l.intensity)
+        s.local(on: l.on, pattern: l.pattern, palette: l.palette, speed: l.speed, intensity: l.intensity, bulb: l.bulb, glow: l.glow)
         s.tick()
         keep()
     }
@@ -343,7 +356,8 @@ final class LightsSyncHost {
     static func fromPrefs() -> LightSettings {
         LightSettings(n: 0, by: "", on: LightPrefs.on, pattern: LightPattern.allCases.firstIndex(of: LightPrefs.pattern) ?? 0,
                       palette: LightPalette.allCases.firstIndex(of: LightPrefs.palette) ?? 0,
-                      speed: percent(LightPrefs.speed), intensity: percent(LightPrefs.intensity), at: 0)
+                      speed: percent(LightPrefs.speed), intensity: percent(LightPrefs.intensity), at: 0,
+                      bulb: LightPrefs.type.rawValue, glow: max(0, min(100, Int(LightPrefs.glow.rounded()))))
     }
 
     /// Only what differs is written.
@@ -355,5 +369,8 @@ final class LightsSyncHost {
         if LightPrefs.palette != c { LightPrefs.palette = c }
         if percent(LightPrefs.speed) != s.speed { LightPrefs.speed = Double(s.speed) }
         if percent(LightPrefs.intensity) != s.intensity { LightPrefs.intensity = Double(s.intensity) }
+        // the bulb's look, when the sender shares it (placement, size, spacing and own strings stay this Mac's)
+        if s.bulb >= 0, let b = BulbType(rawValue: s.bulb), LightPrefs.type != b { LightPrefs.type = b }
+        if s.glow >= 0, Int(LightPrefs.glow.rounded()) != s.glow { LightPrefs.glow = Double(s.glow) }
     }
 }
