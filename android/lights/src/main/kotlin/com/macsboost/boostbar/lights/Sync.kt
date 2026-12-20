@@ -39,13 +39,20 @@ class LightSettings(
     var palette: Int = 0,            // LightPalette, by position
     var speed: Int = 50,
     var intensity: Int = 70,
-    var at: Long = 0                 // when it takes effect, UTC milliseconds
+    var at: Long = 0,                // when it takes effect, UTC milliseconds
+    // the bulb's look, shared too: BulbType by position and the glow (0...100). -1 = not sent (an older build): each
+    // machine keeps its own. Placement, bulb size, spacing and the machine's own strings are never shared.
+    var bulb: Int = -1,
+    var glow: Int = -1
 ) {
     fun newerThan(o: LightSettings) = n > o.n || (n == o.n && by > o.by)
-    fun same(o: LightSettings) = on == o.on && pattern == o.pattern && palette == o.palette && speed == o.speed && intensity == o.intensity
-    fun copy() = LightSettings(n, by, on, pattern, palette, speed, intensity, at)
-    fun toMap(): Map<String, Any?> = linkedMapOf("k" to "set", "n" to n, "by" to by, "on" to on, "pattern" to pattern,
-        "palette" to palette, "speed" to speed, "intensity" to intensity, "at" to at)
+    fun same(o: LightSettings) = on == o.on && pattern == o.pattern && palette == o.palette && speed == o.speed && intensity == o.intensity && bulb == o.bulb && glow == o.glow
+    fun copy() = LightSettings(n, by, on, pattern, palette, speed, intensity, at, bulb, glow)
+    fun toMap(): Map<String, Any?> = linkedMapOf<String, Any?>("k" to "set", "n" to n, "by" to by, "on" to on, "pattern" to pattern,
+        "palette" to palette, "speed" to speed, "intensity" to intensity, "at" to at).also {
+        if (bulb >= 0) it["bulb"] = bulb
+        if (glow >= 0) it["glow"] = glow
+    }
 
     companion object {
         private fun num(v: Any?): Long? = when (v) { is Number -> v.toLong(); is String -> v.toLongOrNull(); else -> null }
@@ -54,7 +61,8 @@ class LightSettings(
             val by = m["by"] as? String ?: return null
             if (n < 1 || by.isEmpty()) return null
             return LightSettings(n, by, m["on"] != false, (num(m["pattern"]) ?: 0).toInt().coerceIn(0, 8), (num(m["palette"]) ?: 0).toInt().coerceIn(0, 11),
-                (num(m["speed"]) ?: 50).toInt().coerceIn(10, 100), (num(m["intensity"]) ?: 70).toInt().coerceIn(10, 100), num(m["at"]) ?: 0)
+                (num(m["speed"]) ?: 50).toInt().coerceIn(10, 100), (num(m["intensity"]) ?: 70).toInt().coerceIn(10, 100), num(m["at"]) ?: 0,
+                num(m["bulb"])?.toInt()?.coerceIn(0, 6) ?: -1, num(m["glow"])?.toInt()?.coerceIn(0, 100) ?: -1)
         }
     }
 }
@@ -127,7 +135,7 @@ class LightsSync(val me: String, private val nowMs: () -> Long,
         if (id == me) return
         peers.add(id)
         met = true
-        if (latest.n == 0L && mine != null) cur = LightSettings(1, me, mine.on, mine.pattern, mine.palette, mine.speed, mine.intensity, nowMs())
+        if (latest.n == 0L && mine != null) cur = LightSettings(1, me, mine.on, mine.pattern, mine.palette, mine.speed, mine.intensity, nowMs(), mine.bulb, mine.glow)
         if (latest.n > 0) send(id, latest.toMap())
     }
 
@@ -149,8 +157,8 @@ class LightsSync(val me: String, private val nowMs: () -> Long,
 
     /** This machine's own settings, whenever they may have changed. A change goes out once it has rested a quarter
      *  of a second (a slider being dragged sends at most three a second). */
-    fun local(on: Boolean, pattern: Int, palette: Int, speed: Int, intensity: Int) {
-        val l = LightSettings(0, me, on, pattern, palette, speed.coerceIn(10, 100), intensity.coerceIn(10, 100), 0)
+    fun local(on: Boolean, pattern: Int, palette: Int, speed: Int, intensity: Int, bulb: Int = -1, glow: Int = -1) {
+        val l = LightSettings(0, me, on, pattern, palette, speed.coerceIn(10, 100), intensity.coerceIn(10, 100), 0, bulb, glow)
         val was = seen
         seen = l
         if (was == null || was.same(l)) return              // only a change made on this machine counts
@@ -166,7 +174,7 @@ class LightsSync(val me: String, private val nowMs: () -> Long,
         val p = pending
         if (p != null && (t - pendingTouched >= 250 || t - pendingSince >= 333)) {
             pending = null
-            val s = LightSettings(latest.n + 1, me, p.on, p.pattern, p.palette, p.speed, p.intensity, t + SyncMath.LEAD_MS)
+            val s = LightSettings(latest.n + 1, me, p.on, p.pattern, p.palette, p.speed, p.intensity, t + SyncMath.LEAD_MS, p.bulb, p.glow)
             next = s
             if (peers.isNotEmpty()) send(null, s.toMap())
         }

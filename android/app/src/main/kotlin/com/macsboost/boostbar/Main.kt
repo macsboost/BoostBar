@@ -326,7 +326,7 @@ class MainActivity : Activity(), Hub.Listener {
         list.addView(note(when {
             !cfg.sync -> "This phone's lights do their own thing."
             !ClipHost.on(this) -> "Same lights at the same moment as your other machines. Needs ClipBridge (above) and another machine in its group."
-            ClipHost.inStep() -> "In sync with your other machines: the switch, pattern, colours, speed and brightness are shared."
+            ClipHost.inStep() -> "In sync with your other machines: the switch, pattern, colours, speed, brightness, bulb type and glow are shared. Where the lights go, bulb size and spacing stay this phone's own."
             else -> "Same lights at the same moment as your other machines, once another of them with BoostBar's lights is linked."
         }))
         row("Pattern", LightPattern.values().map { it.title }, cfg.pattern.ordinal) { cfg.pattern = LightPattern.values()[it] }
