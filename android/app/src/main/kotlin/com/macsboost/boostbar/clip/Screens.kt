@@ -108,8 +108,6 @@ class ClipBridgeActivity : Activity(), Bridge.Listener {
     private lateinit var bluetooth: Button
     private lateinit var bluetoothNote: TextView
     private lateinit var leave: Button
-    private lateinit var sendLimit: Button
-    private lateinit var receiveLimit: Button
     private lateinit var logView: TextView
     private val refresh = Runnable { render() }
 
@@ -147,11 +145,8 @@ class ClipBridgeActivity : Activity(), Bridge.Listener {
         leave = button("Leave Group…") { confirm("Leave the group?", "This phone stops sharing a clipboard with the other machines. They keep theirs.") { Bridge.io { it.leaveGroup() } } }
         col.addView(leave, margins(MATCH, WRAP, top = dp(8)))
         col.addView(label("Copy size", 18f, bold = true), margins(MATCH, WRAP, top = dp(18)))
-        col.addView(label("Bigger copies than these are not sent from this phone, or not taken by it. The other machines are told, and it shows in the notification.", 13f, DIM))
-        sendLimit = button("") { pickLimit(true) }
-        col.addView(sendLimit, margins(MATCH, WRAP, top = dp(4)))
-        receiveLimit = button("") { pickLimit(false) }
-        col.addView(receiveLimit, margins(MATCH, WRAP, top = dp(8)))
+        col.addView(label("As on the Mac and Windows: text and a picture up to 32 MB go as soon as you send them. A bigger picture, or files, " +
+            "go when they're pasted on another machine. This phone takes copies up to 1 GB, as far as its memory and storage allow.", 13f, DIM))
         col.addView(label("Troubleshooting", 18f, bold = true), margins(MATCH, WRAP, top = dp(18)))
         col.addView(button("Run Self-Test") { selfTest(true) }, margins(MATCH, WRAP, top = dp(4)))
         // The log in its own scrolling box (newest at the top), with a button that copies all of it
@@ -210,21 +205,6 @@ class ClipBridgeActivity : Activity(), Bridge.Listener {
             .setPositiveButton("Yes") { _, _ -> yes() }.setNegativeButton("Cancel", null).show()
     }
 
-    private fun mb(n: Long) = if (n >= 1024) "1 GB" else "$n MB"
-
-    /** The largest copy to send, or to accept: 16 MB to 1 GB. Sending offers only what this phone's memory can hold. */
-    private fun pickLimit(sending: Boolean) {
-        val e = Bridge.engine ?: return
-        val choices = if (sending) Bridge.sendChoices(e) else Engine.LIMIT_CHOICES_MB
-        val now = if (sending) e.sendLimitMb() else e.receiveLimitMb()
-        val note = if (sending && choices.size < Engine.LIMIT_CHOICES_MB.size) " (this phone can hold up to ${mb(choices.last())})" else ""
-        AlertDialog.Builder(this).setTitle((if (sending) "Largest copy to send" else "Largest copy to accept") + note)
-            .setSingleChoiceItems(choices.map { mb(it) }.toTypedArray(), choices.indexOf(now)) { d, i ->
-                val v = choices[i]
-                Bridge.io { if (sending) it.setSendLimitMb(v) else it.setReceiveLimitMb(v) }
-                d.dismiss()
-            }.setNegativeButton("Cancel", null).show()
-    }
 
     private fun sendNow() {
         val clip = try { (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).primaryClip } catch (x: Exception) { null }
@@ -259,8 +239,6 @@ class ClipBridgeActivity : Activity(), Bridge.Listener {
         bluetooth.text = if (e.bluetoothOn) "Bluetooth: On" else "Bluetooth: Off"
         bluetoothNote.text = "Bluetooth pairs machines side by side and carries text and pictures up to ${Engine.human(Engine.LIMIT_BLUETOOTH)} when no network links them." +
             (Bridge.ble?.note?.takeIf { it != "On" && it != "Off" && it != "Starting" }?.let { " $it." } ?: "")
-        sendLimit.text = "Largest copy to send: ${mb(Math.min(e.sendLimitMb(), e.sendLimit() / Engine.MB))}"
-        receiveLimit.text = "Largest copy to accept: ${mb(e.receiveLimitMb())}"
         leave.visibility = if (e.group != null) View.VISIBLE else View.GONE
         machines.removeAllViews()
         if (members.isEmpty()) machines.addView(label("No other machines yet.", 14f, DIM))

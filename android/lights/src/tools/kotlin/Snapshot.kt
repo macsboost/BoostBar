@@ -31,6 +31,23 @@ class AwtPainter(private val g: Graphics2D) : Painter {
         g.color = c(argb); g.fill(Ellipse2D.Float(cx - rx, cy - ry, 2 * rx, 2 * ry)); g.transform = t
     }
     override fun rect(x: Float, y: Float, w: Float, h: Float, radius: Float, argb: Int) { g.color = c(argb); g.fill(RoundRectangle2D.Float(x, y, w, h, radius * 2, radius * 2)) }
+    override fun polygon(pts: FloatArray, count: Int, argb: Int) {
+        val p = Path2D.Float(); p.moveTo(pts[0], pts[1]); for (i in 1 until count) p.lineTo(pts[i * 2], pts[i * 2 + 1]); p.closePath()
+        g.color = c(argb); g.fill(p)
+    }
+    override fun gradientOval(cx: Float, cy: Float, rx: Float, ry: Float, top: Int, bottom: Int) {
+        g.paint = java.awt.GradientPaint(cx, cy - ry, c(top), cx, cy + ry, c(bottom)); g.fill(Ellipse2D.Float(cx - rx, cy - ry, 2 * rx, 2 * ry))
+    }
+    override fun strokeOval(cx: Float, cy: Float, rx: Float, ry: Float, width: Float, argb: Int) {
+        g.color = c(argb); g.stroke = BasicStroke(width); g.draw(Ellipse2D.Float(cx - rx, cy - ry, 2 * rx, 2 * ry))
+    }
+    private val clips = ArrayList<java.awt.Shape?>()
+    override fun clipOval(cx: Float, cy: Float, rx: Float, ry: Float) { clips.add(g.clip); g.clip(Ellipse2D.Float(cx - rx, cy - ry, 2 * rx, 2 * ry)) }
+    override fun unclip() { if (clips.isNotEmpty()) g.clip = clips.removeAt(clips.size - 1) }
+    override fun text(s: String, cx: Float, cy: Float, size: Float, argb: Int) {
+        g.color = c(argb); g.font = java.awt.Font(java.awt.Font.SANS_SERIF, java.awt.Font.BOLD, 10).deriveFont(size)
+        val m = g.fontMetrics; g.drawString(s, cx - m.stringWidth(s) / 2f, cy + (m.ascent - m.descent) / 2f)
+    }
 }
 
 fun picture(file: File, pc: Pieces, cfg: LightsConfig, kind: String, gx: Float = 0f, fx: String = "", online: Int = 0, clip: Int = 0, progress: Float = -1f) {
@@ -52,11 +69,12 @@ fun picture(file: File, pc: Pieces, cfg: LightsConfig, kind: String, gx: Float =
     }
     g.color = Color(if (kind == "apps") 0x333333 else 0xFFFFFF); g.font = g.font.deriveFont(30f); g.drawString("2:14", 44, 62)      // a status bar
     val s = Scene(5)
-    s.bulbType = cfg.bulb
+    s.look(cfg)
     s.layout(W, H, dp, 84f, 90f, pc)
-    val r = Readings(); r.cores = floatArrayOf(.35f, .7f, .2f, .92f, .55f, .15f, .8f, .4f); r.online = online; r.clip = clip; r.clipProgress = progress
-    for (i in 0 until 40) { r.push(r.down, (0.45 + 0.4 * Math.sin(i * 0.5)).toFloat()); r.push(r.up, (0.15 + 0.1 * Math.cos(i * 0.8)).toFloat()); r.push(r.cpuHistory, (0.4 + 0.3 * Math.sin(i * 0.35)).toFloat()) }
+    val r = Readings(); r.cores = floatArrayOf(.35f, .7f, .2f, .92f, .55f, .15f, .8f, .4f); r.online = online; r.clip = clip; r.clipOn = clip != 0; r.clipProgress = progress
+    for (i in 0 until 30) r.pushRates(20000 + 60000 * Math.abs(Math.sin(i * 0.7)), 150000 + 900000 * Math.abs(Math.sin(i * 0.37)))
     r.lookX = 0.4f; r.lookY = 0.3f
+    s.cpuIn = r.cores; s.readingsSeen = r; s.eyes.month = 12
     for (i in 0 until 240) s.step(1.0 / 30, gx, Math.sqrt(1.0 - gx * gx).toFloat(), pc, cfg)
     if (fx.isNotEmpty()) { s.effect(fx, 0.62); for (i in 0 until 60) s.step(1.0 / 30, gx, 1f, pc, cfg) }
     s.draw(p, pc, cfg, r)
@@ -83,8 +101,43 @@ fun main(a: Array<String>) {
         val k = LightsConfig.fromMap(cfg.toMap()); k.bulb = b
         picture(File(dir, "bulb-${b.name}.png"), k.home.copy().also { it.lights = 1 }, k, "home")
     }
+    for ((name, net, cpu) in listOf(Triple("meters-graph-bars", 1, 1), Triple("meters-slim-slim", 2, 2), Triple("meters-graph-gauge", 1, 3))) {
+        val k = LightsConfig.fromMap(cfg.toMap()); k.barSize = 1.6
+        picture(File(dir, "$name.png"), Pieces(lights = 0, sw = true, eyes = true, net = net, cpu = cpu), k, "home", online = if (name.endsWith("gauge")) 2 else 0)
+    }
     picture(File(dir, "home-offline-gauge.png"), cfg.home.copy().also { it.cpu = 3; it.net = 2; it.lights = 1 }, cfg, "home", online = 2)
     picture(File(dir, "apps-top.png"), Pieces(lights = 1, net = 2, cpu = 2), cfg, "apps")
+    eyeSheet(File(dir, "eyes-moods.png"))
     picture(File(dir, "lock.png"), cfg.of(Place.lock), cfg, "lock")
     println("wrote " + dir.listFiles()!!.size + " pictures to " + dir)
+}
+
+/** Every mood of the eyes, large, on the bar's dark plate: to set beside the Mac's. */
+fun eyeSheet(file: File) {
+    val moods = Emotion.values().map { it.name } + listOf("blink", "santa", "dizzy")
+    val cw = 230; val ch = 170; val cols = 5
+    val img = BufferedImage(cw * cols, ch * ((moods.size + cols - 1) / cols), BufferedImage.TYPE_INT_ARGB)
+    val g = img.createGraphics()
+    g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+    g.color = Color(0x14365F); g.fillRect(0, 0, img.width, img.height)
+    val p = AwtPainter(g)
+    for ((k, m) in moods.withIndex()) {
+        val ox = (k % cols) * cw; val oy = (k / cols) * ch
+        val e = Eyes(); e.month = if (m == "santa") 12 else 6
+        val r = Readings(); r.lookX = 0.5f; r.lookY = -0.2f
+        val tr = e.travel()
+        var t = 0.0
+        Emotion.values().find { it.name == m }?.let { e.trigger(it, 99.0, force = true) }
+        val steps = when (m) { "startled" -> 3; "bored" -> 0; else -> 60 }
+        if (m == "bored") { r.idle = 200.0; e.emotions = mutableSetOf(Emotion.bored) }
+        for (i in 0 until steps) { e.step(1.0 / 30, r, tr[0], tr[1], 0f); t += 1.0 / 30 }
+        if (m == "bored") { e.trigger(Emotion.bored, 0.0, true); for (i in 0 until 400) e.step(1.0 / 30, r, tr[0], tr[1], 0f) }
+        if (m == "dizzy") { e.dizzy = 1.2; e.step(1.0 / 30, r, tr[0], tr[1], 0f) }
+        if (m == "blink") { var n = 0; while (!e.closed && n < 400) { e.step(1.0 / 30, r, tr[0], tr[1], 0f); n++ } }
+        val s = 5f
+        g.color = Color(0x0F1318); g.fillRoundRect(ox + 20, oy + 22, cw - 40, (24 * s).toInt(), 40, 40)
+        e.draw(p, ox + 50f, oy + 22f, 24 * s, s)
+        g.color = Color.WHITE; g.font = g.font.deriveFont(18f); g.drawString(m, ox + 24, oy + ch - 12)
+    }
+    g.dispose(); ImageIO.write(img, "png", file)
 }

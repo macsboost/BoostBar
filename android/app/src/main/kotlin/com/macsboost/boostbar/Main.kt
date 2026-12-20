@@ -28,11 +28,13 @@ import android.widget.SeekBar
 import android.widget.TextView
 import com.macsboost.boostbar.clip.clearOfBars
 import com.macsboost.boostbar.lights.BulbType
+import com.macsboost.boostbar.lights.Emotion
 import com.macsboost.boostbar.lights.LightPalette
 import com.macsboost.boostbar.lights.LightPattern
 import com.macsboost.boostbar.lights.LightsConfig
 import com.macsboost.boostbar.lights.LightsSelfTest
 import com.macsboost.boostbar.lights.Pieces
+import com.macsboost.boostbar.lights.Pace
 import com.macsboost.boostbar.lights.Place
 import com.macsboost.boostbar.lights.Readings
 import com.macsboost.boostbar.lights.Scene
@@ -51,12 +53,15 @@ class MainActivity : Activity(), Hub.Listener {
         val scene = Scene(42)
         private val painter = CanvasPainter()
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-        private var last = 0L
+        private val clip = android.graphics.Path()
+        private val pace = Pace()
         private val gesture = SwitchGesture(resources.displayMetrics.density) { on -> Hub.setPower(on ?: !Hub.cfg.power) }
         private val clipTap = TapIn()
         private val eyesPress = LongPressIn(resources.displayMetrics.density, this) { Hub.openAbout(context) }
 
         override fun onTouchEvent(e: MotionEvent): Boolean {
+            Hub.lastTouch = SystemClock.uptimeMillis()
+            scene.eyes.touch(if (e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_CANCEL) Float.NaN else e.x, e.y, d * 0.8f)
             if (gesture.touch(e, scene.switchRect)) parent.requestDisallowInterceptTouchEvent(true)
             if (clipTap.tap(e, scene.clipRect)) ClipHost.sendClipboard(context)
             if (eyesPress.touch(e, scene.eyesRect)) parent.requestDisallowInterceptTouchEvent(true)
@@ -65,13 +70,16 @@ class MainActivity : Activity(), Hub.Listener {
 
         override fun onDraw(canvas: Canvas) {
             val now = SystemClock.uptimeMillis()
-            val dt = if (last == 0L) 0.033 else ((now - last) / 1000.0).coerceIn(0.001, 0.1)
-            last = now
+            pace.hz = Hub.frameRate()
+            val steps = pace.due(now / 1000.0)
             val cfg = Hub.cfg; val pc = cfg.of(place)
             val r = dp(22).toFloat()
             paint.color = when (place) { Place.lock -> 0xFF0B1626.toInt(); Place.apps -> 0xFFE9EDF2.toInt(); else -> 0xFF14365F.toInt() }
             canvas.drawRoundRect(0f, 0f, width.toFloat(), height.toFloat(), r, r, paint)
-            if (place == Place.apps) {                    // a stand-in for an app's page
+            if (place != Place.apps && cfg.photo) {      // the person's photo behind the lights, clipped to the little phone
+                canvas.save(); clip.rewind(); clip.addRoundRect(0f, 0f, width.toFloat(), height.toFloat(), r, r, android.graphics.Path.Direction.CW)
+                canvas.clipPath(clip); Hub.drawBackdrop(canvas, place == Place.lock); canvas.restore()
+            } else if (place == Place.apps) {                    // a stand-in for an app's page
                 paint.color = 0xFFCBD3DC.toInt()
                 for (i in 0 until 5) canvas.drawRoundRect(dp(18).toFloat(), dp(70 + i * 26).toFloat(), width - dp(if (i % 2 == 0) 18 else 80).toFloat(), dp(82 + i * 26).toFloat(), 6f, 6f, paint)
             } else if (place == Place.home) {             // a stand-in for the icons
@@ -82,13 +90,13 @@ class MainActivity : Activity(), Hub.Listener {
                     canvas.drawRoundRect(x, y, x + s, y + s, dp(9).toFloat(), dp(9).toFloat(), paint)
                 }
             }
-            scene.bulbType = cfg.bulb; scene.layout(width, height, d * 0.8f, dp(16).toFloat(), r, pc)
-            scene.shared = ClipHost.shared()
-            scene.step(dt, Hub.gx, Hub.gy, pc, cfg)
+            scene.look(cfg); scene.layout(width, height, d * 0.8f, dp(16).toFloat(), r, pc)
+            scene.shared = ClipHost.shared(); Hub.dressEyes(scene); scene.readingsSeen = Hub.readings
+            repeat(steps) { scene.step(pace.dt, Hub.gx, Hub.gy, pc, cfg) }
             painter.canvas = canvas
             scene.draw(painter, pc, cfg, Hub.readings)
             painter.canvas = null
-            postInvalidateDelayed(LightsWallpaper.FRAME_MS)
+            postInvalidateDelayed(pace.delayMs(SystemClock.uptimeMillis() / 1000.0))
         }
     }
 
@@ -114,7 +122,15 @@ class MainActivity : Activity(), Hub.Listener {
 
     private lateinit var chipRow: LinearLayout
 
-    companion object { const val PICK_BELLS = 41 }
+    companion object { const val PICK_BELLS = 41; const val PICK_PHOTO = 42 }
+
+    private fun pickPhoto() {
+        try {
+            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*"), PICK_PHOTO)
+        } catch (x: Exception) {
+            AlertDialog.Builder(this).setMessage("This phone has no photo picker.").setPositiveButton("OK", null).show()
+        }
+    }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
@@ -208,6 +224,13 @@ class MainActivity : Activity(), Hub.Listener {
 
     private fun button(t: String, tap: () -> Unit) = list.addView(pill(t, true, tap))
 
+    /** A slider for one of the Mac's number settings (LightsConfig.nums), over its own range, with its value shown. */
+    private fun num(name: String, key: String, lo: Double, hi: Double) {
+        val cfg = Hub.cfg
+        val v = cfg.nums()[key] ?: lo
+        slider(name, (v - lo) / (hi - lo)) { cfg.setNum(key, lo + it * (hi - lo)); preview.invalidate() }
+    }
+
     private fun rebuild() {
         if (!::list.isInitialized) return
         val cfg = Hub.cfg
@@ -216,8 +239,10 @@ class MainActivity : Activity(), Hub.Listener {
             chipRow.addView(pill(t, p == place) { place = p; rebuild() })
         list.removeAllViews()
         preview.contentDescription = "Preview of the ${place.name} lights. The light switch in it works: hold it, then flick up or down. A long press on the eyes opens the About page."
-        // ClipBridge first, above the lights
-        list.addView(heading("CLIPBRIDGE").apply { setPadding(dp(4), dp(4), 0, dp(4)) })
+        // About at the very top, a glaring button (the page with the shop and the tip links)
+        list.addView(GlareButton("About BoostBar", true) { Hub.openAbout(this) })
+        // ClipBridge next, above the lights
+        list.addView(heading("CLIPBRIDGE"))
         if (!ClipHost.on(this)) {
             list.addView(note("One clipboard across this phone and your Mac, Windows and Linux machines, on your own network: no account, no server. It also keeps these lights in step with the lights on those machines. Off until you turn it on; while on, a notification stays up."))
             list.addView(GlareButton("Turn on ClipBridge", true) { ClipHost.setOn(this, true); cfg.home.clip = true; Hub.changed(); startActivity(Intent(this, com.macsboost.boostbar.clip.ClipBridgeActivity::class.java)) })
@@ -271,24 +296,78 @@ class MainActivity : Activity(), Hub.Listener {
             }
         }
 
+        if (place != Place.apps) {
+            list.addView(heading("BACKGROUND"))
+            val has = Hub.photoFile().exists()
+            row("Behind", listOf("Plain", if (has) "My photo" else "My photo…"), if (cfg.photo && has) 1 else 0) {
+                if (it == 0) cfg.photo = false else if (has) cfg.photo = true else pickPhoto()
+            }
+            if (cfg.photo && has) {
+                num("Dim photo", "photoDim", 0.0, 60.0)
+                button("Choose another photo") { pickPhoto() }
+            }
+            list.addView(note("Your own photo behind the lights, with the snow falling over it. It is copied into the app, so it stays if the original moves."))
+        }
+
         list.addView(heading("BAR"))
         slider("Bar size", (Hub.cfg.barSize - 0.6) / 1.2) { Hub.cfg.barSize = 0.6 + it * 1.2; preview.invalidate() }
-        list.addView(note("The preview above shows the size as you slide. Long press the eyes for the About page, or anywhere else on the bar for these settings."))
+        num("Backdrop", "plate", -1.0, 1.0)
+        list.addView(note("Backdrop is the plate behind the meters, as on the Mac: left for dark, right for light. Long press the eyes for the About page, or anywhere else on the bar for these settings."))
 
-        list.addView(heading("FOR EVERY PLACE"))
+        list.addView(heading("LIGHTS"))
         onOff("Light switch", cfg.power) { cfg.power = it }
-        row("Bulbs", BulbType.values().map { it.title }, cfg.bulb.ordinal) { cfg.bulb = BulbType.values()[it] }
         onOff("Sync", cfg.sync) { cfg.sync = it }
         list.addView(note(when {
             !cfg.sync -> "This phone's lights do their own thing."
             !ClipHost.on(this) -> "Same lights at the same moment as your other machines. Needs ClipBridge (above) and another machine in its group."
-            ClipHost.inStep() -> "In sync with your other machines: the switch, pattern, colours, speed and brightness are shared."
+            ClipHost.inStep() -> "In sync with your other machines: the switch, pattern, colours, speed, brightness, bulb type and glow are shared. Where the lights go, bulb size and spacing stay this phone's own."
             else -> "Same lights at the same moment as your other machines, once another of them with BoostBar's lights is linked."
         }))
         row("Pattern", LightPattern.values().map { it.title }, cfg.pattern.ordinal) { cfg.pattern = LightPattern.values()[it] }
         row("Colours", LightPalette.values().map { it.title }, cfg.palette.ordinal) { cfg.palette = LightPalette.values()[it] }
+        onOff("Warm-white", cfg.warmWhite) { cfg.warmWhite = it }
         slider("Speed", cfg.speed) { cfg.speed = it }
         slider("Brightness", cfg.intensity) { cfg.intensity = it }
+
+        list.addView(heading("BULBS"))
+        row("Style", listOf("Realistic", "8-bit retro"), if (cfg.retro) 1 else 0) { cfg.retro = it == 1 }
+        row("Bulbs", BulbType.values().map { it.title }, cfg.bulb.ordinal) { cfg.bulb = BulbType.values()[it] }
+        num("Bulb size", "bulbSize", 60.0, 160.0)
+        num("Glow", "glow", 0.0, 100.0)
+        num("Bulb glass", "glass", 0.0, 100.0)
+        num("Transparency", "transparency", 0.0, 90.0)
+        num("Spacing", "spacing", 60.0, 200.0)
+        num("Droop", "droop", 0.0, 30.0)
+        num("Filament glow", "filament", 0.0, 1.0)
+        list.addView(note("The same bulb settings as the Mac's Settings ▸ Lights. Droop is the sag between hooks; filament glow is how long a bulb takes to light and fade."))
+
+        list.addView(heading("SNOW"))
+        row("Amount", listOf("Light", "Medium", "Heavy"), cfg.snowAmount - 1) { cfg.snowAmount = it + 1 }
+        onOff("Own switch", cfg.snowOwnSwitch) { cfg.snowOwnSwitch = it }
+        list.addView(note("Give snow its own switch: it keeps falling with the lights off. Snow moves 30 times a second (15 in battery saver)."))
+
+        list.addView(heading("EYES"))
+        row("Size", listOf("Small", "Medium", "Large"), cfg.eyeSize) { cfg.eyeSize = it }
+        onOff("Googly", cfg.googly) { cfg.googly = it }
+        onOff("Blink", cfg.eyeBlink) { cfg.eyeBlink = it }
+        row("Santa hat", listOf("In December", "Always", "Never"), cfg.santa) { cfg.santa = it }
+        list.addView(note("Moods, as on the Mac. Tap Try to see one in the preview."))
+        val why = mapOf(Emotion.sleepy to "untouched for 3 minutes", Emotion.alarmed to "CPU pegged, or battery at 10%",
+            Emotion.angry to "CPU busy for 20 seconds", Emotion.sweating to "running hot", Emotion.happy to "charger in, or a big download done",
+            Emotion.sad to "no internet, or battery at 15%", Emotion.suspicious to "a finger resting by the eyes",
+            Emotion.skeptical to "a fast swipe", Emotion.startled to "touched after a minute away", Emotion.bored to "an eye roll when idle",
+            Emotion.hearts to "the About page's tip")
+        for (m in Emotion.values()) {
+            val rr = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            rr.addView(TextView(this).apply {
+                text = m.name.replaceFirstChar { it.uppercase() } + "\n" + why[m]; textSize = 13f; setTextColor(Color.WHITE)
+            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            rr.addView(pill("Try", false) { preview.scene.eyes.trigger(m, if (m == Emotion.startled) 0.9 else 3.0, force = true) })
+            rr.addView(pill(if (cfg.moodOn(m)) "On" else "Off", cfg.moodOn(m)) { cfg.setMood(m, !cfg.moodOn(m)); Hub.changed() })
+            list.addView(rr)
+        }
+
+        list.addView(heading("SOUNDS"))
         onOff("Sleigh bells", cfg.bells) { cfg.bells = it }
         if (cfg.bells) {
             val custom = Hub.customBellFile().exists()
@@ -314,7 +393,6 @@ class MainActivity : Activity(), Hub.Listener {
         tries.addView(pill("Self-test", false) { showSelfTest() })
         list.addView(android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(tries) })
         val about = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        about.addView(pill("About BoostBar", false) { Hub.openAbout(this) })
         about.addView(pill("Release notes", false) { openReleaseNotes() })
         list.addView(android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(about) })
         list.addView(note("Widgets: add \"BoostBar switch\" or \"BoostBar controls\" from your home screen's widget list. There is also a Holiday lights tile for Quick Settings.\n\nBoostBar ${BuildConfig.VERSION_NAME}. The CPU meter shows how fast each core is running; Android does not let apps read how busy the whole phone is."))
@@ -337,6 +415,16 @@ class MainActivity : Activity(), Hub.Listener {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         @Suppress("DEPRECATION") super.onActivityResult(requestCode, resultCode, data)
         val uri = data?.data
+        if (requestCode == PICK_PHOTO && resultCode == RESULT_OK && uri != null) {
+            Thread {
+                val ok = Hub.takePhoto(uri)
+                Hub.main.post {
+                    if (ok) { Hub.cfg.photo = true; Hub.changed() }
+                    else AlertDialog.Builder(this).setMessage("That photo could not be read.").setPositiveButton("OK", null).show()
+                }
+            }.start()
+            return
+        }
         if (requestCode != PICK_BELLS || resultCode != RESULT_OK || uri == null) return
         var name = uri.lastPathSegment?.substringAfterLast('/') ?: "sound"
         try {
@@ -361,8 +449,8 @@ class MainActivity : Activity(), Hub.Listener {
         onOff("Snow", pc.snow) { pc.snow = it }
         onOff("Wall switch", pc.sw) { pc.sw = it }
         onOff("Eyes", pc.eyes) { pc.eyes = it }
-        row("Network", listOf("Off", "Time chart", "Slim bar"), pc.net) { pc.net = it }
-        row("CPU speed", listOf("Off", "Bar graph", "Slim chart", "Boost gauge"), pc.cpu) { pc.cpu = it }
+        row("Network", listOf("Off", "Graph", "Slim bar"), pc.net) { pc.net = it }
+        row("CPU speed", listOf("Off", "Bar graph", "Slim bar", "Gauge"), pc.cpu) { pc.cpu = it }
         if (ClipHost.on(this)) onOff("Paperclip", pc.clip) { pc.clip = it }
         slider("Dimmer", pc.brightness) { pc.brightness = Math.max(0.15, it) }
         if (home) list.addView(note("The wall switch: hold it for a moment, then flick up for on or down for off. Two quick taps also flip it."))

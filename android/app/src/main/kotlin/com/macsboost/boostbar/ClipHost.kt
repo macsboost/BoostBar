@@ -79,7 +79,8 @@ object ClipHost : Bridge.Listener, Hub.Listener {
     private var lastSaved = 0L
     private fun mine(): LightSettings {
         val c = Hub.cfg
-        return LightSettings(0, "", c.power, c.pattern.ordinal, c.palette.ordinal, Math.round(c.speed * 100).toInt().coerceIn(10, 100), Math.round(c.intensity * 100).toInt().coerceIn(10, 100), 0)
+        return LightSettings(0, "", c.power, c.pattern.ordinal, c.palette.ordinal, Math.round(c.speed * 100).toInt().coerceIn(10, 100), Math.round(c.intensity * 100).toInt().coerceIn(10, 100), 0,
+            c.bulb.ordinal, Math.round(c.glow).toInt().coerceIn(0, 100))
     }
 
     /** Settings changed on another machine: make them this phone's. */
@@ -89,6 +90,9 @@ object ClipHost : Bridge.Listener, Hub.Listener {
         c.pattern = com.macsboost.boostbar.lights.LightPattern.values()[s.pattern.coerceIn(0, 8)]
         c.palette = com.macsboost.boostbar.lights.LightPalette.values()[s.palette.coerceIn(0, 11)]
         c.speed = s.speed / 100.0; c.intensity = s.intensity / 100.0
+        // the bulb's look, when the sender shares it; placement, bulb size, spacing and this phone's own strings stay
+        if (s.bulb >= 0) c.bulb = com.macsboost.boostbar.lights.BulbType.values()[s.bulb.coerceIn(0, 6)]
+        if (s.glow >= 0) c.glow = s.glow.toDouble()
         Hub.changed()
     }
 
@@ -96,7 +100,7 @@ object ClipHost : Bridge.Listener, Hub.Listener {
     override fun onConfig() {
         val s = sync ?: return
         val m = mine()
-        s.local(m.on, m.pattern, m.palette, m.speed, m.intensity)
+        s.local(m.on, m.pattern, m.palette, m.speed, m.intensity, m.bulb, m.glow)
         val l = s.latest
         if (l.n != lastSaved) {
             lastSaved = l.n
@@ -118,6 +122,15 @@ object ClipHost : Bridge.Listener, Hub.Listener {
     // the paperclip in the bar
     override fun onState() {
         val e = Bridge.engine
+        val isOn = on(Hub.app)
+        Hub.readings.clipOn = isOn
+        // ClipBridge on: the paperclip goes on every bar (once; after that it is the person's own setting, as on the Mac)
+        if (isOn && !Hub.cfg.clipDefaulted) {
+            val c = Hub.cfg
+            c.home.clip = true; c.apps.clip = true; c.lock.clip = true; c.clipDefaulted = true
+            Hub.main.post { Hub.changed() }
+        }
+        if (!isOn && Hub.cfg.clipDefaulted) { Hub.cfg.clipDefaulted = false; Hub.main.post { Hub.changed() } }   // on again: on again
         Hub.readings.clip = when {
             e == null || !on(Hub.app) || e.group == null -> 0
             e.paused -> 2

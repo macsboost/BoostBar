@@ -23,6 +23,7 @@ import android.view.MotionEvent
 import android.view.SurfaceHolder
 import android.view.View
 import android.view.WindowManager
+import com.macsboost.boostbar.lights.Pace
 import com.macsboost.boostbar.lights.Place
 import com.macsboost.boostbar.lights.Scene
 
@@ -115,7 +116,7 @@ class LightsWallpaper : WallpaperService() {
         private val scene = Scene(42)
         private val painter = CanvasPainter()
         private var showing = false
-        private var last = 0L
+        private val pace = Pace()
         private var lastTouch = 0L
         private val gesture = SwitchGesture(resources.displayMetrics.density) { on -> Hub.setPower(on ?: !Hub.cfg.power) }
         private val frame = Runnable { draw() }
@@ -133,7 +134,7 @@ class LightsWallpaper : WallpaperService() {
             if (visible == showing) return
             showing = visible
             Hub.main.removeCallbacks(frame)
-            if (visible) { Hub.acquire(); Hub.add(this); last = 0; draw() } else { Hub.remove(this); Hub.release() }
+            if (visible) { Hub.acquire(); Hub.add(this); pace.reset(); draw() } else { Hub.remove(this); Hub.release() }
         }
 
         override fun onSurfaceChanged(holder: SurfaceHolder?, format: Int, width: Int, height: Int) {
@@ -151,7 +152,8 @@ class LightsWallpaper : WallpaperService() {
         override fun onKnock(strength: Float) = scene.knock(strength)
 
         override fun onTouchEvent(e: MotionEvent) {
-            lastTouch = SystemClock.uptimeMillis()
+            lastTouch = SystemClock.uptimeMillis(); Hub.lastTouch = lastTouch
+            scene.eyes.touch(if (e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_CANCEL) Float.NaN else e.x, e.y, resources.displayMetrics.density)
             gesture.touch(e, scene.switchRect)
             if (clipTap.tap(e, scene.clipRect)) ClipHost.sendClipboard(this@LightsWallpaper)
             eyesPress.touch(e, scene.eyesRect)
@@ -166,8 +168,8 @@ class LightsWallpaper : WallpaperService() {
         private fun draw() {
             if (!showing) return
             val now = SystemClock.uptimeMillis()
-            val dt = if (last == 0L) 0.033 else ((now - last) / 1000.0).coerceIn(0.001, 0.1)
-            last = now
+            pace.hz = Hub.frameRate()
+            val steps = pace.due(now / 1000.0)
             val cfg = Hub.cfg
             val lock = locked()
             val pc = cfg.of(if (lock) Place.lock else Place.home)
@@ -178,9 +180,10 @@ class LightsWallpaper : WallpaperService() {
                 c = holder.lockCanvas()
                 if (c != null) {
                     c.drawColor(if (lock) 0xFF0B1626.toInt() else 0xFF14365F.toInt())
-                    scene.bulbType = cfg.bulb; scene.layout(c.width, c.height, resources.displayMetrics.density, Hub.statusBarHeight(this@LightsWallpaper), Hub.cornerRadius(this@LightsWallpaper), pc)
-                    scene.shared = ClipHost.shared()
-                    scene.step(dt, Hub.gx, Hub.gy, pc, cfg)
+                    Hub.drawBackdrop(c, lock)               // the person's own photo, if chosen: the snow falls over it
+                    scene.look(cfg); scene.layout(c.width, c.height, resources.displayMetrics.density, Hub.statusBarHeight(this@LightsWallpaper), Hub.cornerRadius(this@LightsWallpaper), pc)
+                    scene.shared = ClipHost.shared(); Hub.dressEyes(scene); scene.readingsSeen = Hub.readings
+                    repeat(steps) { scene.step(pace.dt, Hub.gx, Hub.gy, pc, cfg) }
                     painter.canvas = c
                     scene.draw(painter, pc, cfg, Hub.readings)
                 }
@@ -191,7 +194,7 @@ class LightsWallpaper : WallpaperService() {
                 if (c != null) try { holder.unlockCanvasAndPost(c) } catch (x: Exception) { }
             }
             Hub.main.removeCallbacks(frame)
-            if (showing) Hub.main.postDelayed(frame, FRAME_MS)
+            if (showing) Hub.main.postDelayed(frame, pace.delayMs(SystemClock.uptimeMillis() / 1000.0))
         }
     }
 
@@ -215,30 +218,30 @@ class OverlayService : Service(), Hub.Listener {
     inner class LayerView(c: Context) : View(c) {
         val scene = Scene(42)
         private val painter = CanvasPainter()
-        private var last = 0L
+        private val pace = Pace()
         private var running = false
         private val frame = Runnable { invalidate() }
 
         fun setRunning(on: Boolean) {
             if (on == running) return
-            running = on; last = 0
+            running = on; pace.reset()
             if (on) { Hub.acquire(); invalidate() } else { Hub.release(); Hub.main.removeCallbacks(frame) }
         }
 
         override fun onDraw(canvas: Canvas) {
             if (!running) return
             val now = SystemClock.uptimeMillis()
-            val dt = if (last == 0L) 0.033 else ((now - last) / 1000.0).coerceIn(0.001, 0.1)
-            last = now
+            pace.hz = Hub.frameRate()
+            val steps = pace.due(now / 1000.0)
             val cfg = Hub.cfg; val pc = cfg.of(Place.apps)
-            scene.bulbType = cfg.bulb; scene.layout(width, height, resources.displayMetrics.density, Hub.statusBarHeight(context), Hub.cornerRadius(context), pc)
-            scene.shared = ClipHost.shared()
-            scene.step(dt, Hub.gx, Hub.gy, pc, cfg)
+            scene.look(cfg); scene.layout(width, height, resources.displayMetrics.density, Hub.statusBarHeight(context), Hub.cornerRadius(context), pc)
+            scene.shared = ClipHost.shared(); Hub.dressEyes(scene); scene.readingsSeen = Hub.readings
+            repeat(steps) { scene.step(pace.dt, Hub.gx, Hub.gy, pc, cfg) }
             painter.canvas = canvas
             scene.draw(painter, pc, cfg, Hub.readings)
             painter.canvas = null
             placePads()
-            Hub.main.removeCallbacks(frame); Hub.main.postDelayed(frame, LightsWallpaper.FRAME_MS)
+            Hub.main.removeCallbacks(frame); Hub.main.postDelayed(frame, pace.delayMs(SystemClock.uptimeMillis() / 1000.0))
         }
     }
 

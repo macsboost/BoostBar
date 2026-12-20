@@ -9,17 +9,29 @@ The patterns are the desktop's: `lights/…/Engine.kt` is a line-for-line port o
 `Sources/BoostBar/Lights.swift`, and the self-test checks all nine against the numbers the Mac and Windows builds
 print in the **Holiday Lights Check** workflow.
 
-## What is in this version (0.4.1)
+## What is in this version (0.5.0)
 
 - **Home screen and lock screen**: a live wallpaper. Lights along the top or all round, wires on or off, snow.
 - **Over other apps**: off until chosen, each piece chosen separately. Touches pass through; Android limits such a
   layer to 80% strength. A notification stays up while it is on, with *Hide for an hour*.
 - **Lock screen**: same as home but dimmer with no eyes or meters, or set up on its own.
 - **Wall switch**: hold for a moment, then flick up (on) or down (off). Two quick taps also flip it.
-- **Eyes**: follow a touch, then the tilt; they droop when the internet is down.
-- **Network**: time chart or slim bar; an amber frame for a sign-in page, red for no internet.
-- **CPU speed**: a bar per core, a slim chart, or the boost gauge. Android does not let an app read how busy the
-  whole phone is, so this shows how fast each core is running between its slowest and fastest speed.
+- **Eyes**: the Mac's eyes, ported: the same look (shaded eyeballs, lids, pupil highlights, sweat drop, hearts and
+  dollar signs, the Santa hat in December) and the same eleven moods, set off by the phone's own signs (busy CPU,
+  battery, heat, no internet, the charger, a touch after a while, a fast swipe, the About page's tip). Each mood can
+  be switched off and tried in the preview; size, googly, blink and the hat are settings too.
+- **Network**: the Mac's graph (upload up and download down from a middle line, each half on its own scale) or
+  slim bar; an amber frame for a sign-in page, red for no internet.
+- **CPU speed**: the Mac's bar graph (with peak hold), slim bar or gauge, on the same Backdrop plate. Android does not
+  let an app read how busy the whole phone is, so this shows how fast each core is running between its slowest and
+  fastest speed.
+- **Bulbs**: the Mac's settings: Realistic or 8-bit retro, bulb type, warm-white, bulb size, glow, bulb glass,
+  transparency, spacing, droop and filament glow.
+- **ClipBridge sizes** follow the standard, as on the Mac and Windows: no size setting. Text and a picture up to
+  32 MB go at once; a bigger picture or files go when pasted (sending those from the phone comes with files support).
+  The phone takes copies up to 1 GB, as far as its memory and storage allow.
+- **Snow** moves 30 times a second (15 in battery saver), with Light/Medium/Heavy and its own switch; it can fall
+  over your own photo behind the lights.
 - **Tilt and knocks**, **sleigh bells** on a hard shake (recorded bells with the ClipBridge line by default, the
   sleigh bells alone, or your own sound file up to 30 seconds), **charging** animations.
 - **Long presses**: the eyes open MacsBoost's About page in the browser (Shop at Amazon and the energy drink tip live

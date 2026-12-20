@@ -8,7 +8,16 @@ interface Painter {
     fun circle(cx: Float, cy: Float, r: Float, argb: Int)
     fun oval(cx: Float, cy: Float, rx: Float, ry: Float, degrees: Float, argb: Int)
     fun rect(x: Float, y: Float, w: Float, h: Float, radius: Float, argb: Int)
+    fun polygon(pts: FloatArray, count: Int, argb: Int)                         // x0,y0,x1,y1,... filled
+    fun gradientOval(cx: Float, cy: Float, rx: Float, ry: Float, top: Int, bottom: Int)  // top-to-bottom shade
+    fun strokeOval(cx: Float, cy: Float, rx: Float, ry: Float, width: Float, argb: Int)
+    fun clipOval(cx: Float, cy: Float, rx: Float, ry: Float)                    // until unclip()
+    fun unclip()
+    fun text(s: String, cx: Float, cy: Float, size: Float, argb: Int)          // centred, heavy
 }
+
+/** Multiply a colour's alpha by k (0...1). */
+fun fade(argb: Int, k: Double): Int = if (k >= 0.999) argb else ((((argb ushr 24) * k.coerceIn(0.0, 1.0)).toInt() shl 24) or (argb and 0xFFFFFF))
 
 /** One place's lights, snow and bar: where everything is, how it moves, and how it is drawn.
  *  Sizes are in pixels; `dp` is the screen's pixels per dp. */
@@ -37,14 +46,28 @@ class Scene(seed: Long = 42) {
     var shared: LightEngine? = null
     /** The kind of bulb to lay out and draw (set from the settings before layout). */
     var bulbType = BulbType.c9
+    private var bulbScale = 1f; private var spacingScale = 1f; private var droop = 14f
+    /** Take the bulb settings that change the layout (type, size, spacing, droop). Call before layout(). */
+    fun look(cfg: LightsConfig) {
+        bulbType = cfg.bulb; bulbScale = (cfg.bulbSize / 100).toFloat(); spacingScale = (cfg.spacing / 100).toFloat(); droop = cfg.droop.toFloat()
+    }
+    private var heat = FloatArray(0)               // each bulb's glow as shown, for the filament's fade
+    private var pendingDt = 0.0                    // time stepped since the last drawing
+    // the CPU meter as shown: each core glides to its reading, with the peak-hold caps (as on the Mac)
+    private var coresShown = FloatArray(0); private var peaks = FloatArray(0); private var peakAt = DoubleArray(0)
+    private var avgShown = 0f; private var clock = 0.0
     var barBottom = 0f; private set
     private var fx = ""; private var fxT = 0.0; private var fxLevel = 0.0
-    private var blink = 0.0; private var nextBlink = 3.0; private var dizzy = 0.0
+    /** The googly eyes, as on the Mac (Eyes.kt). */
+    val eyes = Eyes()
+    /** The readings the eyes step with (the host sets them; draw() also keeps them). */
+    var readingsSeen = Readings()
+    private var tiltSeen = 0f
     private var leverAt = 1f                       // 1 up (on) ... 0 down (off), eased
 
     /** Lay the string out for a screen. `topInset` is the height of the status bar; `corner` the screen's corner radius. */
     fun layout(width: Int, height: Int, density: Float, topInset: Float, corner: Float, pc: Pieces) {
-        val key = "$width,$height,$density,$topInset,$corner,${pc.lights},${pc.bottom},${pc.wires},$bulbType"
+        val key = "$width,$height,$density,$topInset,$corner,${pc.lights},${pc.bottom},${pc.wires},$bulbType,$bulbScale,$spacingScale,$droop"
         if (key == laidOut) return
         laidOut = key
         w = width; h = height; dp = density; top = topInset
@@ -79,8 +102,8 @@ class Scene(seed: Long = 42) {
                 straight(width - x0, y0 + r, width - x0, yb, -1f, 0f)
             }
         }
-        val spacing = bulbType.spacing * dp; val span = 27 * dp * 4
-        val sag = if (pc.wires && bulbType != BulbType.strip) 7 * dp else 0f
+        val spacing = bulbType.spacing * dp * bulbScale * spacingScale; val span = 27 * dp * 4 * spacingScale
+        val sag = if (pc.wires && bulbType != BulbType.strip) droop / 2 * dp else 0f
         val list = ArrayList<Bulb>()
         wire = FloatArray(pts.size * 2); wirePts = 0
         var s = 0f; var next = spacing / 2
@@ -98,6 +121,7 @@ class Scene(seed: Long = 42) {
             }
         }
         bulbs = list
+        heat = FloatArray(list.size)
         engine.resize(list.size)
         flakes.clear()
     }
@@ -105,11 +129,19 @@ class Scene(seed: Long = 42) {
     /** A hard shake or a knock: the bulbs swing. */
     fun knock(strength: Float) {
         for (b in bulbs) b.vel += ((rnd.next() - 0.5) * 2 * strength * 600).toFloat()
-        if (strength > 0.6f) dizzy = 2.5
+        if (strength > 0.6f) eyes.dizzy = 2.5
     }
 
     /** "plug" (fill to the level), "unplug" (drain), "full", "low", "jingle" (sleigh bells). level is 0...1. */
-    fun effect(name: String, level: Double = 0.0) { fx = name; fxT = 0.0; fxLevel = level }
+    fun effect(name: String, level: Double = 0.0) {
+        // the eyes' own moments (a tip, a big download done, a startle) are moods, not light shows
+        when (name) {
+            "hearts" -> { eyes.trigger(Emotion.hearts, 5.0); return }
+            "happy" -> { eyes.trigger(Emotion.happy, 4.0); return }
+            "startled" -> { eyes.trigger(Emotion.startled, 0.9); return }
+        }
+        fx = name; fxT = 0.0; fxLevel = level
+    }
 
     /** Move everything on by dt seconds. gx, gy: which way is down on the screen (0, 1 with the phone upright). */
     fun step(dt: Double, gx: Float, gy: Float, pc: Pieces, cfg: LightsConfig) {
@@ -118,18 +150,23 @@ class Scene(seed: Long = 42) {
         if (fx.isNotEmpty()) { fxT += dt; if (fxT > FX_SECONDS[fx] ?: 3.0) fx = "" }
         val target = Math.toDegrees(Math.atan2(gx.toDouble(), gy.toDouble())).toFloat().coerceIn(-70f, 70f)
         val f = dt.toFloat()
+        pendingDt += dt; clock += dt
+        stepCpu(dt, pc)
         for (b in bulbs) {
             if (!b.fixedAngle.isNaN()) { b.angle = b.fixedAngle; continue }
             b.vel += ((target - b.angle) * 38f - b.vel * 3.2f) * f              // a pendulum pulled toward down, damped
             b.angle = (b.angle + b.vel * f).coerceIn(-150f, 150f)
         }
-        blink -= dt; nextBlink -= dt; dizzy = Math.max(0.0, dizzy - dt)
-        if (nextBlink <= 0) { blink = 0.14; nextBlink = 2.5 + rnd.next() * 4 }
+        tiltSeen = gx
+        val tr = eyes.travel()
+        eyes.step(dt, readingsSeen, tr[0], tr[1], tiltSeen)
         leverAt += ((if (cfg.power) 1f else 0f) - leverAt) * Math.min(1f, f * 18)
         // snow: falls by its depth, blown by the tilt
-        val snowing = pc.snow && cfg.power
+        val snowing = cfg.snowing(pc)
         if (snowing && w > 0) {
-            val want = Math.min(220, (w.toLong() * h / (dp * dp) / 2600).toInt())
+            val amount = when (cfg.snowAmount) { 1 -> 0.5; 3 -> 1.8; else -> 1.0 }
+            val want = Math.min(400, (w.toLong() * h / (dp * dp) / 2600 * amount).toInt())
+            while (flakes.size > want) flakes.removeAt(flakes.size - 1)
             while (flakes.size < want) flakes.add(Flake((rnd.next() * w).toFloat(), (rnd.next() * h).toFloat(),
                 (1.2 + rnd.next() * 2.2).toFloat() * dp, (0.35 + rnd.next() * 0.65).toFloat(), (rnd.next() * 6.28).toFloat()))
         }
@@ -142,6 +179,28 @@ class Scene(seed: Long = 42) {
             if (k.y > h + 4 * dp) { if (snowing) { k.y = -4 * dp; k.x = (rnd.next() * w).toFloat() } else it.remove() }
             else if (k.x < -6 * dp) k.x = w + 5 * dp else if (k.x > w + 6 * dp) k.x = -5 * dp
         }
+    }
+
+    /** Readings for the CPU meter, set by the app each second. */
+    var cpuIn = FloatArray(0)
+
+    /** The Mac's CPU meter motion (AppDelegate.cpuStep): each core glides toward its reading (about two-thirds of the
+     *  one-second reading interval), and in the bar graph a cap holds each core's peak for 1.5 s, then falls at 90% of
+     *  the meter a second. */
+    private fun stepCpu(dt: Double, pc: Pieces) {
+        val k = (1 - Math.exp(-dt / 0.65)).toFloat()
+        val src = cpuIn
+        if (coresShown.size != src.size) { coresShown = src.copyOf(); peaks = src.copyOf(); peakAt = DoubleArray(src.size) { clock } }
+        var sum = 0f
+        for (i in src.indices) {
+            coresShown[i] += (src[i].coerceIn(0f, 1f) - coresShown[i]) * k
+            sum += coresShown[i]
+            if (pc.cpu == 1) {
+                if (coresShown[i] >= peaks[i]) { peaks[i] = coresShown[i]; peakAt[i] = clock }
+                else if (clock - peakAt[i] > 1.5) peaks[i] = Math.max(coresShown[i], peaks[i] - 0.9f * dt.toFloat())
+            }
+        }
+        avgShown = if (src.isEmpty()) 0f else sum / src.size
     }
 
     private fun bulbColor(i: Int, n: Int, power: Boolean): Pair<LRGB, Double> {
@@ -169,51 +228,97 @@ class Scene(seed: Long = 42) {
         return Pair(l.c, l.b)
     }
 
+    /** Warm-white bulbs: a fourth, warm white light inside each bulb makes the white (as the Mac's RGBW bulbs). */
+    private fun warm(c: LRGB): LRGB {
+        val m = Math.min(c.r, Math.min(c.g, c.b))
+        if (m < 150) return c
+        val k = ((m - 150) / 105.0).coerceIn(0.0, 1.0)
+        return LRGB(c.r + (255 - c.r) * k, c.g + (214 - c.g) * k, c.b + (150 - c.b) * k)
+    }
+
     fun draw(p: Painter, pc: Pieces, cfg: LightsConfig, r: Readings) {
+        readingsSeen = r
+        eyes.size = cfg.eyeSize; eyes.googly = cfg.googly; eyes.blinks = cfg.eyeBlink; eyes.santa = cfg.santa
+        eyes.emotions = Emotion.values().filter { cfg.moodOn(it) }.toMutableSet()
         val power = cfg.power
         val bright = pc.brightness
         for (k in flakes) p.circle(k.x, k.y, k.size * (0.6f + 0.4f * k.depth), ((70 + 170 * k.depth).toInt() shl 24) or 0xFFFFFF)
+        val dt = pendingDt; pendingDt = 0.0
+        cpuIn = r.cores
         if (pc.lights != 0) {
             val t = bulbType
+            val sc = bulbScale
+            val vis = 1 - cfg.transparency / 100                       // Transparency: the whole string
+            val glowK = cfg.glow / 70                                   // Glow: the halo's size and strength (70% is normal)
+            val glassK = (0.25 + 0.75 * cfg.glass / 100) / (0.25 + 0.75 * 0.85)   // Bulb glass: 85% is normal
             if (t == BulbType.strip && wirePts > 1) {                       // the strip itself: a flat dark tape
-                p.polyline(wire, wirePts, 6.5f * dp, 0xFF101A14.toInt())
-                p.polyline(wire, wirePts, 4.5f * dp, 0xFF1E2E24.toInt())
+                p.polyline(wire, wirePts, 6.5f * dp * sc, fade(0xFF101A14.toInt(), vis))
+                p.polyline(wire, wirePts, 4.5f * dp * sc, fade(0xFF1E2E24.toInt(), vis))
             } else if (pc.wires && wirePts > 1) {
-                p.polyline(wire, wirePts, 2.2f * dp, 0xFF14251B.toInt())
-                p.polyline(wire, wirePts, 1.0f * dp, 0xFF2F5A40.toInt())
+                p.polyline(wire, wirePts, 2.2f * dp, fade(0xFF14251B.toInt(), vis))
+                p.polyline(wire, wirePts, 1.0f * dp, fade(0xFF2F5A40.toInt(), vis))
             }
             val n = bulbs.size
-            val socket = Math.min(4.5f, t.hang * 0.5f) * dp
+            if (heat.size != n) heat = FloatArray(n)
+            val socket = Math.min(4.5f, t.hang * 0.5f) * dp * sc
+            val instant = t == BulbType.led || t == BulbType.strip || cfg.filament < 0.01
             for ((i, b) in bulbs.withIndex()) {
-                val (c, lit0) = bulbColor(i, n, power)
-                val lit = (lit0 * bright).coerceIn(0.0, 1.0)
+                var (c, lit0) = bulbColor(i, n, power)
+                if (cfg.warmWhite) c = warm(c)
+                val target = (lit0 * bright).coerceIn(0.0, 1.0).toFloat()
+                // Filament glow: a bulb that goes off fades over the filament time, reddening; it lights a third as long
+                if (instant || dt <= 0) heat[i] = if (instant) target else heat[i]
+                else if (target >= heat[i]) heat[i] += (target - heat[i]) * Math.min(1.0, dt / (cfg.filament / 3)).toFloat()
+                else heat[i] = target + (heat[i] - target) * Math.exp(-dt / cfg.filament).toFloat()
+                val lit = heat[i].toDouble()
+                if (!instant && lit > target + 0.02) {
+                    val red = ((lit - target) / Math.max(lit, 0.01)).coerceIn(0.0, 1.0) * 0.6
+                    c = LRGB(c.r + (255 - c.r) * red, c.g * (1 - red * 0.6), c.b * (1 - red * 0.9))
+                }
                 val a = Math.toRadians(b.angle.toDouble())
                 val dx = Math.sin(a).toFloat(); val dy = Math.cos(a).toFloat()
                 // icicles: drops of three lengths, each on its own little wire
-                val len = (t.hang + (if (t == BulbType.icicle) (i * 7 % 3) * 7f else 0f)) * dp
+                val len = (t.hang + (if (t == BulbType.icicle) (i * 7 % 3) * 7f else 0f)) * dp * sc
                 val cx = b.ax + dx * len; val cy = b.ay + dy * len
-                if (lit > 0.03) {
-                    p.circle(cx, cy, 15 * dp * t.halo, c.argb(1.0, (34 * lit).toInt()))
-                    p.circle(cx, cy, 9.5f * dp * t.halo, c.argb(1.0, (70 * lit).toInt()))
+                if (lit > 0.03 && glowK > 0.01) {
+                    p.circle(cx, cy, (15 * dp * t.halo * sc * Math.sqrt(glowK)).toFloat(), c.argb(1.0, (34 * lit * Math.min(1.5, glowK) * vis).toInt().coerceIn(0, 255)))
+                    p.circle(cx, cy, (9.5f * dp * t.halo * sc * Math.sqrt(glowK)).toFloat(), c.argb(1.0, (70 * lit * Math.min(1.5, glowK) * vis).toInt().coerceIn(0, 255)))
                 }
+                if (cfg.retro) { retroBulb(p, t, cx, cy, sc, c, lit, glassK, vis); continue }
                 when (t) {
                     BulbType.strip -> {                                     // a square LED on the tape
-                        p.rect(cx - t.rx * dp, cy - t.ry * dp, 2 * t.rx * dp, 2 * t.ry * dp, 0.6f * dp, c.argb(0.3 + 0.7 * lit))
-                        if (lit > 0.3) p.circle(cx, cy, 1.2f * dp, blend(c, lit))
+                        p.rect(cx - t.rx * dp * sc, cy - t.ry * dp * sc, 2 * t.rx * dp * sc, 2 * t.ry * dp * sc, 0.6f * dp, c.argb(((0.3 + 0.7 * lit) * vis).coerceIn(0.0, 1.0)))
+                        if (lit > 0.3) p.circle(cx, cy, 1.2f * dp * sc, fade(blend(c, lit), vis))
                     }
                     else -> {
-                        if (t == BulbType.icicle) p.line(b.ax, b.ay, cx - dx * 2 * dp, cy - dy * 2 * dp, 0.9f * dp, 0xFF2F5A40.toInt())
-                        val sx = if (t == BulbType.icicle) cx - dx * (t.ry + 1.5f) * dp else b.ax
-                        val sy = if (t == BulbType.icicle) cy - dy * (t.ry + 1.5f) * dp else b.ay
-                        p.line(sx, sy, sx + dx * socket, sy + dy * socket, (if (t == BulbType.c9 || t == BulbType.globe) 4.2f else 3f) * dp * Math.max(0.6f, t.halo), 0xFF1D3326.toInt())  // the socket
-                        p.oval(cx, cy, t.rx * dp, t.ry * dp, -b.angle, c.argb(0.24 + 0.76 * lit))                     // the glass
-                        if (lit > 0.3) p.oval(cx, cy, t.rx * 0.5f * dp, t.ry * 0.56f * dp, -b.angle, blend(c, lit))    // the hot core
-                        if (t.rx > 2.5f) p.circle(cx - t.rx * 0.33f * dp, cy - t.ry * 0.31f * dp, Math.max(0.6f, t.rx * 0.26f) * dp, ((60 + 120 * lit).toInt() shl 24) or 0xFFFFFF)  // the highlight
+                        if (t == BulbType.icicle) p.line(b.ax, b.ay, cx - dx * 2 * dp * sc, cy - dy * 2 * dp * sc, 0.9f * dp, fade(0xFF2F5A40.toInt(), vis))
+                        val sx = if (t == BulbType.icicle) cx - dx * (t.ry + 1.5f) * dp * sc else b.ax
+                        val sy = if (t == BulbType.icicle) cy - dy * (t.ry + 1.5f) * dp * sc else b.ay
+                        p.line(sx, sy, sx + dx * socket, sy + dy * socket, (if (t == BulbType.c9 || t == BulbType.globe) 4.2f else 3f) * dp * sc * Math.max(0.6f, t.halo), fade(0xFF1D3326.toInt(), vis))  // the socket
+                        p.oval(cx, cy, t.rx * dp * sc, t.ry * dp * sc, -b.angle, c.argb(((0.24 * glassK + 0.76 * lit) * vis).coerceIn(0.0, 1.0)))   // the glass
+                        if (lit > 0.3) p.oval(cx, cy, t.rx * 0.5f * dp * sc, t.ry * 0.56f * dp * sc, -b.angle, fade(blend(c, lit), vis))         // the hot core
+                        if (t.rx > 2.5f) p.circle(cx - t.rx * 0.33f * dp * sc, cy - t.ry * 0.31f * dp * sc, Math.max(0.6f, t.rx * 0.26f) * dp * sc, fade(((60 + 120 * lit).toInt() shl 24) or 0xFFFFFF, vis * Math.min(1.0, glassK)))  // the highlight
                     }
                 }
             }
         }
         drawBar(p, pc, cfg, r)
+    }
+
+    /** The 8-bit retro style: the bulb as square pixels on a grid, upright, with a pixel socket. */
+    private fun retroBulb(p: Painter, t: BulbType, cx: Float, cy: Float, sc: Float, c: LRGB, lit: Double, glassK: Double, vis: Double) {
+        val px = Math.max(1.2f, 1.5f * sc) * dp
+        val rx = t.rx * dp * sc; val ry = t.ry * dp * sc
+        val cols = Math.max(2, Math.round(2 * rx / px)); val rows = Math.max(2, Math.round(2 * ry / px))
+        val x0 = Math.round((cx - cols * px / 2) / px) * px; val y0 = Math.round((cy - rows * px / 2) / px) * px
+        val glass = c.argb(((0.3 * glassK + 0.7 * lit) * vis).coerceIn(0.0, 1.0))
+        val core = fade(blend(c, lit), vis)
+        for (j in 0 until rows) for (k in 0 until cols) {
+            val u = (k + 0.5) / cols * 2 - 1; val v = (j + 0.5) / rows * 2 - 1
+            if (u * u + v * v > 1.05) continue
+            p.rect(x0 + k * px, y0 + j * px, px, px, 0f, if (lit > 0.3 && u * u + v * v < 0.3) core else glass)
+        }
+        if (t != BulbType.strip) p.rect(x0 + (cols / 2 - 1) * px, y0 - px, 2 * px, px, 0f, fade(0xFF1D3326.toInt(), vis))   // the socket
     }
 
     private fun blend(c: LRGB, lit: Double): Int {
@@ -226,13 +331,18 @@ class Scene(seed: Long = 42) {
         switchRect.fill(0f); clipRect.fill(0f); eyesRect.fill(0f); barRect.fill(0f); barBottom = 0f
         if (!pc.bar) return
         val dp = this.dp * cfg.barSize.toFloat().coerceIn(0.6f, 1.8f)        // the bar's own size, set in the app
+        barScaleNow = cfg.barSize.toFloat().coerceIn(0.6f, 1.8f)
         val hgt = 24 * dp; val gap = 9 * dp; val pad = 8 * dp
         val wSw = if (pc.sw) 14 * dp else 0f
-        val wEyes = if (pc.eyes) 26 * dp else 0f
-        val wNet = when (pc.net) { 1 -> 46 * dp; 2 -> 30 * dp; else -> 0f }
-        val cores = Math.max(1, r.cores.size)
-        val wCpu = when (pc.cpu) { 1 -> cores * 4.5f * dp + 4 * dp; 2 -> 40 * dp; 3 -> 28 * dp; else -> 0f }
-        val wClip = if (pc.clip) 14 * dp else 0f
+        val wEyes = if (pc.eyes) eyes.width() * dp else 0f
+        // the Mac's meter sizes (StatusGraphView): the network graph 30, a slim bar 6, the gauge 27, and the bar graph
+        // one bar per core at 4 (up to 8 cores), 3 (up to 12) or 2 points apart, plus 1
+        val wNet = when (pc.net) { 1 -> 30 * dp; 2 -> 6 * dp; else -> 0f }
+        val cores = Math.max(1, coresShown.size)
+        val pitch = (if (cores > 12) 2 else if (cores > 8) 3 else 4) * dp
+        val wCpu = when (pc.cpu) { 1 -> cores * pitch + 1 * dp; 2 -> 6 * dp; 3 -> 27 * dp; else -> 0f }
+        val showClip = pc.clip && r.clipOn
+        val wClip = if (showClip) 14 * dp else 0f
         val parts = listOf(wSw, wEyes, wNet, wCpu, wClip).filter { it > 0 }
         val total = parts.sum() + gap * (parts.size - 1) + pad * 2
         val y = top + (if (pc.lights != 0) ((if (pc.wires) 30 else 16) + (if (bulbType == BulbType.icicle) 14 else 0)) * this.dp else 4 * this.dp)
@@ -256,64 +366,73 @@ class Scene(seed: Long = 42) {
         }
         if (pc.eyes) {
             eyesRect[0] = x - 6 * dp; eyesRect[1] = y - 10 * dp; eyesRect[2] = x + wEyes + 6 * dp; eyesRect[3] = y + hgt + 10 * dp
-            val sad = r.online == 2
-            for (e in 0..1) {
-                val ex = x + 6.5f * dp + e * 13 * dp
-                val closed = blink > 0
-                p.oval(ex, cy, 5.6f * dp, if (closed) 1.2f * dp else 7.2f * dp, 0f, 0xFFFFFFFF.toInt())
-                if (!closed) {
-                    var lx = r.lookX; var ly = r.lookY
-                    if (dizzy > 0) { lx = Math.cos(dizzy * 14 + e).toFloat(); ly = Math.sin(dizzy * 14 + e).toFloat() }
-                    if (sad) ly = 0.8f
-                    p.circle(ex + lx * 2.4f * dp, cy + ly * 3.2f * dp, 2.6f * dp, 0xFF111111.toInt())
-                    if (sad) p.line(ex - 6 * dp, cy - 5.75f * dp - e * 3.5f * dp, ex + 6 * dp, cy - 5.75f * dp + e * 3.5f * dp, 3.2f * dp, 0xFF0F1318.toInt())   // drooping lids
-                }
-            }
+            eyes.draw(p, x, y, hgt, dp)
             x += wEyes + gap
         }
+        // the meters, drawn as the Mac draws them; each sits 3 points in from the bar's top and bottom
+        val my = y + 3 * dp; val mh = hgt - 6 * dp
         if (pc.net != 0) {
-            val frame = when (r.online) { 2 -> 0xFFFF4040.toInt(); 1 -> 0xFFFFB300.toInt(); else -> 0 }
-            if (frame != 0) {                      // no internet: the meter's frame turns red (amber for a sign-in page)
-                p.rect(x - 3 * dp, y + 2 * dp, wNet + 6 * dp, hgt - 4 * dp, 4 * dp, (frame and 0xFFFFFF) or 0x55000000)
-                p.rect(x - 2 * dp, y + 3 * dp, wNet + 4 * dp, hgt - 6 * dp, 3 * dp, 0xFF0F1318.toInt())
-            }
+            val gx = if (pc.net == 1) x else x + 0.5f * dp
+            val gw = if (pc.net == 1) wNet else wNet - 1 * dp
+            val alarm = when (r.online) { 2 -> 0xFFFF3B30.toInt(); 1 -> 0xFFFFB300.toInt(); else -> 0 }
+            if (alarm != 0) p.rect(gx - 2 * dp, my - 3 * dp, gw + 4 * dp, mh + 6 * dp, 3 * dp, fade(alarm, 0.45))     // the glow outside
+            plate(p, cfg, gx, my, gw, mh)
+            val ink = ink(cfg)
+            val mid = my + mh / 2; val half = mh / 2 - 0.5f * dp
             if (pc.net == 1) {
-                chart(p, r.down, x, y + 5 * dp, wNet, hgt - 10 * dp, 0xFF46A0FF.toInt())
-                chart(p, r.up, x, y + 5 * dp, wNet, hgt - 10 * dp, 0xFF5BE08C.toInt())
+                // a bar a second for the last 30 seconds: upload up from the middle line, download down, each half
+                // scaled to its own peak (never below 2 KB/s, so idle noise isn't magnified)
+                val n = r.upBps.size; val bw = gw / n
+                val maxUp = Math.max(r.upBps.maxOrNull() ?: 0.0, 2000.0); val maxDown = Math.max(r.downBps.maxOrNull() ?: 0.0, 2000.0)
+                for (i in 0 until n) {
+                    val u = r.upBps[i]; val d = r.downBps[i]
+                    if (u > 0) { val bh = Math.max((u / maxUp).toFloat() * half, 0.5f * dp); p.rect(gx + i * bw, mid - 0.5f * dp - bh, bw, bh, 0f, UP) }
+                    if (d > 0) { val bh = Math.max((d / maxDown).toFloat() * half, 0.5f * dp); p.rect(gx + i * bw, mid + 0.5f * dp, bw, bh, 0f, DOWN) }
+                }
+                p.rect(gx, mid - 0.5f * dp, gw, 1 * dp, 0f, fade(ink, 0.35))
             } else {
-                val d = r.down[r.down.size - 1]; val u = r.up[r.up.size - 1]
-                p.rect(x, cy - 5 * dp, wNet, 4 * dp, 2 * dp, 0xFF2A313C.toInt()); p.rect(x, cy - 5 * dp, Math.max(2 * dp, wNet * d), 4 * dp, 2 * dp, 0xFF46A0FF.toInt())
-                p.rect(x, cy + 1 * dp, wNet, 4 * dp, 2 * dp, 0xFF2A313C.toInt()); p.rect(x, cy + 1 * dp, Math.max(2 * dp, wNet * u), 4 * dp, 2 * dp, 0xFF5BE08C.toInt())
+                // the slim bar: upload up from a black middle line, download down, each on a log scale from 1 KB/s
+                // (nothing) to 1 GB/s (the full half)
+                fun level(v: Double) = (Math.log10(Math.max(v, 1000.0) / 1000) / 6).coerceIn(0.0, 1.0).toFloat()
+                val lu = level(r.upBps[r.upBps.size - 1]); val ld = level(r.downBps[r.downBps.size - 1])
+                if (lu > 0) { val bh = Math.max(1 * dp, half * lu); p.rect(gx, mid - 0.5f * dp - bh, gw, bh, 0f, UP) }
+                if (ld > 0) p.rect(gx, mid + 0.5f * dp, gw, Math.max(1 * dp, half * ld), 0f, DOWN)
+                p.rect(gx, mid - 0.5f * dp, gw, 1 * dp, 0f, 0xFF000000.toInt())
+            }
+            if (alarm != 0) {                       // no internet: the red frame on the meter's edge (amber: a sign-in page)
+                p.rect(gx, my, gw, 1 * dp, 0f, alarm); p.rect(gx, my + mh - 1 * dp, gw, 1 * dp, 0f, alarm)
+                p.rect(gx, my, 1 * dp, mh, 0f, alarm); p.rect(gx + gw - 1 * dp, my, 1 * dp, mh, 0f, alarm)
             }
             x += wNet + gap
         }
         if (pc.cpu != 0) {
-            val base = y + hgt - 5 * dp; val full = hgt - 10 * dp
+            val light = cfg.plate > 0.35
             when (pc.cpu) {
-                1 -> {                             // the bar graph: a bar per core
-                    p.line(x, base + 0.5f * dp, x + wCpu, base + 0.5f * dp, 1f * dp, 0xFF4A5362.toInt())
+                1 -> {                             // the spectrum analyzer: one slim bar per core, with peak-hold caps
+                    plate(p, cfg, x, my, wCpu, mh, well = false)
+                    val ink = ink(cfg)
                     for (i in 0 until cores) {
-                        val v = if (r.cores.isEmpty()) 0f else r.cores[i].coerceIn(0f, 1f)
-                        val bh = Math.max(1.5f * dp, full * v)
-                        p.rect(x + 2 * dp + i * 4.5f * dp, base - bh, 3.2f * dp, bh, 0.6f * dp, if (v > 0.8f) 0xFFFFB300.toInt() else 0xFF5BE08C.toInt())
+                        val v = if (i < coresShown.size) coresShown[i].coerceIn(0f, 1f) else 0f
+                        val sx = x + i * pitch + 0.5f * dp; val sw = pitch - 1 * dp
+                        p.rect(sx, my, sw, mh, 0f, fade(ink, 0.14))
+                        val bh = Math.max(1 * dp, mh * v)
+                        p.rect(sx, my + mh - bh, sw, bh, 0f, boostColor(v.toDouble(), light))
+                        if (i < peaks.size && peaks[i] > v + 0.03f) {
+                            val py = my + mh - mh * Math.min(1f, peaks[i])
+                            p.rect(sx, Math.max(my, py), sw, 1 * dp, 0f, fade(ink, 0.9))
+                        }
                     }
                 }
-                2 -> chart(p, r.cpuHistory, x, y + 5 * dp, wCpu, full, 0xFF5BE08C.toInt())
-                else -> {                          // the boost gauge: a dial with a needle
-                    val gx = x + wCpu / 2; val gy = base + 1 * dp; val rad = 12 * dp
-                    for (k in 0..8) {
-                        val a = Math.PI * (1 + k / 8.0)
-                        p.circle(gx + (Math.cos(a) * rad).toFloat(), gy + (Math.sin(a) * rad).toFloat(), 0.9f * dp, if (k >= 7) 0xFFFF4040.toInt() else 0xFFB9C2CF.toInt())
-                    }
-                    val v = r.cpuHistory[r.cpuHistory.size - 1]
-                    val a = Math.PI * (1 + v)
-                    p.line(gx, gy, gx + (Math.cos(a) * rad * 0.9).toFloat(), gy + (Math.sin(a) * rad * 0.9).toFloat(), 1.6f * dp, 0xFFFFB300.toInt())
-                    p.circle(gx, gy, 1.8f * dp, 0xFFFFFFFF.toInt())
+                2 -> {                             // one slim bar in the boost colours
+                    plate(p, cfg, x + 0.5f * dp, my, wCpu - 1 * dp, mh)
+                    val bh = Math.max(1 * dp, mh * avgShown.coerceIn(0f, 1f))
+                    p.rect(x + 0.5f * dp, my + mh - bh, wCpu - 1 * dp, bh, 0f, boostColor(avgShown.toDouble(), light))
                 }
+                else -> gauge(p, cfg, x, y, wCpu, hgt, avgShown.toDouble(), dp)
             }
             x += wCpu + gap
         }
-        if (pc.clip) {                             // ClipBridge's paperclip, the desktop's shape
+        if (showClip) {                            // ClipBridge's paperclip, the desktop's shape
             val u = 0.75f * dp; val ox = x + wClip / 2 - 12 * u; val oy = cy - 12 * u
             clipRect[0] = x - 8 * dp; clipRect[1] = y - 10 * dp; clipRect[2] = x + wClip + 8 * dp; clipRect[3] = y + hgt + 10 * dp
             val col = when (r.clip) { 1 -> 0xFFFFFFFF.toInt(); 2 -> 0xFFB9C2CF.toInt(); else -> 0xFF6B7584.toInt() }
@@ -340,6 +459,70 @@ class Scene(seed: Long = 42) {
 
     private val clipPts = FloatArray(80)
 
+    /** The meters' ink: near white on a dark backdrop, near black on a light one (> 0.35). */
+    private fun ink(cfg: LightsConfig): Int = if (cfg.plate > 0.35) 0xFF1A1A1A.toInt() else 0xFFF2F2F2.toInt()
+
+    /** The rounded plate a chart-style meter sits on (black or white at the Backdrop's strength, 1.5 larger, radius 3),
+     *  and the meter's well: the ink at 14%. */
+    private fun plate(p: Painter, cfg: LightsConfig, x: Float, y: Float, w: Float, h: Float, well: Boolean = true) {
+        val d = dp * barScaleNow
+        if (Math.abs(cfg.plate) > 0.001) {
+            val strength = Math.min(1.0, Math.abs(cfg.plate))
+            p.rect(x - 1.5f * d, y - 1.5f * d, w + 3 * d, h + 3 * d, 3 * d, fade(if (cfg.plate < 0) 0xFF000000.toInt() else 0xFFFFFFFF.toInt(), strength * 0.7))
+        }
+        if (well) p.rect(x, y, w, h, 0f, fade(ink(cfg), 0.14))
+    }
+    private var barScaleNow = 1f
+
+    /** The boost colours: green, yellow-green, yellow, orange, red; deepened on a light backdrop. */
+    private fun boostColor(v: Double, light: Boolean): Int {
+        val x = v.coerceIn(0.0, 1.0)
+        var i = 1
+        while (i < BOOST.size - 1 && BOOST[i][0] < x) i++
+        val a = BOOST[i - 1]; val b = BOOST[i]
+        val k = ((x - a[0]) / (b[0] - a[0])).coerceIn(0.0, 1.0)
+        var r = a[1] + (b[1] - a[1]) * k; var g = a[2] + (b[2] - a[2]) * k; var bl = a[3] + (b[3] - a[3]) * k
+        if (light) { r *= 0.80; g *= 0.66; bl *= 0.62 }
+        return (0xFF shl 24) or (r.toInt().coerceIn(0, 255) shl 16) or (g.toInt().coerceIn(0, 255) shl 8) or bl.toInt().coerceIn(0, 255)
+    }
+
+    /** The Mac's half-round boost gauge: a crescent from 9 o'clock over the top to 3 o'clock that thickens toward
+     *  full, cut by gaps, lit up to the needle in the boost colours; a dome plate behind; the needle and hub in the ink. */
+    private val gPts = FloatArray(64)
+    private fun gauge(p: Painter, cfg: LightsConfig, rx: Float, ry: Float, rw: Float, rh: Float, value: Double, d: Float) {
+        val x = value.coerceIn(0.0, 1.0)
+        val light = cfg.plate > 0.35; val ink = ink(cfg)
+        val cx = rx + rw / 2; val cy = ry + rh / 2 + 5.5f * d
+        val R = Math.min(rw / 2 - 0.5f * d, rh - 8 * d)
+        fun ang(t: Double) = Math.toRadians(180 - 180 * t)
+        if (Math.abs(cfg.plate) > 0.001) {                    // the dome: round over the top, a short foot under the hub
+            val pr = R + 1.6f * d; val foot = 3.4f * d
+            var n = 0
+            for (k in 0..20) { val a = Math.PI - Math.PI * k / 20; gPts[n * 2] = cx + (Math.cos(a) * pr).toFloat(); gPts[n * 2 + 1] = cy - (Math.sin(a) * pr).toFloat(); n++ }
+            gPts[n * 2] = cx + pr; gPts[n * 2 + 1] = cy + foot; n++
+            gPts[n * 2] = cx - pr; gPts[n * 2 + 1] = cy + foot; n++
+            p.polygon(gPts, n, fade(if (cfg.plate < 0) 0xFF000000.toInt() else 0xFFFFFFFF.toInt(), Math.min(1.0, Math.abs(cfg.plate)) * 0.7))
+        }
+        val gaps = doubleArrayOf(0.16, 0.36, 0.56, 0.74, 0.88)
+        val n = 60
+        for (i in 0 until n) {
+            val t0 = i.toDouble() / n; val t1 = (i + 1).toDouble() / n; val tm = (t0 + t1) / 2
+            if (gaps.any { Math.abs(tm - it) < 0.02 }) continue
+            val wd = (1.6 + 3.4 * Math.pow(tm, 1.35)).toFloat() * d
+            val a0 = ang(t0); val a1 = ang(t1) + Math.toRadians(0.6)
+            var k = 0
+            for (j in 0..2) { val a = a0 + (a1 - a0) * j / 2; gPts[k * 2] = cx + (Math.cos(a) * R).toFloat(); gPts[k * 2 + 1] = cy - (Math.sin(a) * R).toFloat(); k++ }
+            for (j in 2 downTo 0) { val a = a0 + (a1 - a0) * j / 2; gPts[k * 2] = cx + (Math.cos(a) * (R - wd)).toFloat(); gPts[k * 2 + 1] = cy - (Math.sin(a) * (R - wd)).toFloat(); k++ }
+            p.polygon(gPts, k, if (tm <= x + 0.002) boostColor(tm, light) else fade(ink, if (light) 0.2 else 0.24))
+        }
+        val a = ang(x); val len = R - 1.5f * d
+        val tipX = cx + (Math.cos(a) * len).toFloat(); val tipY = cy - (Math.sin(a) * len).toFloat()
+        val sx = (-Math.sin(a) * 1.1).toFloat() * d; val sy = (-Math.cos(a) * 1.1).toFloat() * d
+        gPts[0] = cx + sx; gPts[1] = cy + sy; gPts[2] = tipX; gPts[3] = tipY; gPts[4] = cx - sx; gPts[5] = cy - sy
+        p.polygon(gPts, 3, ink)
+        p.circle(cx, cy, 1.8f * d, ink)
+    }
+
     private val chartPts = FloatArray(80)
     private fun chart(p: Painter, v: FloatArray, x: Float, y: Float, cw: Float, ch: Float, argb: Int) {
         for (i in v.indices) { chartPts[i * 2] = x + cw * i / (v.size - 1); chartPts[i * 2 + 1] = y + ch - ch * v[i].coerceIn(0f, 1f) }
@@ -347,6 +530,10 @@ class Scene(seed: Long = 42) {
     }
 
     companion object {
+        const val UP = 0xFF56BE37.toInt()                 // the Mac's MacsBoost Green preset: upload Boost Green
+        const val DOWN = 0xFF74FB4C.toInt()               // download Lime
+        val BOOST = arrayOf(doubleArrayOf(0.0, 62.0, 220.0, 64.0), doubleArrayOf(0.28, 196.0, 236.0, 34.0), doubleArrayOf(0.45, 250.0, 214.0, 20.0),
+            doubleArrayOf(0.66, 250.0, 128.0, 22.0), doubleArrayOf(0.82, 236.0, 34.0, 40.0), doubleArrayOf(1.0, 236.0, 30.0, 42.0))
         val FX_SECONDS = mapOf("plug" to 4.5, "unplug" to 1.2, "full" to 3.0, "low" to 3.0, "jingle" to 1.8)
     }
 }
