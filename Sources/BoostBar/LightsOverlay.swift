@@ -736,7 +736,11 @@ final class LightsController {
             }
         }
         // Reduce Motion: the pattern holds still (the stream, DMX and the gauge still show what they're sent)
-        if source == .pattern { if !reduceMotion { engine.step(d) }; frameLeds = engine.leds }
+        // in step with the other machines (LightsSync): every machine shows the same string, worked out from UTC
+        // time and the shared settings
+        LightsSyncHost.shared.tick()
+        if source == .pattern, LightPrefs.source == .pattern, !reduceMotion, LightsSyncHost.shared.fill(&frameLeds) {}
+        else if source == .pattern { if !reduceMotion { engine.step(d) }; frameLeds = engine.leds }
 
         if LightPrefs.physics, !reduceMotion { if swing(d) { moved = true } } else { for disp in displays { disp.scene.stillSwing() } }
         if LightPrefs.openRGB {

@@ -156,6 +156,22 @@ namespace BoostBar
             portmap = new PortMapper(Engine, Engine.ListenPort);
             Engine.PortMap = portmap;
             Engine.Log(new D { ["what"] = "started", ["note"] = "ClipBridge in BoostBar " + Application.ProductVersion + ", " + Environment.OSVersion });
+            // the holiday lights keep in step with the other machines of the group over these sessions (LightsSync.cs); no controls
+            var e = Engine;
+            var sync = LightsSyncHost.Shared;
+            sync.Me = () => e.MeId;
+            sync.GroupId = () =>
+            {
+                if (!Running) return null;
+                var g = e.Group;
+                var id = g != null && g.TryGetValue("id", out var v) ? v as string : null;
+                return string.IsNullOrEmpty(id) ? null : id;
+            };
+            sync.Send = (body, to) => e.SendExt(LightsSync.Ns, body, to);
+            e.OnPeerUp = peer => Post(() => LightsSyncHost.Shared.PeerUp(peer));
+            e.OnPeerDown = peer => Post(() => LightsSyncHost.Shared.PeerDown(peer));
+            e.OnExt = (peer, ns, body) => { if (ns == LightsSync.Ns) Post(() => LightsSyncHost.Shared.Receive(peer, body)); };   // another feature's: not ours
+            sync.Attach();
         }
 
         /// BoostBar is quitting: take the router forward away, and leave the shared state switched on for the beta.

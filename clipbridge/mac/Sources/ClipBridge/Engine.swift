@@ -648,6 +648,28 @@ final class Engine {
         ["lan": (w["lan"] as? [String]) ?? [], "pub": (w["pub"] as? String) ?? ""]
     }
 
+    // MARK: extensions (PROTOCOL.md section 14)
+    /// Small messages of another feature of the app that hosts ClipBridge, carried on the member sessions: a name
+    /// saying whose they are and a small body. Members that don't know the name ignore them.
+    var onExt: ((_ peer: String, _ ns: String, _ body: [String: Any]) -> Void)?
+    /// A member's session is up and it has said hello.
+    var onPeerUp: ((_ peer: String) -> Void)?
+    /// A member's last session has gone.
+    var onPeerDown: ((_ peer: String) -> Void)?
+
+    /// Send an extension message to one member, or to every connected member. One link per member (the network's
+    /// before Bluetooth). Bodies are kept small: nothing over 1024 bytes is sent.
+    func sendExt(_ ns: String, _ body: [String: Any], to peer: String? = nil) {
+        guard JSONSerialization.isValidJSONObject(body), let raw = try? JSONSerialization.data(withJSONObject: body), raw.count <= 1024 else { return }
+        lock.lock()
+        let lists = peer.map { [sessions[$0] ?? []] } ?? Array(sessions.values)
+        lock.unlock()
+        let msg: [String: Any] = ["t": "ext", "ns": ns, "b": body]
+        for l in lists {
+            if let s = l.first(where: { $0.kind == "network" }) ?? l.first { spawn { try? s.sendJSON(msg) } }
+        }
+    }
+
     private func sendWhere() {
         let w = myWhere()
         whereSent = whereKey(w)
@@ -1218,6 +1240,7 @@ final class Engine {
             l.removeAll { $0 === s }
             sessions[s.peerId] = l.isEmpty ? nil : l
         }
+        let down = sessions[s.peerId] == nil
         if s.kind == "bluetooth" { bleMemberDrop = Date() }
         let dead = recvs.filter { $0.value.session === s }.map { $0.key }
         lock.unlock()
@@ -1225,6 +1248,7 @@ final class Engine {
         s.close()
         log(["what": "disconnected", "src": s.kind, "peer": s.peerId, "note": reason + (s.kind == "bluetooth" ? " (\(s.counters()))" : "")])
         ui?.stateChanged()
+        if down { onPeerDown?(s.peerId) }
     }
 
     /// Whether a live network connection already goes to the member listening at this "ip:port".
@@ -1431,6 +1455,9 @@ final class Engine {
                intv(lat.meta["ctr"]) > intv(m["ctr"]) || (intv(lat.meta["ctr"]) == intv(m["ctr"]) && strv(lat.meta["origin"]) != strv(m["origin"])) {
                 spawn { self.sendToSession(s, fp.0, fp.1, nil) }
             }
+            onPeerUp?(s.peerId)
+        case "ext":                                 // another feature's small message (section 14)
+            if let b = m["b"] as? [String: Any], !strv(m["ns"]).isEmpty { onExt?(s.peerId, strv(m["ns"]), b) }
         case "fetch":                               // a member pasted files we offered (0.4.16: resumable)
             spawn { self.serveFetch(s, m) }
         case "fstart", "ffile", "fdone", "fsame", "fskip", "fend":

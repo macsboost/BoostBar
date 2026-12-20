@@ -305,8 +305,169 @@ enum LightsSelfTest {
                   e(0) == 0 && e(1) == 1 && abs(e(0.5) - 0.5) < 1e-9 && e(0.05) < 0.01 && e(0.95) > 0.99
                   && abs(e(0.3) + e(0.7) - 1) < 1e-9 && (0..<100).allSatisfy { e(Double($0 + 1) / 100) >= e(Double($0) / 100) })
         }
+        syncChecks(check)
         print(fails == 0 ? "lights self-test: all passed" : "lights self-test: \(fails) FAILED")
         exit(fails == 0 ? 0 : 1)
+    }
+
+    // MARK: In step with other machines (LightsSync.swift; the same checks and numbers as Windows and Android)
+
+    private static func syncChecks(_ check: (String, Bool) -> Void) {
+        // the sums and the shared string: these numbers must come out the same on every platform (docs/lights-sync.md)
+        let m1 = SyncMath.mix(1), m5 = SyncMath.mix(-5), ss = SyncMath.slotSeed(14_267_460)
+        print("CHECK sync mix \(m1) \(m5)")
+        print("CHECK sync slotSeed \(ss)")
+        check("sync sums: mix and slot seed", m1 == -7995527694508729151 && m5 == 1635312068028924514 && ss == 7914713528346773657)
+        let T: Int64 = 1_797_700_000_000
+        for v: [Int64] in [[1, 0, T, 332072219], [0, 0, T + 100_000, 651391261],
+                           [3, T + 40_000, T + 65_500, 505428525], [6, T - 500_000, T + 125_990, 295107619]] {
+            let got = SharedString.vector(pattern: Int(v[0]), at: v[1], t: v[2])
+            print("CHECK sync string \(v[0]) \(v[2]) \(got)")
+            check("shared string: pattern \(v[0]) at UTC \(v[2]) (\(v[3]), got \(got))", Int64(got) == v[3])
+        }
+        do {
+            let s = LightSettings(n: 4, by: "a", on: true, pattern: 0, palette: 0, speed: 50, intensity: 70, at: T + 3000)
+            let a = SharedString(); a.advance(s, t: T + 300_000)
+            let b = SharedString()
+            var t = T
+            while t < T + 300_000 { b.advance(s, t: t); t += 16 }
+            b.advance(s, t: T + 300_000)
+            check("shared string: joining late lands on the same lights as running all along", a.engine.checksum == b.engine.checksum)
+        }
+        do {
+            let a = SharedString(), b = SharedString()
+            a.advance(LightSettings(n: 1, by: "a", on: true, pattern: 2, palette: 3, speed: 60, intensity: 80, at: T - 900_000), t: T + 77_777)
+            b.advance(LightSettings(n: 9, by: "zz", on: true, pattern: 2, palette: 3, speed: 60, intensity: 80, at: T - 5_000_000), t: T + 77_777)
+            check("shared string: two machines that never met, with the same settings, show the same lights", a.engine.checksum == b.engine.checksum)
+        }
+        do {
+            let a = LightSettings(n: 3, by: "aa", on: false, pattern: 2, palette: 5, speed: 37, intensity: 91, at: 123456789012)
+            let b = LightSettings(SyncNet.wire(a.body))
+            check("settings: the newest change wins, then the larger machine id; they survive a message",
+                  LightSettings(n: 4, by: "aa").newer(than: a) && LightSettings(n: 3, by: "ab").newer(than: a) && !a.newer(than: a)
+                  && b != nil && b!.same(a) && b!.n == 3 && b!.by == "aa" && b!.at == a.at && LightSettings(["k": "set"]) == nil)
+            let big = LightSettings(n: 1, by: "a", at: T)
+            let text = String(data: (try? JSONSerialization.data(withJSONObject: big.body)) ?? Data(), encoding: .utf8) ?? ""
+            check("messages carry the 64-bit times as whole numbers", text.contains("\"at\":\(T)"))
+        }
+        let mesh = SyncNet([("a", 0), ("b", 0), ("c", 0)]); mesh.linkAll(); mesh.run(3000)
+        check("three machines meet and settle on one set of settings and the same lights",
+              Set(mesh.all.map { "\($0.sync.cur.n)/\($0.sync.cur.by)" }).count == 1 && Set(mesh.all.map { $0.sync.engine().checksum }).count == 1)
+        do {
+            let before = mesh.sent("set"), ap = mesh.node("a").applied
+            mesh.node("c").local = LightSettings(n: 0, by: "c", on: true, pattern: 3, palette: 4, speed: 80, intensity: 60, at: 0); mesh.run(2000)
+            let sets = mesh.sent("set") - before
+            let sums = Set(mesh.all.map { $0.sync.engine().checksum })
+            check("a change lands on the same step everywhere, and is not sent back",
+                  sets == 2 && sums.count == 1 && mesh.all.allSatisfy { $0.sync.cur.pattern == 3 && $0.sync.cur.by == "c" }
+                  && mesh.node("a").applied == ap + 1 && mesh.node("c").applied == 0)
+        }
+        do {
+            let before = mesh.sent("set"), c = mesh.node("b")
+            for i in 0..<100 { c.local = LightSettings(n: 0, by: "b", on: true, pattern: 3, palette: 4, speed: 20 + i % 70, intensity: 60, at: 0); mesh.run(20) }
+            mesh.run(1500)
+            let per = (mesh.sent("set") - before) / 2          // each change goes to two members
+            check("a slider dragged for two seconds sends at most three changes a second (\(per))",
+                  (2...8).contains(per) && mesh.all.allSatisfy { $0.sync.cur.speed == c.local!.speed })
+        }
+        do {
+            let g = mesh.node("b").sync.engine().checksum
+            mesh.drop("a")
+            let after = mesh.node("b").sync.engine().checksum
+            mesh.run(1000)
+            check("a machine leaving changes nothing for the others", g == after && Set(mesh.all.map { $0.sync.engine().checksum }).count == 1)
+        }
+        do {
+            let n = SyncNet([("a", 0), ("b", 0)]); n.linkAll(); n.run(2000)
+            n.node("b").local = LightSettings(n: 0, by: "b", on: true, pattern: 6, palette: 2, speed: 30, intensity: 90, at: 0); n.run(200_000)
+            n.add("z", 0, LightSettings(n: 0, by: "z", on: true, pattern: 1, palette: 1, speed: 50, intensity: 70, at: 0))
+            n.link("z", "a"); n.link("z", "b"); n.run(2000)
+            check("a machine that joins late takes the group's settings and shows the same lights",
+                  n.node("z").sync.cur.pattern == 6 && Set(n.all.map { $0.sync.engine().checksum }).count == 1)
+        }
+        do {
+            let n = SyncNet([("a", 0), ("b", 70)]); n.linkAll(); n.run(5000)
+            let before = n.count; n.run(1_800_000, step: 100)
+            check("nothing at all is sent while nothing changes (\(n.count - before))", n.count == before)
+        }
+        do {
+            // what the app shows: bulb i shows shared bulb i mod 96
+            let n = SyncNet([("a", 0), ("b", 0)]); n.linkAll(); n.run(2000)
+            let src = n.node("a").sync.engine().leds
+            var leds = [LightEngine.Led](repeating: .init(), count: 200)
+            for i in leds.indices { leds[i] = src[i % src.count] }
+            check("the shared string has 96 bulbs, and both machines are showing it", src.count == 96 && n.all.allSatisfy { $0.sync.active }
+                  && leds[5].c == leds[101].c && leds[5].b == leds[101].b)
+        }
+    }
+
+    /// A pretend network for the sync checks: machines whose clocks may differ, and messages that take 5 ms (and go
+    /// through JSON, as they do between machines).
+    final class SyncNet {
+        final class Node {
+            let id: String, skew: Int64
+            var sync: LightsSync!
+            var local: LightSettings?
+            var applied = 0
+            init(_ id: String, _ skew: Int64) { self.id = id; self.skew = skew }
+        }
+        private struct Msg { let due: Int64; let to: String; let from: String; let body: [String: Any] }
+        private var nodes: [String: Node] = [:]
+        private var order: [String] = []
+        private var links = Set<String>()
+        private var queue: [Msg] = []
+        private var kinds: [String: Int] = [:]
+        var now: Int64 = 1_797_700_000_000
+        var count = 0
+
+        init(_ start: [(String, Int64)]) { for (id, skew) in start { add(id, skew, LightSettings(n: 0, by: id, on: true, pattern: 1, palette: 0, speed: 50, intensity: 70, at: 0)) } }
+
+        static func wire(_ body: [String: Any]) -> [String: Any] {
+            guard let d = try? JSONSerialization.data(withJSONObject: body), let m = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] else { return [:] }
+            return m
+        }
+
+        var all: [Node] { order.compactMap { nodes[$0] } }
+        func node(_ id: String) -> Node { nodes[id]! }
+
+        func add(_ id: String, _ skew: Int64, _ local: LightSettings?) {
+            let n = Node(id, skew); n.local = local
+            n.sync = LightsSync(me: id, nowMs: { [unowned self] in self.now + n.skew }, send: { [unowned self] peer, body in
+                let b = SyncNet.wire(body)
+                for o in self.order where o != id && (peer == nil || peer == o) && self.linked(id, o) {
+                    self.queue.append(Msg(due: self.now + 5, to: o, from: id, body: b)); self.count += 1
+                    let k = body["k"] as? String ?? ""
+                    self.kinds[k, default: 0] += 1
+                }
+            }, apply: { s in n.applied += 1; n.local = s })
+            nodes[id] = n; order.append(id)
+        }
+        private func key(_ a: String, _ b: String) -> String { a < b ? "\(a)|\(b)" : "\(b)|\(a)" }
+        private func linked(_ a: String, _ b: String) -> Bool { links.contains(key(a, b)) }
+        func link(_ a: String, _ b: String) {
+            links.insert(key(a, b))
+            node(a).sync.peerUp(b, mine: node(a).local); node(b).sync.peerUp(a, mine: node(b).local)
+        }
+        func linkAll() { for i in order.indices { for j in (i + 1)..<order.count { link(order[i], order[j]) } } }
+        func drop(_ id: String) {
+            nodes.removeValue(forKey: id); order.removeAll { $0 == id }
+            links = links.filter { !$0.split(separator: "|").contains(Substring(id)) }
+            for n in all { n.sync.peerDown(id) }
+        }
+        func sent(_ kind: String) -> Int { kinds[kind] ?? 0 }
+        func run(_ ms: Int64, step: Int64 = 10) {
+            let end = now + ms
+            while now < end {
+                now += step
+                let due = queue.filter { $0.due <= now }
+                queue.removeAll { $0.due <= now }
+                for m in due { nodes[m.to]?.sync.onMessage(m.from, m.body) }
+                for n in all {
+                    if let l = n.local { n.sync.local(on: l.on, pattern: l.pattern, palette: l.palette, speed: l.speed, intensity: l.intensity) }
+                    n.sync.tick()
+                }
+            }
+        }
     }
 
     // MARK: Pictures

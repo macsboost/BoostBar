@@ -395,3 +395,26 @@ Macs these are and sends such a set one copy between them.
   as a new copy), and answers `{"t":"expect_ok","id"}`.
 * The sender waits, after the chosen Mac has the copy, about twice the learned delay (2 to 8 s). A Mac that hasn't
   answered gets the copy directly, and the pair's misses go up.
+
+## 14. Extensions
+
+ClipBridge stays a clipboard standard: nothing in this section changes how copies are made, sent or kept. An app
+that hosts ClipBridge may have other features that want to say something small to the same machines, and rather
+than open links of their own they may use the member sessions ClipBridge already holds.
+
+```
+{"t":"ext","ns":"<name>","b":{...}}
+```
+
+* `ns` names whose message it is: the host app's own name and the feature's, dotted (BoostBar's holiday lights use
+  `boostbar.lights`). `b` is a JSON object, at most 1024 bytes as sent; larger bodies are not sent.
+* It goes as an ordinary control message on one session per member (the network's when there is one, else
+  Bluetooth), to one member or to every connected member. It is not relayed and not kept: a member that is not
+  connected does not get it, and the feature works out for itself what to send when a member comes up (a host is
+  told when a member's session is up and has said `hello`, and when the member's last session has gone).
+* A member passes `ns` and `b` to its host and does nothing else with them. A host that doesn't know the name
+  ignores the message. A message with no `ns`, or a `b` that is not an object, is dropped. Nothing a host does
+  with it may close the session.
+* Every member ignores a control message whose `t` it doesn't know, so members without this section are
+  unaffected.
+* What goes in `b` is the feature's own business and is not part of this standard.

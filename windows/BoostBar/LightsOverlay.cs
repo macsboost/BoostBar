@@ -1083,7 +1083,11 @@ namespace BoostBar
                 else { gauge.Fill(frameLeds, mode); scaleBrightness = false; }
             }
             // Reduce Motion: the pattern holds still (the stream, DMX and the gauge still show what they're sent)
-            if (source == LightSource.Pattern) { if (!reduceMotion) Engine.Step(step); frameLeds = (Led[])Engine.Leds.Clone(); }
+            // in step with the other machines (LightsSync): every machine shows the same string, worked out from UTC
+            // time and the shared settings
+            LightsSyncHost.Shared.Tick();
+            if (source == LightSource.Pattern && LightPrefs.Source == LightSource.Pattern && !reduceMotion && LightsSyncHost.Shared.Fill(frameLeds)) { }
+            else if (source == LightSource.Pattern) { if (!reduceMotion) Engine.Step(step); frameLeds = (Led[])Engine.Leds.Clone(); }
 
             if (LightPrefs.Physics && !reduceMotion) { if (SwingAll(step) || (quiet >= 45 && PointerOverString())) moved = true; }
             else foreach (var d in displays) d.Scene.StillSwing();
@@ -1598,9 +1602,168 @@ namespace BoostBar
                 Check("DMX: four channels a bulb reads RGBW", d4[0].B == 1 && d4[1].C.Equals(new LRGB(255, 0, 0)));
             }
             catch (Exception e) { o.Add("FAIL exception " + e); fails++; }
+            try { SyncChecks(o, Check); } catch (Exception e) { o.Add("FAIL exception in the sync checks " + e); fails++; }
             o.Add(fails == 0 ? "lights self-test: all passed" : "lights self-test: " + fails + " FAILED");
             File.WriteAllLines(file, o);
             return fails == 0 ? 0 : 1;
+        }
+
+        // ---- in step with other machines (LightsSync.cs; the same checks and numbers as the Mac and Android) ----
+        static void SyncChecks(List<string> o, Action<string, bool> Check)
+        {
+            // the sums and the shared string: these numbers must come out the same on every platform (docs/lights-sync.md)
+            long m1 = SyncMath.Mix(1), m5 = SyncMath.Mix(-5), ss = SyncMath.SlotSeed(14267460);
+            o.Add("CHECK sync mix " + m1 + " " + m5);
+            o.Add("CHECK sync slotSeed " + ss);
+            Check("sync sums: mix and slot seed", m1 == -7995527694508729151L && m5 == 1635312068028924514L && ss == 7914713528346773657L);
+            const long T = 1797700000000L;
+            foreach (var v in new[] { new[] { 1, 0, T, 332072219 }, new[] { 0, 0, T + 100000, 651391261 },
+                                      new[] { 3, T + 40000, T + 65500, 505428525 }, new[] { 6, T - 500000, T + 125990, 295107619 } })
+            {
+                var got = SharedString.Vector((int)v[0], v[1], v[2]);
+                o.Add("CHECK sync string " + v[0] + " " + v[2] + " " + got);
+                Check("shared string: pattern " + v[0] + " at UTC " + v[2] + " (" + v[3] + ", got " + got + ")", got == v[3]);
+            }
+            {
+                var s = new LightSettings(4, "a", true, 0, 0, 50, 70, T + 3000);
+                var a = new SharedString(); a.Advance(s, T + 300000);
+                var b = new SharedString();
+                for (var t = T; t < T + 300000; t += 16) b.Advance(s, t);
+                b.Advance(s, T + 300000);
+                Check("shared string: joining late lands on the same lights as running all along", a.Engine.Checksum == b.Engine.Checksum);
+            }
+            {
+                var a = new SharedString(); var b = new SharedString();
+                a.Advance(new LightSettings(1, "a", true, 2, 3, 60, 80, T - 900000), T + 77777);
+                b.Advance(new LightSettings(9, "zz", true, 2, 3, 60, 80, T - 5000000), T + 77777);
+                Check("shared string: two machines that never met, with the same settings, show the same lights", a.Engine.Checksum == b.Engine.Checksum);
+            }
+            {
+                var a = new LightSettings(3, "aa", false, 2, 5, 37, 91, 123456789012L);
+                var b = LightSettings.FromMap(SyncNet.Wire(a.ToMap()));
+                Check("settings: the newest change wins, then the larger machine id; they survive a message",
+                      new LightSettings(4, "aa").NewerThan(a) && new LightSettings(3, "ab").NewerThan(a) && !a.NewerThan(a) &&
+                      b != null && b.Same(a) && b.N == 3 && b.By == "aa" && b.At == a.At && LightSettings.FromMap(new Dictionary<string, object> { ["k"] = "set" }) == null);
+                var big = new LightSettings(1, "a", true, 0, 0, 50, 70, T);
+                var text = Json.Write(big.ToMap());
+                var back = SyncNet.Wire(big.ToMap());
+                Check("messages carry the 64-bit times as whole numbers", text.Contains("\"at\":" + T) && SyncMath.Num(back["at"]) == T);
+            }
+            var mesh = new SyncNet(new[] { Tuple.Create("a", 0L), Tuple.Create("b", 0L), Tuple.Create("c", 0L) }); mesh.LinkAll(); mesh.Run(3000);
+            Check("three machines meet and settle on one set of settings and the same lights",
+                  mesh.Nodes.Values.Select(n => n.Sync.Cur.N + "/" + n.Sync.Cur.By).Distinct().Count() == 1 &&
+                  mesh.Nodes.Values.Select(n => n.Sync.Engine().Checksum).Distinct().Count() == 1);
+            {
+                var before = mesh.Sent("set"); var ap = mesh.Nodes["a"].Applied;
+                mesh.Nodes["c"].Local = new LightSettings(0, "c", true, 3, 4, 80, 60, 0); mesh.Run(2000);
+                var sets = mesh.Sent("set") - before;
+                var sums = mesh.Nodes.Values.Select(n => n.Sync.Engine().Checksum).Distinct().Count();
+                Check("a change lands on the same step everywhere, and is not sent back",
+                      sets == 2 && sums == 1 && mesh.Nodes.Values.All(n => n.Sync.Cur.Pattern == 3 && n.Sync.Cur.By == "c") &&
+                      mesh.Nodes["a"].Applied == ap + 1 && mesh.Nodes["c"].Applied == 0);
+            }
+            {
+                var before = mesh.Sent("set"); var c = mesh.Nodes["b"];
+                for (var i = 0; i < 100; i++) { c.Local = new LightSettings(0, "b", true, 3, 4, 20 + i % 70, 60, 0); mesh.Run(20); }
+                mesh.Run(1500);
+                var per = (mesh.Sent("set") - before) / 2;          // each change goes to two members
+                Check("a slider dragged for two seconds sends at most three changes a second (" + per + ")",
+                      per >= 2 && per <= 8 && mesh.Nodes.Values.All(n => n.Sync.Cur.Speed == c.Local.Speed));
+            }
+            {
+                var g = mesh.Nodes["b"].Sync.Engine().Checksum;
+                mesh.Drop("a");
+                var after = mesh.Nodes["b"].Sync.Engine().Checksum;
+                mesh.Run(1000);
+                Check("a machine leaving changes nothing for the others",
+                      g == after && mesh.Nodes.Values.Select(n => n.Sync.Engine().Checksum).Distinct().Count() == 1);
+            }
+            {
+                var n = new SyncNet(new[] { Tuple.Create("a", 0L), Tuple.Create("b", 0L) }); n.LinkAll(); n.Run(2000);
+                n.Nodes["b"].Local = new LightSettings(0, "b", true, 6, 2, 30, 90, 0); n.Run(200000);
+                n.Add("z", 0, new LightSettings(0, "z", true, 1, 1, 50, 70, 0)); n.Link("z", "a"); n.Link("z", "b"); n.Run(2000);
+                Check("a machine that joins late takes the group's settings and shows the same lights",
+                      n.Nodes["z"].Sync.Cur.Pattern == 6 && n.Nodes.Values.Select(x => x.Sync.Engine().Checksum).Distinct().Count() == 1);
+            }
+            {
+                var n = new SyncNet(new[] { Tuple.Create("a", 0L), Tuple.Create("b", 70L) }); n.LinkAll(); n.Run(5000);
+                var before = n.Count; n.Run(1800000, 100);
+                Check("nothing at all is sent while nothing changes (" + (n.Count - before) + ")", n.Count == before);
+            }
+            {
+                // what the app shows: bulb i shows shared bulb i mod 96
+                var n = new SyncNet(new[] { Tuple.Create("a", 0L), Tuple.Create("b", 0L) }); n.LinkAll(); n.Run(2000);
+                var src = n.Nodes["a"].Sync.Engine().Leds;
+                var leds = new Led[200];
+                for (var i = 0; i < leds.Length; i++) leds[i] = src[i % src.Length];
+                Check("the shared string has 96 bulbs, and both machines are showing it",
+                      src.Length == 96 && n.Nodes.Values.All(x => x.Sync.Active) && leds[5].C.Equals(leds[101].C) && leds[5].B == leds[101].B);
+            }
+        }
+
+        /// A pretend network for the sync checks: machines whose clocks may differ, and messages that take 5 ms (and go
+        /// through JSON, as they do between machines).
+        sealed class SyncNet
+        {
+            public sealed class Node { public string Id; public long Skew; public LightsSync Sync; public LightSettings Local; public int Applied; }
+            sealed class Msg { public long Due; public string To, From; public Dictionary<string, object> Body; }
+            public readonly Dictionary<string, Node> Nodes = new Dictionary<string, Node>();     // (insertion order: nothing is removed but in Drop)
+            readonly HashSet<string> links = new HashSet<string>();
+            List<Msg> queue = new List<Msg>();
+            readonly Dictionary<string, int> kinds = new Dictionary<string, int>();
+            public long Now = 1797700000000L;
+            public int Count;
+
+            public SyncNet(IEnumerable<Tuple<string, long>> start) { foreach (var x in start) Add(x.Item1, x.Item2, new LightSettings(0, x.Item1, true, 1, 0, 50, 70, 0)); }
+
+            public static Dictionary<string, object> Wire(Dictionary<string, object> body) => Json.Parse(Json.Write(body));
+
+            public void Add(string id, long skew, LightSettings local)
+            {
+                var n = new Node { Id = id, Skew = skew, Local = local };
+                n.Sync = new LightsSync(id, () => Now + n.Skew, (peer, body) =>
+                {
+                    var b = Wire(body);
+                    foreach (var other in Nodes.Keys.ToList())
+                        if (other != id && (peer == null || peer == other) && Linked(id, other))
+                        {
+                            queue.Add(new Msg { Due = Now + 5, To = other, From = id, Body = b }); Count++;
+                            var k = body["k"] as string ?? "";
+                            kinds[k] = (kinds.TryGetValue(k, out var c) ? c : 0) + 1;
+                        }
+                }, s => { n.Applied++; n.Local = s.Copy(); });
+                Nodes[id] = n;
+            }
+            static string Key(string a, string b) => string.CompareOrdinal(a, b) < 0 ? a + "|" + b : b + "|" + a;
+            bool Linked(string a, string b) => links.Contains(Key(a, b));
+            public void Link(string a, string b)
+            {
+                links.Add(Key(a, b));
+                Nodes[a].Sync.PeerUp(b, Nodes[a].Local); Nodes[b].Sync.PeerUp(a, Nodes[b].Local);
+            }
+            public void LinkAll() { var ids = Nodes.Keys.ToList(); for (var i = 0; i < ids.Count; i++) for (var j = i + 1; j < ids.Count; j++) Link(ids[i], ids[j]); }
+            public void Drop(string id)
+            {
+                Nodes.Remove(id); links.RemoveWhere(l => l.Split('|').Contains(id));
+                foreach (var n in Nodes.Values) n.Sync.PeerDown(id);
+            }
+            public int Sent(string kind) => kinds.TryGetValue(kind, out var c) ? c : 0;
+            public void Run(long ms, long step = 10)
+            {
+                var end = Now + ms;
+                while (Now < end)
+                {
+                    Now += step;
+                    var due = queue.Where(m => m.Due <= Now).ToList();
+                    queue = queue.Where(m => m.Due > Now).ToList();
+                    foreach (var m in due) if (Nodes.TryGetValue(m.To, out var to)) to.Sync.OnMessage(m.From, m.Body);
+                    foreach (var n in Nodes.Values.ToList())
+                    {
+                        if (n.Local != null) n.Sync.Local(n.Local.On, n.Local.Pattern, n.Local.Palette, n.Local.Speed, n.Local.Intensity);
+                        n.Sync.Tick();
+                    }
+                }
+            }
         }
 
         static unsafe void Paste(LightScene scene, Graphics g, double y, double S)
