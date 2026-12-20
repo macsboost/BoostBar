@@ -16,9 +16,8 @@ import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.media.AudioAttributes
-import android.media.AudioFormat
 import android.media.AudioManager
-import android.media.AudioTrack
+import android.media.MediaPlayer
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -239,41 +238,91 @@ object Hub {
     }
 
     // ---- sleigh bells ------------------------------------------------------------------------------------------
-    /** Made here, not a recording: a handful of small bells, each a few ringing tones that die away, shaken in a
-     *  quick uneven run. Silent unless the phone's ringer is on. */
-    fun jingle() {
+    /** The bells for a hard shake: a recording, chosen in the app. "ad" (the default) is the sleigh bells with the
+     *  ClipBridge line, "bells" the sleigh bells alone, "custom" a sound file the person picked (copied into the app,
+     *  so it keeps working if the original moves). Silent unless the ringer is on; a shake while one is still playing
+     *  is ignored. */
+    private var player: MediaPlayer? = null
+
+    fun customBellFile(): File = File(app.filesDir, "bells-custom")
+
+    fun jingle(trying: Boolean = false) {
         try {
             val am = app.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-            if (am.ringerMode != AudioManager.RINGER_MODE_NORMAL) return
-            val rate = 22050
-            val n = (rate * 1.5).toInt()
-            val out = FloatArray(n)
-            val tones = doubleArrayOf(2093.0, 3270.0, 4410.0, 5870.0, 7040.0)
-            var seed = 12345L
-            fun rnd(): Double { seed = seed * 6364136223846793005L + 1442695040888963407L; return ((seed ushr 33) % 10000) / 10000.0 }
-            var at = 0.0
-            while (at < 1.15) {
-                val start = (at * rate).toInt(); val amp = 0.35 + 0.65 * rnd(); val detune = 0.97 + 0.06 * rnd()
-                for (i in 0 until (rate * 0.32).toInt()) {
-                    if (start + i >= n) break
-                    val t = i / rate.toDouble()
-                    var s = 0.0
-                    for ((k, f) in tones.withIndex()) s += Math.sin(2 * Math.PI * f * detune * t) * Math.exp(-t * (11 + 5 * k)) / (1 + k * 0.5)
-                    out[start + i] += (s * amp * Math.min(1.0, t * 900)).toFloat()
-                }
-                at += 0.09 + 0.07 * rnd()
+            if (!trying && am.ringerMode != AudioManager.RINGER_MODE_NORMAL) return
+            if (player?.isPlaying == true) return
+            stopBells()
+            val mp = MediaPlayer()
+            mp.setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
+            val custom = customBellFile()
+            if (cfg.bellSound == "custom" && custom.exists()) mp.setDataSource(custom.path)
+            else {
+                val fd = app.resources.openRawResourceFd(if (cfg.bellSound == "bells") R.raw.bells_sleigh else R.raw.bells_clipbridge_ad)
+                mp.setDataSource(fd.fileDescriptor, fd.startOffset, fd.length); fd.close()
             }
-            val pcm = ShortArray(n) { (out[it] * 0.22f).coerceIn(-1f, 1f).times(32767).toInt().toShort() }
-            val track = AudioTrack.Builder()
-                .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
-                .setAudioFormat(AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT).setSampleRate(rate).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
-                .setTransferMode(AudioTrack.MODE_STATIC).setBufferSizeInBytes(n * 2).build()
-            track.write(pcm, 0, n)
-            track.play()
-            main.postDelayed({ try { track.release() } catch (x: Exception) { } }, 2200)
+            mp.setOnCompletionListener { stopBells() }
+            mp.setOnErrorListener { _, _, _ -> stopBells(); true }
+            mp.prepare()
+            mp.start()
+            player = mp
             for (l in listeners) l.onEffect("jingle", 0.0)
         } catch (x: Exception) {
             Log.w(TAG, "no sleigh bells", x)
+            stopBells()
+        }
+    }
+
+    fun stopBells() {
+        val p = player ?: return
+        player = null
+        try { p.stop() } catch (x: Exception) { }
+        try { p.release() } catch (x: Exception) { }
+    }
+
+    /** A sound file the person picked becomes the bells: checked that Android can play it and that it is at most
+     *  30 seconds and 20 MB, then copied in. Returns a reason when it can't be used. */
+    fun useCustomBells(uri: android.net.Uri, name: String): String? {
+        val tmp = File(app.filesDir, "bells-custom.new")
+        try {
+            app.contentResolver.openInputStream(uri).use { input ->
+                if (input == null) return "That file couldn't be opened."
+                tmp.outputStream().use { out ->
+                    val buf = ByteArray(65536); var total = 0L
+                    while (true) {
+                        val n = input.read(buf); if (n < 0) break
+                        total += n
+                        if (total > 20L * 1024 * 1024) return "That file is over 20 MB."
+                        out.write(buf, 0, n)
+                    }
+                }
+            }
+            val mp = MediaPlayer()
+            val ms = try { mp.setDataSource(tmp.path); mp.prepare(); mp.duration } catch (x: Exception) { -1 } finally { mp.release() }
+            if (ms <= 0) return "Android can't play that file. Try an MP3, M4A, OGG or WAV."
+            if (ms > 30_000) return "That sound is ${ms / 1000} seconds long; bells can be at most 30 seconds."
+            stopBells()
+            if (!tmp.renameTo(customBellFile())) { tmp.copyTo(customBellFile(), overwrite = true) }
+            cfg.bellSound = "custom"; cfg.bellName = name.take(80)
+            changed()
+            return null
+        } catch (x: Exception) {
+            Log.w(TAG, "custom bells", x)
+            return "That file couldn't be read."
+        } finally {
+            tmp.delete()
+        }
+    }
+
+    // ---- the About page ----------------------------------------------------------------------------------------
+    /** A long press on the eyes: MacsBoost's About page in the browser (the Amazon shop button and the energy drink
+     *  tip live on that page, not in the app). */
+    fun openAbout(c: Context) {
+        val url = "https://biz-cord.com/boostbar/about.html?ref=boostbar&from=app&platform=android&v=" + BuildConfig.VERSION_NAME
+        try {
+            c.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (x: Exception) {
+            Log.w(TAG, "no browser for the About page", x)
         }
     }
 
