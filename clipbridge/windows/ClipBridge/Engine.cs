@@ -12,7 +12,7 @@ namespace ClipBridge
 {
     static class Limits
     {
-        public const int Network = 128 * 1024 * 1024, Bluetooth = 4 * 1024 * 1024;
+        public const int Network = 128 * 1024 * 1024, Bluetooth = 4 * 1024 * 1024;   // Network: largest copy sent at once (December 2026: fixed, no setting)
         public const int BluetoothFiles = 1024 * 1024;     // 0.4.14: files over Bluetooth (about 15 KB/s)
         // 0.4.15
         public const int EagerFiles = 8 * 1024 * 1024;     // files up to this size in all are sent at once; more are sent when pasted
@@ -26,7 +26,9 @@ namespace ClipBridge
         public const double OfferWindow = 900;             // 0.4.16: an offer can be started, and a fetch can resume, for 15 min
         public const int FetchChunk = 256 * 1024;
         public const int NetworkMax = 1024 * 1024 * 1024, SpeedTestBytes = 64 * 1024;
-        public static readonly int[] NetworkChoicesMB = { 128, 256, 512, 1024 };
+        /// December 2026: one picture up to this goes at once, as a picture; a bigger one, or several pictures in one
+        /// copy, go as files (sent at once up to EagerFiles in all, otherwise sent when pasted), so nothing big is pushed unasked.
+        public const int PicturePush = 32 * 1024 * 1024;
         public static readonly string[] RouteModes = { "auto", "network", "bluetooth" };
         public const int SpeedMax = 16 * 1024 * 1024;
         public static double SpeedCheckAfter = 2.0;
@@ -1287,7 +1289,8 @@ namespace ClipBridge
         Session First(string mid) { lock (gate) return sessions.TryGetValue(mid, out var l) && l.Count > 0 ? l[0] : null; }
 
         public string RouteMode { get { var m = Store.Str("route_mode"); return Limits.RouteModes.Contains(m) ? m : "auto"; } }
-        public int NetworkLimit { get { var mb = (int)Store.Int("network_limit_mb"); return (Limits.NetworkChoicesMB.Contains(mb) ? mb : 128) * 1024 * 1024; } }
+        /// The largest copy sent on the network at once. December 2026: fixed at 128 MB (it was a setting).
+        public int NetworkLimit => Limits.Network;
 
         /// The path a copy to this member takes: the fastest one connected, or only the one the user chose.
         public string Route(string mid)
@@ -1622,7 +1625,51 @@ namespace ClipBridge
         {
             if (!Kinds.ImageMimes.Contains(mime) || data == null || data.Length == 0)
             { FinishLocal(); Log(new D { ["what"] = "seen", ["src"] = source, ["note"] = "picture in a format not sent (" + mime + ")" }); return; }
+            if (data.Length > Limits.PicturePush) { ClipboardPictures(new[] { Tuple.Create(data, mime) }, source, extra); return; }
             Offer("image", data, new D { ["mime"] = mime, ["width"] = width, ["height"] = height }, false, source, extra, null);
+        }
+
+        /// Where pictures copied here are kept as files while they are offered: beside the store, one folder per copy.
+        public string CopiedDir => Path.Combine(Store.Dir, "Copied");
+
+        /// Removes the files of pictures copied here longer ago than `olderThan` seconds (offers last 15 minutes after
+        /// their last progress; a day leaves room for a fetch that keeps going).
+        public void CleanCopied(double olderThan = 86400)
+        {
+            try
+            {
+                if (!Directory.Exists(CopiedDir)) return;
+                foreach (var d in Directory.GetDirectories(CopiedDir))
+                    try { if ((DateTime.Now - Directory.GetLastWriteTime(d)).TotalSeconds > olderThan) Directory.Delete(d, true); } catch { }
+            }
+            catch { }
+        }
+
+        /// December 2026: one big picture, or several pictures copied together, go as files: written here as
+        /// "Picture.png" (or "Picture 1.png", "Picture 2.jpg", ...) and copied like files on disk, so they are sent at
+        /// once when small and when pasted otherwise (PROTOCOL.md sections 9 and 11; nothing new on the wire).
+        public void ClipboardPictures(IEnumerable<Tuple<byte[], string>> pics, string source = "this machine", D extra = null)
+        {
+            var ok = pics.Where(p => p.Item1 != null && p.Item1.Length > 0 && Kinds.ImageMimes.Contains(p.Item2)).ToList();
+            if (ok.Count == 0) { FinishLocal(); Log(new D { ["what"] = "seen", ["src"] = source, ["note"] = "no picture in a format that is sent" }); return; }
+            CleanCopied();
+            var folder = Path.Combine(CopiedDir, DateTime.Now.ToString("yyyyMMdd-HHmmss") + "-" + C.Hex(C.Random(3)));
+            var paths = new List<string>();
+            try
+            {
+                Directory.CreateDirectory(folder);
+                for (int i = 0; i < ok.Count; i++)
+                {
+                    var ext = ok[i].Item2 == "image/jpeg" ? "jpg" : ok[i].Item2 == "image/gif" ? "gif" : "png";
+                    var p = Path.Combine(folder, (ok.Count == 1 ? "Picture" : "Picture " + (i + 1)) + "." + ext);
+                    File.WriteAllBytes(p, ok[i].Item1);
+                    paths.Add(p);
+                }
+            }
+            catch (Exception x) { FinishLocal(); Log(new D { ["what"] = "seen", ["src"] = source, ["note"] = "the picture could not be kept to send: " + x.Message }); return; }
+            var ex = extra != null ? new D(extra) : new D();
+            ex["note"] = ok.Count > 1 ? ok.Count + " pictures sent as files" : "picture sent as a file: over " + Art.Human(Limits.PicturePush);
+            ClipboardPaths(paths, source, ex);
         }
 
         public bool PlainOnly => Store.Bool("plain_only");

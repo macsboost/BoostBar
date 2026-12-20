@@ -155,6 +155,12 @@ enum Vectors {
         a.clipboardImage(photo, mime: "image/jpeg", width: 4032, height: 3024)
         if !wait({ cb.image == photo }, 20) { bad.append("picture a to b") }
         if b.lastCopy?.kind != "image" || b.lastCopy?.width != 4032 { bad.append("picture summary") }
+        // December 2026: a picture over 32 MB goes as a file, sent when pasted (an offer of "Picture.png")
+        cb.image = nil
+        let huge = C.random(Limits.picturePush + 1024)
+        a.localChangeStarted()
+        a.clipboardImage(huge, mime: "image/png", width: 9000, height: 9000)
+        if !wait({ cb.image.map { String(decoding: $0, as: UTF8.self).contains("Picture.png") } ?? false }, 20) { bad.append("big picture sent as a file") }
         if let r = a.speedTest(b.meId, kind: "network") {
             if r.up == nil || r.down == nil || r.pingMs == nil || r.upSize != 10 * 1024 * 1024 { bad.append("speed test") }
         } else { bad.append("speed test") }

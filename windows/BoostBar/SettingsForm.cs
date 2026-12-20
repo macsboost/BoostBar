@@ -367,11 +367,8 @@ namespace BoostBar
             p.Note("A small bar beside the paperclip, filling left to right, with the speed under it.");
 
             p.Header("Big Files");
-            var sizes = global::ClipBridge.Limits.NetworkChoicesMB;
-            p.Popup("Send right away", sizes.Select(mb => "up to " + (mb == 1024 ? "1 GB" : mb + " MB")).ToArray(),
-                    () => Math.Max(0, Array.IndexOf(sizes, e.NetworkLimit / (1024 * 1024))), i => e.Store.Set("network_limit_mb", sizes[i]));
             p.Check("No size limit for files sent when pasted", () => e.UnlimitedFiles, on => e.Store.Set("unlimited_files", on));
-            p.Note("Small copies travel as soon as you copy. Bigger files wait on this PC until you paste them on another machine.");
+            p.Note("Small copies travel as soon as you copy: text, a picture up to 32 MB, files up to 8 MB. Bigger pictures and files wait on this PC until you paste them on another machine.");
 
             p.Header("Connection");
             p.Check("Enable Bluetooth", () => ClipBridgeHost.Bluetooth, on => cb.SetBluetooth(on));
