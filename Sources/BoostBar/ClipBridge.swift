@@ -222,7 +222,7 @@ final class ClipBridgeHost: NSObject, EngineUI {
         self.dir = dir
         self.clip = clip; self.lan = lan; self.ble = ble; self.portmap = pm
         engine = e
-        // the holiday lights keep in step with the other machines of the group over these sessions (LightsSync.swift); no controls
+        // the holiday lights keep in step with the other machines of the group over these sessions (LightsSync.swift); Settings ▸ Lights turns it off
         let sync = LightsSyncHost.shared
         sync.me = { [weak e] in e?.meId ?? "" }
         sync.groupId = { [weak self, weak e] in
@@ -230,6 +230,8 @@ final class ClipBridgeHost: NSObject, EngineUI {
             let id = strv(g["id"])
             return id.isEmpty ? nil : id
         }
+        sync.others = { [weak e] in e?.members().map { strv($0["id"]) }.filter { !$0.isEmpty } ?? [] }
+        sync.linked = { [weak e] peer in e?.hasSession(peer) ?? false }
         sync.send = { [weak e] body, to in e?.sendExt(LightsSync.ns, body, to: to) }
         e.onPeerUp = { peer in DispatchQueue.main.async { LightsSyncHost.shared.peerUp(peer) } }
         e.onPeerDown = { peer in DispatchQueue.main.async { LightsSyncHost.shared.peerDown(peer) } }
