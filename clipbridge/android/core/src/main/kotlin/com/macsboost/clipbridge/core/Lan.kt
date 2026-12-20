@@ -53,6 +53,7 @@ class Lan(private val e: Engine, private val port: Int = PORT, private val loopb
     private val wake = Object()                 // declared before init: the threads started there use it
     private var dirty = false
     private val replied = ConcurrentHashMap<String, Double>()   // ip -> when this machine last answered its beacon
+    private val said = ConcurrentHashMap<String, Double>()      // what the log last said -> when, so it says it once a minute
     private var ifacesSaid = ""
 
     init {
@@ -80,6 +81,17 @@ class Lan(private val e: Engine, private val port: Int = PORT, private val loopb
         s.reuseAddress = true
         s.bind(if (bindTo != null) InetSocketAddress(bindTo, p) else InetSocketAddress(p), 16)
         return s
+    }
+
+    /** A line for the log, at most once a minute for the same key (beacons come every 2 s; dials every 0.3 s). */
+    private fun note(key: String, text: String) {
+        if (loopbackOnly) return
+        val now = Session.now()
+        val last = said[key]
+        if (last != null && now - last < 60) return
+        said[key] = now
+        if (said.size > 256) said.entries.removeAll { now - it.value > 120 }
+        e.log("network", note = text)
     }
 
     override fun close() {
@@ -208,7 +220,11 @@ class Lan(private val e: Engine, private val port: Int = PORT, private val loopb
                 val ip = pk.address?.hostAddress ?: continue
                 val typ = data[4].toInt()
                 val tag = data.copyOfRange(5, 13)
-                if (typ in 1..3) answer(ip)
+                if (typ in 1..3) {
+                    answer(ip)
+                    val what = when (typ) { 1 -> "a group beacon"; 2 -> "an invitation"; else -> "a pairing screen" }
+                    note("heard $ip $typ", "heard $what from $ip (port $p), answered it directly")
+                }
                 val p = ((data[13].toInt() and 0xff) shl 8) or (data[14].toInt() and 0xff)
                 when (typ) {
                     3 -> e.holdSeen(tag[0].toInt(), tag.copyOfRange(1, 8), Pair(ip, p), null)
@@ -238,7 +254,7 @@ class Lan(private val e: Engine, private val port: Int = PORT, private val loopb
         }
         thread(isDaemon = true, name = "cb-dial") {
             try {
-                val pipe = TcpPipe.connect(ip, p, 5.0)
+                val pipe = tcp(ip, p, 5.0)
                 if (pipe != null) {
                     pipe.remoteListen = Pair(ip, p)
                     e.handlePipe(pipe, true)
@@ -252,7 +268,24 @@ class Lan(private val e: Engine, private val port: Int = PORT, private val loopb
 
     override fun connect(ip: String, port: Int) = maybeConnect(ip, port)
 
-    override fun dial(ip: String, port: Int): Pipe? = TcpPipe.connect(ip, port, 3.0)
+    override fun dial(ip: String, port: Int): Pipe? = tcp(ip, port, 3.0)
+
+    /** A TCP connection, or null; why it failed goes in the log ("no route" means this device's own routing would
+     *  not send it there; a timeout, that nothing answered). */
+    private fun tcp(ip: String, port: Int, secs: Double): TcpPipe? = try {
+        val s = Socket()
+        s.connect(InetSocketAddress(ip, port), (secs * 1000).toInt())
+        TcpPipe(s)
+    } catch (x: Exception) {
+        val why = when {
+            x is java.net.SocketTimeoutException -> "no answer in ${secs.toInt()} s"
+            x is java.net.NoRouteToHostException -> "no route to it from this device"
+            x is java.net.ConnectException -> "refused or unreachable (${x.message})"
+            else -> x.message ?: x.javaClass.simpleName
+        }
+        note("dial $ip", "connecting to $ip:$port failed: $why")
+        null
+    }
 
     private fun acceptLoop() {
         while (!stop) {
@@ -301,7 +334,7 @@ class Lan(private val e: Engine, private val port: Int = PORT, private val loopb
             waiters.remove(w)
         }
         val a = synchronized(got) { where } ?: return null
-        return TcpPipe.connect(a.first, a.second, 5.0)
+        return tcp(a.first, a.second, 5.0)
     }
 
     companion object {
@@ -319,7 +352,8 @@ class Lan(private val e: Engine, private val port: Int = PORT, private val loopb
                     try {
                         if (!n.isUp || n.isLoopback) continue
                         for (a in n.inetAddresses.toList())
-                            if (a is Inet4Address && !a.isLoopbackAddress && !a.isLinkLocalAddress)
+                            // 192.0.0.0/24 is a phone's own address for its carrier (464XLAT): no other machine reaches it
+                            if (a is Inet4Address && !a.isLoopbackAddress && !a.isLinkLocalAddress && !a.hostAddress.orEmpty().startsWith("192.0.0."))
                                 a.hostAddress?.let { if (it !in out) out.add(it) }
                     } catch (x: Exception) { }
                 }
