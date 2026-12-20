@@ -26,6 +26,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
+import com.macsboost.boostbar.clip.clearOfBars
 import com.macsboost.boostbar.lights.LightPalette
 import com.macsboost.boostbar.lights.LightPattern
 import com.macsboost.boostbar.lights.LightsConfig
@@ -98,7 +99,7 @@ class MainActivity : Activity(), Hub.Listener {
         // the build's emulator test: ClipBridge's own self-test, on its own screen
         if (intent.getBooleanExtra("clipselftest", false)) startActivity(Intent(this, com.macsboost.boostbar.clip.ClipBridgeActivity::class.java).putExtra("selftest", true))
         if (intent.getStringExtra("place") == "apps") place = Place.apps
-        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(0xFF10151C.toInt()); fitsSystemWindows = true }
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(0xFF10151C.toInt()) }.clearOfBars()
         val chips = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER; setPadding(dp(12), dp(10), dp(12), dp(6)) }
         root.addView(chips)
         preview = Preview(this)

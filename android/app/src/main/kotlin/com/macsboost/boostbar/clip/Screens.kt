@@ -61,6 +61,24 @@ private fun Context.button(s: String, primary: Boolean = false, onClick: () -> U
     setOnClickListener { onClick() }
 }
 
+/** Keeps a screen clear of the status bar, the navigation bar and any camera cut-out: Android 15 draws every app
+ *  edge to edge, under those bars, so the screen pads itself by their size (on top of its own padding). */
+internal fun <V : View> V.clearOfBars(): V {
+    val l = paddingLeft; val t = paddingTop; val r = paddingRight; val b = paddingBottom
+    setOnApplyWindowInsetsListener { v, insets ->
+        if (Build.VERSION.SDK_INT >= 30) {
+            val i = insets.getInsets(android.view.WindowInsets.Type.systemBars() or android.view.WindowInsets.Type.displayCutout())
+            v.setPadding(l + i.left, t + i.top, r + i.right, b + i.bottom)
+        } else {
+            @Suppress("DEPRECATION")
+            v.setPadding(l + insets.systemWindowInsetLeft, t + insets.systemWindowInsetTop, r + insets.systemWindowInsetRight, b + insets.systemWindowInsetBottom)
+        }
+        insets
+    }
+    requestApplyInsets()
+    return this
+}
+
 private fun margins(w: Int, h: Int, weight: Float = 0f, top: Int = 0, left: Int = 0) =
     LinearLayout.LayoutParams(w, h, weight).apply { topMargin = top; leftMargin = left }
 
@@ -142,7 +160,7 @@ class ClipBridgeActivity : Activity(), Bridge.Listener {
         col.addView(button("macsboost.com") {
             try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://macsboost.com"))) } catch (x: Exception) { }
         }, margins(WRAP, WRAP, top = dp(4)))
-        setContentView(ScrollView(this).apply { addView(col) })
+        setContentView(ScrollView(this).apply { addView(col); clipToPadding = false }.clearOfBars())
         // One request for everything still needed: Android shows only one at a time.
         val ask = ArrayList<String>()
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(NOTIFY) != PackageManager.PERMISSION_GRANTED) ask.add(NOTIFY)
@@ -310,6 +328,7 @@ class PairActivity : Activity(), Bridge.Listener {
     private lateinit var radar: RadarView
     private lateinit var keyboard: KeyboardView
     private lateinit var status: TextView
+    private lateinit var btNote: TextView
     private lateinit var result: TextView
     private lateinit var code: TextView
     private lateinit var showCode: Button
@@ -329,6 +348,9 @@ class PairActivity : Activity(), Bridge.Listener {
         radar = RadarView(this)
         keyboard = KeyboardView(this)
         status = label("", 15f)
+        btNote = label("", 13f, Color.rgb(255, 179, 0)).apply {
+            setOnClickListener { try { startActivity(Intent(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS)) } catch (x: Exception) { } }
+        }
         result = label("", 15f, Color.rgb(255, 179, 0), bold = true)
         code = label("", 22f, bold = true).apply { typeface = Typeface.MONOSPACE }
         showCode = button("Show a Code") { Bridge.io { e -> if (e.inviteOpen() == null) e.startInvite() else e.cancelInvite() } }
@@ -360,19 +382,20 @@ class PairActivity : Activity(), Bridge.Listener {
 
     /** Upright: the radar above the number keys. Sideways: the radar beside them. */
     private fun arrange() {
-        for (v in listOf<View>(radar, keyboard, status, result, code, showCode, typeCode)) (v.parent as? ViewGroup)?.removeView(v)
+        for (v in listOf<View>(radar, keyboard, status, btNote, result, code, showCode, typeCode)) (v.parent as? ViewGroup)?.removeView(v)
         val wide = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
         val buttons = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         buttons.addView(showCode, margins(0, WRAP, 1f))
         buttons.addView(typeCode, margins(0, WRAP, 1f, left = dp(8)))
         val info = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        info.addView(label("Add a Machine", 20f, bold = true))
-        info.addView(status)
-        info.addView(radar, margins(MATCH, 0, 1f))
+        info.addView(label("Add a Machine", 22f, bold = true))
+        info.addView(status, margins(MATCH, WRAP, top = dp(4)))
+        info.addView(btNote, margins(MATCH, WRAP, top = dp(4)))
+        info.addView(radar, margins(MATCH, 0, 1f, top = dp(8)))
         info.addView(result)
         info.addView(code)
         info.addView(buttons, margins(MATCH, WRAP, top = dp(4)))
-        val root = LinearLayout(this).apply { setPadding(dp(12), dp(12), dp(12), dp(12)) }
+        val root = LinearLayout(this).apply { setPadding(dp(16), dp(10), dp(16), dp(10)) }
         if (wide) {
             root.orientation = LinearLayout.HORIZONTAL
             root.addView(info, margins(0, MATCH, 0.45f))
@@ -382,7 +405,7 @@ class PairActivity : Activity(), Bridge.Listener {
             root.addView(info, margins(MATCH, 0, 1f))
             root.addView(keyboard, margins(MATCH, WRAP, top = dp(8)))
         }
-        setContentView(root)
+        setContentView(root.clearOfBars())
     }
 
     override fun onStart() {
@@ -459,10 +482,13 @@ class PairActivity : Activity(), Bridge.Listener {
         radar.items = e.radar(true)
         val n = e.holdReady().size
         val tries = e.hold?.tries
+        // Bluetooth's state on its own line, only when it matters (tap: Android's Bluetooth settings)
+        val bt = Bridge.ble?.note?.takeIf { it != "On" && it != "Starting" }
+        btNote.text = if (bt != null && n == 0) "Bluetooth: ${bt.trimEnd('.')}. Your network still works; tap to open Bluetooth settings." else ""
+        btNote.visibility = if (btNote.text.isEmpty()) View.GONE else View.VISIBLE
         status.text = when {
             !open || e.hold == null -> "Opening…"
-            n == 0 -> "Open Add a Machine on the other machine and put it next to this phone. Waiting for it…" +
-                (Bridge.ble?.note?.takeIf { it != "On" && it != "Starting" }?.let { "\nBluetooth: $it." } ?: "")
+            n == 0 -> "Open Add a Machine on the other machine and put it next to this phone. Waiting for it…"
             n == 1 -> "1 other machine is ready. Pick two numbers. Press them here and on the computer's top row of numbers (not the keypad at the side) at the same moment, hold a second or two, and let go together." +
                 (if (tries != null && tries < Hold.TRIES) "  $tries ${if (tries == 1) "try" else "tries"} left." else "")
             else -> "$n other machines are on their pairing screen: close all but one."
