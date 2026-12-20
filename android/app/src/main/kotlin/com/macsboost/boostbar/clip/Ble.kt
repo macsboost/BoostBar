@@ -98,6 +98,9 @@ class BleTransport(private val app: Context, private val e: Engine) : Transport 
     private val dialing = ConcurrentHashMap<String, Boolean>()
     private val lastTry = ConcurrentHashMap<String, Double>()
     @Volatile private var waiter: Waiter? = null
+    /** Services a join is still using: once the join has its pipe it stops waiting, but the service the other
+     *  machine connected to must stay until that pipe ends, or the pipe is closed with it. */
+    private val inUse = ConcurrentHashMap<String, QueuePipe>()
 
     /** Joining on one service id: the first pipe on it goes to the joiner, from whichever side connected. */
     private class Waiter(val uuid: String) {
@@ -165,6 +168,8 @@ class BleTransport(private val app: Context, private val e: Engine) : Transport 
         groupId()?.let { ids.add(it) }
         e.inviteOpen()?.let { ids.add(C.inviteBleUuid(it.key)) }
         waiter?.let { if (it.uuid !in ids) ids.add(it.uuid) } // joining: advertise too, in case the inviter cannot
+        inUse.entries.removeAll { it.value.closed }
+        for (id in inUse.keys) if (id !in ids) ids.add(id)   // a join still talking on this service
         return ids
     }
 
@@ -209,7 +214,7 @@ class BleTransport(private val app: Context, private val e: Engine) : Transport 
         for (id in adverts.keys.toList()) stopAdvert(ad, id)
         stopScan(ad)
         for (p in ports.values) p.gone()
-        ports.clear(); mtus.clear(); inbound.clear()
+        ports.clear(); mtus.clear(); inbound.clear(); inUse.clear()
         try { server?.close() } catch (x: Exception) { }
         server = null
         offered.clear(); adding = null
@@ -306,7 +311,7 @@ class BleTransport(private val app: Context, private val e: Engine) : Transport 
     private fun accepted(id: String, pipe: QueuePipe) {
         val w = waiter
         if (w != null && w.uuid == id) {                    // this phone is the joiner and the inviter connected to it
-            if (!w.offer(pipe)) pipe.close()
+            if (w.offer(pipe)) inUse[id] = pipe else pipe.close()
             return
         }
         thread(isDaemon = true, name = "cb-ble-serve") {
