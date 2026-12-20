@@ -237,10 +237,6 @@ class MainActivity : Activity(), Hub.Listener {
             cb.addView(pill("Send clipboard", false) { ClipHost.sendClipboard(this) })
             cb.addView(pill("Turn off", false) { ClipHost.setOn(this, false); rebuild() })
             list.addView(android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(cb) })
-            onOff("Lights in step", cfg.sync) { cfg.sync = it }
-            list.addView(note(if (!cfg.sync) "This phone's lights do their own thing."
-                else if (ClipHost.inStep()) "In step with your other machines: the switch, pattern, colours, speed and brightness are shared."
-                else "The lights fall in step when another of your machines with BoostBar's lights is linked."))
         }
 
         when (place) {
@@ -282,6 +278,13 @@ class MainActivity : Activity(), Hub.Listener {
         list.addView(heading("FOR EVERY PLACE"))
         onOff("Light switch", cfg.power) { cfg.power = it }
         row("Bulbs", BulbType.values().map { it.title }, cfg.bulb.ordinal) { cfg.bulb = BulbType.values()[it] }
+        onOff("Sync", cfg.sync) { cfg.sync = it }
+        list.addView(note(when {
+            !cfg.sync -> "This phone's lights do their own thing."
+            !ClipHost.on(this) -> "Same lights at the same moment as your other machines. Needs ClipBridge (above) and another machine in its group."
+            ClipHost.inStep() -> "In sync with your other machines: the switch, pattern, colours, speed and brightness are shared."
+            else -> "Same lights at the same moment as your other machines, once another of them with BoostBar's lights is linked."
+        }))
         row("Pattern", LightPattern.values().map { it.title }, cfg.pattern.ordinal) { cfg.pattern = LightPattern.values()[it] }
         row("Colours", LightPalette.values().map { it.title }, cfg.palette.ordinal) { cfg.palette = LightPalette.values()[it] }
         slider("Speed", cfg.speed) { cfg.speed = it }

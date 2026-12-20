@@ -36,7 +36,7 @@ print in the **Holiday Lights Check** workflow.
   look for Bluetooth devices with precise location, so they ask for that, and ClipBridge does not read it.
 - A copy of one picture file (PNG, JPEG or GIF, up to 8 MB; 1 MB over Bluetooth) arrives as the picture. Other files
   are not taken yet.
-- **Lights in step**: with ClipBridge on, the switch, pattern, colours, speed and brightness are shared with the
+- **Sync** (in the lights settings): with ClipBridge on, the switch, pattern, colours, speed and brightness are shared with the
   lights on your other machines, and every machine shows the same lights at the same moment
   (`docs/lights-sync.md`). A machine driven by a NightDriver stream, DMX or a gauge is left out of the shared pattern.
 
