@@ -854,15 +854,17 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
     // ---- where members can be reached (the `where` note) ---------------------------------------------------
     private fun myWhere(): Map<String, Any?> {
         val port = listenPort
-        val lan = if (port != null) Lan.localAddresses().map { "$it:$port" } else emptyList()
-        return linkedMapOf("t" to "where", "lan" to lan.take(8), "pub" to null)
+        // IPv4 (up to 8) first, then up to 4 IPv6 as [addr]:port: receivers from before IPv6 drop those
+        val lan = if (port != null) Lan.localAddresses().take(8).map { "$it:$port" } +
+            Lan.localAddresses6().map { "[$it]:$port" } else emptyList()
+        return linkedMapOf("t" to "where", "lan" to lan, "pub" to null)
     }
 
-    private fun okAddr(a: Any?) = a is String && a.length < 64 && a.count { it == ':' } == 1 &&
-        a.substringAfter(':').let { p -> p.isNotEmpty() && p.all { it in '0'..'9' } && p.length <= 5 }
+    private fun okAddr(a: Any?) = Lan.parseHostPort(a) != null
 
     private fun gotWhere(mid: String, m: JObj) {
-        val lan = m.list("lan").filter { okAddr(it) }.take(8)
+        val ok = m.list("lan").filter { okAddr(it) }.map { it as String }
+        val lan = ok.filter { !it.startsWith("[") }.take(8) + ok.filter { it.startsWith("[") }.take(4)
         val pub = m["pub"].takeIf { okAddr(it) }
         synchronized(lock) {
             val addrs = store.d.obj("addrs") ?: LinkedHashMap()
@@ -872,16 +874,15 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
         if (!hasSession(mid, "network")) dialWhere(mid)
     }
 
-    /** Tries a member's addresses from its last `where` note: the local ones first, then the public one. */
+    /** Tries a member's addresses from its last `where` note: local IPv4, then local IPv6, then the public one. */
     private fun dialWhere(mid: String) {
         val t = transports.firstOrNull { it.kind == "network" } ?: return
         val a = synchronized(lock) { store.d.obj("addrs")?.obj(mid) } ?: return
-        val all = a.list("lan") + listOfNotNull(a["pub"])
-        for (x in all) {
-            val addr = x as? String ?: continue
-            if (!okAddr(addr)) continue
-            val p = addr.substringAfter(':').toIntOrNull() ?: continue
-            if (p in 1..65535) t.connect(addr.substringBefore(':'), p)
+        val local = a.list("lan").mapNotNull { it as? String }
+        val all = local.filter { !it.startsWith("[") } + local.filter { it.startsWith("[") } + listOfNotNull(a["pub"] as? String)
+        for (addr in all) {
+            val hp = Lan.parseHostPort(addr) ?: continue
+            t.connect(hp.first, hp.second)
         }
     }
 

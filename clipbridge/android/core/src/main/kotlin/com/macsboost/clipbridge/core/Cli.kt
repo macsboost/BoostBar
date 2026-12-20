@@ -7,7 +7,8 @@ import kotlin.concurrent.thread
 
 /** The core on a computer, for the build:
  *    selftest <vectors/v1.json>       every test vector, then pairing and syncing in this process
- *    node <state dir> <name> [port]   one member on the loopback network, driven by lines on standard input and
+ *    node <state dir> <name> [port] [v6only]   one member on the loopback network (v6only: on ::1 alone, as on an
+ *                                     IPv6-only network), driven by lines on standard input and
  *                                     answering with one JSON line per event (used by interop/interop.py, which
  *                                     runs it against the Python reference) */
 object Cli {
@@ -19,14 +20,14 @@ object Cli {
                 println(r)
                 System.exit(if (r.ok) 0 else 1)
             }
-            "node" -> node(File(args[1]), args[2], args.getOrNull(3)?.toInt() ?: Lan.PORT)
+            "node" -> node(File(args[1]), args[2], args.getOrNull(3)?.toInt() ?: Lan.PORT, args.getOrNull(4) != "v6only")
             else -> { System.err.println("usage: selftest <v1.json> | node <dir> <name> [port]"); System.exit(2) }
         }
     }
 
     private fun say(vararg kv: Pair<String, Any?>) = synchronized(System.out) { println(Json.write(linkedMapOf(*kv))); System.out.flush() }
 
-    private fun node(dir: File, name: String, port: Int) {
+    private fun node(dir: File, name: String, port: Int, ipv4: Boolean = true) {
         var pending: ((Boolean) -> Unit)? = null
         val clip = object : Clip {
             override fun writeText(text: String, html: String?, from: String) = say("ev" to "clip", "kind" to "text", "text" to text, "html" to html, "from" to from)
@@ -48,7 +49,7 @@ object Cli {
             override fun log(line: Map<String, Any?>) = say("ev" to "log", "line" to line)
         }
         val e = Engine(Store(FileStorage(File(dir, "$name.json")), name, "android"), clip, ui, File(dir, "$name-incoming"))
-        val lan = Lan(e, port, loopbackOnly = true)
+        val lan = Lan(e, port, loopbackOnly = true, ipv4 = ipv4)
         say("ev" to "ready", "id" to e.myId, "tcp" to lan.tcpPort)
         while (true) {
             val line = readLine() ?: break
@@ -57,6 +58,15 @@ object Cli {
                 when (a[0]) {
                     "invite" -> say("ev" to "code", "code" to e.startInvite())
                     "approve" -> pending?.invoke(a.getOrNull(1) != "no")
+                    "join-at" -> thread {       // join-at <code> <ip> <port>: an invitation at a known address
+                        val pipe = lan.dial(a[2], a[3].toInt())
+                        val r = if (pipe == null) "not found" else if (e.joinWithPipe(pipe, C.inviteKey(a[1])) { sas, peer ->
+                            say("ev" to "sas", "sas" to sas, "name" to peer.str("name")) }) "ok" else "failed"
+                        say("ev" to "joined", "result" to r)
+                    }
+                    "connect" -> { lan.connect(a[1], a[2].toInt()); say("ev" to "connecting") }
+                    "sessions" -> say("ev" to "sessions", "peers" to e.members().filter { e.hasSession(it.str("id"), "network") }.map { it.str("name") },
+                        "ips" to e.members().mapNotNull { e.sessionFor(it.str("id"), "network")?.pipe?.peerIp })
                     "join" -> thread { say("ev" to "joined", "result" to e.join(a[1], 8.0) { sas, peer -> say("ev" to "sas", "sas" to sas, "name" to peer.str("name")) }) }
                     "text" -> say("ev" to "said", "said" to e.clipboardText(String(C.unb64(a[1]), Charsets.UTF_8)))
                     "image" -> {

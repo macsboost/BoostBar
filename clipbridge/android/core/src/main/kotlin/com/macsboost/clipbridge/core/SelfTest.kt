@@ -196,6 +196,16 @@ object SelfTest {
                 Engine.singlePicture(bundle(listOf("notes.txt" to "hello".toByteArray()))) == null &&
                 Engine.singlePicture(bundle(listOf("a.png" to png)).copyOf(60)) == null
         }
+        step("IPv6: where entries [addr]:port read back; link-local, loopback and 464XLAT stand-ins are refused") {
+            Lan.parseHostPort("[2001:db8::20]:47866") == Pair("2001:db8::20", 47866) &&
+                Lan.parseHostPort("[fd00::5]:47870") == Pair("fd00::5", 47870) &&
+                Lan.parseHostPort("10.0.0.7:47866") == Pair("10.0.0.7", 47866) &&
+                Lan.parseHostPort("[fe80::1]:47866") == null && Lan.parseHostPort("[::1]:47866") == null &&
+                Lan.parseHostPort("192.0.0.4:47866") == null && Lan.parseHostPort("[2001:db8::20]47866") == null &&
+                Lan.parseHostPort("[nonsense]:1") == null &&
+                Lan.norm("::ffff:192.168.1.5") == "192.168.1.5" && Lan.bare("fe80::1%wlan0") == "fe80::1" &&
+                Lan.hostPort("2001:db8::5", 1) == "[2001:db8::5]:1" && Lan.isXlat("192.0.0.2") && !Lan.isXlat("192.0.10.2")
+        }
         step("formatted text bundle (CBR1) unpacks to its text and HTML") {
             val text = "héllo wörld".toByteArray(); val html = "<b>héllo</b> wörld".toByteArray(); val rtf = "{\\rtf1 x}".toByteArray()
             val man = "{\"parts\":[{\"type\":\"text/plain\",\"size\":${text.size}},{\"type\":\"text/html\",\"size\":${html.size}},{\"type\":\"text/rtf\",\"size\":${rtf.size}}]}".toByteArray()

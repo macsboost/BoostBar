@@ -24,6 +24,7 @@ from clipbridge.lan import Lan                    # noqa: E402
 from clipbridge.store import Store                # noqa: E402
 
 PORT = 46000 + os.getpid() % 900
+PORT6 = PORT + 1000          # the IPv6-only part's beacon port
 TMP = tempfile.mkdtemp(prefix="cb-interop-")
 RESULTS = []
 REFS = {}
@@ -52,22 +53,23 @@ class UI(NullUI):
     def removed_from_group(self): self.removed = True
 
 
-def reference(name):
+def reference(name, v6only=False):
     clip, ui = FakeClip(), UI()
     e = Engine(Store(os.path.join(TMP, name + ".json"), name, "linux"), clip, ui)
     clip.engine = e
-    lan = Lan(e, port=PORT, loopback_only=True)
+    lan = Lan(e, port=PORT6 if v6only else PORT, loopback_only=True, ipv4=not v6only)
     REFS[name] = e
     return e, clip, ui, lan
 
 
 class Kotlin:
     """One Android-core member in its own process, driven over standard input and output."""
-    def __init__(self, classpath, name):
+    def __init__(self, classpath, name, v6only=False):
         self.name, self.q, self.log = name, {}, []
         NODES.append(self)
-        self.p = subprocess.Popen(["java", "-Djava.net.preferIPv4Stack=true", "-cp", classpath,
-                                   "com.macsboost.clipbridge.core.Cli", "node", TMP, name, str(PORT)],
+        java = ["java", "-cp", classpath] if v6only else ["java", "-Djava.net.preferIPv4Stack=true", "-cp", classpath]
+        self.p = subprocess.Popen(java + ["com.macsboost.clipbridge.core.Cli", "node", TMP, name,
+                                          str(PORT6 if v6only else PORT)] + (["v6only"] if v6only else []),
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
         threading.Thread(target=self._read, daemon=True).start()
         ready = self.expect("ready", 30)
@@ -331,6 +333,71 @@ def main():
 
     for x in (k, k2):
         x.quit()
+
+    # ---- an IPv6-only network (a phone's hotspot): no IPv4 on either side (PROTOCOL.md section 3, IPv6) ----------
+    import socket as _s
+    try:
+        _t = _s.socket(_s.AF_INET6, _s.SOCK_STREAM); _t.bind(("::1", 0)); _t.close()
+        have6 = True
+    except OSError:
+        have6 = False
+    if not have6:
+        print("SKIP IPv6-only steps: this machine has no ::1", flush=True)
+    else:
+        f, cf, uf, lf = reference("foxtrot6", v6only=True)
+        k6 = Kotlin(cp, "hotspot", v6only=True)
+        print(f"IPv6 only: reference foxtrot6 on [::1]:{lf.tcp_port}, Android core hotspot on [::1]:{k6.tcp}", flush=True)
+
+        def listens6():
+            _s.create_connection(("::1", k6.tcp), timeout=3).close()
+            try:
+                _s.create_connection(("127.0.0.1", k6.tcp), timeout=1).close()
+                return False                     # it must not be on IPv4 in this mode
+            except OSError:
+                return True
+        step("IPv6 only: Android listens on ::1 and not on 127.0.0.1", listens6)
+
+        def join6():
+            code = f.start_invite()
+            k6.cmd(f"join-at {code} ::1 {lf.tcp_port}")
+            sas = k6.expect("sas", 12)
+            return sas["sas"] == uf.sas and k6.expect("joined", 12)["result"] == "ok"
+        step("IPv6 only: Android joins the reference's group with a code over TCP on ::1", join6)
+
+        def linked6():
+            if not wait(lambda: f.has_session(k6.id) and k6.status()["linked"] == 1, 5):
+                k6.cmd(f"connect ::1 {lf.tcp_port}"); k6.expect("connecting")
+            if not wait(lambda: f.has_session(k6.id) and k6.status()["linked"] == 1, 15):
+                return False
+            k6.cmd("sessions")
+            ips = k6.expect("sessions")["ips"]
+            ref_ip = getattr(f.sessions[k6.id][0].pipe, "peer_ip", "")
+            return ips and all(":" in i for i in ips) and ":" in (ref_ip or "")
+        step("IPv6 only: a member session links them, over IPv6 on both ends", linked6)
+
+        def text6():
+            cf.user_copies("over IPv6 to Android")
+            ok_in = k6.expect("clip", 10)["text"] == "over IPv6 to Android"
+            return ok_in and k6.text("over IPv6 from Android").startswith("Sending to 1") and \
+                wait(lambda: cf.value == "over IPv6 from Android")
+        step("IPv6 only: text both ways", text6)
+
+        def invite6():
+            g, cg, ug, lg = reference("golf6", v6only=True)
+            from clipbridge import crypto as CR
+            k6.cmd("invite")
+            code = k6.expect("code")["code"]
+            done = {}
+
+            def go():
+                p = lg.find_invite(CR.invite_key(code), 5, address=("::1", k6.tcp))
+                done["r"] = p is not None and g.join_with_pipe(p, CR.invite_key(code), lambda *x: None)
+            threading.Thread(target=go, daemon=True).start()
+            k6.expect("join_request", 12)
+            k6.cmd("approve")
+            return wait(lambda: done.get("r") is True, 12) and wait(lambda: len(g.members()) == 2, 10)
+        step("IPv6 only: a reference machine joins with a code shown by Android, over ::1", invite6)
+        k6.quit()
     ok = all(RESULTS)
     if not ok:                                     # what each Android core logged, to see why
         for x in NODES:

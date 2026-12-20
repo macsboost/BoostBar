@@ -16,6 +16,8 @@ from . import proto as P
 
 MCAST = "239.255.77.66"
 MCAST6 = "ff02::7766"
+ALL_NODES = "ff02::1"       # every 10 s too: received by every IPv6 machine without joining (a phone's hidden hotspot)
+ALL_NODES_EVERY = 10.0
 PORT = 47866
 INTERVAL = 2.0
 ANSWER_GAP = 2.0          # at most one answer per sender address in this many seconds
@@ -119,6 +121,7 @@ class Lan:
         self.stop = False
         self.ifaces = {}        # IPv6 interfaces joined: name -> index
         self.ifaces_at = 0.0
+        self.all_nodes_at = 0.0
         self.tcps, self.udps = [], []
         self.udp = self.udp6 = None
         want6 = ipv6 and has_ipv6()
@@ -256,12 +259,18 @@ class Lan:
                         self.udp.sendto(p, (dest, self.port))
                     except OSError:
                         pass
-            if self.udp6 is not None:
-                for idx in self.ifaces.values():
-                    try:
-                        self.udp6.sendto(p, (MCAST6, self.port, 0, idx))
-                    except OSError:
-                        pass
+        if self.udp6 is not None:
+            groups = [MCAST6]
+            if time.time() - self.all_nodes_at >= ALL_NODES_EVERY:
+                self.all_nodes_at = time.time()
+                groups.append(ALL_NODES)
+            for p in pkts:
+                for g in groups:
+                    for idx in self.ifaces.values():
+                        try:
+                            self.udp6.sendto(p, (g, self.port, 0, idx))
+                        except OSError:
+                            pass
 
     def _answer(self, sock, addr):
         """Our beacons sent straight back to a machine whose beacon we heard, at most once in ANSWER_GAP seconds per
