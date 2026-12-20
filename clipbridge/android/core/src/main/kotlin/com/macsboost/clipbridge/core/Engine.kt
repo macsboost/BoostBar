@@ -778,7 +778,10 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
     // ---- Bluetooth: who connects, and when (PROTOCOL.md section 3) -----------------------------------------
     /** Which side of a Bluetooth link to this member does the connecting: a Mac is connected to (it can't ask for a
      *  faster connection); otherwise the member with the smaller id connects. */
-    private fun prefersMeCentral(mid: String) = if (peerOs[mid] == "mac") true else myId < mid
+    private fun prefersMeCentral(mid: String): Boolean {
+        val os = peerOs[mid] ?: synchronized(lock) { group?.let { gMembers(it).obj(mid)?.str("platform") } } ?: ""
+        return if (os == "mac" || os == "macos") true else myId < mid
+    }
 
     /** Asked by a Bluetooth transport before it connects to a device advertising this group: whether to connect now.
      *  Spaces out tries after short-lived links, doesn't dial a member a live link already reaches, and lets the
@@ -931,13 +934,16 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
                 val size = m.long("size", -1)
                 val kind = m.str("kind")
                 synchronized(lock) { bumpCtr(m.long("ctr")) }      // seen, even when this machine can't take it
-                val okKind = kind == "text" || kind == "rich" || (kind == "image" && m.str("mime") in IMAGE_MIMES)
+                // A copy of one file is taken when it turns out to be a picture (checked when it has arrived).
+                val oneFile = kind == "files" && m.long("count", 1) == 1L && size <= ONE_FILE_MAX
+                val okKind = kind == "text" || kind == "rich" || (kind == "image" && m.str("mime") in IMAGE_MIMES) || oneFile
                 val limitMb = receiveLimitMb()
                 var why: String? = null
                 var buf: ByteArray? = null
                 var file: File? = null
                 var out: FileOutputStream? = null
-                if (!okKind) why = "kind $kind is not taken by this version"
+                if (!okKind) why = if (kind == "files") "only a single picture file of up to ${human(ONE_FILE_MAX)} is taken by this version"
+                    else "kind $kind is not taken by this version"
                 else if (id.length != 16 || size < 0) why = "a start message that makes no sense"
                 else if (size > limitMb * MB) why = "too big: ${human(size)}, and this machine is set to accept up to $limitMb MB"
                 else if (kind == "image" && spoolDir != null && size > SPOOL_OVER) {
@@ -1049,7 +1055,23 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
             log("failed", src = s.kind, peer = s.peerId, size = tr.size, note = "hash mismatch")
             return
         }
-        val what = apply(r.meta, r.buf ?: ByteArray(0), r.file, s.kind, s.peerId)
+        var meta = r.meta
+        var data = r.buf ?: ByteArray(0)
+        if (meta.str("kind") == "files") {
+            // One picture file, put on the clipboard as the picture (this version keeps no files).
+            val pic = singlePicture(data)
+            if (pic == null) {
+                tr.state = "failed"
+                ui.transfer(tr)
+                log("refused a copy", src = s.kind, peer = s.peerId, size = tr.size, kind = "files",
+                    note = "only a single picture file (PNG, JPEG or GIF) is taken by this version")
+                sendQuiet(s, linkedMapOf("t" to "ack", "id" to tid, "what" to "refused", "ctr" to synchronized(lock) { applied.first }))
+                return
+            }
+            meta = LinkedHashMap(meta).also { it["kind"] = "image"; it["mime"] = pic.first; it["size"] = pic.second.size.toLong() }
+            data = pic.second
+        }
+        val what = apply(meta, data, r.file, s.kind, s.peerId)
         tr.state = "done"
         tr.peers[s.peerId]?.state = "done"
         ui.transfer(tr)
@@ -1311,6 +1333,29 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
         val IMAGE_MIMES = listOf("image/png", "image/jpeg", "image/gif")
 
         fun nowMs() = System.currentTimeMillis()
+        const val ONE_FILE_MAX = 8L * 1024 * 1024               // a copy of one file is taken up to this size
+
+        /** The picture in a files bundle (PROTOCOL.md section 9) that holds exactly one PNG, JPEG or GIF file, told by
+         *  its first bytes: (mime, bytes). Null for anything else. */
+        fun singlePicture(b: ByteArray): Pair<String, ByteArray>? {
+            if (b.size < 8 || String(b, 0, 4, Charsets.ISO_8859_1) != "CBF1") return null
+            val n = ((b[4].toInt() and 0xff) shl 24) or ((b[5].toInt() and 0xff) shl 16) or ((b[6].toInt() and 0xff) shl 8) or (b[7].toInt() and 0xff)
+            if (n < 2 || 8L + n > b.size) return null
+            val man = try { Json.obj(String(b, 8, n, Charsets.UTF_8)) } catch (x: Exception) { return null }
+            val files = man.list("files")
+            if (files.size != 1) return null
+            @Suppress("UNCHECKED_CAST") val f = files[0] as? JObj ?: return null
+            val size = f.long("size", -1)
+            if (size < 0 || 8L + n + size != b.size.toLong()) return null
+            val data = b.copyOfRange(8 + n, b.size)
+            val mime = when {
+                data.size > 8 && data[0] == 0x89.toByte() && String(data, 1, 3, Charsets.ISO_8859_1) == "PNG" -> "image/png"
+                data.size > 3 && data[0] == 0xFF.toByte() && data[1] == 0xD8.toByte() && data[2] == 0xFF.toByte() -> "image/jpeg"
+                data.size > 6 && String(data, 0, 4, Charsets.ISO_8859_1) == "GIF8" -> "image/gif"
+                else -> return null
+            }
+            return Pair(mime, data)
+        }
 
         fun human(n: Long): String = when {
             n >= 1024 * MB -> String.format("%.1f GB", n / (1024.0 * MB))

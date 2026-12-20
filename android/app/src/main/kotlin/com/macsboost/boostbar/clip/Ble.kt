@@ -101,6 +101,10 @@ class BleTransport(private val app: Context, private val e: Engine) : Transport 
     /** Services a join is still using: once the join has its pipe it stops waiting, but the service the other
      *  machine connected to must stay until that pipe ends, or the pipe is closed with it. */
     private val inUse = ConcurrentHashMap<String, QueuePipe>()
+    /** Machines this phone has had a link with, by address. A Mac whose ClipBridge runs in the background puts its
+     *  service ids where only Apple devices can read them, so the phone may never see its group advertised; it can
+     *  still connect to an address it knows. */
+    private val known = ConcurrentHashMap<String, BluetoothDevice>()
 
     /** Joining on one service id: the first pipe on it goes to the joiner, from whichever side connected. */
     private class Waiter(val uuid: String) {
@@ -195,6 +199,7 @@ class BleTransport(private val app: Context, private val e: Engine) : Transport 
         val want = wanted()
         try { syncPeripheral(ad, want) } catch (x: Exception) { log("could not set up as a peripheral: $x") }
         try { syncScan(ad, want) } catch (x: Exception) { log("could not scan: $x") }
+        try { dialKnown(ad) } catch (x: Exception) { }
         setNote(when {
             !mayScan() -> "On, but it cannot look for your machines without the permission; they can still find this phone"
             !mayAdvertise() -> "On, but your machines cannot find this phone without the permission; it can still find them"
@@ -349,6 +354,7 @@ class BleTransport(private val app: Context, private val e: Engine) : Transport 
         override fun onConnectionStateChange(device: BluetoothDevice, status: Int, newState: Int) {
             if (newState == BluetoothProfile.STATE_CONNECTED) {
                 inbound.add(device.address)
+                known[device.address] = device
                 // Holds the link for this server: without it Android can drop a central when the advertisement it
                 // came in on stops (the pair's, once the keys have matched).
                 try { server?.connect(device, false) } catch (x: Exception) { }
@@ -402,6 +408,22 @@ class BleTransport(private val app: Context, private val e: Engine) : Transport 
     }
 
     // ---- central -------------------------------------------------------------------------------------------
+    /** Connects on the group's id to machines this phone has had a link with, when a member is not linked and the
+     *  engine agrees (the same spacing and turn-taking as for an advertisement). */
+    private fun dialKnown(ad: BluetoothAdapter) {
+        val group = groupId() ?: return
+        if (!mayScan() || known.isEmpty()) return
+        if (e.members().none { !e.hasSession(it.str("id")) }) return
+        for ((addr, _) in known.toList()) {
+            if (addr in inbound || dialing.containsKey(addr)) continue
+            if (!e.bleMayDial(addr)) continue
+            val dev = try { ad.getRemoteDevice(addr) } catch (x: Exception) { continue }
+            if (dialing.putIfAbsent(addr, true) != null) continue
+            thread(isDaemon = true, name = "cb-ble-dial") { connect(dev, group, true) }
+        }
+        if (known.size > 16) known.keys.toList().take(known.size - 16).forEach { known.remove(it) }
+    }
+
     /** Scanning. While a pairing screen, an invitation or a join is open (the screen is on then) every advertisement
      *  is looked at, so the ids can change without starting a new scan: Android stops answering an app that starts
      *  more than five in half a minute. Otherwise only the group's id is scanned for, gently, and only while some
@@ -546,6 +568,7 @@ class BleTransport(private val app: Context, private val e: Engine) : Transport 
             }
             link = l
             log("connected as central to ${dev.address.takeLast(8)}, piece size ${Ble.pieceSize(mtu)} bytes" + (if (fast) "" else ", slow mode"))
+            known[dev.address] = dev
             l.knock()
             return l.pipe
         }

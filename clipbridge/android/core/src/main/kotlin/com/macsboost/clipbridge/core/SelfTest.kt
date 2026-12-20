@@ -181,6 +181,21 @@ object SelfTest {
                 x.any { it in y }
             } }
         }
+        step("a files bundle of one PNG, JPEG or GIF reads as that picture; two files, or one that is not a picture, do not") {
+            fun bundle(files: List<Pair<String, ByteArray>>): ByteArray {
+                val man = "{\"files\":[" + files.joinToString(",") { "{\"name\":\"${it.first}\",\"size\":${it.second.size},\"mtime\":1}" } + "],\"dirs\":[]}"
+                val m = man.toByteArray()
+                return "CBF1".toByteArray() + C.u32be(m.size) + m + files.fold(ByteArray(0)) { a, f -> a + f.second }
+            }
+            val png = byteArrayOf(0x89.toByte(), 'P'.code.toByte(), 'N'.code.toByte(), 'G'.code.toByte(), 13, 10, 26, 10) + ByteArray(100) { it.toByte() }
+            val jpg = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte()) + ByteArray(50)
+            val a = Engine.singlePicture(bundle(listOf("Screenshot 2026-12-20.png" to png)))
+            val b = Engine.singlePicture(bundle(listOf("photo.jpg" to jpg)))
+            a?.first == "image/png" && a.second.contentEquals(png) && b?.first == "image/jpeg" &&
+                Engine.singlePicture(bundle(listOf("a.png" to png, "b.png" to png))) == null &&
+                Engine.singlePicture(bundle(listOf("notes.txt" to "hello".toByteArray()))) == null &&
+                Engine.singlePicture(bundle(listOf("a.png" to png)).copyOf(60)) == null
+        }
         step("formatted text bundle (CBR1) unpacks to its text and HTML") {
             val text = "héllo wörld".toByteArray(); val html = "<b>héllo</b> wörld".toByteArray(); val rtf = "{\\rtf1 x}".toByteArray()
             val man = "{\"parts\":[{\"type\":\"text/plain\",\"size\":${text.size}},{\"type\":\"text/html\",\"size\":${html.size}},{\"type\":\"text/rtf\",\"size\":${rtf.size}}]}".toByteArray()

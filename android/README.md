@@ -9,7 +9,7 @@ The patterns are the desktop's: `lights/…/Engine.kt` is a line-for-line port o
 `Sources/BoostBar/Lights.swift`, and the self-test checks all nine against the numbers the Mac and Windows builds
 print in the **Holiday Lights Check** workflow.
 
-## What is in this version (0.3.3)
+## What is in this version (0.3.4)
 
 - **Home screen and lock screen**: a live wallpaper. Lights along the top or all round, wires on or off, snow.
 - **Over other apps**: off until chosen, each piece chosen separately. Touches pass through; Android limits such a
@@ -31,6 +31,8 @@ print in the **Holiday Lights Check** workflow.
   network between them (a phone hotspot that keeps its guests apart, or no Wi-Fi at all). The network is used
   whenever it links the machines. Android 12 and later ask for *Nearby devices*; Android 10 and 11 only let an app
   look for Bluetooth devices with precise location, so they ask for that, and ClipBridge does not read it.
+- A copy of one picture file (PNG, JPEG or GIF, up to 8 MB; 1 MB over Bluetooth) arrives as the picture. Other files
+  are not taken yet.
 - **Lights in step**: with ClipBridge on, the switch, pattern, colours, speed and brightness are shared with the
   lights on your other machines, and every machine shows the same lights at the same moment
   (`docs/lights-sync.md`). A machine driven by a NightDriver stream, DMX or a gauge is left out of the shared pattern.

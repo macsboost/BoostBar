@@ -245,6 +245,7 @@ class Lan(private val e: Engine, private val port: Int = PORT, private val loopb
 
     // ---- connections ---------------------------------------------------------------------------------------
     private fun maybeConnect(ip: String, p: Int) {
+        if (unreachable(ip)) return
         val key = "$ip:$p"
         synchronized(active) {
             val st = active[key]
@@ -272,7 +273,15 @@ class Lan(private val e: Engine, private val port: Int = PORT, private val loopb
 
     /** A TCP connection, or null; why it failed goes in the log ("no route" means this device's own routing would
      *  not send it there; a timeout, that nothing answered). */
-    private fun tcp(ip: String, port: Int, secs: Double): TcpPipe? = try {
+    /** 192.0.0.0/24: an address a phone or Mac makes up for itself on an IPv6-only network (464XLAT). Beacons from it
+     *  arrive, but nothing can connect to it, so it is not tried. */
+    private fun unreachable(ip: String): Boolean {
+        if (!ip.startsWith("192.0.0.")) return false
+        note("ipv6only $ip", "not connecting to $ip: the network gives this machine and that one IPv6 only, which this version can't use; Bluetooth links them")
+        return true
+    }
+
+    private fun tcp(ip: String, port: Int, secs: Double): TcpPipe? = if (unreachable(ip)) null else try {
         val s = Socket()
         s.connect(InetSocketAddress(ip, port), (secs * 1000).toInt())
         TcpPipe(s)
