@@ -8,6 +8,7 @@ import com.macsboost.boostbar.R
 import android.app.Activity
 import android.app.AlertDialog
 import android.app.KeyguardManager
+import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
@@ -23,6 +24,7 @@ import android.text.InputType
 import android.util.Log
 import android.view.Gravity
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
@@ -134,8 +136,26 @@ class ClipBridgeActivity : Activity(), Bridge.Listener {
         col.addView(receiveLimit, margins(MATCH, WRAP, top = dp(8)))
         col.addView(label("Troubleshooting", 18f, bold = true), margins(MATCH, WRAP, top = dp(18)))
         col.addView(button("Run Self-Test") { selfTest(true) }, margins(MATCH, WRAP, top = dp(4)))
-        logView = label("", 11f, DIM).apply { typeface = Typeface.MONOSPACE; setTextIsSelectable(true) }
-        col.addView(logView, margins(MATCH, WRAP, top = dp(8)))
+        // The log in its own scrolling box (newest at the top), with a button that copies all of it
+        val logHead = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        logHead.addView(label("Log", 15f, bold = true), margins(0, WRAP, 1f))
+        logHead.addView(button("Copy Log") { copyLog() })
+        col.addView(logHead, margins(MATCH, WRAP, top = dp(10)))
+        logView = label("", 11f, DIM).apply { typeface = Typeface.MONOSPACE; setTextIsSelectable(true); setPadding(dp(8), dp(6), dp(8), dp(6)) }
+        val logBox = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = true
+            isScrollbarFadingEnabled = false
+            isNestedScrollingEnabled = true
+            background = GradientDrawable().apply { setColor(0x22FFFFFF); cornerRadius = dp(6).toFloat(); setStroke(dp(1), 0x44FFFFFF) }
+            addView(logView)
+            // Inside the page's own scrolling: this box keeps the finger while it scrolls
+            setOnTouchListener { v, ev ->
+                if (ev.actionMasked == MotionEvent.ACTION_DOWN || ev.actionMasked == MotionEvent.ACTION_MOVE) v.parent?.requestDisallowInterceptTouchEvent(true)
+                if (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL) v.parent?.requestDisallowInterceptTouchEvent(false)
+                false
+            }
+        }
+        col.addView(logBox, margins(MATCH, dp(320), top = dp(6)))
         col.addView(label("ClipBridge in BoostBar for Android ${BuildConfig.VERSION_NAME}, Core level with two-number pairing and Bluetooth. " +
             "Copyright 2026 Mac McAlpine and macsboost incorporated. Free for noncommercial use under the PolyForm Noncommercial " +
             "License 1.0.0; commercial use needs a licence from macsboost incorporated.", 12f, DIM), margins(MATCH, WRAP, top = dp(18)))
@@ -237,9 +257,26 @@ class ClipBridgeActivity : Activity(), Bridge.Listener {
             })
             machines.addView(row, margins(MATCH, WRAP, top = dp(6)))
         }
-        logView.text = e.logText(40).reversed().joinToString("\n") { l ->
-            listOf(l.str("time").substringAfter('T').substringBefore('.'), l.str("what"), l.str("src"), l.str("peer_name"), l.str("kind"),
-                if (l["size"] != null) "${l["size"]} B" else "", l.str("note")).filter { it.isNotEmpty() }.joinToString("  ")
+        val text = logLines(e, 200)
+        if (logView.text.toString() != text) logView.text = text
+    }
+
+    private fun logLines(e: Engine, max: Int) = e.logText(max).reversed().joinToString("\n") { l ->
+        listOf(l.str("time").substringAfter('T').substringBefore('.'), l.str("what"), l.str("src"), l.str("peer_name"), l.str("kind"),
+            if (l["size"] != null) "${l["size"]} B" else "", l.str("note")).filter { it.isNotEmpty() }.joinToString("  ")
+    }
+
+    /** The whole log kept in memory (up to 600 lines, newest first) onto the clipboard, to paste into a message. */
+    private fun copyLog() {
+        val e = Bridge.engine ?: return
+        val text = "ClipBridge log, BoostBar for Android ${BuildConfig.VERSION_NAME} on ${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE}\n" +
+            logLines(e, 600)
+        try {
+            (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("ClipBridge log", text))
+            // Android 13 and later show their own notice of a copy
+            if (Build.VERSION.SDK_INT < 33) Toast.makeText(this, "Log copied (${text.lines().size - 1} lines)", Toast.LENGTH_SHORT).show()
+        } catch (x: Exception) {
+            Toast.makeText(this, "Couldn't copy the log", Toast.LENGTH_SHORT).show()
         }
     }
 

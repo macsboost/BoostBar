@@ -734,7 +734,9 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
                     log(s.kind, peer = s.peerId, note = "no answer for ${quiet.toInt()} s, reconnecting")
                     s.close()
                 } else if (done > s.lastRecv && now - done > ONE_WAY_AFTER) {
-                    log(s.kind, peer = s.peerId, note = "one-way link: no answer to a ping, reconnecting")
+                    // with the counts, as the Mac logs them: which side stopped hearing the other
+                    log(s.kind, peer = s.peerId, note = "one-way link: no answer to a ping sent ${(now - done).toInt()} s ago, reconnecting " +
+                        "(in ${s.recvBytes} B, out ${s.sentBytes} B, last heard ${quiet.toInt()} s ago)")
                     s.close()
                 } else if (quiet > KEEPALIVE_AFTER && now - s.lastPing > KEEPALIVE_AFTER) {
                     s.lastPing = now

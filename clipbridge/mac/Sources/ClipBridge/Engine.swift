@@ -382,6 +382,8 @@ final class Engine {
                 log(["what": s.kind, "peer": s.peerId, "note": String(format: "one-way link: no answer to a ping sent %.0f s ago, reconnecting (%@)",
                                                                           now.timeIntervalSince(s.pingDone), s.counters())])
                 s.close()
+                // A Bluetooth link that went one-way: trace the next one piece by piece, so the log shows where it stops
+                if s.kind == "bluetooth" && !tracing { spawn { self.setTrace(90, "after a one-way Bluetooth link") } }
             } else if quiet > Engine.keepaliveAfter && now.timeIntervalSince(s.lastPing) > Engine.keepaliveAfter {
                 s.lastPing = now
                 spawn { if (try? s.sendJSON(["t": "probe", "n": "keepalive", "want": 0])) != nil { s.pingDone = Date() } }
@@ -437,7 +439,7 @@ final class Engine {
     private func allBleLinked(_ now: Date) -> Bool {
         let ms = members()
         return !ms.isEmpty && ms.allSatisfy { m in
-            (sessions[strv(m["id"])] ?? []).contains { $0.kind == "bluetooth" && now.timeIntervalSince($0.lastRecv) < 20 } }
+            (sessions[strv(m["id"])] ?? []).contains { now.timeIntervalSince($0.lastRecv) < 20 } }      // Bluetooth or network
     }
 
     /// Asked about once a second by the Bluetooth transport while a connection it started is still being set up:
@@ -464,6 +466,10 @@ final class Engine {
             why = "wait"; text = String(format: "waiting %.0f s before connecting again", d.next.timeIntervalSince(now))
         } else if let mid = d.mid, (sessions[mid] ?? []).contains(where: { $0.kind == "bluetooth" && now.timeIntervalSince($0.lastRecv) < 20 }) {
             why = "linked"; text = "already linked"
+        } else if let mid = d.mid, (sessions[mid] ?? []).contains(where: { $0.kind == "network" && now.timeIntervalSince($0.lastRecv) < 20 }) {
+            // The network already links this member: Bluetooth is only the fallback. (Links made anyway went
+            // one-way and were remade every 15 to 20 s on the phone's hotspot, Dec 20.)
+            why = "net"; text = "not connecting: the network links us, Bluetooth is the fallback"
         } else if d.mid == nil, allBleLinked(now) {
             why = "unknown"; text = "not trying an unknown device: every member is already linked"
         } else if d.mid == nil, bleTesting > 0 {

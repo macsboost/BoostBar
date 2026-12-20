@@ -205,6 +205,7 @@ final class Lan: Transport {
             let isLoop = f & IFF_LOOPBACK != 0
             if isLoop != loopback { continue }
             if !isLoop && f & IFF_MULTICAST == 0 { continue }
+            if !isLoop && (f & IFF_POINTOPOINT != 0 || Lan.notLocal(String(cString: p.pointee.ifa_name))) { continue }
             let linkLocal = a.withMemoryRebound(to: sockaddr_in6.self, capacity: 1) { s -> Bool in
                 var ad = s.pointee.sin6_addr
                 let b = withUnsafeBytes(of: &ad) { Array($0) }
@@ -216,6 +217,12 @@ final class Lan: Transport {
             if idx != 0 { out[name] = idx }
         }
         return out
+    }
+
+    /// Interfaces that are never a local network to find machines on: Apple's peer-to-peer Wi-Fi (awdl, llw: steady
+    /// traffic there slows Wi-Fi), VPN and tunnel interfaces, and cellular data.
+    static func notLocal(_ name: String) -> Bool {
+        ["awdl", "llw", "utun", "ipsec", "gif", "stf", "ppp", "pdp_ip", "anpi"].contains { name.hasPrefix($0) }
     }
 
     private func join6() {

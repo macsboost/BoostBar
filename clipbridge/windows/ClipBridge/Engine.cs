@@ -482,7 +482,7 @@ namespace ClipBridge
         bool AllBleLinked(DateTime now)      // call with gate held
         {
             var ms = Members();
-            return ms.Count > 0 && ms.All(m => sessions.TryGetValue(m.Str("id"), out var ml) && ml.Any(x => x.Kind == "bluetooth" && (now - x.LastRecv).TotalSeconds < 20));
+            return ms.Count > 0 && ms.All(m => sessions.TryGetValue(m.Str("id"), out var ml) && ml.Any(x => (now - x.LastRecv).TotalSeconds < 20));      // Bluetooth or network
         }
 
         /// Asked about once a second by the Bluetooth transport while a connection it started is still being set up:
@@ -513,7 +513,8 @@ namespace ClipBridge
                 else if (mid != null && sessions.TryGetValue(mid, out var l) && l.Any(x => x.Kind == "bluetooth" && (now - x.LastRecv).TotalSeconds < 20)) { why = "linked"; text = "already linked"; }
                 else if (mid == null && AllBleLinked(now)) { why = "unknown"; text = "not trying an unknown device: every member is already linked"; }
                 else if (mid == null && bleTesting > 0) { why = "unknown"; text = "not trying an unknown device during a Bluetooth speed test"; }
-                else if (mid != null && PcPair(mid) && NetworkUp(mid, now)) { why = "pcnet"; text = "not connecting: the network links us, and between two PCs Bluetooth is only a fallback"; }
+                // The network already links this member: Bluetooth is only the fallback (any member, Dec 20; was two PCs only)
+                else if (mid != null && NetworkUp(mid, now)) { why = "pcnet"; text = "not connecting: the network links us, Bluetooth is the fallback"; }
                 else if (mid != null && PcPair(mid) && !PrefersMeCentral(mid)) { why = "yield"; text = "the other PC connects (the one with the lower id)"; }
                 else if (mid != null && !PrefersMeCentral(mid) && RoleFixed(mid)) { why = "yield"; text = "the other side connects (Bluetooth role set for testing)"; }
                 else if (mid != null && !PrefersMeCentral(mid) && (now - d.Seen).TotalSeconds < YieldSeconds) { why = "yield"; text = $"leaving it {YieldSeconds:0} s to connect to us first"; }

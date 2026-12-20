@@ -191,6 +191,10 @@ namespace ClipBridge
                         bool loop = n.NetworkInterfaceType == NetworkInterfaceType.Loopback;
                         if (loop != loopbackOnly) continue;
                         if (!loop && !n.SupportsMulticast) continue;
+                        // never a local network to find machines on: tunnels, VPNs, dial-up and cellular data
+                        var ty = n.NetworkInterfaceType;
+                        if (!loop && (ty == NetworkInterfaceType.Tunnel || ty == NetworkInterfaceType.Ppp || ty == NetworkInterfaceType.Wwanpp
+                            || ty == NetworkInterfaceType.Wwanpp2 || n.Description.IndexOf("Teredo", StringComparison.OrdinalIgnoreCase) >= 0)) continue;
                         var props = n.GetIPProperties();
                         if (!loop && !props.UnicastAddresses.Any(u => u.Address.AddressFamily == AddressFamily.InterNetworkV6 && u.Address.IsIPv6LinkLocal)) continue;
                         var v6 = props.GetIPv6Properties();

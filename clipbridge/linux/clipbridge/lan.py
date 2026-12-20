@@ -84,6 +84,21 @@ def parse_hostport(a):
     return host, int(port)
 
 
+NOT_LOCAL = ("tun", "tap", "wg", "ppp", "utun", "ipsec", "rmnet", "wwan", "docker", "veth", "virbr", "zt", "tailscale")
+
+
+def not_local(name):
+    """Interfaces that are never a local network to find machines on: tunnels and VPNs, point-to-point links,
+    cellular data and container bridges."""
+    if name.startswith(NOT_LOCAL):
+        return True
+    try:
+        with open(f"/sys/class/net/{name}/flags") as f:
+            return int(f.read(), 16) & 0x10 != 0          # IFF_POINTOPOINT
+    except (OSError, ValueError):
+        return False
+
+
 def ipv6_interfaces():
     """{name: index} of interfaces with an IPv6 link-local address (Linux: /proc/net/if_inet6)."""
     out = {}
@@ -91,12 +106,12 @@ def ipv6_interfaces():
         with open("/proc/net/if_inet6") as f:
             for line in f:
                 p = line.split()
-                if len(p) >= 6 and p[0].startswith("fe80") and p[5] != "lo":
+                if len(p) >= 6 and p[0].startswith("fe80") and p[5] != "lo" and not not_local(p[5]):
                     out[p[5]] = int(p[1], 16)
     except OSError:
         try:
             for idx, name in socket.if_nameindex():
-                if name != "lo":
+                if name != "lo" and not not_local(name):
                     out[name] = idx
         except OSError:
             pass

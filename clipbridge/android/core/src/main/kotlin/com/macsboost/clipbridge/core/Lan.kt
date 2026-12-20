@@ -154,7 +154,8 @@ class Lan(private val e: Engine, private val port: Int = PORT, private val loopb
                         }
                     }
                     // IPv6: interfaces with a link-local address (the loopback's ::1 in tests)
-                    if (addrs.any { it is Inet6Address && (it.isLinkLocalAddress || (loopbackOnly && it.isLoopbackAddress)) }) {
+                    if (addrs.any { it is Inet6Address && (it.isLinkLocalAddress || (loopbackOnly && it.isLoopbackAddress)) } &&
+                        (loopbackOnly || !notLocal(n))) {
                         found6.add(n)
                         if (joined6.add(n.name)) {
                             try { udp.joinGroup(InetSocketAddress(group6, port), n) } catch (x: Exception) { }
@@ -425,6 +426,13 @@ class Lan(private val e: Engine, private val port: Int = PORT, private val loopb
         } catch (x: Throwable) { false }
 
         fun isV6(ip: String) = ip.contains(':')
+        /** Never a local network to find machines on: cellular data (rmnet, ccmni), tunnels and VPNs, the system's
+         *  dummy interface. Beacons there reach no one and may count against a data plan. */
+        fun notLocal(n: NetworkInterface): Boolean {
+            val name = n.name ?: return true
+            if (listOf("rmnet", "r_rmnet", "ccmni", "dummy", "tun", "ppp", "ipsec", "clat", "v4-", "wwan", "pdp").any { name.startsWith(it) }) return true
+            return try { n.isPointToPoint } catch (x: Exception) { false }
+        }
         /** 192.0.0.0/24: 464XLAT stand-ins on IPv6-only networks; beacons come from them but TCP can't reach them. */
         fun isXlat(ip: String) = ip.startsWith("192.0.0.")
         /** An IPv4-mapped IPv6 address read as the IPv4 address it holds. */
