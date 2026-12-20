@@ -506,7 +506,9 @@ still talks to one with it over IPv4 or Bluetooth.
 - **Beacon.** The same 19-byte packet, at the same times, is also sent over UDP to the link-local multicast group
   `ff02::7766`, port `47866`, out of every interface that is up, can multicast and has an IPv6 link-local address
   (one send per interface, choosing it as the multicast interface). The group address is ClipBridge's own and is not
-  assigned by IANA; a later version may add an assigned one alongside it.
+  assigned by IANA; a later version may add an assigned one alongside it. Every 10 s the same beacons also go to the
+  all-nodes group `ff02::1` on those interfaces: every IPv6 machine receives it without joining anything, which
+  reaches a phone whose hotspot interface its apps can't see (and so can't join `ff02::7766` on).
 - **Answer straight back.** A machine that hears a beacon from another machine (any type, its own instance ignored)
   sends its own current beacons to that sender's address and port 47866, by unicast, over the family the beacon came
   on, at most once every 2 s per sender address. This reaches machines whose multicast does not (an Android phone's
