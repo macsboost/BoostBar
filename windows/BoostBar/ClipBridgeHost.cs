@@ -156,7 +156,7 @@ namespace BoostBar
             portmap = new PortMapper(Engine, Engine.ListenPort);
             Engine.PortMap = portmap;
             Engine.Log(new D { ["what"] = "started", ["note"] = "ClipBridge in BoostBar " + Application.ProductVersion + ", " + Environment.OSVersion });
-            // the holiday lights keep in step with the other machines of the group over these sessions (LightsSync.cs); no controls
+            // the holiday lights keep in step with the other machines of the group over these sessions (LightsSync.cs); Settings ▸ Lights turns it off
             var e = Engine;
             var sync = LightsSyncHost.Shared;
             sync.Me = () => e.MeId;
@@ -167,6 +167,8 @@ namespace BoostBar
                 var id = g != null && g.TryGetValue("id", out var v) ? v as string : null;
                 return string.IsNullOrEmpty(id) ? null : id;
             };
+            sync.Others = () => e.Members().Select(m => m.Str("id")).Where(id => !string.IsNullOrEmpty(id)).ToList();
+            sync.Linked = peer => e.HasSession(peer);
             sync.Send = (body, to) => e.SendExt(LightsSync.Ns, body, to);
             e.OnPeerUp = peer => Post(() => LightsSyncHost.Shared.PeerUp(peer));
             e.OnPeerDown = peer => Post(() => LightsSyncHost.Shared.PeerDown(peer));

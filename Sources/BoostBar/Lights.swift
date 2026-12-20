@@ -153,6 +153,9 @@ enum LightPrefs {
     /// Whether snow may fall: with its own switch, that switch alone (lights or not); otherwise the lights have to be
     /// up and switched on, so the light switch turns the snow off too.
     static var snowActive: Bool { snowOn && (snowOwnSwitch || (enabled && on)) }
+    /// Keep the lights in step with the other machines of the ClipBridge group (LightsSync.swift). Read ten times a
+    /// second, so a change takes effect at once.
+    static var sync: Bool { get { b("lights.sync", true) } set { d.set(newValue, forKey: "lights.sync") } }
 
     /// Once per install: strings along the top of each app window became the default in 1.3.163, so they come on once
     /// for everyone (even where they had been turned off). After that the user's choice stands.

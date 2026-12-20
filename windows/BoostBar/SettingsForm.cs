@@ -398,6 +398,13 @@ namespace BoostBar
             p.Check("In December, hang the lights without being asked", () => LightPrefs.DecemberAuto, v => LightPrefs.DecemberAuto = v);
             p.Popup("Switch look", new[] { "Toggle", "Decorator" }, () => LightPrefs.SwitchStyle, i => LightPrefs.SwitchStyle = i);
             p.Popup("Switch does", new[] { "Turns the lights on and off", "Hangs the lights and takes them down" }, () => LightPrefs.SwitchMode, i => LightPrefs.SwitchMode = i);
+            // in step with the other machines of the ClipBridge group (LightsSync.cs): read every tick, so no restart
+            p.Check("Keep in step with my other machines", () => LightPrefs.Sync, v => LightPrefs.Sync = v);
+            p.Dynamic(() =>
+            {
+                const string what = "Machines in your ClipBridge group show the same lights at the same moment and share the switch, pattern, colours, speed and brightness.";
+                return LightsSyncHost.Shared.HasGroup ? what : what + " Needs ClipBridge and another machine in its group.";
+            });
             p.Header("Snow");
             p.Check("Snow", () => LightPrefs.SnowOn, v => LightPrefs.SnowOn = v);
             p.Popup("Amount", new[] { "Light", "Medium", "Heavy", "Use the weather" }, () => Math.Max(1, Math.Min(4, LightPrefs.Snow)) - 1, i => LightPrefs.Snow = i + 1);

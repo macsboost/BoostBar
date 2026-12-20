@@ -1,8 +1,8 @@
 // Holiday lights in step across machines (docs/lights-sync.md, version 3: UTC time only). Every machine works the
 // string out for itself from UTC time and the settings (the switch, pattern, palette, speed and intensity); there is
 // no seed and no clock to share, so machines with the same settings show the same lights whether or not they have
-// met. The machines of a ClipBridge group share only the settings. Nothing here has a control: it runs in the
-// background over the member sessions ClipBridge already holds (extension messages named "boostbar.lights",
+// met. The machines of a ClipBridge group share only the settings. Its one control is Settings ▸ Lights ▸ Keep in step
+// with my other machines (on unless turned off); it runs in the background over the member sessions ClipBridge already holds (extension messages named "boostbar.lights",
 // clipbridge/PROTOCOL.md section 14). A port of the Android reference (android/lights/.../Sync.kt): the same
 // structure, the same sums and the same numbers; the Mac has LightsSync.swift. SyncMath, LightSettings, SharedString
 // and LightsSync know nothing about the app or ClipBridge, so the self-test runs them on a pretend network;
@@ -262,12 +262,16 @@ namespace BoostBar
         public static readonly LightsSyncHost Shared = new LightsSyncHost();
         const string Key = "lights.syncSettings";
 
-        /// No setting for this: a hidden default (the registry value lights.sync = 0 stops it).
-        public Func<bool> Allowed = () => Prefs.GetBool("lights.sync", true);
+        /// Settings ▸ Lights ▸ Keep in step with my other machines (LightPrefs.Sync). Looked at every tick: turned off,
+        /// the sync goes at once and this PC shows its own lights; turned on, it rejoins the members already linked.
+        public Func<bool> Allowed = () => LightPrefs.Sync;
         /// Set by the ClipBridge host: this PC's member id, the id of the group it is in (null when ClipBridge is not
-        /// running or there is no group), and a way to send a body to one member (or to all with null).
+        /// running or there is no group), the group's other members, whether one has a session up now, and a way to
+        /// send a body to one member (or to all with null).
         public Func<string> Me = () => "";
         public Func<string> GroupId = () => null;
+        public Func<IEnumerable<string>> Others = () => new string[0];
+        public Func<string, bool> Linked = peer => false;
         public Action<Dictionary<string, object>, string> Send;
 
         public LightsSync Sync { get; private set; }
@@ -298,9 +302,17 @@ namespace BoostBar
             // what was kept is what this PC last showed: a change made here since (while apart) counts as a change
             if (saved != null) s.Local(saved.On, saved.Pattern, saved.Palette, saved.Speed, saved.Intensity);
             Sync = s; syncGroup = gid; kept = saved != null ? saved.N + "/" + saved.By : "";
+            // the members already linked (the group just came, or the setting was turned back on): their sessions are
+            // up, so no peer-up will come for them
+            foreach (var peer in Others().ToList()) if (Linked(peer)) s.PeerUp(peer, Mine());
         }
 
-        public void PeerUp(string peer) { Refresh(); Sync?.PeerUp(peer, LightPrefs.Enabled ? FromPrefs() : null); Keep(); }
+        static LightSettings Mine() => LightPrefs.Enabled ? FromPrefs() : null;
+
+        /// For Settings: the sync can only work with ClipBridge running in a group that has another machine in it.
+        public bool HasGroup => !string.IsNullOrEmpty(GroupId()) && Others().Any();
+
+        public void PeerUp(string peer) { Refresh(); Sync?.PeerUp(peer, Mine()); Keep(); }
         public void PeerDown(string peer) { Refresh(); Sync?.PeerDown(peer); Keep(); }
         public void Receive(string peer, Dictionary<string, object> body) { Refresh(); Sync?.OnMessage(peer, body); Keep(); }
 

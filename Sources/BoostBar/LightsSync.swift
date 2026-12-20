@@ -3,8 +3,8 @@ import Foundation
 // Holiday lights in step across machines (docs/lights-sync.md, version 3: UTC time only). Every machine works the
 // string out for itself from UTC time and the settings (the switch, pattern, palette, speed and intensity); there is
 // no seed and no clock to share, so machines with the same settings show the same lights whether or not they have
-// met. The machines of a ClipBridge group share only the settings. Nothing here has a control: it runs in the
-// background over the member sessions ClipBridge already holds (extension messages named "boostbar.lights",
+// met. The machines of a ClipBridge group share only the settings. Its one control is Settings ▸ Lights ▸ Keep in step
+// with my other machines (on unless turned off); it runs in the background over the member sessions ClipBridge already holds (extension messages named "boostbar.lights",
 // clipbridge/PROTOCOL.md section 14). A port of the Android reference (android/lights/.../Sync.kt): the same
 // structure, the same sums and the same numbers; Windows has LightsSync.cs. SyncMath, LightSettings, SharedString and
 // LightsSync know nothing about the app or ClipBridge, so the self-test runs them on a pretend network;
@@ -219,12 +219,16 @@ final class LightsSync {
 final class LightsSyncHost {
     static let shared = LightsSyncHost()
 
-    /// No setting for this: a hidden default (`defaults write com.macsboost.boostbar lights.sync -bool false` stops it).
-    var allowed: () -> Bool = { UserDefaults.standard.object(forKey: "lights.sync") as? Bool ?? true }
+    /// Settings ▸ Lights ▸ Keep in step with my other machines (`LightPrefs.sync`). Looked at every tick: turned off,
+    /// the sync goes at once and this Mac shows its own lights; turned on, it rejoins the members already linked.
+    var allowed: () -> Bool = { LightPrefs.sync }
     /// Set by the ClipBridge host: this Mac's member id, the id of the group it is in (nil when ClipBridge is not
-    /// running or there is no group), and a way to send a body to one member (or to all with nil).
+    /// running or there is no group), the group's other members, whether one has a session up now, and a way to send
+    /// a body to one member (or to all with nil).
     var me: () -> String = { "" }
     var groupId: () -> String? = { nil }
+    var others: () -> [String] = { [] }
+    var linked: (_ peer: String) -> Bool = { _ in false }
     var send: ((_ body: [String: Any], _ to: String?) -> Void)?
     /// An incoming change was written into the lights' settings: bring the lights and the bar in line.
     var onApplied: (() -> Void)?
@@ -264,11 +268,19 @@ final class LightsSyncHost {
         // what was kept is what this Mac last showed: a change made here since (while apart) counts as a change
         if let sv = saved { s.local(on: sv.on, pattern: sv.pattern, palette: sv.palette, speed: sv.speed, intensity: sv.intensity) }
         sync = s; syncGroup = gid; kept = saved.map { "\($0.n)/\($0.by)" } ?? ""
+        // the members already linked (the group just came, or the setting was turned back on): their sessions are
+        // up, so no peer-up will come for them
+        for peer in others() where linked(peer) { s.peerUp(peer, mine: mine()) }
     }
+
+    private func mine() -> LightSettings? { LightPrefs.enabled ? Self.fromPrefs() : nil }
+
+    /// For Settings: the sync can only work with ClipBridge running in a group that has another machine in it.
+    var hasGroup: Bool { !(groupId() ?? "").isEmpty && !others().isEmpty }
 
     func peerUp(_ peer: String) {
         refresh()
-        sync?.peerUp(peer, mine: LightPrefs.enabled ? Self.fromPrefs() : nil)
+        sync?.peerUp(peer, mine: mine())
         keep()
     }
 
