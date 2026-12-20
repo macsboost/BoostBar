@@ -200,7 +200,7 @@ namespace ClipBridge
         public string MeId => Me.Str("id");
         readonly Dictionary<string, List<Session>> sessions = new Dictionary<string, List<Session>>();
         readonly Dictionary<string, Transfer> transfers = new Dictionary<string, Transfer>();
-        sealed class Recv { public D Meta; public MemoryStream Buf = new MemoryStream(); public Session Session; public Transfer Tr; }
+        sealed class Recv { public D Meta; public MemoryStream Buf = new MemoryStream(); public Session Session; public Transfer Tr; public DateTime Started = DateTime.UtcNow; }
         readonly Dictionary<string, Recv> recvs = new Dictionary<string, Recv>();
         // 0.4.15: files sent when pasted
         sealed class OfferEntry
@@ -482,7 +482,7 @@ namespace ClipBridge
         bool AllBleLinked(DateTime now)      // call with gate held
         {
             var ms = Members();
-            return ms.Count > 0 && ms.All(m => sessions.TryGetValue(m.Str("id"), out var ml) && ml.Any(x => x.Kind == "bluetooth" && (now - x.LastRecv).TotalSeconds < 20));
+            return ms.Count > 0 && ms.All(m => sessions.TryGetValue(m.Str("id"), out var ml) && ml.Any(x => (now - x.LastRecv).TotalSeconds < 20));      // Bluetooth or network
         }
 
         /// Asked about once a second by the Bluetooth transport while a connection it started is still being set up:
@@ -513,7 +513,8 @@ namespace ClipBridge
                 else if (mid != null && sessions.TryGetValue(mid, out var l) && l.Any(x => x.Kind == "bluetooth" && (now - x.LastRecv).TotalSeconds < 20)) { why = "linked"; text = "already linked"; }
                 else if (mid == null && AllBleLinked(now)) { why = "unknown"; text = "not trying an unknown device: every member is already linked"; }
                 else if (mid == null && bleTesting > 0) { why = "unknown"; text = "not trying an unknown device during a Bluetooth speed test"; }
-                else if (mid != null && PcPair(mid) && NetworkUp(mid, now)) { why = "pcnet"; text = "not connecting: the network links us, and between two PCs Bluetooth is only a fallback"; }
+                // The network already links this member: Bluetooth is only the fallback (any member, Dec 20; was two PCs only)
+                else if (mid != null && NetworkUp(mid, now)) { why = "pcnet"; text = "not connecting: the network links us, Bluetooth is the fallback"; }
                 else if (mid != null && PcPair(mid) && !PrefersMeCentral(mid)) { why = "yield"; text = "the other PC connects (the one with the lower id)"; }
                 else if (mid != null && !PrefersMeCentral(mid) && RoleFixed(mid)) { why = "yield"; text = "the other side connects (Bluetooth role set for testing)"; }
                 else if (mid != null && !PrefersMeCentral(mid) && (now - d.Seen).TotalSeconds < YieldSeconds) { why = "yield"; text = $"leaving it {YieldSeconds:0} s to connect to us first"; }
@@ -684,7 +685,9 @@ namespace ClipBridge
         /// The `where` note: where members can reach this machine directly (PROTOCOL.md section 8).
         public D MyWhere()
         {
-            var lan = ListenPort > 0 ? ClipBridge.PortMap.LocalAddresses().Take(8).Select(a => (object)$"{a}:{ListenPort}").ToList() : new List<object>();
+            // IPv4 (up to 8) first, then up to 4 IPv6 as [addr]:port, which receivers from before IPv6 drop
+            var lan = ListenPort > 0 ? ClipBridge.PortMap.LocalAddresses().Take(8).Select(a => (object)$"{a}:{ListenPort}")
+                .Concat(ClipBridge.PortMap.LocalAddresses6().Select(a => (object)$"[{a}]:{ListenPort}")).ToList() : new List<object>();
             var pub = ReachableEnabled ? PortMap?.Address : null;
             return new D { ["t"] = "where", ["lan"] = lan, ["pub"] = pub };
         }
@@ -728,16 +731,12 @@ namespace ClipBridge
             foreach (var s in targets) try { s.SendJson(w); } catch { }
         }
 
-        static bool AddrOk(string a)
-        {
-            if (a == null || a.Length >= 64) return false;
-            var p = a.Split(':');
-            return p.Length == 2 && p[0].Length > 0 && ushort.TryParse(p[1], out _);
-        }
+        static bool AddrOk(string a) => NetAddr.ParseHostPort(a) != null;
 
         void GotWhere(string mid, D m)
         {
-            var lan = ((m.TryGetValue("lan", out var lo) ? lo : null) as System.Collections.IEnumerable)?.Cast<object>().Select(x => x as string).Where(AddrOk).Take(8).ToList() ?? new List<string>();
+            var lan = ((m.TryGetValue("lan", out var lo) ? lo : null) as System.Collections.IEnumerable)?.Cast<object>().Select(x => x as string).Where(AddrOk).ToList() ?? new List<string>();
+            lan = lan.Where(x => !x.StartsWith("[")).Take(8).Concat(lan.Where(x => x.StartsWith("[")).Take(4)).ToList();
             var pub = m.Str("pub"); if (!AddrOk(pub)) pub = null;
             var addrs = Store.Get("addrs") as D ?? new D();
             var old = addrs.TryGetValue(mid, out var ov) ? ov as D : null;
@@ -754,18 +753,19 @@ namespace ClipBridge
             if (!HasSession(mid, "network")) DialWhere(mid);
         }
 
-        /// Tries a member's addresses from its last `where` note: the local ones first, then the public one.
+        /// Tries a member's addresses from its last `where` note: local IPv4, then local IPv6, then the public one.
         void DialWhere(string mid)
         {
             var lanT = Transports.OfType<Lan>().FirstOrDefault();
             var a = (Store.Get("addrs") as D)?.TryGetValue(mid, out var v) == true ? v as D : null;
             if (lanT == null || a == null) return;
             var list = ((a.TryGetValue("lan", out var l) ? l : null) as System.Collections.IEnumerable)?.Cast<object>().Select(x => x as string).ToList() ?? new List<string>();
+            list = list.Where(x => x != null && !x.StartsWith("[")).Concat(list.Where(x => x != null && x.StartsWith("["))).ToList();
             if (AddrOk(a.Str("pub"))) list.Add(a.Str("pub"));
-            foreach (var addr in list.Where(AddrOk))
+            foreach (var addr in list)
             {
-                var p = addr.Split(':');
-                lanT.Connect(p[0], int.Parse(p[1]));
+                var hp = NetAddr.ParseHostPort(addr);
+                if (hp != null) lanT.Connect(hp.Item1, hp.Item2);
             }
         }
 
@@ -1342,13 +1342,16 @@ namespace ClipBridge
                     if (m.Str("kind") == "offer") startLimit = s.Kind == "network" ? Limits.ManifestMax : 0;     // 0.4.15: network only
                     if (size > startLimit || !okKind)
                     { try { s.SendJson(new D { ["t"] = "cancel", ["id"] = id }); } catch { } return; }
+                    // The same copy offered by a second member while it still arrives from the first (catch-up from two
+                    // at once): the first goes on. Replacing it mid-way made the first one's end check a half-filled copy.
+                    lock (gate) { if (recvs.TryGetValue(id, out var cur) && cur.Session != s && (DateTime.UtcNow - cur.Started).TotalSeconds < 30) return; }
                     var tr = new Transfer(id, "recv", m);
                     tr.Peers[s.PeerId] = new PeerState(s.Kind);
                     lock (gate) { recvs[id] = new Recv { Meta = m, Session = s, Tr = tr }; transfers[id] = tr; }
                     tr.Sample();
                     UI?.TransferChanged(tr);
                     break;
-                case "end": FinishRecv(id); break;
+                case "end": { bool mine; lock (gate) mine = recvs.TryGetValue(id, out var er) && er.Session == s; if (mine) FinishRecv(id); } break;
                 case "fetch":                               // a member pasted files we offered (0.4.16: resumable)
                     { var fm = m; T.Spawn(() => ServeFetch(s, fm)); }
                     break;
@@ -1368,7 +1371,7 @@ namespace ClipBridge
                     break;
                 case "cancel":
                     bool has; Transfer t2;
-                    lock (gate) { has = recvs.ContainsKey(id); transfers.TryGetValue(id, out t2); }
+                    lock (gate) { has = recvs.TryGetValue(id, out var cr) && cr.Session == s; transfers.TryGetValue(id, out t2); }   // only its own
                     if (has) FailRecv(id, "cancelled", "cancelled");
                     if (t2 != null && t2.Direction == "send") lock (t2.Peers) if (t2.Peers.TryGetValue(s.PeerId, out var ps)) ps.State = "cancelled";
                     break;

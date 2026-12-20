@@ -169,6 +169,34 @@ enum Vectors {
         if (try? sessionHandshake(o1, initiator: true, meId: o.meId, sign: o.store.sign, groupSecret: o.groupSecret()!, lookup: o.lookupSignPub)) != nil {
             bad.append("outsider got in")
         }
+        // IPv6 (PROTOCOL.md section 3): the address rules, then two engines with no IPv4 at all, on ::1
+        if NetAddr.parseHostPort("[2001:db8::20]:47866")?.0 != "2001:db8::20" || NetAddr.parseHostPort("[fd00::5]:1")?.1 != 1
+            || NetAddr.parseHostPort("10.0.0.7:47866")?.0 != "10.0.0.7" || NetAddr.parseHostPort("[fe80::1]:47866") != nil
+            || NetAddr.parseHostPort("[::1]:47866") != nil || NetAddr.parseHostPort("192.0.0.4:47866") != nil
+            || NetAddr.parseHostPort("[2001:db8::20]47866") != nil || NetAddr.norm("::ffff:192.168.1.5") != "192.168.1.5"
+            || NetAddr.bare("fe80::1%en0") != "fe80::1" || NetAddr.hostPort("2001:db8::5", 1) != "[2001:db8::5]:1" {
+            bad.append("IPv6 address rules")
+        }
+        let (x, cx, _) = make("ipv6-x"), (y, cy, _) = make("ipv6-y")
+        let lx = Lan(engine: x, loopbackOnly: true, ipv4: false)
+        let ly = Lan(engine: y, loopbackOnly: true, ipv4: false)
+        keep.append(lx); keep.append(ly)
+        let code6 = x.startInvite()
+        if let p6 = ly.findInvite(C.inviteKey(code6), timeout: 5, address: ("::1", lx.tcpPort)),
+           y.joinWithPipe(p6, ikey: C.inviteKey(code6), onSas: { _, _ in }) {
+            x.store.set("enabled", true); y.store.set("enabled", true)
+            if !wait({ x.hasSession(y.meId) && y.hasSession(x.meId) }, 4) { ly.connect(ip: "::1", port: lx.tcpPort) }
+            if !wait({ x.hasSession(y.meId) && y.hasSession(x.meId) }, 10) { bad.append("IPv6 member session") }
+            else {
+                cx.text = "over IPv6"; x.clipboardChanged("over IPv6")
+                if !wait({ cy.text == "over IPv6" }) { bad.append("IPv6 copy x to y") }
+                Thread.sleep(forTimeInterval: 1.6)
+                cy.text = "and back"; y.clipboardChanged("and back")
+                if !wait({ cx.text == "and back" }) { bad.append("IPv6 copy y to x") }
+            }
+        } else {
+            bad.append("IPv6 pairing over ::1")
+        }
         try? FileManager.default.removeItem(at: tmp)
         return bad
     }

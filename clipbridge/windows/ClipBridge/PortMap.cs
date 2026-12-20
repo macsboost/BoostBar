@@ -45,12 +45,41 @@ namespace ClipBridge
                     {
                         if (u.Address.AddressFamily != AddressFamily.InterNetwork) continue;
                         var s = u.Address.ToString();
-                        if (!s.StartsWith("169.254.") && !o.Contains(s)) o.Add(s);
+                        // 192.0.0.0/24: 464XLAT stand-ins on IPv6-only networks, which no other machine can reach
+                        if (!s.StartsWith("169.254.") && !s.StartsWith("192.0.0.") && !o.Contains(s)) o.Add(s);
                     }
                 }
             }
             catch { }
             return o;
+        }
+
+        /// This PC's IPv6 addresses others on its networks might reach: global and unique-local, stable ones before
+        /// temporary (privacy) ones, not deprecated. At most 4.
+        public static List<string> LocalAddresses6()
+        {
+            var stable = new List<string>(); var temp = new List<string>();
+            try
+            {
+                foreach (var n in NetworkInterface.GetAllNetworkInterfaces())
+                {
+                    if (n.OperationalStatus != OperationalStatus.Up || n.NetworkInterfaceType == NetworkInterfaceType.Loopback) continue;
+                    foreach (var u in n.GetIPProperties().UnicastAddresses)
+                    {
+                        var a = u.Address;
+                        if (a.AddressFamily != AddressFamily.InterNetworkV6 || a.IsIPv6LinkLocal || a.IsIPv6SiteLocal || a.IsIPv6Multicast
+                            || System.Net.IPAddress.IsLoopback(a) || a.IsIPv4MappedToIPv6 || a.IsIPv6Teredo) continue;
+                        try { if (u.DuplicateAddressDetectionState != DuplicateAddressDetectionState.Preferred) continue; } catch { }
+                        var s = NetAddr.Bare(a.ToString());
+                        bool isTemp = false;
+                        try { isTemp = u.SuffixOrigin == SuffixOrigin.Random; } catch { }
+                        var list = isTemp ? temp : stable;
+                        if (!stable.Contains(s) && !temp.Contains(s)) list.Add(s);
+                    }
+                }
+            }
+            catch { }
+            return stable.Concat(temp).Take(4).ToList();
         }
 
         public static string DefaultGateway()

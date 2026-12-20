@@ -40,7 +40,15 @@ final class Ble: NSObject, Transport, CBCentralManagerDelegate, CBPeripheralDele
     // central side
     private var links: [UUID: Link] = [:]
     private var scanning: Set<String> = []
-    private var seen: [UUID: (p: CBPeripheral, uuid: String)] = [:]   // advertisers of our group, to dial when allowed
+    /// Advertisers of our group, to dial when allowed, with when each was last seen advertising. A phone changes its
+    /// Bluetooth address about every 15 minutes; an address not seen for `seenFresh` seconds is forgotten, not dialed
+    /// (the Mac retried a phone's old addresses every 15 to 30 s for as long as it ran).
+    private var seen: [UUID: (p: CBPeripheral, uuid: String, at: Date)] = [:]
+    static let seenFresh: TimeInterval = 90
+    /// Without duplicates, CoreBluetooth reports each advertiser once per scan: the scan is started again this often,
+    /// so devices still advertising are seen again and keep their place in `seen`.
+    static let rescanEvery: TimeInterval = 40
+    private var scanStarted = Date.distantPast
     private var subscribers: [UUID: CBCentral] = [:]                  // centrals subscribed to our notifications
     private var wasTracing = false
     private var waiter: (uuid: String, sem: DispatchSemaphore, set: (Pipe) -> Bool)?
@@ -72,7 +80,7 @@ final class Ble: NSObject, Transport, CBCentralManagerDelegate, CBPeripheralDele
             var n = 0
             while true {
                 Thread.sleep(forTimeInterval: 2); n += 1
-                if n % 8 == 0 { self.sync() }
+                if n % 8 == 0 { self.sync() }    // also starts the scan again every 40 s (see rescanEvery)
                 self.q.async {
                     self.redial()                   // machines we held back from may be ready to dial now
                     // A speed test or trace starting: ask again for low latency, as the system may have moved it.
@@ -248,8 +256,9 @@ final class Ble: NSObject, Transport, CBCentralManagerDelegate, CBPeripheralDele
         guard central.state == .poweredOn else { return }
         let set = Set(want)
         let every = engine.hold != nil          // 0.4.21: pairing screen open: every advertisement, for the screen ids
-        if set == scanning && every == scanningEvery { return }
+        if set == scanning && every == scanningEvery && (every || set.isEmpty || Date().timeIntervalSince(scanStarted) < Ble.rescanEvery) { return }
         central.stopScan()
+        scanStarted = Date()
         scanning = set
         scanningEvery = every
         if every {
@@ -275,7 +284,7 @@ final class Ble: NSObject, Transport, CBCentralManagerDelegate, CBPeripheralDele
         }
         if links[p.identifier] != nil && scanningEvery { return }      // every advertisement arrives while scanning for all
         guard let uuid = adv.map({ $0.uuidString.lowercased() }).first(where: { scanning.contains($0) }) else { return }
-        seen[p.identifier] = (p, uuid)
+        seen[p.identifier] = (p, uuid, Date())
         dial(p, uuid)
     }
 
@@ -319,7 +328,11 @@ final class Ble: NSObject, Transport, CBCentralManagerDelegate, CBPeripheralDele
     }
 
     private func redial() {
-        seen = seen.filter { scanning.contains($0.value.uuid) }
+        let now = Date()
+        for (id, v) in seen where now.timeIntervalSince(v.at) > Ble.seenFresh && links[id] == nil {
+            log("forgetting device \(id.uuidString.prefix(8)): not seen advertising for \(Int(now.timeIntervalSince(v.at))) s")
+        }
+        seen = seen.filter { scanning.contains($0.value.uuid) && (now.timeIntervalSince($0.value.at) <= Ble.seenFresh || links[$0.key] != nil) }
         for (_, v) in seen { dial(v.p, v.uuid) }
     }
 

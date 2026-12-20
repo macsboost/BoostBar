@@ -47,9 +47,43 @@ def local_addresses():
     seen = []
     for ip in out:
         a = ipaddress.ip_address(ip)
-        if not (a.is_loopback or a.is_link_local) and ip not in seen:
-            seen.append(ip)
+        if not (a.is_loopback or a.is_link_local) and not ip.startswith("192.0.0.") and ip not in seen:
+            seen.append(ip)            # 192.0.0.0/24: 464XLAT stand-ins on IPv6-only networks, not reachable
     return seen
+
+
+def local_addresses6():
+    """This machine's IPv6 addresses that other machines on its networks might reach: global and unique-local, not
+    link-local, loopback, deprecated or still being checked (PROTOCOL.md section 5, `where`). At most 4."""
+    out = []
+    try:
+        with open("/proc/net/if_inet6") as f:
+            for line in f:
+                p = line.split()
+                if len(p) < 6 or p[5] == "lo":
+                    continue
+                flags = int(p[4], 16)
+                if flags & (0x20 | 0x40 | 0x80):       # deprecated, tentative, dad failed
+                    continue
+                ip = str(ipaddress.IPv6Address(bytes.fromhex(p[0])))
+                out.append((flags & 0x01, ip))         # permanent addresses before temporary (privacy) ones
+    except (OSError, ValueError):
+        pass
+    if not out:
+        try:
+            s = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)
+            s.connect(("2001:db8::1", 9))            # picks the outgoing interface; nothing is sent
+            out.append((0, s.getsockname()[0].split("%")[0]))
+            s.close()
+        except OSError:
+            pass
+    seen = []
+    for _, ip in sorted(out):
+        a = ipaddress.IPv6Address(ip)
+        if a.is_link_local or a.is_loopback or a.is_multicast or a.ipv4_mapped or ip in seen:
+            continue
+        seen.append(ip)
+    return seen[:4]
 
 
 def default_gateway():

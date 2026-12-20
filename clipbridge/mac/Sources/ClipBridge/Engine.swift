@@ -140,6 +140,7 @@ func spawn(_ f: @escaping () -> Void) { Thread.detachNewThread(f) }
 final class Recv {
     let meta: [String: Any], session: Session, tr: Transfer
     var buf = Data()
+    let started = Date()
     init(meta: [String: Any], session: Session, tr: Transfer) { self.meta = meta; self.session = session; self.tr = tr }
 }
 
@@ -382,6 +383,8 @@ final class Engine {
                 log(["what": s.kind, "peer": s.peerId, "note": String(format: "one-way link: no answer to a ping sent %.0f s ago, reconnecting (%@)",
                                                                           now.timeIntervalSince(s.pingDone), s.counters())])
                 s.close()
+                // A Bluetooth link that went one-way: trace the next one piece by piece, so the log shows where it stops
+                if s.kind == "bluetooth" && !tracing { spawn { self.setTrace(90, "after a one-way Bluetooth link") } }
             } else if quiet > Engine.keepaliveAfter && now.timeIntervalSince(s.lastPing) > Engine.keepaliveAfter {
                 s.lastPing = now
                 spawn { if (try? s.sendJSON(["t": "probe", "n": "keepalive", "want": 0])) != nil { s.pingDone = Date() } }
@@ -437,7 +440,7 @@ final class Engine {
     private func allBleLinked(_ now: Date) -> Bool {
         let ms = members()
         return !ms.isEmpty && ms.allSatisfy { m in
-            (sessions[strv(m["id"])] ?? []).contains { $0.kind == "bluetooth" && now.timeIntervalSince($0.lastRecv) < 20 } }
+            (sessions[strv(m["id"])] ?? []).contains { now.timeIntervalSince($0.lastRecv) < 20 } }      // Bluetooth or network
     }
 
     /// Asked about once a second by the Bluetooth transport while a connection it started is still being set up:
@@ -464,6 +467,10 @@ final class Engine {
             why = "wait"; text = String(format: "waiting %.0f s before connecting again", d.next.timeIntervalSince(now))
         } else if let mid = d.mid, (sessions[mid] ?? []).contains(where: { $0.kind == "bluetooth" && now.timeIntervalSince($0.lastRecv) < 20 }) {
             why = "linked"; text = "already linked"
+        } else if let mid = d.mid, (sessions[mid] ?? []).contains(where: { $0.kind == "network" && now.timeIntervalSince($0.lastRecv) < 20 }) {
+            // The network already links this member: Bluetooth is only the fallback. (Links made anyway went
+            // one-way and were remade every 15 to 20 s on the phone's hotspot, Dec 20.)
+            why = "net"; text = "not connecting: the network links us, Bluetooth is the fallback"
         } else if d.mid == nil, allBleLinked(now) {
             why = "unknown"; text = "not trying an unknown device: every member is already linked"
         } else if d.mid == nil, bleTesting > 0 {
@@ -638,7 +645,8 @@ final class Engine {
 
     /// The `where` note: where members can reach this machine directly (PROTOCOL.md section 8).
     func myWhere() -> [String: Any] {
-        let lan = listenPort.map { p in PortMap.localAddresses().prefix(8).map { "\($0):\(p)" } } ?? []
+        // IPv4 (up to 8) first, then up to 4 IPv6 as [addr]:port, which receivers from before IPv6 drop
+        let lan = listenPort.map { p in PortMap.localAddresses().prefix(8).map { "\($0):\(p)" } + PortMap.localAddresses6().map { "[\($0)]:\(p)" } } ?? []
         var w: [String: Any] = ["t": "where", "lan": lan, "pub": NSNull()]
         if reachableEnabled, let a = portmap?.address { w["pub"] = a }
         return w
@@ -678,11 +686,9 @@ final class Engine {
     }
 
     private func gotWhere(_ mid: String, _ m: [String: Any]) {
-        func ok(_ a: String) -> Bool {
-            let p = a.split(separator: ":")
-            return a.count < 64 && p.count == 2 && UInt16(p[1]) != nil && !p[0].isEmpty
-        }
-        let lan = Array(((m["lan"] as? [String]) ?? []).filter(ok).prefix(8))
+        func ok(_ a: String) -> Bool { NetAddr.parseHostPort(a) != nil }
+        let good = ((m["lan"] as? [String]) ?? []).filter(ok)
+        let lan = Array(good.filter { !$0.hasPrefix("[") }.prefix(8)) + Array(good.filter { $0.hasPrefix("[") }.prefix(4))
         let pub = (m["pub"] as? String).flatMap { ok($0) ? $0 : nil }
         var addrs = (store.get("addrs") as? [String: Any]) ?? [:]
         let old = addrs[mid] as? [String: Any]
@@ -697,13 +703,13 @@ final class Engine {
         if !hasSession(mid, kind: "network") { dialWhere(mid) }
     }
 
-    /// Tries a member's addresses from its last `where` note: the local ones first, then the public one.
+    /// Tries a member's addresses from its last `where` note: local IPv4, then local IPv6, then the public one.
     private func dialWhere(_ mid: String) {
         guard let lan = transports.compactMap({ $0 as? Lan }).first,
               let a = ((store.get("addrs") as? [String: Any]) ?? [:])[mid] as? [String: Any] else { return }
-        for addr in ((a["lan"] as? [String]) ?? []) + ((a["pub"] as? String).map { [$0] } ?? []) {
-            let p = addr.split(separator: ":")
-            if p.count == 2, let port = UInt16(p[1]) { lan.connect(ip: String(p[0]), port: port) }
+        let local = (a["lan"] as? [String]) ?? []
+        for addr in local.filter({ !$0.hasPrefix("[") }) + local.filter({ $0.hasPrefix("[") }) + ((a["pub"] as? String).map { [$0] } ?? []) {
+            if let hp = NetAddr.parseHostPort(addr) { lan.connect(ip: hp.0, port: hp.1) }
         }
     }
 
@@ -1482,6 +1488,11 @@ final class Engine {
                 try? s.sendJSON(["t": "cancel", "id": id])
                 return
             }
+            // The same copy offered by a second member while it still arrives from the first (catch-up from two at
+            // once): the first goes on. Replacing it mid-way made the first one's end check a half-filled copy.
+            lock.lock()
+            if let cur = recvs[id], cur.session !== s, Date().timeIntervalSince(cur.started) < 30 { lock.unlock(); return }
+            lock.unlock()
             let tr = Transfer(id: id, direction: "recv", meta: m)
             tr.peers[s.peerId] = PeerState(path: s.kind)
             lock.lock()
@@ -1491,9 +1502,10 @@ final class Engine {
             tr.sample()
             ui?.transfer(tr)
         case "end":
-            finishRecv(id)
+            lock.lock(); let mine = recvs[id]?.session === s; lock.unlock()
+            if mine { finishRecv(id) }      // only the session the copy comes from ends it
         case "cancel":
-            lock.lock(); let has = recvs[id] != nil; let tr = transfers[id]; lock.unlock()
+            lock.lock(); let has = recvs[id]?.session === s; let tr = transfers[id]; lock.unlock()
             if has { failRecv(id, note: "cancelled", state: "cancelled") }
             if let tr = tr, tr.direction == "send" { tr.peers[s.peerId]?.state = "cancelled" }
         case "speed":

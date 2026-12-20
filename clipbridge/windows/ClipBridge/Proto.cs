@@ -31,15 +31,17 @@ namespace ClipBridge
         public override string Kind => "network";
         readonly string peerIp;
         public override string PeerIp => peerIp;
-        public string RemoteListen;          // "ip:port" this connection was dialed to
-        public TcpPipe(Socket sock) { s = sock; s.NoDelay = true; try { peerIp = ((System.Net.IPEndPoint)sock.RemoteEndPoint).Address.ToString(); } catch { } }
+        public string RemoteListen;          // Lan.Key(ip, port) this connection was dialed to
+        public TcpPipe(Socket sock) { s = sock; s.NoDelay = true; try { peerIp = NetAddr.Text(((System.Net.IPEndPoint)sock.RemoteEndPoint).Address); } catch { } }
 
+        /// A TCP connection to an IPv4 or IPv6 address given as text ("fe80::1%12" keeps its interface), or null.
         public static TcpPipe Connect(string ip, int port, int timeoutMs = 5000)
         {
-            var sock = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+            if (!System.Net.IPAddress.TryParse(ip, out var addr)) return null;
+            var sock = new Socket(addr.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
             try
             {
-                var ar = sock.BeginConnect(ip, port, null, null);
+                var ar = sock.BeginConnect(addr, port, null, null);
                 if (!ar.AsyncWaitHandle.WaitOne(timeoutMs) || !sock.Connected) { sock.Close(); return null; }
                 sock.EndConnect(ar);
                 return new TcpPipe(sock);

@@ -169,6 +169,40 @@ namespace ClipBridge
                 var oo = Pair();
                 T.Spawn(() => a.HandlePipe(oo.Item2, false));
                 try { Handshake.Member(oo.Item1, true, O.Item1.MeId, O.Item1.Store.Sign, O.Item1.GroupSecret(), O.Item1.LookupSignPub); bad.Add("outsider got in"); } catch { }
+
+                // IPv6 (PROTOCOL.md section 3): the address rules, then two engines with no IPv4 at all, on ::1
+                var h1 = NetAddr.ParseHostPort("[2001:db8::20]:47866");
+                if (h1 == null || h1.Item1 != "2001:db8::20" || NetAddr.ParseHostPort("[fd00::5]:1")?.Item2 != 1
+                    || NetAddr.ParseHostPort("10.0.0.7:47866")?.Item1 != "10.0.0.7" || NetAddr.ParseHostPort("[fe80::1]:47866") != null
+                    || NetAddr.ParseHostPort("[::1]:47866") != null || NetAddr.ParseHostPort("192.0.0.4:47866") != null
+                    || NetAddr.ParseHostPort("[2001:db8::20]47866") != null || NetAddr.Bare("fe80::1%12") != "fe80::1"
+                    || NetAddr.HostPort("2001:db8::5", 1) != "[2001:db8::5]:1" || NetAddr.Typed("[::1]:5")?.Item2 != 5 || NetAddr.Typed("10.0.0.2")?.Item2 != 47866
+                    || NetAddr.Typed("fe80::1%12")?.Item1 != "fe80::1%12" || NetAddr.Text(System.Net.IPAddress.Parse("::ffff:192.168.1.5")) != "192.168.1.5")
+                    bad.Add("IPv6 address rules");
+                if (System.Net.Sockets.Socket.OSSupportsIPv6)
+                {
+                    var X = Make("ipv6-x"); var Y = Make("ipv6-y"); Engine x = X.Item1, y = Y.Item1;
+                    var lx = new Lan(x, loopbackOnly: true, ipv4: false);
+                    var ly = new Lan(y, loopbackOnly: true, ipv4: false);
+                    var code6 = x.StartInvite();
+                    var p6 = ly.FindInvite(C.InviteKey(code6), 5, "[::1]:" + lx.TcpPort);
+                    if (p6 == null || !y.JoinWithPipe(p6, C.InviteKey(code6), (_s, _p) => { })) bad.Add("IPv6 pairing over ::1");
+                    else
+                    {
+                        x.Store.Set("enabled", true); y.Store.Set("enabled", true);
+                        if (!Wait(() => x.HasSession(y.MeId) && y.HasSession(x.MeId), 4)) ly.Connect("::1", lx.TcpPort);
+                        if (!Wait(() => x.HasSession(y.MeId) && y.HasSession(x.MeId), 10)) bad.Add("IPv6 member session");
+                        else
+                        {
+                            X.Item2.Text = "over IPv6"; x.ClipboardChanged("over IPv6");
+                            if (!Wait(() => Y.Item2.Text == "over IPv6")) bad.Add("IPv6 copy x to y");
+                            Thread.Sleep(1600);
+                            Y.Item2.Text = "and back"; y.ClipboardChanged("and back");
+                            if (!Wait(() => X.Item2.Text == "and back")) bad.Add("IPv6 copy y to x");
+                        }
+                    }
+                }
+                else bad.Add("IPv6: this machine has none");
             }
             catch (Exception e) { bad.Add("exception: " + e.Message); }
             try { Directory.Delete(tmp, true); } catch { }

@@ -116,6 +116,7 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
     private class Recv(val meta: Map<String, Any?>, val size: Long, val buf: ByteArray?, val file: File?, val out: FileOutputStream?,
                        val session: Session, val tr: Transfer) {
         var got = 0L
+        val started = Session.now()
         val digest: MessageDigest? = if (out != null) MessageDigest.getInstance("SHA-256") else null
         fun drop() { try { out?.close() } catch (x: Exception) { }; file?.delete() }
     }
@@ -734,7 +735,9 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
                     log(s.kind, peer = s.peerId, note = "no answer for ${quiet.toInt()} s, reconnecting")
                     s.close()
                 } else if (done > s.lastRecv && now - done > ONE_WAY_AFTER) {
-                    log(s.kind, peer = s.peerId, note = "one-way link: no answer to a ping, reconnecting")
+                    // with the counts, as the Mac logs them: which side stopped hearing the other
+                    log(s.kind, peer = s.peerId, note = "one-way link: no answer to a ping sent ${(now - done).toInt()} s ago, reconnecting " +
+                        "(in ${s.recvBytes} B, out ${s.sentBytes} B, last heard ${quiet.toInt()} s ago)")
                     s.close()
                 } else if (quiet > KEEPALIVE_AFTER && now - s.lastPing > KEEPALIVE_AFTER) {
                     s.lastPing = now
@@ -854,15 +857,17 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
     // ---- where members can be reached (the `where` note) ---------------------------------------------------
     private fun myWhere(): Map<String, Any?> {
         val port = listenPort
-        val lan = if (port != null) Lan.localAddresses().map { "$it:$port" } else emptyList()
-        return linkedMapOf("t" to "where", "lan" to lan.take(8), "pub" to null)
+        // IPv4 (up to 8) first, then up to 4 IPv6 as [addr]:port: receivers from before IPv6 drop those
+        val lan = if (port != null) Lan.localAddresses().take(8).map { "$it:$port" } +
+            Lan.localAddresses6().map { "[$it]:$port" } else emptyList()
+        return linkedMapOf("t" to "where", "lan" to lan, "pub" to null)
     }
 
-    private fun okAddr(a: Any?) = a is String && a.length < 64 && a.count { it == ':' } == 1 &&
-        a.substringAfter(':').let { p -> p.isNotEmpty() && p.all { it in '0'..'9' } && p.length <= 5 }
+    private fun okAddr(a: Any?) = Lan.parseHostPort(a) != null
 
     private fun gotWhere(mid: String, m: JObj) {
-        val lan = m.list("lan").filter { okAddr(it) }.take(8)
+        val ok = m.list("lan").filter { okAddr(it) }.map { it as String }
+        val lan = ok.filter { !it.startsWith("[") }.take(8) + ok.filter { it.startsWith("[") }.take(4)
         val pub = m["pub"].takeIf { okAddr(it) }
         synchronized(lock) {
             val addrs = store.d.obj("addrs") ?: LinkedHashMap()
@@ -872,16 +877,15 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
         if (!hasSession(mid, "network")) dialWhere(mid)
     }
 
-    /** Tries a member's addresses from its last `where` note: the local ones first, then the public one. */
+    /** Tries a member's addresses from its last `where` note: local IPv4, then local IPv6, then the public one. */
     private fun dialWhere(mid: String) {
         val t = transports.firstOrNull { it.kind == "network" } ?: return
         val a = synchronized(lock) { store.d.obj("addrs")?.obj(mid) } ?: return
-        val all = a.list("lan") + listOfNotNull(a["pub"])
-        for (x in all) {
-            val addr = x as? String ?: continue
-            if (!okAddr(addr)) continue
-            val p = addr.substringAfter(':').toIntOrNull() ?: continue
-            if (p in 1..65535) t.connect(addr.substringBefore(':'), p)
+        val local = a.list("lan").mapNotNull { it as? String }
+        val all = local.filter { !it.startsWith("[") } + local.filter { it.startsWith("[") } + listOfNotNull(a["pub"] as? String)
+        for (addr in all) {
+            val hp = Lan.parseHostPort(addr) ?: continue
+            t.connect(hp.first, hp.second)
         }
     }
 
@@ -935,6 +939,10 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
                 val kind = m.str("kind")
                 synchronized(lock) { bumpCtr(m.long("ctr")) }      // seen, even when this machine can't take it
                 // A copy of one file is taken when it turns out to be a picture (checked when it has arrived).
+                // The same copy offered by a second member while it still arrives from the first (catch-up from two
+                // at once): the first goes on. Replacing it mid-way made the first one's end check a half-filled copy
+                // ("hash mismatch"), and the copy was lost.
+                synchronized(lock) { recv[id] }?.let { cur -> if (cur.session !== s && Session.now() - cur.started < 30) return }
                 val oneFile = kind == "files" && m.long("count", 1) == 1L && size <= ONE_FILE_MAX
                 val okKind = kind == "text" || kind == "rich" || (kind == "image" && m.str("mime") in IMAGE_MIMES) || oneFile
                 val limitMb = receiveLimitMb()
@@ -964,9 +972,9 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
                 synchronized(lock) { recv.put(id, Recv(m, size, buf, file, out, s, tr))?.drop() }
                 ui.transfer(tr)
             }
-            "end" -> finishRecv(m.str("id"))
+            "end" -> if (synchronized(lock) { recv[m.str("id")]?.session === s }) finishRecv(m.str("id"))   // only its own
             "cancel" -> {
-                if (synchronized(lock) { recv.containsKey(m.str("id")) }) failRecv(m.str("id"), "cancelled", "cancelled")
+                if (synchronized(lock) { recv[m.str("id")]?.session === s }) failRecv(m.str("id"), "cancelled", "cancelled")
                 val tr = outCurrent
                 if (tr != null && tr.id == m.str("id")) tr.peers[s.peerId]?.state = "cancelled"
             }
