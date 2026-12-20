@@ -1,14 +1,14 @@
 import Foundation
 
 // Holiday lights in step across machines (docs/lights-sync.md, version 3: UTC time only). Every machine works the
-// string out for itself from UTC time and the settings (the switch, pattern, palette, speed and intensity); there is
-// no seed and no clock to share, so machines with the same settings show the same lights whether or not they have
-// met. The machines of a ClipBridge group share only the settings. Its one control is Settings ▸ Lights ▸ Sync (on unless
-// turned off); it runs in the background over the member sessions ClipBridge already holds (extension messages named "boostbar.lights",
-// clipbridge/PROTOCOL.md section 14). A port of the Android reference (android/lights/.../Sync.kt): the same
-// structure, the same sums and the same numbers; Windows has LightsSync.cs. SyncMath, LightSettings, SharedString and
-// LightsSync know nothing about the app or ClipBridge, so the self-test runs them on a pretend network;
-// LightsSyncHost is the app's side.
+// string out for itself from UTC time and the settings (the switch, pattern, palette, speed and intensity); there is no
+// seed and no clock to share, so machines with the same settings show the same lights whether or not they have met. The
+// machines of a ClipBridge group share only the settings. Its one control is Settings ▸ Lights ▸ Sync (on unless turned
+// off); it runs in the background over the member sessions ClipBridge already holds (extension messages named
+// "boostbar.lights", clipbridge/PROTOCOL.md section 14). A port of the Android reference (android/lights/.../Sync.kt):
+// the same structure, the same sums and the same numbers; Windows has LightsSync.cs. SyncMath, LightSettings,
+// SharedString and LightsSync know nothing about the app or ClipBridge, so the self-test runs them on a pretend
+// network; LightsSyncHost is the app's side.
 
 /// The sums every platform shares. All 64-bit arithmetic wraps.
 enum SyncMath {
