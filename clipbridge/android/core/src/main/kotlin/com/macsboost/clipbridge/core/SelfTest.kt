@@ -326,12 +326,18 @@ object SelfTest {
                 }
             }
             step("a 10 MB copy of files is offered and fetched when pasted, byte for byte (section 11)") {
-                val big = java.io.File(a.dir, "Video.mp4").apply { parentFile.mkdirs(); writeBytes(ByteArray(10 * 1024 * 1024) { (it * 31 + it / 1000).toByte() }) }
+                // written and compared a piece at a time: an emulator's app may have only 16 MB of memory
+                fun sha(f: java.io.File) = java.security.MessageDigest.getInstance("SHA-256").also { d ->
+                    f.inputStream().use { i -> val b = ByteArray(65536); while (true) { val n = i.read(b); if (n < 0) break; d.update(b, 0, n) } } }.digest()
+                val big = java.io.File(a.dir, "Video.mp4").apply {
+                    parentFile.mkdirs()
+                    outputStream().use { o -> val piece = ByteArray(1024 * 1024); for (k in 0 until 10) { for (j in piece.indices) piece[j] = (j * 31 + k).toByte(); o.write(piece) } }
+                }
                 a.engine.clipboardPaths(listOf(LocalFile("Video.mp4", big.path, big.length(), big.lastModified())))
                 val got = wait(20.0) { (b.last() as? Triple<*, *, *>)?.first == "offer" }
                 @Suppress("UNCHECKED_CAST") val o = b.last() as Triple<String, JObj, ByteArray>
                 val (tops, why) = b.engine.fetchOffer(o.second, o.third, java.io.File(b.dir, "fetched"))
-                got && why == null && tops?.singleOrNull()?.readBytes()?.contentEquals(big.readBytes()) == true
+                got && why == null && tops?.singleOrNull()?.let { sha(it).contentEquals(sha(big)) } == true
             }
             step("the copy limit: a copy just over what a machine accepts is declined, one at the limit arrives") {
                 b.engine.setReceiveLimitMb(2)
