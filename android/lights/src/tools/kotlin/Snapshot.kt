@@ -33,7 +33,7 @@ class AwtPainter(private val g: Graphics2D) : Painter {
     override fun rect(x: Float, y: Float, w: Float, h: Float, radius: Float, argb: Int) { g.color = c(argb); g.fill(RoundRectangle2D.Float(x, y, w, h, radius * 2, radius * 2)) }
 }
 
-fun picture(file: File, pc: Pieces, cfg: LightsConfig, kind: String, gx: Float = 0f, fx: String = "", online: Int = 0) {
+fun picture(file: File, pc: Pieces, cfg: LightsConfig, kind: String, gx: Float = 0f, fx: String = "", online: Int = 0, clip: Int = 0, progress: Float = -1f) {
     val W = 824; val H = 1784; val dp = 2f
     val img = BufferedImage(W, H, BufferedImage.TYPE_INT_ARGB)
     val g = img.createGraphics()
@@ -53,7 +53,7 @@ fun picture(file: File, pc: Pieces, cfg: LightsConfig, kind: String, gx: Float =
     g.color = Color(if (kind == "apps") 0x333333 else 0xFFFFFF); g.font = g.font.deriveFont(30f); g.drawString("2:14", 44, 62)      // a status bar
     val s = Scene(5)
     s.layout(W, H, dp, 84f, 90f, pc)
-    val r = Readings(); r.cores = floatArrayOf(.35f, .7f, .2f, .92f, .55f, .15f, .8f, .4f); r.online = online
+    val r = Readings(); r.cores = floatArrayOf(.35f, .7f, .2f, .92f, .55f, .15f, .8f, .4f); r.online = online; r.clip = clip; r.clipProgress = progress
     for (i in 0 until 40) { r.push(r.down, (0.45 + 0.4 * Math.sin(i * 0.5)).toFloat()); r.push(r.up, (0.15 + 0.1 * Math.cos(i * 0.8)).toFloat()); r.push(r.cpuHistory, (0.4 + 0.3 * Math.sin(i * 0.35)).toFloat()) }
     r.lookX = 0.4f; r.lookY = 0.3f
     for (i in 0 until 240) s.step(1.0 / 30, gx, Math.sqrt(1.0 - gx * gx).toFloat(), pc, cfg)
@@ -72,6 +72,8 @@ fun main(a: Array<String>) {
     picture(File(dir, "home-wires-hidden.png"), cfg.home.copy().also { it.wires = false }, cfg, "home")
     picture(File(dir, "home-off.png"), cfg.home, LightsConfig().also { it.power = false }, "home")
     picture(File(dir, "home-charging.png"), cfg.home, cfg, "home", fx = "plug")
+    picture(File(dir, "home-clip.png"), cfg.home.copy().also { it.clip = true; it.lights = 1 }, cfg, "home", clip = 1, progress = 0.6f)
+    picture(File(dir, "home-clip-paused.png"), cfg.home.copy().also { it.clip = true; it.lights = 1 }, cfg, "home", clip = 2)
     picture(File(dir, "home-offline-gauge.png"), cfg.home.copy().also { it.cpu = 3; it.net = 2; it.lights = 1 }, cfg, "home", online = 2)
     picture(File(dir, "apps-top.png"), Pieces(lights = 1, net = 2, cpu = 2), cfg, "apps")
     picture(File(dir, "lock.png"), cfg.of(Place.lock), cfg, "lock")

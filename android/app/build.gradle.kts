@@ -31,6 +31,13 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
+    sourceSets {
+        getByName("main") {
+            // ClipBridge's shared test vectors go into the app as they are, for its self-test on the phone.
+            assets.srcDir(rootProject.file("../clipbridge/vectors"))
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
@@ -50,4 +57,5 @@ kotlin {
 
 dependencies {
     implementation(project(":lights"))
+    implementation(project(":core"))        // ClipBridge's core, unchanged, from clipbridge/android/core
 }

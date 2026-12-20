@@ -62,6 +62,20 @@ class SwitchGesture(private val density: Float, private val flip: (Boolean?) -> 
     companion object { const val HOLD_MS = 200L }
 }
 
+/** A plain tap inside a rectangle (the paperclip): down and up inside it within 400 ms. */
+class TapIn {
+    private var downAt = 0L
+    fun tap(e: MotionEvent, r: FloatArray): Boolean {
+        val inside = r[2] > r[0] && e.x >= r[0] && e.x <= r[2] && e.y >= r[1] && e.y <= r[3]
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> downAt = if (inside) e.eventTime else 0L
+            MotionEvent.ACTION_UP -> { val ok = inside && downAt != 0L && e.eventTime - downAt < 400; downAt = 0L; return ok }
+            MotionEvent.ACTION_CANCEL -> downAt = 0L
+        }
+        return false
+    }
+}
+
 /** The lights as the phone's wallpaper: behind the icons on the home screen, and on the lock screen. */
 class LightsWallpaper : WallpaperService() {
     override fun onCreateEngine(): Engine = Lights()
@@ -74,6 +88,7 @@ class LightsWallpaper : WallpaperService() {
         private var lastTouch = 0L
         private val gesture = SwitchGesture(resources.displayMetrics.density) { on -> Hub.setPower(on ?: !Hub.cfg.power) }
         private val frame = Runnable { draw() }
+        private val clipTap = TapIn()
 
         override fun onCreate(surfaceHolder: SurfaceHolder?) {
             super.onCreate(surfaceHolder)
@@ -105,6 +120,7 @@ class LightsWallpaper : WallpaperService() {
         override fun onTouchEvent(e: MotionEvent) {
             lastTouch = SystemClock.uptimeMillis()
             gesture.touch(e, scene.switchRect)
+            if (clipTap.tap(e, scene.clipRect)) ClipHost.sendClipboard(this@LightsWallpaper)
             val w = Math.max(1, surfaceHolder.surfaceFrame.width()); val h = Math.max(1, surfaceHolder.surfaceFrame.height())
             Hub.readings.lookX = ((e.x - w / 2f) / (w / 2f)).coerceIn(-1f, 1f)          // the eyes follow the finger
             Hub.readings.lookY = ((e.y - scene.barBottom) / (h / 3f)).coerceIn(-1f, 1f)
@@ -128,6 +144,7 @@ class LightsWallpaper : WallpaperService() {
                 if (c != null) {
                     c.drawColor(if (lock) 0xFF0B1626.toInt() else 0xFF14365F.toInt())
                     scene.layout(c.width, c.height, resources.displayMetrics.density, Hub.statusBarHeight(this@LightsWallpaper), Hub.cornerRadius(this@LightsWallpaper), pc)
+                    scene.shared = ClipHost.shared()
                     scene.step(dt, Hub.gx, Hub.gy, pc, cfg)
                     painter.canvas = c
                     scene.draw(painter, pc, cfg, Hub.readings)
@@ -180,6 +197,7 @@ class OverlayService : Service(), Hub.Listener {
             last = now
             val cfg = Hub.cfg; val pc = cfg.of(Place.apps)
             scene.layout(width, height, resources.displayMetrics.density, Hub.statusBarHeight(context), Hub.cornerRadius(context), pc)
+            scene.shared = ClipHost.shared()
             scene.step(dt, Hub.gx, Hub.gy, pc, cfg)
             painter.canvas = canvas
             scene.draw(painter, pc, cfg, Hub.readings)

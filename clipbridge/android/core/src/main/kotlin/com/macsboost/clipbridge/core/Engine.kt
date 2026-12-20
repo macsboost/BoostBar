@@ -205,6 +205,7 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
         }
         broadcastMembers(also = gone)
         for (s in gone) s.close()
+        if (gone.isNotEmpty()) peerDown(mid)
         log("member removed", peer = mid)
         groupChanged()
     }
@@ -242,6 +243,7 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
             for (mid in removed.keys) sessions.remove(mid)?.let { drop.addAll(it) }
         }
         for (s in drop) s.close()
+        for (mid in drop.map { it.peerId }.toSet()) peerDown(mid)
         if (removedMe) {
             leaveGroup()
             log("removed from the group")
@@ -664,10 +666,12 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
         } catch (x: Throwable) {
             reason = x.message ?: x.javaClass.simpleName
         } finally {
+            var last = false
             val dead = synchronized(lock) {
-                sessions[s.peerId]?.let { it.remove(s); if (it.isEmpty()) sessions.remove(s.peerId) }
+                sessions[s.peerId]?.let { if (it.remove(s) && it.isEmpty()) { sessions.remove(s.peerId); last = true } }
                 recv.filter { it.value.session === s }.keys.toList()
             }
+            if (last) peerDown(s.peerId)
             for (tid in dead) failRecv(tid, "connection lost")
             s.close()
             log("disconnected", src = s.kind, peer = s.peerId, note = reason)
@@ -710,6 +714,26 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
             s.pingDone = Session.now()
         } catch (x: Exception) { }
     }
+
+    // ---- extensions (PROTOCOL.md section 14) ---------------------------------------------------------------
+    /** Small messages of another feature of the app that hosts ClipBridge, carried on the member sessions: a name
+     *  saying whose they are and a small body. Members that don't know the name ignore them. */
+    @Volatile var onExt: ((peer: String, ns: String, body: JObj) -> Unit)? = null
+    /** A member's session is up and it has said hello. */
+    @Volatile var onPeerUp: ((peer: String) -> Unit)? = null
+    /** A member's last session has gone. */
+    @Volatile var onPeerDown: ((peer: String) -> Unit)? = null
+
+    /** Send an extension message to one member, or to every connected member (peer null). One link per member.
+     *  Bodies are kept small: nothing over 1024 bytes is sent. */
+    fun sendExt(ns: String, body: Map<String, Any?>, peer: String? = null) {
+        if (Json.write(body).toByteArray(Charsets.UTF_8).size > 1024) return
+        val targets = synchronized(lock) { sessions.filter { peer == null || it.key == peer }.mapNotNull { it.value.firstOrNull() } }
+        val msg = linkedMapOf<String, Any?>("t" to "ext", "ns" to ns, "b" to body)
+        for (s in targets) thread(isDaemon = true) { sendQuiet(s, msg) }
+    }
+
+    private fun peerDown(mid: String) { try { onPeerDown?.invoke(mid) } catch (x: Throwable) { } }
 
     private fun sendQuiet(s: Session, msg: Map<String, Any?>) {
         try { s.sendJson(msg) } catch (x: Exception) { }
@@ -793,6 +817,7 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
                 val p = m.int("port")
                 val ip = s.pipe.peerIp
                 if (s.kind == "network" && ip != null && p in 1..65535) s.remoteListen = Pair(ip, p)
+                try { onPeerUp?.invoke(s.peerId) } catch (x: Throwable) { }
                 val lat = latest ?: return
                 if (lat.data.isEmpty()) return
                 val hc = m.long("ctr")
@@ -801,6 +826,11 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
                 if (nowMs() - lat.meta.long("ts") < CATCH_UP * 1000 && (lc > hc || (lc == hc && lat.meta.str("origin") != ho)))
                     // newer, or made on the same counter while apart: the receiver keeps whichever was made later
                     thread(isDaemon = true) { sendToSession(s, lat.meta, lat.data, null) }
+            }
+            "ext" -> {                                             // another feature's small message (section 14)
+                val b = m["b"] as? JObj
+                val ns = m.str("ns")
+                if (b != null && ns.isNotEmpty()) try { onExt?.invoke(s.peerId, ns, b) } catch (x: Throwable) { }
             }
             "start" -> {
                 val id = m.str("id")
