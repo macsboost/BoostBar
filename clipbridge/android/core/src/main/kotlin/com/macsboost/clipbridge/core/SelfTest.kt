@@ -217,11 +217,11 @@ object SelfTest {
             first!!.contentEquals(Ble.KNOCK) && pipes.size == 2 && pipes[0].closed && pipes[1].recv(1.0).contentEquals(byteArrayOf(7))
         }
         step("Bluetooth framing: a missing piece closes the link at once") {
-            var per: QueuePipe? = null
-            val link = bleWire(23, { per = it }, drop = 3)
+            val pipes = ArrayList<QueuePipe>()
+            val link = bleWire(23, { pipes.add(it) }, drop = 3)
             link.knock()
             link.pipe.send(ByteArray(200))
-            wait(2.0) { per?.closed == true }
+            pipes.size == 1 && pipes[0].closed             // and what followed was not taken for a new pipe
         }
         step("Bluetooth: a pairing screen's service id reads back as its flag and screen id; other ids do not") {
             val sid = C.randomBytes(7)

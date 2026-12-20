@@ -143,6 +143,7 @@ class BlePeripheralPort(private val notify: (ByteArray) -> Unit, private val mtu
     private var de = Deframer()
     private var seq = BleSeq(null)
     private var knocked = false
+    private var broken = false                 // the stream lost its place: nothing is taken until the next knock
 
     private fun sendFrame(s: BleSeq, frame: ByteArray) {
         val data = Ble.frame(frame)
@@ -160,6 +161,8 @@ class BlePeripheralPort(private val notify: (ByteArray) -> Unit, private val mtu
         // The knock opens a new pipe: leftovers from an earlier connection can't swallow the new one's frames.
         val knock = data.contentEquals(Ble.KNOCK)
         var old = pipe
+        if (knock) broken = false
+        if (broken) return
         if (knock && old != null) { old.close(); old = null }
         val p: QueuePipe = if (old == null || old.closed) {
             val s = BleSeq(if (knock) 1 else null)
@@ -180,11 +183,13 @@ class BlePeripheralPort(private val notify: (ByteArray) -> Unit, private val mtu
                 p.feed(f)
             }
         } catch (x: Exception) {
+            // What follows could not be told apart into frames, so it is dropped rather than read as a new pipe.
             log("closing the link: ${x.message}")
+            broken = true
             p.close()
         }
     }
 
     /** The central unsubscribed or disconnected. */
-    @Synchronized fun gone() { pipe?.close(); pipe = null }
+    @Synchronized fun gone() { pipe?.close(); pipe = null; broken = false }
 }

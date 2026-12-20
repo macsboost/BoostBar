@@ -75,7 +75,7 @@ class BleTransport(private val app: Context, private val e: Engine) : Transport 
     private val tickR = object : Runnable { override fun run() { sync(); if (!stopped) h.postDelayed(this, 8000) } }
 
     // ---- as a peripheral
-    private var server: BluetoothGattServer? = null
+    @Volatile private var server: BluetoothGattServer? = null
     private val offered = LinkedHashMap<String, BluetoothGattService>()      // ids whose service the system has taken
     private var adding: String? = null
     private var addingAt = 0.0
@@ -150,7 +150,8 @@ class BleTransport(private val app: Context, private val e: Engine) : Transport 
     private fun usable() = !stopped && e.bluetoothOn && adapterOn() != null && (mayScan() || mayAdvertise())
 
     // ---- what this phone answers to ------------------------------------------------------------------------
-    private fun groupId(): String? = e.groupSecret()?.let { if (e.enabled) C.groupBleUuid(it) else null }
+    /** The group's id, while ClipBridge is on and not paused: a paused phone keeps its radio quiet. */
+    private fun groupId(): String? = e.groupSecret()?.let { if (e.enabled && !e.paused) C.groupBleUuid(it) else null }
 
     private fun wanted(): List<String> {
         val ids = ArrayList<String>()
@@ -336,6 +337,12 @@ class BleTransport(private val app: Context, private val e: Engine) : Transport 
         }
 
         override fun onConnectionStateChange(device: BluetoothDevice, status: Int, newState: Int) {
+            if (newState == BluetoothProfile.STATE_CONNECTED) {
+                // Holds the link for this server: without it Android can drop a central when the advertisement it
+                // came in on stops (the pair's, once the keys have matched).
+                try { server?.connect(device, false) } catch (x: Exception) { }
+                return
+            }
             if (newState != BluetoothProfile.STATE_DISCONNECTED) return
             val addr = device.address
             mtus.remove(addr)
@@ -348,7 +355,7 @@ class BleTransport(private val app: Context, private val e: Engine) : Transport 
                                                   preparedWrite: Boolean, responseNeeded: Boolean, offset: Int, value: ByteArray?) {
             val ok = !preparedWrite && offset == 0 && value != null && characteristic.uuid == RX_UUID
             // Taken before it is answered: a reply means everything up to this piece has been handled.
-            if (ok && value != null) try { port(characteristic.service, device).written(value) } catch (x: Exception) { }
+            if (ok) try { port(characteristic.service, device).written(value!!) } catch (x: Exception) { }
             if (responseNeeded) respond(device, requestId, if (ok) BluetoothGatt.GATT_SUCCESS else BluetoothGatt.GATT_REQUEST_NOT_SUPPORTED, null)
         }
 
