@@ -440,8 +440,12 @@ class Scene(seed: Long = 42) {
     private fun drawBar(p: Painter, pc: Pieces, cfg: LightsConfig, r: Readings) {
         switchRect.fill(0f); clipRect.fill(0f); eyesRect.fill(0f); barRect.fill(0f); barBottom = 0f
         if (!pc.bar) return
-        val dp = this.dp * cfg.barSize.toFloat().coerceIn(0.6f, 1.8f)        // the bar's own size, set in the app
-        barScaleNow = cfg.barSize.toFloat().coerceIn(0.6f, 1.8f)
+        // the bar's own size, set in the app: from 60% up to as wide as the screen, whatever pieces it holds
+        val fit = barFit(pc, r)
+        barMaxScale = fit
+        val scale = cfg.barSize.toFloat().coerceIn(0.6f, Math.max(0.6f, fit))
+        val dp = this.dp * scale
+        barScaleNow = scale
         val hgt = 24 * dp; val gap = 9 * dp; val pad = 8 * dp
         val wSw = if (pc.sw) 14 * dp else 0f
         val wEyes = if (pc.eyes) eyes.width() * dp else 0f
@@ -583,6 +587,25 @@ class Scene(seed: Long = 42) {
         if (well) p.rect(x, y, w, h, 0f, fade(ink(cfg), 0.14))
     }
     private var barScaleNow = 1f
+
+    /** The biggest bar size that still fits across the screen with these pieces (1.0 is normal). */
+    @Volatile var barMaxScale = 3f
+        private set
+
+    /** The bar size at which the bar, with these pieces, is exactly as wide as the screen. */
+    private fun barFit(pc: Pieces, r: Readings): Float {
+        val d = this.dp
+        val wSw = if (pc.sw) 14f else 0f
+        val wEyes = if (pc.eyes) eyes.width() else 0f
+        val wNet = when (pc.net) { 1 -> 30f; 2 -> 6f; else -> 0f }
+        val cores = Math.max(1, coresShown.size)
+        val pitch = if (cores > 12) 2f else if (cores > 8) 3f else 4f
+        val wCpu = when (pc.cpu) { 1 -> cores * pitch + 1f; 2 -> 6f; 3 -> 27f; else -> 0f }
+        val wClip = if (pc.clip && r.clipOn) 14f else 0f
+        val parts = listOf(wSw, wEyes, wNet, wCpu, wClip).filter { it > 0 }
+        val total = (parts.sum() + 9f * Math.max(0, parts.size - 1) + 16f) * d
+        return if (total <= 0f || w <= 0f) 3f else w / total
+    }
 
     /** The boost colours: green, yellow-green, yellow, orange, red; deepened on a light backdrop. */
     private fun boostColor(v: Double, light: Boolean): Int {
