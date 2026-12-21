@@ -30,6 +30,8 @@ final class ClipboardWatcher: ClipboardWriter {
         let types = (pb.types ?? []).map { $0.rawValue }
         let remote = types.contains(ClipboardWatcher.remoteType.rawValue)
         let secret = types.contains { ClipboardWatcher.secretTypes.contains($0) }
+        // December 2026: a copy from the iPhone or iPad lights the paperclip at once, before its contents have arrived.
+        appleCopy = remote ? count : -1
         let source = remote ? "apple remote" : "this machine"
         let t0 = Date()
         let text = secret ? "" : pb.string(forType: .string)
@@ -94,12 +96,20 @@ final class ClipboardWatcher: ClipboardWriter {
         // its way from the phone.
         if remote, let url = remotePictureFile() {
             let limit = Limits.networkMax
-            spawn {
+            // The address as the clipboard hands it to readers (a paste gets it this way), as well as the plain string.
+            let handed = (pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL])?.first
+            spawn { [weak self] in
                 var x = extra
-                let pic = ClipboardWatcher.pictureFile(url, limit: limit)
+                var tries: [String] = []
+                var pic = ClipboardWatcher.remotePhoto(handed ?? url, limit: limit, tries: &tries)
+                if pic == nil { pic = self?.clipboardPicture(count, limit: limit, tries: &tries) }
                 x["read_ms"] = Int(Date().timeIntervalSince(t0) * 1000)
+                x["tries"] = tries.joined(separator: "; ")
+                x["folder"] = ClipboardWatcher.shortFolder(url)
                 guard let pic = pic else {
+                    let refused = tries.contains { $0.contains("not allowed") }
                     x["note"] = "a \(url.pathExtension.uppercased()) photo file from another device that could not be read"
+                        + (refused ? ": macOS did not allow it (Full Disk Access for BoostBar lets it read these)" : "")
                     e?.clipboardChanged(nil, source: source, extra: x)
                     return
                 }
@@ -340,16 +350,98 @@ final class ClipboardWatcher: ClipboardWriter {
     /// it is; anything else (HEIC, a turned photo, one too big) is drawn upright and saved as JPEG, because the other
     /// systems would show a HEIC not at all and a turned photo on its side.
     private static func pictureFile(_ u: URL, limit: Int, wait: TimeInterval = 10) -> Picture? {
-        var data: Data?
+        guard let d = readFile(u, wait: wait).data else { return nil }
+        return decodePhoto(d, ext: u.pathExtension.lowercased(), limit: limit)
+    }
+
+    /// December 2026: a photo copied on the iPhone or iPad, read in the ways that can work, each noted in `tries`:
+    /// the file with the access the clipboard hands over (what a paste gets), waiting up to 30 s while it arrives,
+    /// then a coordinated read. macOS refuses BoostBar a plain read of these files without Full Disk Access.
+    fileprivate static func remotePhoto(_ u: URL, limit: Int, tries: inout [String]) -> Picture? {
+        let ext = u.pathExtension.lowercased()
+        let scoped = u.startAccessingSecurityScopedResource()
+        defer { if scoped { u.stopAccessingSecurityScopedResource() } }
+        for (how, coordinated, wait) in [("read", false, 30.0), ("coordinated read", true, 3.0)] {
+            let t = Date()
+            let r = readFile(u, wait: wait, coordinated: coordinated)
+            let secs = String(format: "%.1f s", Date().timeIntervalSince(t))
+            guard let d = r.data else { tries.append("\(how)\(scoped ? " (with access)" : ""): \(r.why), \(secs)"); continue }
+            if let p = decodePhoto(d, ext: ext, limit: limit) { tries.append("\(how): ok, \(d.count) bytes, \(secs)"); return p }
+            tries.append("\(how): \(d.count) bytes that are not a picture (starts \(d.prefix(8).map { String(format: "%02x", $0) }.joined())), \(secs)")
+            return nil
+        }
+        return nil
+    }
+
+    /// The last way: the picture asked of the clipboard itself (macOS fetches it for the asker, as for a paste).
+    /// Only while the clipboard still holds this copy.
+    fileprivate func clipboardPicture(_ count: Int, limit: Int, tries: inout [String]) -> Picture? {
+        let t = Date()
+        var raw: Data?
+        var why = "the clipboard changed meanwhile"
+        DispatchQueue.main.sync {
+            guard self.pb.changeCount == count else { return }
+            if let d = self.pb.data(forType: .tiff) ?? self.pb.data(forType: ClipboardWatcher.png) ?? self.pb.data(forType: ClipboardWatcher.jpeg) {
+                raw = d
+            } else if let img = NSImage(pasteboard: self.pb), let d = img.tiffRepresentation {
+                raw = d
+            } else { why = "the clipboard gave no picture" }
+        }
+        let secs = String(format: "%.1f s", Date().timeIntervalSince(t))
+        guard let r = raw, let p = ClipboardWatcher.pictureData(r, limit: limit, note: "photo from another device, through the clipboard") else {
+            tries.append("asked the clipboard: \(why), \(secs)")
+            return nil
+        }
+        tries.append("asked the clipboard: ok, \(secs)")
+        return p
+    }
+
+    /// A file's bytes, waiting up to `wait` seconds while it arrives; when it can't be read, why. A refusal stops the
+    /// wait at once: waiting won't change it.
+    private static func readFile(_ u: URL, wait: TimeInterval, coordinated: Bool = false) -> (data: Data?, why: String) {
         let deadline = Date().addingTimeInterval(wait)
+        var why = "not there"
         while true {
-            if let d = try? Data(contentsOf: u), !d.isEmpty { data = d; break }
-            if Date() > deadline { break }
+            do {
+                var d = Data()
+                if coordinated {
+                    var cerr: NSError?
+                    var inner: Error?
+                    NSFileCoordinator().coordinate(readingItemAt: u, options: .withoutChanges, error: &cerr) { at in
+                        do { d = try Data(contentsOf: at) } catch { inner = error }
+                    }
+                    if let e = cerr ?? (inner as NSError?) { throw e }
+                } else {
+                    d = try Data(contentsOf: u)
+                }
+                if !d.isEmpty { return (d, "") }
+                why = "empty"
+            } catch {
+                let n = error as NSError
+                let under = n.userInfo[NSUnderlyingErrorKey] as? NSError
+                let posix = n.domain == NSPOSIXErrorDomain ? n.code : (under?.domain == NSPOSIXErrorDomain ? under!.code : 0)
+                if n.code == NSFileReadNoPermissionError || posix == Int(EPERM) || posix == Int(EACCES) {
+                    return (nil, "not allowed (\(n.domain) \(n.code)\(posix != 0 ? ", errno \(posix)" : ""))")
+                }
+                why = FileManager.default.fileExists(atPath: u.path) ? "\(n.domain) \(n.code): \(n.localizedDescription)" : "not there"
+            }
+            if Date() > deadline { return (nil, why + " after \(Int(wait)) s") }
             Thread.sleep(forTimeInterval: 0.25)
         }
-        guard let d = data, let src = CGImageSourceCreateWithData(d as CFData, nil),
+    }
+
+    /// The folder a file is in, for the log, with the home folder shortened to ~ (no file name).
+    fileprivate static func shortFolder(_ u: URL) -> String {
+        let dir = u.deletingLastPathComponent().path
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        return dir.hasPrefix(home) ? "~" + dir.dropFirst(home.count) : dir
+    }
+
+    /// Photo bytes to what is sent: as they are when a JPEG or PNG that needs no turning and fits; otherwise drawn
+    /// upright and saved as JPEG.
+    private static func decodePhoto(_ d: Data, ext: String, limit: Int) -> Picture? {
+        guard let src = CGImageSourceCreateWithData(d as CFData, nil),
               let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any] else { return nil }
-        let ext = u.pathExtension.lowercased()
         let turned = intv(props[kCGImagePropertyOrientation]) > 1
         let w = intv(props[kCGImagePropertyPixelWidth]), h = intv(props[kCGImagePropertyPixelHeight])
         if ["tiff", "tif", "gif", "bmp"].contains(ext) { return pictureData(d, limit: limit, note: "picture file, \(ext.uppercased())") }
@@ -427,6 +519,13 @@ final class ClipboardWatcher: ClipboardWriter {
 
     /// 0.4.18: whether the clipboard still holds a copy ClipBridge brought from another machine (the paperclip glows).
     var holdsRemote: Bool { ours >= 0 && pb.changeCount == ours }
+
+    /// December 2026: the clipboard's change count when it took a copy from another Apple device (Universal Clipboard).
+    private var appleCopy = -1
+    /// Whether the clipboard still holds a copy from the iPhone, iPad or another Mac through Apple's own clipboard.
+    var holdsAppleCopy: Bool { appleCopy >= 0 && pb.changeCount == appleCopy }
+    /// The paperclip glows for a copy from another machine, whichever way it came: ClipBridge or Apple's clipboard.
+    var glows: Bool { holdsRemote || holdsAppleCopy }
 
     /// The app in front when the clipboard was asked for data, for the log.
     static func frontApp() -> String { NSWorkspace.shared.frontmostApplication?.localizedName ?? "unknown" }

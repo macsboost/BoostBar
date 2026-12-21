@@ -600,7 +600,7 @@ final class Shell: NSObject, EngineUI, NSMenuDelegate {
 
     private func tick() {
         noticeTick()
-        let g = clip.holdsRemote
+        let g = clip.glows
         if g != glowing { glowing = g; dirty = true }
         let active = engine.activeTransfer()
         if active == nil && !dirty && !hovering && !hover.pinned { return }
