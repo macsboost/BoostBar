@@ -9,7 +9,7 @@ The patterns are the desktop's: `lights/…/Engine.kt` is a line-for-line port o
 `Sources/BoostBar/Lights.swift`, and the self-test checks all nine against the numbers the Mac and Windows builds
 print in the **Holiday Lights Check** workflow.
 
-## What is in this version (0.6.4)
+## What is in this version (0.6.5)
 
 - Targets Android 16 (API 36), as Google Play requires; still runs on Android 10 and later. Built with Android
   Gradle plugin 8.12 and Gradle 8.13. The build's emulator test now runs on Android 16 as well as 10 and 14.
