@@ -343,9 +343,13 @@ class MainActivity : Activity(), Hub.Listener {
         r.addView(sw)
         r.contentDescription = name + (if (sub != null) ". $sub" else "")
         r.accessibilityDelegate = object : View.AccessibilityDelegate() {
+            @Suppress("DEPRECATION")
             override fun onInitializeAccessibilityNodeInfo(host: View, info: android.view.accessibility.AccessibilityNodeInfo) {
                 super.onInitializeAccessibilityNodeInfo(host, info)
-                info.className = android.widget.Switch::class.java.name; info.isCheckable = true; info.isChecked = v
+                info.className = android.widget.Switch::class.java.name; info.isCheckable = true
+                // Android 16 replaces the yes/no form with a three-state one
+                if (android.os.Build.VERSION.SDK_INT >= 36) info.setChecked(if (v) android.view.accessibility.AccessibilityNodeInfo.CHECKED_STATE_TRUE else android.view.accessibility.AccessibilityNodeInfo.CHECKED_STATE_FALSE)
+                else info.isChecked = v
             }
         }
         r.setOnClickListener { set(!v); Hub.changed() }
