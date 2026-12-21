@@ -34,6 +34,14 @@
 
     <uses-feature android:name="android.software.live_wallpaper" android:required="false" />
     <uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />
+    <!-- None of these is needed to run: without Bluetooth ClipBridge uses the network, without a place the snow has no
+         wind, and the lights need neither. Saying so keeps Google Play from hiding the app from phones and tablets that
+         lack one (the permissions above would otherwise make each of them required). -->
+    <uses-feature android:name="android.hardware.bluetooth" android:required="false" />
+    <uses-feature android:name="android.hardware.location" android:required="false" />
+    <uses-feature android:name="android.hardware.location.network" android:required="false" />
+    <uses-feature android:name="android.hardware.location.gps" android:required="false" />
+    <uses-feature android:name="android.hardware.wifi" android:required="false" />
 
     <application
         android:allowBackup="false"

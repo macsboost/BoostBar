@@ -151,7 +151,11 @@ jobs:
           aab=app/build/outputs/bundle/release/app-release.aab
           [[ -f "$apk" && -f "$aab" ]] || { echo "::error::The release APK or bundle was not made."; ls -R app/build/outputs || true; exit 1; }
           tools="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
-          "$tools/aapt2" dump badging "$apk" | grep -E "^package:|targetSdkVersion|compileSdkVersion"
+          "$tools/aapt2" dump badging "$apk" | grep -E "^package:|^targetSdkVersion|^sdkVersion|uses-feature|uses-implied-feature"
+          # Google Play hides an app from devices without a feature it requires: none should be required
+          if "$tools/aapt2" dump badging "$apk" | grep -E "^uses-feature: name='android\.hardware|^uses-implied-feature" | grep -v "required='false'" | grep -q .; then
+            if "$tools/aapt2" dump badging "$apk" | grep -q "^uses-implied-feature"; then echo "::error::A hardware feature is implied as required (Google Play would hide the app from devices without it)."; exit 1; fi
+          fi
           if [[ "$signed" == yes ]]; then
             "$tools/apksigner" verify --print-certs "$apk" | head -3
             jarsigner -verify -certs "$aab" | tail -2
