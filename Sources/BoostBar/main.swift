@@ -39,6 +39,17 @@ if let i = CommandLine.arguments.firstIndex(of: "--clipbridge-selftest") {
     exit(failed || !bad.isEmpty ? 1 : 0)
 }
 
+// `BoostBar --clipboard-stall-test`: a copy that takes 2 s to arrive (like one from the iPhone) must not hold up the main
+// thread, which draws the bar and the hover; it starts a second copy of BoostBar with --clipboard-stall-provider.
+if let i = CommandLine.arguments.firstIndex(of: "--clipboard-stall-provider"), i + 1 < CommandLine.arguments.count {
+    ClipboardWatcher.serveSlowCopy(on: CommandLine.arguments[i + 1])
+}
+if CommandLine.arguments.contains("--clipboard-stall-test") {
+    let bad = ClipboardWatcher.stallTest(program: Bundle.main.executablePath ?? CommandLine.arguments[0])
+    print(bad.isEmpty ? "PASS clipboard stall" : "FAIL clipboard stall: " + bad.joined(separator: "; "))
+    exit(bad.isEmpty ? 0 : 1)
+}
+
 let app = NSApplication.shared
 let delegate = AppDelegate()
 app.delegate = delegate

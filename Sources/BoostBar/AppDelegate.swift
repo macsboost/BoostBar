@@ -290,7 +290,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         graphView.onSnowClick = { [weak self] in self?.hideHover(); self?.toggleSnowMenu() }
         #if !APPSTORE
         // ClipBridge: the paperclip piece opens its Settings tab; its look and hover follow ClipBridge's state
-        graphView.onClipClick = { [weak self] in self?.hideHover(); self?.settingsWindow.show(tab: "ClipBridge") }
+        graphView.onClipClick = { [weak self] in self?.hideHover("the paperclip was clicked"); self?.settingsWindow.show(tab: "ClipBridge") }
         let clipBridge = ClipBridgeHost.shared
         clipBridge.relayout = { [weak self] in self?.refreshStatus() }
         clipBridge.redraw = { [weak self] in
@@ -316,10 +316,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self.clipHoverAuto = false
                 let p = NSEvent.mouseLocation
                 let onClip = self.graphView.screenRect(for: .clipbridge)?.insetBy(dx: -4, dy: -4).contains(p) ?? false
-                if self.hoverTarget == .clipbridge && !onClip && !HoverPanel.shared.contains(p) { self.hideHover() }
+                if self.hoverTarget == .clipbridge && !onClip && !HoverPanel.shared.contains(p) { self.hideHover("its transfer ended") }
             }
         }
         clipBridge.hoverFrame = { [weak self] in
+            MainWatch.shared.doing("hover")
+            defer { MainWatch.shared.done() }
             guard let self, self.hoverTarget == .clipbridge, HoverPanel.shared.isVisible, let c = clipBridge.hoverContent() else { return }
             HoverPanel.shared.update(c)
         }
@@ -340,7 +342,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return (w, c.windDir ?? 270, c.gustMS ?? w)
         }
         LightsController.shared.onStatus = { NotificationCenter.default.post(name: .boostBarStateChanged, object: nil) }
-        graphView.onDragBegan = { [weak self] in self?.hideHover() }
+        graphView.onDragBegan = { [weak self] in self?.hideHover("a piece was dragged") }
         graphView.onReorder = { [weak self] order in self?.setOrder(order) }
         graphView.onLeftSetChanged = { set in
             Prefs.leftPieces = set
@@ -1417,16 +1419,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func showHover(_ t: StatusGraphView.Target) {
+        MainWatch.shared.doing("hover")
+        defer { MainWatch.shared.done() }
         if t == .weather { weather.hoverBegan() } else { weather.hoverEnded() }
         guard !menuIsOpen, hoverTarget == t, let c = hoverContent(for: t), let anchor = graphView.screenRect(for: t) else { return }
         HoverPanel.shared.show(c, below: anchor)
         #if !APPSTORE
+        if t == .clipbridge && !ClipBridgeHost.shared.hoverOpen {
+            ClipBridgeHost.shared.noteHover("opened by " + (clipHoverAuto ? "the transfer pop-up" : "the pointer"))
+        }
         ClipBridgeHost.shared.hoverOpen = t == .clipbridge      // its radar sweeps while it is open
         #endif
     }
 
-    private func hideHover() {
+    /// `why` goes in ClipBridge's log when the paperclip's hover is the one closing.
+    private func hideHover(_ why: String = "the pointer left") {
         #if !APPSTORE
+        if ClipBridgeHost.shared.hoverOpen { ClipBridgeHost.shared.noteHover("closed: " + why) }
         ClipBridgeHost.shared.hoverOpen = false
         #endif
         hoverTimer?.invalidate()
@@ -1726,7 +1735,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func menuWillOpen(_ menu: NSMenu) {
         menuIsOpen = true
-        hideHover()
+        hideHover("the menu opened")
     }
 
     func menuDidClose(_ menu: NSMenu) {
@@ -1743,7 +1752,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// Opens the menu under the bar, or under one piece of it when it's split.
     private func openMenu(on item: NSStatusItem? = nil) {
-        hideHover()
+        hideHover("the menu opened")
         let shown = slices.values.filter { $0.item.isVisible }.map { $0.item }
         guard let host = item ?? (splitActive ? shown.max { ($0.button?.window?.frame.minX ?? 0) < ($1.button?.window?.frame.minX ?? 0) } : statusItem) else { return }
         menuHost = host
