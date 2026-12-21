@@ -103,6 +103,7 @@ jobs:
             device-selftest.txt
             device-clipbridge-selftest.txt
             device-screen.png
+            settings-*.png
           if-no-files-found: ignore
 
   release:

@@ -348,7 +348,7 @@ class Scene(seed: Long = 42) {
 
     fun draw(p: Painter, pc: Pieces, cfg: LightsConfig, r: Readings) {
         readingsSeen = r
-        eyes.size = cfg.eyeSize; eyes.googly = cfg.googly; eyes.blinks = cfg.eyeBlink; eyes.santa = cfg.santa
+        eyes.size = cfg.eyeSize; eyes.googly = cfg.googly; eyes.blinks = cfg.eyeBlink; eyes.santa = cfg.santaFor(if (eyes.month in 1..12) eyes.month else LightsConfig.monthNow())
         eyes.emotions = Emotion.values().filter { cfg.moodOn(it) }.toMutableSet()
         val power = cfg.power
         val bright = pc.brightness
