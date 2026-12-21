@@ -477,11 +477,49 @@ def test_portmap_messages():
 
 
 def test_failed_connections_are_limited():
-    """An address whose connections keep failing (not a member) is refused for a while."""
+    """An address whose connections keep failing (not a member) is refused for the 10 minutes after the fifth,
+    not along a sliding window that lets every later try back in, and needs five new failures to be refused again."""
     from clipbridge.lan import Lan
     l = Lan.__new__(Lan)
-    l.fails = {"203.0.113.9": [time.time()] * 5}
-    assert l._blocked("203.0.113.9") and not l._blocked("203.0.113.10")
+    l.fails, l.refused_until = {}, {}
+    ip = "203.0.113.9"
+    real = time.time
+    t = [1000.0]
+    time.time = lambda: t[0]
+    try:
+        started = [l._failed(ip) for _ in range(4)]
+        assert started == [False] * 4 and not l._blocked(ip)
+        t[0] += 30
+        assert l._failed(ip) and l._blocked(ip) and not l._blocked("203.0.113.10")
+        t[0] += 599
+        assert l._blocked(ip)                       # still refused just before the 10 minutes are up
+        t[0] += 2
+        assert not l._blocked(ip)                   # then let in again, with no failures counted
+        assert not l._failed(ip) and not l._blocked(ip)
+        for _ in range(3):
+            t[0] += 30
+            assert not l._failed(ip)
+        t[0] += 30
+        assert l._failed(ip) and l._blocked(ip)     # five new failures start a new block
+    finally:
+        time.time = real
+
+
+def test_unknown_bluetooth_device_is_left_alone():
+    """A Bluetooth device not known to be a member that makes no link 3 times is left alone for 10 minutes; a member's
+    device keeps its usual quick retries."""
+    with tempfile.TemporaryDirectory() as tmp:
+        e = Engine(Store(os.path.join(tmp, "a.json"), "a", "linux"), FakeClip(), UI())
+        waits = []
+        for _ in range(3):
+            e.ble_dial_done("AA:BB:CC:DD:EE:01", None, time.time() - 15)
+            waits.append(e.ble_dev["AA:BB:CC:DD:EE:01"]["next"] - time.time())
+        assert waits[0] < 5 and waits[1] < 5 and 590 < waits[2] <= 600
+        assert e.ble_dev["AA:BB:CC:DD:EE:01"]["fails"] == 0
+        e.ble_dev["AA:BB:CC:DD:EE:02"] = {"mid": "m" * 32, "next": 0.0, "fails": 0, "seen": time.time(), "why": None}
+        for _ in range(3):
+            e.ble_dial_done("AA:BB:CC:DD:EE:02", None, time.time() - 15)
+        assert e.ble_dev["AA:BB:CC:DD:EE:02"]["next"] - time.time() <= 30
 
 
 def test_bluetooth_role_override():

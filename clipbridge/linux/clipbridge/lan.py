@@ -132,6 +132,7 @@ class Lan:
         self.answered = {}      # sender ip -> time we last answered its beacon
         self.waiters = []       # (tag, callback(ip, port))
         self.fails = {}         # ip -> times of incoming connections that did not become a member session
+        self.refused_until = {} # ip -> when its refusal ends
         self.xlat_logged = 0.0
         self.stop = False
         self.ifaces = {}        # IPv6 interfaces joined: name -> index
@@ -416,14 +417,30 @@ class Lan:
             threading.Thread(target=self._serve, args=(s, ip), daemon=True).start()
 
     # The port may be forwarded from the internet (portmap.py): a connection that does not become a member session
-    # counts as a failure, and an address with FAIL_LIMIT failures in FAIL_WINDOW seconds is refused for that long.
+    # counts as a failure, and an address with FAIL_LIMIT failures in FAIL_WINDOW seconds is refused for the
+    # FAIL_WINDOW seconds after the last of them, closed on arrival with no handshake; then it starts again from none.
+    # (Until Dec 21 the window slid along with the oldest failure, so after the first block every try got in.)
     FAIL_LIMIT, FAIL_WINDOW = 5, 600
 
     def _blocked(self, ip):
+        until = self.refused_until.get(bare(ip))
+        if until is None:
+            return False
+        if time.time() < until:
+            return True
+        self.refused_until.pop(bare(ip), None)
+        return False
+
+    def _failed(self, ip):
+        """Counts a failed connection; returns True when it starts a block."""
         now = time.time()
-        f = [t for t in self.fails.get(bare(ip), []) if now - t < self.FAIL_WINDOW]
+        f = [t for t in self.fails.get(bare(ip), []) if now - t < self.FAIL_WINDOW] + [now]
+        if len(f) >= self.FAIL_LIMIT:
+            self.refused_until[bare(ip)] = now + self.FAIL_WINDOW
+            self.fails[bare(ip)] = []
+            return True
         self.fails[bare(ip)] = f
-        return len(f) >= self.FAIL_LIMIT
+        return False
 
     def _serve(self, s, ip):
         pipe = P.TcpPipe(s)
@@ -431,8 +448,7 @@ class Lan:
             self.e.handle_pipe(pipe, False)
         finally:
             if getattr(pipe, "peer_id", None) is None and not getattr(pipe, "pairing", False):
-                self.fails.setdefault(bare(ip), []).append(time.time())
-                if self._blocked(ip):
+                if self._failed(ip):
                     self.e._log(what="refused", src="network", note=f"{ip}: {self.FAIL_LIMIT} failed connections, "
                                 f"refusing it for {self.FAIL_WINDOW // 60} minutes")
 

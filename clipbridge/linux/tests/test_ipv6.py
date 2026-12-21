@@ -90,6 +90,7 @@ def lan_stub(e):
     lan.e, lan.port, lan.loop = e, 47866, False
     lan.instance, lan.tcp_port = b"MINE", 47866
     lan.active, lan.failed, lan.heard, lan.answered, lan.waiters, lan.fails = {}, {}, {}, {}, [], {}
+    lan.refused_until = {}
     lan.xlat_logged, lan.stop = 0.0, False
     lan.dialed = []
     lan._maybe_connect_real = lan._maybe_connect

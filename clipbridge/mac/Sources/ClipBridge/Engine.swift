@@ -302,6 +302,9 @@ final class Engine {
     var lastSpeedNote: String?                  // why the last speed test did not run, for the window
     private var roleOverride: [String: (central: String, until: Date?)] = [:]   // peer -> who connects (testing)
     struct BleDial { var mid: String?; var next = Date.distantPast; var fails = 0; var seen = Date(); var why: String? }
+    /// An unknown Bluetooth device gets this many tries, then this long (seconds) left alone (PROTOCOL.md section 6).
+    static let unknownTries = 3
+    static let unknownRest = 600
     private var probes: [String: DispatchSemaphore] = [:]
     private var speedRuns: [String: SpeedRun] = [:]      // speed tests this machine runs
     private var speedIn: [String: (Int, Int)] = [:]      // another machine's sending test: bytes so far, size
@@ -510,13 +513,21 @@ final class Engine {
         lock.lock()
         var d = bleDev[dev] ?? BleDial()
         if let m = mid { d.mid = m }
-        let wait: Int
+        var wait: Int
+        var rest = false
         // a link that got going and lasted resets the wait; a slow failure counts as a failure
         if mid != nil && lasted >= 10 { d.fails = 0; wait = 1 } else { d.fails += 1; wait = min(30, 1 << min(d.fails, 5)) }
+        // A device not known to be a member that made no link 3 times is left alone for 10 minutes, then tried again
+        // only if it is still advertising (an entry not seen for 90 s is forgotten). Without this a device that never
+        // answers, such as a member's second advertisement, was dialled for 15 s of every 30 for as long as any member
+        // was away (Dec 21).
+        if d.mid == nil && mid == nil && d.fails >= Engine.unknownTries { wait = Engine.unknownRest; d.fails = 0; rest = true }
         d.next = now.addingTimeInterval(TimeInterval(wait)); d.seen = now; d.why = nil
         bleDev[dev] = d
         lock.unlock()
-        var l: [String: Any] = ["what": "bluetooth", "note": String(format: "device %@: %@ after %.1f s, next try in %d s", String(dev.suffix(8)), mid == nil ? "no link made" : "link ended", lasted, wait)]
+        var l: [String: Any] = ["what": "bluetooth", "note": rest
+            ? String(format: "device %@: no link made after %d tries, leaving it alone for %d minutes", String(dev.suffix(8)), Engine.unknownTries, Engine.unknownRest / 60)
+            : String(format: "device %@: %@ after %.1f s, next try in %d s", String(dev.suffix(8)), mid == nil ? "no link made" : "link ended", lasted, wait)]
         if let m = mid { l["peer"] = m }
         log(l)
     }

@@ -427,19 +427,30 @@ final class Lan: Transport {
     }
 
     // The port may be forwarded from the internet (PortMap.swift): a connection that does not become a member session
-    // counts as a failure, and an address with 5 failures in 10 minutes is refused for that long.
+    // counts as a failure, and an address with 5 failures in 10 minutes is refused for the 10 minutes after the fifth,
+    // closed on arrival with no handshake. Then it starts again from none. (Until Dec 21 the 10 minutes slid along
+    // with the oldest failure, so after the first block every try 30 s apart got in and was refused again.)
     private var fails: [String: [Date]] = [:]
+    private var refusedUntil: [String: Date] = [:]
 
     func blocked(_ ip: String) -> Bool {
         lock.lock(); defer { lock.unlock() }
-        let f = (fails[ip] ?? []).filter { Date().timeIntervalSince($0) < 600 }
-        fails[ip] = f
-        return f.count >= 5
+        guard let until = refusedUntil[ip] else { return false }
+        if Date() < until { return true }
+        refusedUntil[ip] = nil
+        return false
     }
 
     private func failed(_ ip: String) {
-        lock.lock(); fails[ip, default: []].append(Date()); lock.unlock()
-        if blocked(ip) { engine.log(["what": "refused", "src": "network", "note": "\(ip): 5 failed connections, refusing it for 10 minutes"]) }
+        let now = Date()
+        lock.lock()
+        var f = (fails[ip] ?? []).filter { now.timeIntervalSince($0) < 600 }
+        f.append(now)
+        let block = f.count >= 5
+        if block { refusedUntil[ip] = now.addingTimeInterval(600); f = [] }
+        fails[ip] = f
+        lock.unlock()
+        if block { engine.log(["what": "refused", "src": "network", "note": "\(ip): 5 failed connections, refusing it for 10 minutes"]) }
     }
 
     func findInvite(_ ikey: Data, timeout: TimeInterval) -> Pipe? { findInvite(ikey, timeout: timeout, address: nil) }

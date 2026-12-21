@@ -383,23 +383,35 @@ namespace ClipBridge
         }
 
         // The port may be forwarded from the internet (PortMap.cs): a connection that does not become a member session
-        // counts as a failure, and an address with 5 failures in 10 minutes is refused for that long.
+        // counts as a failure, and an address with 5 failures in 10 minutes is refused for the 10 minutes after the fifth,
+        // closed on arrival with no handshake. Then it starts again from none. (Until Dec 21 the 10 minutes slid along
+        // with the oldest failure, so after the first block every try 30 s apart got in and was refused again.)
         readonly Dictionary<string, List<DateTime>> fails = new Dictionary<string, List<DateTime>>();
+        readonly Dictionary<string, DateTime> refusedUntil = new Dictionary<string, DateTime>();
 
         public bool Blocked(string ip)
         {
             lock (fails)
             {
-                var f = fails.TryGetValue(ip, out var l) ? l.Where(t => (DateTime.UtcNow - t).TotalMinutes < 10).ToList() : new List<DateTime>();
-                fails[ip] = f;
-                return f.Count >= 5;
+                if (!refusedUntil.TryGetValue(ip, out var until)) return false;
+                if (DateTime.UtcNow < until) return true;
+                refusedUntil.Remove(ip);
+                return false;
             }
         }
 
         void Failed(string ip)
         {
-            lock (fails) { if (!fails.ContainsKey(ip)) fails[ip] = new List<DateTime>(); fails[ip].Add(DateTime.UtcNow); }
-            if (Blocked(ip)) e.Log(new D { ["what"] = "refused", ["src"] = "network", ["note"] = $"{ip}: 5 failed connections, refusing it for 10 minutes" });
+            var now = DateTime.UtcNow; bool block;
+            lock (fails)
+            {
+                var f = fails.TryGetValue(ip, out var l) ? l.Where(t => (now - t).TotalMinutes < 10).ToList() : new List<DateTime>();
+                f.Add(now);
+                block = f.Count >= 5;
+                if (block) { refusedUntil[ip] = now.AddMinutes(10); f.Clear(); }
+                fails[ip] = f;
+            }
+            if (block) e.Log(new D { ["what"] = "refused", ["src"] = "network", ["note"] = $"{ip}: 5 failed connections, refusing it for 10 minutes" });
         }
 
         public Pipe FindInvite(byte[] ikey, double timeout) => FindInvite(ikey, timeout, null);
