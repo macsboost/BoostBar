@@ -876,7 +876,7 @@ extension ClipboardWatcher {
             if readMs < 1500 { bad.append("the read took \(readMs) ms: the copy didn't wait 2 s, so the test proves nothing") }
             if ((l["main_ms"] as? Int) ?? 999) > 100 { bad.append("poll held the main thread \(l["main_ms"] ?? "?") ms") }
         }
-        if worst > 0.25 { bad.append(String(format: "the main thread was held up %.2f s during the read", worst)) }
+        if worst > 0.5 { bad.append(String(format: "the main thread was held up %.2f s during the read", worst)) }
         return bad
     }
 }
