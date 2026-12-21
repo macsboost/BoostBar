@@ -192,7 +192,7 @@ class ClipBridgeActivity : Activity(), Bridge.Listener {
         if (intent?.getBooleanExtra("selftest", false) == true) selfTest(false)
     }
 
-    override fun onStart() { super.onStart(); Bridge.add(this); render() }
+    override fun onStart() { super.onStart(); Bridge.add(this); render(); Bridge.io { it.nudge("ClipBridge was opened") } }
     override fun onStop() { Bridge.remove(this); Bridge.main.removeCallbacks(refresh); super.onStop() }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {

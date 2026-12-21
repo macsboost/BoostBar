@@ -467,6 +467,12 @@ final class Shell: NSObject, EngineUI, NSMenuDelegate {
             let e = self.engine
             spawn { Thread.sleep(forTimeInterval: 1); e.woke() }       // a moment for the network to come back
         }
+        // unlocking means a copy may be coming: call any member that isn't linked, the network first
+        DistributedNotificationCenter.default().addObserver(forName: Notification.Name("com.apple.screenIsUnlocked"),
+                                                            object: nil, queue: nil) { [weak self] _ in
+            guard let e = self?.engine else { return }
+            spawn { e.nudge("unlocked") }
+        }
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: nil) { [weak self] _ in
             self?.portmap.remove()                      // take the router forward away on quit
         }
@@ -724,6 +730,7 @@ final class Shell: NSObject, EngineUI, NSMenuDelegate {
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
+        if menu === self.menu { let e = engine; spawn { e.nudge("the menu was opened") } }
         hovering = false
         panel.orderOut(nil)
         menu.removeAllItems()

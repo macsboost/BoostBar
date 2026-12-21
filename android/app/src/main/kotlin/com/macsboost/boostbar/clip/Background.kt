@@ -40,6 +40,9 @@ import java.io.FileNotFoundException
 /** Keeps ClipBridge receiving while the app is not in front: the engine, the multicast lock that lets beacons in,
  *  and the notification Android requires, which also carries the Send clipboard action. */
 class BridgeService : Service() {
+    private val unlocked = object : BroadcastReceiver() {
+        override fun onReceive(c: Context?, i: Intent?) { Bridge.io { it.nudge("unlocked") } }
+    }
     private var multicast: WifiManager.MulticastLock? = null
     private val refresh = Runnable { show() }
     private val listener = object : Bridge.Listener {
@@ -64,6 +67,8 @@ class BridgeService : Service() {
             Log.w(Bridge.TAG, "no multicast lock", x)
         }
         Bridge.add(listener)
+        // unlocking means a copy may be coming: call any member that isn't linked, the network first
+        try { registerReceiver(unlocked, android.content.IntentFilter(Intent.ACTION_USER_PRESENT)) } catch (x: Exception) { }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -91,6 +96,7 @@ class BridgeService : Service() {
 
     override fun onDestroy() {
         Bridge.remove(listener)
+        try { unregisterReceiver(unlocked) } catch (x: Exception) { }
         Bridge.main.removeCallbacks(refresh)
         try { multicast?.release() } catch (x: Exception) { }
         super.onDestroy()

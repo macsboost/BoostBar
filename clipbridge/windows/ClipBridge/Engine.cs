@@ -408,6 +408,74 @@ namespace ClipBridge
         // of silence before the link is dropped whatever else; and even while the ping waits behind a long send
         const double KeepaliveAfter = 10, OneWayAfter = 5, DeadAfter = 40, StuckAfter = 120;
 
+        // A copy (or unlocking, waking, opening the paperclip) is the moment a lost link matters
+        const double NudgeGap = 10, NudgeQuiet = 3, NudgeAnswer = 2, NudgeUnknownGap = 120;
+        DateTime nudged = DateTime.MinValue, nudgedUnknown = DateTime.MinValue;
+
+        /// Something the person did means a link is about to be needed (PROTOCOL.md section 3, reconnecting on use).
+        /// Nothing happens when every member is linked and no link has gone quiet. Otherwise, at most once in NudgeGap:
+        /// the network first (beacons now, the redial pause lifted, the missing members' last addresses dialed, quiet
+        /// links pinged); NudgeAnswer later a quiet link that didn't answer is closed and remade over the network; and
+        /// NudgeAnswer after that, Bluetooth only for members still not linked at all.
+        public bool Nudge(string why)
+        {
+            var now = DateTime.UtcNow;
+            if (Group == null || !Store.Bool("enabled")) return false;
+            var ids = Members().Select(m => m.Str("id")).ToList();
+            List<string> missing; List<Session> quiet;
+            lock (gate)
+            {
+                if ((now - nudged).TotalSeconds < NudgeGap) return false;
+                missing = ids.Where(mid => !(sessions.TryGetValue(mid, out var l) && l.Any(x => (now - x.LastRecv).TotalSeconds < 20))).ToList();
+                quiet = sessions.Values.SelectMany(x => x).Where(x => (now - x.LastRecv).TotalSeconds > NudgeQuiet).ToList();
+                if (missing.Count == 0 && quiet.Count == 0) return false;
+                nudged = now;
+            }
+            var parts = new List<string>();
+            if (missing.Count > 0) parts.Add($"{missing.Count} member{(missing.Count == 1 ? "" : "s")} not linked, calling now");
+            if (quiet.Count > 0) parts.Add($"checking {quiet.Count} quiet link{(quiet.Count == 1 ? "" : "s")}");
+            Log(new D { ["what"] = "nudge", ["note"] = why + ": " + string.Join(", ", parts) });
+            foreach (var l in Transports.OfType<Lan>().ToList()) { try { l.CallOut(); } catch { } }
+            foreach (var mid in missing) DialWhere(mid);
+            var asked = DateTime.UtcNow;
+            foreach (var s in quiet)
+            {
+                var sp = s; sp.LastPing = asked;
+                T.Spawn(() => { try { sp.SendJson(new D { ["t"] = "probe", ["n"] = "keepalive", ["want"] = 0 }); sp.PingDone = DateTime.UtcNow; } catch { } });
+            }
+            T.Spawn(() => NudgeAfter(quiet, asked));
+            return true;
+        }
+
+        void NudgeAfter(List<Session> quiet, DateTime asked)
+        {
+            Thread.Sleep(TimeSpan.FromSeconds(NudgeAnswer));
+            foreach (var s in quiet.Where(x => x.LastRecv < asked))
+            {
+                Log(new D { ["what"] = s.Kind, ["peer"] = s.PeerId, ["note"] = "no answer to a check made on use, reconnecting" });
+                try { s.Close(); } catch { }
+                if (s.Kind == "network" && s.PeerId != null) DialWhere(s.PeerId);
+            }
+            Thread.Sleep(TimeSpan.FromSeconds(NudgeAnswer));
+            var now = DateTime.UtcNow;
+            var ids = Members().Select(m => m.Str("id")).ToList();
+            HashSet<string> still; bool extra;
+            lock (gate)
+            {
+                still = new HashSet<string>(ids.Where(mid => !(sessions.TryGetValue(mid, out var l) && l.Any(x => (now - x.LastRecv).TotalSeconds < 20))));
+                if (still.Count == 0) return;
+                foreach (var d in bleDev.Values.Where(d => d.Mid != null && still.Contains(d.Mid) && d.Next > now)) { d.Next = DateTime.MinValue; d.Fails = 0; d.Why = null; }
+                extra = (now - nudgedUnknown).TotalSeconds >= NudgeUnknownGap;
+                if (extra)
+                {
+                    nudgedUnknown = now;
+                    foreach (var d in bleDev.Values.Where(d => d.Mid == null && d.Next > now)) { d.Next = DateTime.MinValue; d.Why = null; }
+                }
+            }
+            Log(new D { ["what"] = "nudge", ["note"] = $"{still.Count} member{(still.Count == 1 ? "" : "s")} still off the network: Bluetooth may try now"
+                        + (extra ? " (one more try for resting unknown devices)" : "") });
+        }
+
         /// 0.4.21: the machine woke from sleep. Its links are dead though nothing says so yet: drop them all, so they
         /// are made again from the next beacon or Bluetooth scan (about 2 seconds) instead of after the keepalive gives up.
         public void Woke()
@@ -1736,6 +1804,7 @@ namespace ClipBridge
 
         void Offer(string kind, byte[] data, D summary, bool secret, string source, D extra, string content, Action<D> after = null)
         {
+            Nudge("a copy");
             var sha = C.Hex(C.Sha256(data));
             var b0 = new D { ["src"] = source, ["kind"] = kind, ["size"] = data.Length, ["sha"] = sha.Substring(0, 12) };
             if (kind == "files" || kind == "offer") b0["files"] = summary.Int("count");

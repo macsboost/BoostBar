@@ -853,6 +853,68 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
         return go
     }
 
+    // ---- A copy (or unlocking, opening ClipBridge) is the moment a lost link matters ----------------------------
+    @Volatile private var nudged = 0.0
+    @Volatile private var nudgedUnknown = 0.0
+
+    /** Something the person did means a link is about to be needed (PROTOCOL.md section 3, reconnecting on use).
+     *  Nothing happens when every member is linked and no link has gone quiet. Otherwise, at most once in NUDGE_GAP:
+     *  the network first (beacons now, the redial pause lifted, the missing members' last addresses dialed, quiet
+     *  links pinged); NUDGE_ANSWER later a quiet link that didn't answer is closed and remade over the network; and
+     *  NUDGE_ANSWER after that, Bluetooth only for members still not linked at all. Returns whether it ran. */
+    fun nudge(why: String): Boolean {
+        val now = Session.now()
+        if (group == null || !enabled) return false
+        val ids = members().map { it.str("id") }
+        val (missing, quiet) = synchronized(lock) {
+            if (now - nudged < NUDGE_GAP) return false
+            val mi = ids.filter { mid -> sessions[mid]?.any { now - it.lastRecv < 20 } != true }
+            val qu = sessions.values.flatten().filter { now - it.lastRecv > NUDGE_QUIET }
+            if (mi.isEmpty() && qu.isEmpty()) return false
+            nudged = now
+            Pair(mi, qu)
+        }
+        val parts = ArrayList<String>()
+        if (missing.isNotEmpty()) parts.add("${missing.size} member${if (missing.size == 1) "" else "s"} not linked, calling now")
+        if (quiet.isNotEmpty()) parts.add("checking ${quiet.size} quiet link${if (quiet.size == 1) "" else "s"}")
+        log("nudge", note = "$why: " + parts.joinToString(", "))
+        thread(isDaemon = true, name = "cb-nudge") {
+            for (t in transports) try { t.callOut() } catch (x: Exception) { }
+            for (mid in missing) dialWhere(mid)
+            val asked = Session.now()
+            for (s in quiet) { s.lastPing = asked; thread(isDaemon = true) { sendPing(s) } }
+            nudgeAfter(quiet, asked)
+        }
+        return true
+    }
+
+    private fun nudgeAfter(quiet: List<Session>, asked: Double) {
+        Thread.sleep((NUDGE_ANSWER * 1000).toLong())
+        for (s in quiet) if (s.lastRecv < asked) {
+            log(s.kind, peer = s.peerId, note = "no answer to a check made on use, reconnecting")
+            try { s.close() } catch (x: Exception) { }
+            if (s.kind == "network") dialWhere(s.peerId)
+        }
+        Thread.sleep((NUDGE_ANSWER * 1000).toLong())
+        val now = Session.now()
+        val ids = members().map { it.str("id") }
+        var extra = false
+        val still = synchronized(lock) {
+            val st = ids.filter { mid -> sessions[mid]?.any { now - it.lastRecv < 20 } != true }.toSet()
+            if (st.isNotEmpty()) {
+                for (d in bleDev.values) if (d.mid != null && d.mid in st && d.next > now) { d.next = 0.0; d.fails = 0; d.why = null }
+                if (now - nudgedUnknown >= NUDGE_UNKNOWN_GAP) {
+                    extra = true; nudgedUnknown = now
+                    for (d in bleDev.values) if (d.mid == null && d.next > now) { d.next = 0.0; d.why = null }
+                }
+            }
+            st
+        }
+        if (still.isEmpty()) return
+        log("nudge", note = "${still.size} member${if (still.size == 1) "" else "s"} still off the network: Bluetooth may try now" +
+            if (extra) " (one more try for resting unknown devices)" else "")
+    }
+
     private fun gMembersLinked(): Boolean {              // under the lock
         val ms = group?.let { gMembers(it).keys.filter { k -> k != myId } } ?: emptyList()
         return ms.isNotEmpty() && ms.all { sessions[it]?.isNotEmpty() == true }
@@ -1243,6 +1305,7 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
 
     private fun offer(kind: String, data: ByteArray, summary: Map<String, Any?>, source: String,
                       after: ((Map<String, Any?>) -> Unit)? = null): String {
+        nudge("a copy")
         val sha = C.hex(C.sha256(data))
         val now = Session.now()
         val meta = LinkedHashMap(summary)
@@ -1809,6 +1872,10 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
     companion object {
         /** An unknown Bluetooth device gets this many tries, then this long (seconds) left alone. */
         const val UNKNOWN_TRIES = 3
+        const val NUDGE_GAP = 10.0          // at most one nudge (reconnecting on use) in this many seconds
+        const val NUDGE_QUIET = 3.0         // a link silent this long is asked whether it is still there
+        const val NUDGE_ANSWER = 2.0        // how long its answer, and the network's, are waited for
+        const val NUDGE_UNKNOWN_GAP = 120.0 // a resting unknown Bluetooth device gets one extra try this often
         const val UNKNOWN_REST = 600
         const val MY_OS = "android"
         const val MB = 1024L * 1024

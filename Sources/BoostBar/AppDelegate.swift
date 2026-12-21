@@ -1425,6 +1425,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard !menuIsOpen, hoverTarget == t, let c = hoverContent(for: t), let anchor = graphView.screenRect(for: t) else { return }
         HoverPanel.shared.show(c, below: anchor)
         #if !APPSTORE
+        if t == .clipbridge { ClipBridgeHost.shared.nudge("the paperclip was opened") }
         if t == .clipbridge && !ClipBridgeHost.shared.hoverOpen {
             ClipBridgeHost.shared.noteHover("opened by " + (clipHoverAuto ? "the transfer pop-up" : "the pointer"))
         }

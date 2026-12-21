@@ -28,6 +28,8 @@ interface Transport {
     fun dial(ip: String, port: Int): Pipe?
     /** Two-finger key pairing over Bluetooth: joins on this service id (the pair's), or null. The network has none. */
     fun findHold(uuid: String, timeout: Double): Pipe? = null
+    /** A nudge (Engine.nudge): the network sends its beacons now and lifts its pause before redialing. */
+    fun callOut() {}
     /** Connect to a member at an address it gave in a `where` note. */
     fun connect(ip: String, port: Int)
     fun close()
@@ -129,6 +131,9 @@ class Lan(private val e: Engine, private val port: Int = PORT, private val loopb
     // caller may be the main thread, which must not touch the network.
     private fun kick() = synchronized(wake) { dirty = true; wake.notifyAll() }
     override fun groupChanged() = kick()
+    /** A nudge (Engine.nudge): beacons now, and the 10 s pause before redialing an address whose connection just ended
+     *  or failed is lifted, so a member's next beacon or answer is dialed at once. */
+    override fun callOut() { active.entries.removeAll { it.value is Double }; kick() }
     override fun inviteChanged() = kick()
 
     // ---- interfaces ----------------------------------------------------------------------------------------

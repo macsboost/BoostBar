@@ -314,6 +314,11 @@ object SelfTest {
                 b.engine.clipboardText("from bravo")
                 one && wait { a.last() == "from bravo" } && a.count() == 1 && b.count() == 1
             }
+            step("reconnecting on use: nothing is called while every member is linked, or before a group") {
+                Thread.sleep(200)
+                b.engine.clipboardText("checked")
+                wait { a.last() == "checked" } && !a.engine.nudge("the self-test") && !c.engine.nudge("the self-test")
+            }
             step("an extension message arrives with its name and body; one over 1024 bytes is not sent") {
                 val got = java.util.concurrent.CopyOnWriteArrayList<String>()
                 b.engine.onExt = { peer, ns, body -> got.add("$peer $ns ${body["n"]} ${body["s"]}") }

@@ -522,6 +522,70 @@ def test_unknown_bluetooth_device_is_left_alone():
         assert e.ble_dev["AA:BB:CC:DD:EE:02"]["next"] - time.time() <= 30
 
 
+def test_use_calls_lost_members_network_first():
+    """A copy (or another use) when a member isn't linked calls it at once over the network; Bluetooth only for
+    members the network still hasn't reached a moment later, and nothing at all when every member is linked."""
+    class S:
+        def __init__(self, kind, peer, ago=0.0):
+            self.kind, self.peer_id, self.last_recv, self.last_ping, self.closed, self.sent = kind, peer, time.time() - ago, 0.0, False, []
+        def send_json(self, m): self.sent.append(m)
+        def close(self): self.closed = True
+        def counters(self): return ""
+
+    class Net:
+        kind = "network"
+        def __init__(self): self.calls = 0
+        def call_out(self): self.calls += 1
+
+    with tempfile.TemporaryDirectory() as tmp:
+        e = Engine(Store(os.path.join(tmp, "a.json"), "a", "linux"), FakeClip(), UI())
+        e.create_group(); e.store.set("enabled", True)
+        peer = "f" * 32
+        e.members = lambda include_me=False: [{"id": peer, "name": "phone"}]
+        dialed = []
+        e._dial_where = lambda mid: dialed.append(mid)
+        net = Net(); e.transports.append(net)
+        e.NUDGE_ANSWER = 0.15
+        known, unknown = "dev_KNOWN", "dev_UNKNOWN"
+        far = time.time() + 500
+        e.ble_dev[known] = {"mid": peer, "next": far, "fails": 3, "seen": time.time(), "why": None}
+        e.ble_dev[unknown] = {"mid": None, "next": far, "fails": 0, "seen": time.time(), "why": None}
+
+        # every member linked and nothing quiet: nothing to do
+        e.sessions[peer] = [S("network", peer)]
+        assert not e.nudge("a copy") and net.calls == 0
+
+        # the network reaches the member before Bluetooth's turn: Bluetooth is left alone
+        e.sessions[peer] = []
+        assert e.nudge("a copy") and net.calls == 1 and dialed == [peer]
+        assert not e.nudge("a copy")                                   # at most once in 10 s
+        e.sessions[peer] = [S("network", peer)]
+        time.sleep(0.6)
+        assert e.ble_dev[known]["next"] == far and e.ble_dev[unknown]["next"] == far
+
+        # it doesn't: the member's own device, and once a resting unknown device, may try now
+        e.sessions[peer] = []; e._nudged = 0.0
+        assert e.nudge("unlocked")
+        assert wait(lambda: e.ble_dev[known]["next"] == 0.0 and e.ble_dev[unknown]["next"] == 0.0, 2)
+        assert any("still off the network" in l.get("note", "") for l in e.log_lines)
+        e.ble_dev[unknown]["next"] = far; e.ble_dev[known]["next"] = far; e._nudged = 0.0
+        assert e.nudge("a copy")
+        assert wait(lambda: e.ble_dev[known]["next"] == 0.0, 2)
+        time.sleep(0.2)
+        assert e.ble_dev[unknown]["next"] == far                       # the extra try is at most once in 2 minutes
+
+        # a link that has gone quiet is asked; no answer, so it is closed and remade over the network
+        quiet = S("network", peer, ago=8)
+        e.sessions[peer] = [quiet]; e._nudged = 0.0; dialed.clear()
+        assert e.nudge("a copy")
+        assert wait(lambda: quiet.closed, 2) and quiet.sent and quiet.sent[0].get("t") == "probe" and peer in dialed
+
+        # a copy made here is such a use
+        e.sessions[peer] = []; e._nudged = 0.0
+        e.clipboard_changed("hello")
+        assert e._nudged > 0 and any(l.get("what") == "nudge" and "a copy" in l.get("note", "") for l in e.log_lines)
+
+
 def test_bluetooth_role_override():
     """A testing role set by either member decides who connects, and clearing it goes back to automatic."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -555,7 +619,10 @@ def test_placeholder_text_means_picture():
 def test_two_pcs_use_the_network_first():
     """0.4.13: two PCs don't connect over Bluetooth while the network links them; without it only the lower id dials."""
     class S:
-        def __init__(self, kind): self.kind, self.last_recv = kind, time.time()
+        def __init__(self, kind): self.kind, self.last_recv, self.last_ping, self.peer_id = kind, time.time(), time.time(), None
+        def send_json(self, m): pass
+        def close(self): pass
+        def counters(self): return ""
     with tempfile.TemporaryDirectory() as tmp:
         e = Engine(Store(os.path.join(tmp, "a.json"), "a", "linux"), FakeClip(), UI())
         lower = "0" * 32 if e.me["id"] > "0" * 32 else None
@@ -571,6 +638,9 @@ def test_two_pcs_use_the_network_first():
         e.peer_os[peer] = "mac"                              # a Mac is not a PC pair: we connect to it
         e.ble_dev[dev]["why"] = None
         assert e.ble_may_dial(dev)
+        e.sessions[peer] = [S("network")]                    # ... unless the network links it (any member, Dec 21)
+        e.ble_dev[dev]["why"] = None
+        assert not e.ble_may_dial(dev)
 
 
 def test_files_bundle():

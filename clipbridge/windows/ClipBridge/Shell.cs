@@ -970,7 +970,7 @@ namespace ClipBridge
             hover.Shell = this;
             icon.Visible = true;
             icon.ContextMenuStrip = new ContextMenuStrip();
-            icon.ContextMenuStrip.Opening += (s, a) => BuildMenu();
+            icon.ContextMenuStrip.Opening += (s, a) => { BuildMenu(); T.Spawn(() => Engine.Nudge("the menu was opened")); };
             icon.MouseMove += (s, a) => { lastHover = T.Now(); dirty = true; };
             icon.MouseClick += (s, a) => { if (a.Button == MouseButtons.Left) { hover.Pinned = !hover.Pinned; dirty = true; } };   // 0.4.21: a click keeps the panel open
             timer.Tick += (s, a) => Tick();
@@ -980,6 +980,11 @@ namespace ClipBridge
             Microsoft.Win32.SystemEvents.PowerModeChanged += (s4, a4) =>
             {
                 if (a4.Mode == Microsoft.Win32.PowerModes.Resume) T.Spawn(() => { System.Threading.Thread.Sleep(2000); Engine.Woke(); });
+            };
+            // unlocking means a copy may be coming: call any member that isn't linked, the network first
+            Microsoft.Win32.SystemEvents.SessionSwitch += (s5, a5) =>
+            {
+                if (a5.Reason == Microsoft.Win32.SessionSwitchReason.SessionUnlock) T.Spawn(() => Engine.Nudge("unlocked"));
             };
         }
 

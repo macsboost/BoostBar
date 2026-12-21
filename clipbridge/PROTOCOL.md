@@ -108,6 +108,8 @@ group id the transport asks the core before each connection, and the core holds 
 - while the wait after the last link to that device runs: 1 s after a link that lasted 10 s or more, otherwise
   2, 4, 8, 16, then 30 s after each short one in a row;
 - while a Bluetooth link to that member (known from an earlier link to the device) was heard from in the last 20 s;
+- while the network links that member (heard from in the last 20 s): Bluetooth is the fallback for members the
+  network can't reach (any member, December 2026; before, only between two PCs);
 - for 20 s after first seeing the device, when the other side is the preferred central: a Mac lets a Windows or
   Linux machine connect to it (only Windows can ask for a faster connection), otherwise the member with the
   smaller id connects. The member's system comes from `os` in `hello`.
@@ -127,6 +129,21 @@ acknowledged writes time out: one more reason Windows connects.
 - A device not yet known to be a member is not dialed while this machine runs a Bluetooth speed test, and a
   connection to one that is still being set up is given up once every member is linked or such a test starts
   (0.4.8): each pending connection takes radio time from the links in use.
+
+### Reconnecting on use (December 2026, still version 1)
+A copy is the moment a lost link matters, so a machine checks its links when the person copies, unlocks it, wakes
+it, or opens ClipBridge (the paperclip's hover or menu, or its screen on a phone). Nothing happens when every member
+was heard from in the last 20 s and no link has been silent for 3 s. Otherwise, at most once every 10 s:
+1. The network first: beacons go out at once, the 10 s pause before redialing an address whose connection just
+   ended or failed is lifted, the missing members are dialed at the addresses of their last `where` note, and each
+   link silent for 3 s gets a keepalive `probe`. No new message is needed: the other side's beacons, every 2 s,
+   are answered as before.
+2. 2 s later, a link that sent nothing since its probe is closed and, for the network, dialed again.
+3. 2 s after that, Bluetooth only for members still not linked by any transport: the waits on their known devices
+   are cleared, and at most once every 2 minutes a resting unknown device gets one more try.
+The copy itself is not held back: it goes to the links up now, and a member that links within 2 minutes
+gets it on connecting, as before.
+
 - Speed test results for Bluetooth grade the link from the ping, about one connection interval on every system:
   fast under 30 ms, ok up to 50 ms, slow above.
 

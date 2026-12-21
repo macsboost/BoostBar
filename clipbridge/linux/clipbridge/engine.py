@@ -331,6 +331,8 @@ class Engine:
         self._trace_n = 0
         self.peer_os = {}             # peer_id -> "mac", "windows" or "linux", from its hello
         self.ble_dev = {}             # Bluetooth device we may connect to -> dialing state (see ble_may_dial)
+        self._nudged = 0.0            # when a copy or other use last called the members (nudge)
+        self._nudged_unknown = 0.0    # ... and last gave resting unknown Bluetooth devices an extra try
         self.ble_links = {}           # peer_id -> times a Bluetooth link to it was made, for the stability check
         self.last_speed_note = None   # why the last speed test did not run, for the window
         self.role_override = {}       # peer_id -> (id of the member that connects over Bluetooth, until or 0 = until changed)
@@ -1141,8 +1143,8 @@ class Engine:
                 why, text = "unknown", "not trying an unknown device: every member is already linked"
             elif mid is None and self.ble_testing:
                 why, text = "unknown", "not trying an unknown device during a Bluetooth speed test"
-            elif mid and self._pc_pair(mid) and self._network_up(mid, now):
-                why, text = "pcnet", "not connecting: the network links us, and between two PCs Bluetooth is only a fallback"
+            elif mid and any(x.kind == "network" and now - x.last_recv < 20 for x in self.sessions.get(mid, [])):
+                why, text = "net", "not connecting: the network links us, Bluetooth is the fallback"
             elif mid and self._pc_pair(mid) and not self._prefers_me_central(mid):
                 why, text = "yield", "the other PC connects (the one with the lower id)"
             elif mid and not self._prefers_me_central(mid) and self._role_fixed(mid):
@@ -1158,9 +1160,9 @@ class Engine:
         return why == "dial"
 
     def _all_ble_linked(self, now):
+        """Every member has a live link, Bluetooth or network (as on the Mac, Windows and Android)."""
         ms = self.members()
-        return bool(ms) and all(any(x.kind == "bluetooth" and now - x.last_recv < 20 for x in self.sessions.get(m["id"], []))
-                                for m in ms)
+        return bool(ms) and all(any(now - x.last_recv < 20 for x in self.sessions.get(m["id"], [])) for m in ms)
 
     def ble_keep_dialing(self, dev):
         """Asked about once a second by a Bluetooth transport while a connection it started is still being set up:
@@ -1173,6 +1175,78 @@ class Engine:
             return not (self.ble_testing or self._all_ble_linked(time.time()))
 
     UNKNOWN_TRIES, UNKNOWN_REST = 3, 600        # an unknown Bluetooth device: tries, then seconds left alone
+
+    # ---- a copy (or unlocking, waking, opening the paperclip) is the moment a lost link matters ----------------
+    NUDGE_GAP = 10.0          # at most one nudge in this many seconds
+    NUDGE_QUIET = 3.0         # a link silent this long is asked whether it is still there
+    NUDGE_ANSWER = 2.0        # how long its answer, and the network's, are waited for
+    NUDGE_UNKNOWN_GAP = 120.0 # a resting unknown Bluetooth device gets one extra try at most this often
+
+    def nudge(self, why):
+        """Something the person did means a link is about to be needed (PROTOCOL.md section 3, reconnecting on use).
+        Nothing happens when every member is linked and no link has gone quiet. Otherwise, at most once in
+        NUDGE_GAP seconds:
+          1. the network first: beacons now, the pause before redialing a machine that just dropped is lifted, and the
+             missing members' last addresses are dialed; quiet links are pinged;
+          2. NUDGE_ANSWER s later, a quiet link that didn't answer is closed and remade over the network;
+          3. NUDGE_ANSWER s after that, Bluetooth only for members still not linked at all: their devices' waits are
+             cleared, and, at most once in NUDGE_UNKNOWN_GAP s, resting unknown devices (a member under a new
+             Bluetooth address) get one more try. Returns whether it did anything."""
+        now = time.time()
+        with self.lock:
+            if not self.group or not self.store.get("enabled") or now - self._nudged < self.NUDGE_GAP:
+                return False
+            missing = [m["id"] for m in self.members()
+                       if not any(now - x.last_recv < 20 for x in self.sessions.get(m["id"], []))]
+            quiet = [x for ss in self.sessions.values() for x in ss if now - x.last_recv > self.NUDGE_QUIET]
+            if not missing and not quiet:
+                return False
+            self._nudged = now
+        parts = []
+        if missing:
+            parts.append(f"{len(missing)} member{'s' if len(missing) != 1 else ''} not linked, calling now")
+        if quiet:
+            parts.append(f"checking {len(quiet)} quiet link{'s' if len(quiet) != 1 else ''}")
+        self._log(what="nudge", note=f"{why}: " + ", ".join(parts))
+        for t in self.transports:
+            if getattr(t, "kind", "") == "network" and hasattr(t, "call_out"):
+                t.call_out()
+        for mid in missing:
+            self._dial_where(mid)
+        asked = time.time()
+        for s in quiet:
+            s.last_ping = asked
+            threading.Thread(target=self._send_ping, args=(s,), daemon=True).start()   # a stuck link mustn't hold the copy
+        threading.Thread(target=self._nudge_after, args=(quiet, asked), daemon=True).start()
+        return True
+
+    def _nudge_after(self, quiet, asked):
+        time.sleep(self.NUDGE_ANSWER)
+        for s in quiet:
+            if s.last_recv < asked and not getattr(s, "closed", False):
+                self._log(what=s.kind, peer=s.peer_id, note="no answer to a check made on use, reconnecting")
+                s.close()
+                if s.kind == "network":
+                    self._dial_where(s.peer_id)
+        time.sleep(self.NUDGE_ANSWER)
+        now = time.time()
+        with self.lock:
+            still = {m["id"] for m in self.members()
+                     if not any(now - x.last_recv < 20 for x in self.sessions.get(m["id"], []))}
+            if not still:
+                return
+            cleared = 0
+            for d in self.ble_dev.values():
+                if d["mid"] in still and d["next"] > now:
+                    d.update(next=0.0, fails=0, why=None); cleared += 1
+            extra = now - self._nudged_unknown >= self.NUDGE_UNKNOWN_GAP
+            if extra:
+                self._nudged_unknown = now
+                for d in self.ble_dev.values():
+                    if d["mid"] is None and d["next"] > now:
+                        d.update(next=0.0, why=None); cleared += 1
+        self._log(what="nudge", note=f"{len(still)} member{'s' if len(still) != 1 else ''} still off the network: "
+                  f"Bluetooth may try now" + (" (one more try for resting unknown devices)" if extra else ""))
 
     def ble_dial_done(self, dev, pipe, started):
         """Told by a Bluetooth transport when a link it made ends (or never got going)."""
@@ -1843,6 +1917,7 @@ class Engine:
         self._offer("files", pack_files(files), {"count": len(files), "lines": len(files)}, False, source, counter)
 
     def _offer(self, kind, data, summary, secret, source, counter, content=None, after=None):
+        self.nudge("a copy")
         sha = hashlib.sha256(data).hexdigest()
         base = dict(src=source, kind=kind, size=len(data), sha=sha[:12], clip_counter=counter, content=content)
         if kind in ("files", "offer"):
