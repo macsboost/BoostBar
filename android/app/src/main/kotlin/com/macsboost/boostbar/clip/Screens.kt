@@ -121,7 +121,7 @@ class ClipBridgeActivity : Activity(), Bridge.Listener {
         col.addView(status, margins(MATCH, WRAP, top = dp(10)))
         last = label("", 13f, DIM)
         col.addView(last)
-        col.addView(button("Add a Machine…", primary = true) { startActivity(Intent(this, PairActivity::class.java)) }, margins(MATCH, WRAP, top = dp(12)))
+        col.addView(button("Pair", primary = true) { startActivity(Intent(this, PairActivity::class.java)) }, margins(MATCH, WRAP, top = dp(12)))
         col.addView(button("Send Clipboard Now") { sendNow() }, margins(MATCH, WRAP, top = dp(8)))
         // files and folders (PROTOCOL.md sections 9 and 11): small copies go at once, bigger ones when pasted
         val sendRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
@@ -245,7 +245,7 @@ class ClipBridgeActivity : Activity(), Bridge.Listener {
         val linked = members.count { e.hasSession(it.str("id")) }
         status.text = when {
             Bridge.networkNote != null -> Bridge.networkNote
-            e.group == null || members.isEmpty() -> "Not in a group yet. Add a machine to start."
+            e.group == null || members.isEmpty() -> "Not in a group yet. Press Pair to start."
             e.paused -> "Paused: nothing is sent or received."
             linked == 0 -> "None of your ${members.size} other ${if (members.size == 1) "machine is" else "machines are"} reachable right now."
             else -> "Linked to $linked of ${members.size} other ${if (members.size == 1) "machine" else "machines"}."
@@ -359,7 +359,7 @@ class ClipBridgeActivity : Activity(), Bridge.Listener {
     }
 }
 
-/** Add a Machine. Two-number pairing: the phone draws the ten number keys, and the person presses the same two
+/** Pair. Two-number pairing: the phone draws the ten number keys, and the person presses the same two
  *  numbers here and on the computer's top row, holds, and lets go together (two-finger key pairing of the standard,
  *  with the phone's keys limited to the numbers). The radar of what is in range, and codes for machines that are apart.
  *  Keys are read only while this screen is open and in front; nothing is announced once it closes. */
@@ -405,7 +405,7 @@ class PairActivity : Activity(), Bridge.Listener {
             // As the Mac asks for Touch ID: the phone's own lock, before another machine can join the clipboard.
             val km = getSystemService(KeyguardManager::class.java)
             @Suppress("DEPRECATION")
-            val ask = if (km != null && km.isDeviceSecure) km.createConfirmDeviceCredentialIntent("Add a machine", "Confirm it's you before another machine joins your clipboard") else null
+            val ask = if (km != null && km.isDeviceSecure) km.createConfirmDeviceCredentialIntent("Pair", "Confirm it's you before another machine joins your clipboard") else null
             if (ask != null) startActivityForResult(ask, ASK_LOCK) else unlocked = true
         }
     }
@@ -429,7 +429,7 @@ class PairActivity : Activity(), Bridge.Listener {
         buttons.addView(showCode, margins(0, WRAP, 1f))
         buttons.addView(typeCode, margins(0, WRAP, 1f, left = dp(8)))
         val info = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        info.addView(label("Add a Machine", 22f, bold = true))
+        info.addView(label("Pair", 22f, bold = true))
         info.addView(status, margins(MATCH, WRAP, top = dp(4)))
         info.addView(btNote, margins(MATCH, WRAP, top = dp(4)))
         info.addView(radar, margins(MATCH, 0, 1f, top = dp(8)))
@@ -529,7 +529,7 @@ class PairActivity : Activity(), Bridge.Listener {
         btNote.visibility = if (btNote.text.isEmpty()) View.GONE else View.VISIBLE
         status.text = when {
             !open || e.hold == null -> "Opening…"
-            n == 0 -> "Open Add a Machine on the other machine and put it next to this phone. Waiting for it…"
+            n == 0 -> "Press Pair on the other machine and put it next to this phone. Waiting for it…"
             n == 1 -> "1 other machine is ready. Pick two numbers. Press them here and on the computer's top row of numbers (not the keypad at the side) at the same moment, hold a second or two, and let go together." +
                 (if (tries != null && tries < Hold.TRIES) "  $tries ${if (tries == 1) "try" else "tries"} left." else "")
             else -> "$n other machines are on their pairing screen: close all but one."

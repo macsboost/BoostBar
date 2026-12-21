@@ -159,9 +159,14 @@ namespace BoostBar
             var store = new Store(dir, Environment.UserName + " on " + Environment.MachineName, "windows");
             store.Set("enabled", true);                     // BoostBar may have quit while it was switched off
             store.Set("bluetooth", Bluetooth);              // read by the Bluetooth transport: off, it advertises and scans for nothing
+            // December 2026: Settings has no Pause any more (Enable ClipBridge is the on/off), so a pause left from an
+            // earlier version would have no way out: it is cleared.
+            var wasPaused = store.Bool("paused");
+            if (wasPaused) store.Set("paused", false);
             clip = new ClipboardWatcher();
             Engine = new Engine(store, clip, this) { LogPath = Path.Combine(dir, "log.jsonl"), EchoSeconds = 15 };
             clip.Engine = Engine;
+            if (wasPaused) Engine.Log(new D { ["what"] = "unpaused", ["note"] = "a pause from an earlier version was cleared: Settings has no Pause now" });
             notice = new StripNoticeForm(Engine) { AnchorRect = () => AnchorRect?.Invoke(), Above = () => NoticeAbove?.Invoke() ?? true };
             clip.OnPaste = i => { if (i.Transfer != null && PopUpTransfers) return; notice.Show(i); };   // the hover's pie shows a transfer
             Application.ApplicationExit += (s, a) => clip.FlushOnExit();
@@ -456,7 +461,7 @@ namespace BoostBar
                 var e = Engine; var lines = new List<string>(); var links = e.LinkKinds();
                 switch (e.Status())
                 {
-                    case "off": lines.Add("On, no machines yet. Choose Add a Machine to pair one."); break;
+                    case "off": lines.Add("On, no machines yet. Press Pair to add one."); break;
                     case "paused": lines.Add("Paused: copies stay on this PC."); break;
                     default: lines.Add($"On: {links.Count(l => l.Item3 || l.Item4)} of {links.Count} {(links.Count == 1 ? "machine" : "machines")} linked."); break;
                 }
@@ -524,14 +529,14 @@ namespace BoostBar
             });
         }
 
-        /// Add a Machine: the pairing screen (hold two keys on both machines), after Windows Hello or a confirmation.
+        /// Pair: the pairing screen (hold two keys on both machines), after Windows Hello or a confirmation.
         public void AddMachine()
         {
             if (!Running) return;
             Verify("Pair a machine with ClipBridge", () =>
             {
                 if (holdForm == null || holdForm.IsDisposed)
-                    holdForm = new HoldForm(Engine, () => Changed?.Invoke(false), ShowCode, TypeCode);
+                    holdForm = new HoldForm(Engine, () => Changed?.Invoke(false), ShowCode, TypeCode) { Text = "Pair" };
                 holdForm.Show(); holdForm.Activate();
             });
         }
@@ -546,7 +551,7 @@ namespace BoostBar
             var e = Engine; var l = lan;
             using (var f = new Form { Text = "Join a group", FormBorderStyle = FormBorderStyle.FixedDialog, StartPosition = FormStartPosition.CenterScreen, ClientSize = new Size(340, 150), MaximizeBox = false, MinimizeBox = false, TopMost = true })
             {
-                var lb = new Label { Text = "On a machine already in the group, open Add a Machine and choose Show a Code, then type its code here.", Left = 12, Top = 10, Width = 316, Height = 34 };
+                var lb = new Label { Text = "On a machine already in the group, press Pair and choose Show a code, then type its code here.", Left = 12, Top = 10, Width = 316, Height = 34 };
                 var code = new TextBox { Left = 12, Top = 50, Width = 316 };
                 var ip = new TextBox { Left = 12, Top = 80, Width = 316 };
                 var ok = new Button { Text = "Join", Left = 172, Top = 112, Width = 75, DialogResult = DialogResult.OK };

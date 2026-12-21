@@ -681,7 +681,7 @@ class MainActivity : Activity(), Hub.Listener {
             })
             val alone = e == null || e.group == null
             // not in a group yet: the next step is adding a machine, so that button is the big glaring one
-            into.addView(GlareButton(if (alone) "Add a machine" else "Machines and pairing", alone) {
+            into.addView(GlareButton(if (alone) "Pair" else "Machines and pairing", alone) {
                 startActivity(Intent(this, com.macsboost.boostbar.clip.ClipBridgeActivity::class.java)) })
             actions("Send clipboard" to { ClipHost.sendClipboard(this) }, "Turn off" to { ClipHost.setOn(this, false); rebuild() })
         }

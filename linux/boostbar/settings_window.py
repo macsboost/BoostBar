@@ -476,13 +476,27 @@ class SettingsWindow(Gtk.Window):
                      'ClipBridge. Copies go straight between your own machines, over your network or by Bluetooth, '
                      'encrypted. No server carries them.')
         show = self.check(b, 'Show the paperclip in the bar', 'show_clipbridge')
+        # December 2026: Pair is the one thing to find here: big, in the theme's highlight colour (suggested-action).
+        pair = Gtk.Button()
+        pl = Gtk.Box(spacing=6)
+        pl.pack_start(Gtk.Image.new_from_icon_name('insert-link-symbolic', Gtk.IconSize.LARGE_TOOLBAR), False, False, 0)
+        pt = Gtk.Label()
+        pt.set_markup('<b>Pair</b>')
+        pl.pack_start(pt, False, False, 0)
+        pair.add(pl)
+        pair.get_style_context().add_class('suggested-action')
+        pair.set_size_request(140, 38)
+        pair.set_halign(Gtk.Align.START)
+        pair.connect('clicked', lambda w: cb.add_machine())
+        b.pack_start(pair, False, False, 4)
+        self.note(b, 'Put the other machine next to this one and press Pair on both.')
         status = Gtk.Label(xalign=0)
         status.set_line_wrap(True)
         status.set_max_width_chars(52)
         b.pack_start(status, False, False, 0)
         row = Gtk.Box(spacing=8)
         buttons = []
-        for text, fn in (('ClipBridge Settings…', cb.open), ('Add a Machine…', cb.add_machine), ('Speed Test…', cb.speed_test)):
+        for text, fn in (('ClipBridge Settings…', cb.open), ('Speed Test…', cb.speed_test)):
             bt = Gtk.Button(label=text)
             bt.connect('clicked', lambda w, f=fn: f())
             row.pack_start(bt, False, False, 0)
@@ -505,7 +519,7 @@ class SettingsWindow(Gtk.Window):
         def refresh():
             status.set_text(cb.headline())
             show.set_sensitive(on.get_active())
-            for bt in buttons:
+            for bt in buttons + [pair]:
                 bt.set_sensitive(cb.running)
             return True
         refresh()

@@ -415,6 +415,24 @@ private final class Pane: NSViewController {
         return p
     }
 
+    /// December 2026: the one button a pane wants found: large, in the accent colour, with an SF Symbol before the title.
+    @discardableResult
+    func prominentButton(_ title: String, symbol: String, indent: Bool = false, enabled: (() -> Bool)? = nil,
+                         action: @escaping () -> Void) -> NSButton {
+        let b = makeButton(title, action: action)
+        b.controlSize = .large
+        b.font = .systemFont(ofSize: NSFont.systemFontSize(for: .large), weight: .semibold)
+        b.bezelColor = .controlAccentColor      // filled with the accent colour, white title (no Return key: other panes type)
+        if let img = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) {
+            b.image = img
+            b.imagePosition = .imageLeading
+            b.imageHugsTitle = true
+        }
+        if let enabled { refreshers.append { [weak b] in b?.isEnabled = enabled() } }
+        add(b, indent: indent)
+        return b
+    }
+
     func makeButton(_ title: String, action: @escaping () -> Void) -> NSButton {
         let bx = box { _ in action() }
         let b = NSButton(title: title, target: bx, action: #selector(ActionBox.run(_:)))
@@ -1412,11 +1430,14 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             p.check("Show the paperclip in the menu bar", indent: true, get: { ClipBridgeHost.showInBar },
                     set: { ClipBridgeHost.showInBar = $0; cb.apply() }, enabled: { ClipBridgeHost.enabled })
             p.label(indent: true) { cb.running ? "" : cb.statusText }
+            // December 2026: Pair is the one thing to find here, so it sits in the top block, big and blue. No pause:
+            // Enable ClipBridge is the on/off.
+            p.prominentButton("Pair", symbol: "link", indent: true, enabled: { ClipBridgeHost.enabled }) { cb.addMachine() }
+            p.note("Put the other machine next to this one and press Pair on both.", indent: true)
 
             p.header("Status", visible: on)
             p.label { cb.statusText }
-            p.check("Pause ClipBridge", get: { cb.engine?.store.bool("paused") ?? false }, set: { cb.engine?.store.set("paused", $0) })
-            p.buttons([p.makeButton("Add a Machine…") { cb.addMachine() }, p.makeButton("Speed Test…") { cb.speedTest() }])
+            p.buttons([p.makeButton("Speed Test…") { cb.speedTest() }])
 
             p.header("Machines", visible: on)
             let rows = NSStackView()
@@ -1430,7 +1451,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
                 rows.arrangedSubviews.forEach { $0.removeFromSuperview() }
                 let list = cb.machines
                 if list.isEmpty {
-                    let t = NSTextField(labelWithString: cb.inGroup ? "No other machines in the group yet." : "No machines yet. Choose Add a Machine above.")
+                    let t = NSTextField(labelWithString: cb.inGroup ? "No other machines in the group yet." : "No machines yet. Press Pair above.")
                     t.textColor = .secondaryLabelColor
                     rows.addArrangedSubview(t)
                 }
