@@ -40,6 +40,8 @@ import com.macsboost.boostbar.lights.Readings
 import com.macsboost.boostbar.lights.Scene
 
 /** The one screen: a live preview of the phone on top (its switch works), then where, a look, and the pieces. */
+private const val ASK_PLACE = 71
+
 class MainActivity : Activity(), Hub.Listener {
     private var place = Place.home
     private lateinit var preview: Preview
@@ -61,6 +63,7 @@ class MainActivity : Activity(), Hub.Listener {
 
         override fun onTouchEvent(e: MotionEvent): Boolean {
             Hub.lastTouch = SystemClock.uptimeMillis()
+            scene.finger(if (e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_CANCEL) Float.NaN else e.x, e.y)
             scene.eyes.touch(if (e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_CANCEL) Float.NaN else e.x, e.y, d * 0.8f)
             if (gesture.touch(e, scene.switchRect)) parent.requestDisallowInterceptTouchEvent(true)
             if (clipTap.tap(e, scene.clipRect)) ClipHost.sendClipboard(context)
@@ -91,7 +94,7 @@ class MainActivity : Activity(), Hub.Listener {
                 }
             }
             scene.look(cfg); scene.layout(width, height, d * 0.8f, dp(16).toFloat(), r, pc)
-            scene.shared = ClipHost.shared(); Hub.dressEyes(scene); scene.readingsSeen = Hub.readings
+            scene.shared = ClipHost.shared(); Hub.dress(scene); scene.readingsSeen = Hub.readings
             repeat(steps) { scene.step(pace.dt, Hub.gx, Hub.gy, pc, cfg) }
             painter.canvas = canvas
             scene.draw(painter, pc, cfg, Hub.readings)
@@ -135,6 +138,17 @@ class MainActivity : Activity(), Hub.Listener {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         if (intent.getBooleanExtra("clipselftest", false)) startActivity(Intent(this, com.macsboost.boostbar.clip.ClipBridgeActivity::class.java).putExtra("selftest", true))
+    }
+
+    /** "Wind" on: the approximate location is needed to look the wind up. */
+    private fun askPlace() {
+        if (Hub.hasPlacePermission()) Hub.windDue(force = true)
+        else requestPermissions(arrayOf(android.Manifest.permission.ACCESS_COARSE_LOCATION), ASK_PLACE)
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == ASK_PLACE) { Hub.windDue(force = true); rebuild() }
     }
 
     override fun onResume() { super.onResume(); Hub.acquire(); Hub.add(this); OverlayService.sync(this); com.macsboost.boostbar.clip.BridgeService.start(this); rebuild() }
@@ -345,6 +359,11 @@ class MainActivity : Activity(), Hub.Listener {
         row("Amount", listOf("Light", "Medium", "Heavy"), cfg.snowAmount - 1) { cfg.snowAmount = it + 1 }
         onOff("Own switch", cfg.snowOwnSwitch) { cfg.snowOwnSwitch = it }
         list.addView(note("Give snow its own switch: it keeps falling with the lights off. Snow moves 30 times a second (15 in battery saver)."))
+        onOff("Finger", cfg.snowStir) { cfg.snowStir = it }
+        list.addView(note("Your finger stirs the snow on the home screen, near flakes more than far ones, as the pointer does on the Mac. Tilting the phone always sends the snow downhill, and a knock throws it about."))
+        onOff("Wind", cfg.snowWind) { cfg.snowWind = it; if (it) askPlace() }
+        list.addView(note("The weather's wind blows the snow, on top of the tilt: Open-Meteo, at this phone's approximate location, about every half hour while the snow shows." +
+            (if (cfg.snowWind && Hub.windStatus.isNotEmpty()) " " + Hub.windStatus else "")))
 
         list.addView(heading("EYES"))
         row("Size", listOf("Small", "Medium", "Large"), cfg.eyeSize) { cfg.eyeSize = it }

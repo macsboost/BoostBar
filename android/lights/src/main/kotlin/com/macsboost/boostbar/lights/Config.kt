@@ -55,6 +55,8 @@ class LightsConfig {
     // snow, as on the Mac
     var snowOwnSwitch = false                          // on: snow is its own switch and falls with the lights off
     var snowAmount = 2                                 // 1 light, 2 medium, 3 heavy
+    var snowStir = true                                // a finger stirs the snow, as the Mac's pointer does
+    var snowWind = false                               // the weather's wind blows it (needs the approximate location)
     // the wallpaper's background
     var photo = false                                  // the person's own photo under the lights and snow
     var photoDim = 25.0                                // 0...60 %
@@ -117,7 +119,7 @@ class LightsConfig {
         m["bellSound"] = bellSound; m["bellName"] = bellName; m["barSize"] = barSize.toString(); m["bulb"] = bulb.name
         for ((k, v) in nums()) m[k] = v.toString()
         m["retro"] = retro.toString(); m["warmWhite"] = warmWhite.toString(); m["snowOwnSwitch"] = snowOwnSwitch.toString()
-        m["snowAmount"] = snowAmount.toString(); m["photo"] = photo.toString(); m["clipDefaulted"] = clipDefaulted.toString()
+        m["snowAmount"] = snowAmount.toString(); m["snowStir"] = snowStir.toString(); m["snowWind"] = snowWind.toString(); m["photo"] = photo.toString(); m["clipDefaulted"] = clipDefaulted.toString()
         m["eyeSize"] = eyeSize.toString(); m["googly"] = googly.toString(); m["eyeBlink"] = eyeBlink.toString()
         m["santa"] = santa.toString(); m["moodsOff"] = moodsOff
         for ((k, p) in listOf("home" to home, "apps" to apps, "lock" to lock))
@@ -149,6 +151,7 @@ class LightsConfig {
             for ((k, _) in c.nums()) m[k]?.toDoubleOrNull()?.let { c.setNum(k, it) }
             c.retro = b("retro", c.retro); c.warmWhite = b("warmWhite", c.warmWhite); c.snowOwnSwitch = b("snowOwnSwitch", c.snowOwnSwitch)
             c.snowAmount = m["snowAmount"]?.toIntOrNull()?.coerceIn(1, 3) ?: c.snowAmount
+            c.snowStir = b("snowStir", c.snowStir); c.snowWind = b("snowWind", c.snowWind)
             c.photo = b("photo", c.photo); c.clipDefaulted = b("clipDefaulted", c.clipDefaulted)
             c.eyeSize = (m["eyeSize"]?.toIntOrNull() ?: c.eyeSize).coerceIn(0, 2); c.googly = b("googly", c.googly)
             c.eyeBlink = b("eyeBlink", c.eyeBlink); c.santa = (m["santa"]?.toIntOrNull() ?: c.santa).coerceIn(0, 2)

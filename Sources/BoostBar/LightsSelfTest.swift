@@ -283,6 +283,23 @@ enum LightsSelfTest {
                   && sways.bulbs.contains { $0.angle != 0 } && moved && sways.swing.allSatisfy { abs($0) <= 0.45 })
         }
         do {
+            // the snow on a tilted MacBook: flakes drift downhill (near ones most), and the drifts slide the same way
+            // without any snow being made or lost on the way, then spill off the downhill edge
+            let near = SnowField.tiltDrift(0.5, z: 1), far = SnowField.tiltDrift(0.5, z: 0.1), level = SnowField.tiltDrift(0, z: 1)
+            var h = [Double](repeating: 0, count: 40); for i in 15..<25 { h[i] = 20 }
+            let before = h.reduce(0, +)
+            var mid = h
+            for _ in 0..<30 { SnowField.slump(&mid, tilt: 0.6, dt: 0) }
+            let kept = abs(mid.reduce(0, +) - before) < 1e-6
+            let centre = { (a: [Double]) in a.enumerated().reduce(0) { $0 + Double($1.offset) * $1.element } / max(1e-9, a.reduce(0, +)) }
+            var left = h; for _ in 0..<30 { SnowField.slump(&left, tilt: -0.6, dt: 0) }
+            var flat = h; for _ in 0..<30 { SnowField.slump(&flat, tilt: 0, dt: 0) }
+            var spill = h; for _ in 0..<600 { SnowField.slump(&spill, tilt: 0.8, dt: 1.0 / 30) }
+            check("tilting the MacBook sends the snow downhill: near flakes faster, the drifts slide that way and spill off the low edge",
+                  near > far && far > 0 && level == 0 && kept && centre(mid) > centre(flat) + 1 && centre(left) < centre(flat) - 1
+                  && mid.allSatisfy { $0 >= 0 } && spill.reduce(0, +) < before * 0.8)
+        }
+        do {
             // the filament: a third as quick to light as to fade; the light is down to 5% at the afterglow time, and down
             // by half much sooner (a fast drop, then a long dim tail)
             let fade = 0.6, p = LightScene.filamentPower, h = 0.004

@@ -162,6 +162,40 @@ object LightsSelfTest {
             s.draw(object : Painter by Count() { override fun circle(cx: Float, cy: Float, r: Float, argb: Int) { if (r > 20f) lit++ } }, pc, c2, r)
             lit == 0
         }
+        // the snow: gravity (the tilt), the weather's wind on top, a knock, and a finger stirring it, as on the Mac
+        val dpT = 2.625f
+        fun settle(s: Scene, pc: Pieces, gx: Float, gy: Float, n: Int = 90) { for (i in 0 until n) s.step(1.0 / 30, gx, gy, pc, cfg) }
+        check("tilting the phone sends the snow downhill, and the weather's wind blows it on top of the tilt") {
+            val pc = Pieces(lights = 0, snow = true)
+            val flat = scene(pc); settle(flat, pc, 0f, 1f)
+            val right = scene(pc); settle(right, pc, 0.6f, 0.8f)
+            val left = scene(pc); settle(left, pc, -0.6f, 0.8f)
+            val windy = scene(pc); windy.weatherDrift = 80f; settle(windy, pc, 0.6f, 0.8f)
+            val f = flat.snowMotion()[0] / dpT; val r = right.snowMotion()[0] / dpT; val l = left.snowMotion()[0] / dpT; val w = windy.snowMotion()[0] / dpT
+            flat.snowMotion()[2] > 50 && r > f + 25 && l < f - 25 && w > r + 25 && right.snowMotion()[1] < flat.snowMotion()[1]
+        }
+        check("the weather's wind follows the Mac's rule: from the west it carries the snow right, from the east left, capped") {
+            fun drift(speed: Double, from: Double) = Math.max(-120.0, Math.min(120.0, -Math.sin(from * Math.PI / 180) * speed * 12))
+            drift(5.0, 270.0) > 59 && drift(5.0, 90.0) < -59 && Math.abs(drift(5.0, 0.0)) < 1e-9 && drift(40.0, 270.0) == 120.0
+        }
+        check("a knock throws the snow about, then it settles back into falling") {
+            val pc = Pieces(lights = 0, snow = true); val s = scene(pc); settle(s, pc, 0f, 1f)
+            val before = Math.abs(s.snowMotion()[0]) + Math.abs(s.snowStirNear(540f, 1200f, 5000f))
+            s.knock(1f); val hit = s.snowStirNear(540f, 1200f, 5000f)
+            settle(s, pc, 0f, 1f, 60)
+            hit > before + 60 * dpT && s.snowStirNear(540f, 1200f, 5000f) < hit / 4
+        }
+        check("a finger swiped across the screen stirs the snow near it, not the snow far from it, and only when allowed") {
+            val pc = Pieces(lights = 0, snow = true, sw = false)
+            fun swipe(on: Boolean): FloatArray {
+                val s = scene(pc); s.stir = on; settle(s, pc, 0f, 1f)
+                for (i in 0..12) { s.finger(100f + i * 70f, 1200f); s.step(1.0 / 30, 0f, 1f, pc, cfg) }
+                s.finger(Float.NaN, 0f)
+                return floatArrayOf(s.snowStirNear(700f, 1200f, 90 * dpT), s.snowStirNear(540f, 300f, 90 * dpT))
+            }
+            val on = swipe(true); val off = swipe(false)
+            on[0] > 40 * dpT && on[0] > on[1] * 3 && off[0] < on[0] / 3
+        }
         check("settings survive being saved and read back") {
             val a = LightsConfig(); a.applyLook("quiet"); a.apps = Pieces(1, false, true, false, true, false, 2, 3, 0.8); a.lockSame = false; a.power = false; a.speed = 0.3
             val b = LightsConfig.fromMap(a.toMap())

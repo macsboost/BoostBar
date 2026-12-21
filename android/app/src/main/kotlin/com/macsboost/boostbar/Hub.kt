@@ -177,6 +177,7 @@ object Hub {
         override fun run() {
             if (!sampling) return
             sampleMeters()
+            windDue()
             main.postDelayed(this, 1000)
         }
     }
@@ -363,7 +364,78 @@ object Hub {
     } catch (x: Exception) { 30.0 }
 
     /** What the eyes need from the phone that the drawing can't know: the month, for the Santa hat. */
-    fun dressEyes(s: com.macsboost.boostbar.lights.Scene) { s.eyes.month = java.util.Calendar.getInstance().get(java.util.Calendar.MONTH) + 1 }
+    /** Before each frame: the eyes' month (the Santa hat), and what moves the snow besides gravity. */
+    fun dress(s: com.macsboost.boostbar.lights.Scene) {
+        s.eyes.month = java.util.Calendar.getInstance().get(java.util.Calendar.MONTH) + 1
+        s.stir = cfg.snowStir
+        s.weatherDrift = if (cfg.snowWind) windDrift else 0f
+        s.gustScale = if (cfg.snowWind) windGust else 1f
+    }
+
+    // ---- the weather's wind for the snow: Open-Meteo at the phone's approximate place --------------------------------
+    // The Mac reads the wind from its weather gauge; the phone asks Open-Meteo (no account, no key) about every half
+    // hour, only while something is showing and "The weather's wind" is on, with the approximate location.
+    @Volatile var windDrift = 0f          // dp a second, + to the right (the Mac's LightPrefs.snowDrift)
+    @Volatile var windGust = 1f
+    @Volatile var windStatus = ""         // for the settings screen
+    private var windAt = 0L
+    @Volatile private var windBusy = false
+
+    fun hasPlacePermission(): Boolean = app.checkSelfPermission(android.Manifest.permission.ACCESS_COARSE_LOCATION) ==
+        android.content.pm.PackageManager.PERMISSION_GRANTED
+
+    /** Called from the one-second tick: fetch again when the reading is half an hour old (or when asked to). */
+    fun windDue(force: Boolean = false) {
+        if (!cfg.snowWind) { windDrift = 0f; windGust = 1f; return }
+        val now = SystemClock.elapsedRealtime()
+        if (windBusy || (!force && windAt != 0L && now - windAt < 30 * 60_000L)) return
+        if (!hasPlacePermission()) { windStatus = "Needs the approximate location."; return }
+        windAt = now; windBusy = true
+        val lm = app.getSystemService(Context.LOCATION_SERVICE) as android.location.LocationManager
+        val known = try {
+            lm.getProviders(true).mapNotNull { p -> try { lm.getLastKnownLocation(p) } catch (x: SecurityException) { null } }.maxByOrNull { it.time }
+        } catch (x: Exception) { null }
+        if (known != null && System.currentTimeMillis() - known.time < 6 * 3600_000L) { fetchWind(known.latitude, known.longitude); return }
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            try {
+                val provider = if (lm.isProviderEnabled(android.location.LocationManager.NETWORK_PROVIDER)) android.location.LocationManager.NETWORK_PROVIDER
+                    else android.location.LocationManager.PASSIVE_PROVIDER
+                lm.getCurrentLocation(provider, null, app.mainExecutor) { loc ->
+                    val l = loc ?: known
+                    if (l != null) fetchWind(l.latitude, l.longitude) else { windBusy = false; windAt = 0L; windStatus = "No location yet." }
+                }
+                return
+            } catch (x: Exception) { Log.w(TAG, "location", x) }
+        }
+        if (known != null) fetchWind(known.latitude, known.longitude) else { windBusy = false; windAt = 0L; windStatus = "No location yet." }
+    }
+
+    private fun fetchWind(lat: Double, lon: Double) {
+        Thread {
+            try {
+                // two decimals (about a kilometre) is plenty for the wind, and tells the service no more than that
+                val url = java.net.URL(String.format(java.util.Locale.US,
+                    "https://api.open-meteo.com/v1/forecast?latitude=%.2f&longitude=%.2f&current=wind_speed_10m,wind_direction_10m,wind_gusts_10m&wind_speed_unit=ms", lat, lon))
+                val c = url.openConnection() as java.net.HttpURLConnection
+                c.connectTimeout = 10_000; c.readTimeout = 10_000
+                c.setRequestProperty("User-Agent", "BoostBar-Android (macsboost.com)")
+                val text = c.inputStream.bufferedReader().use { it.readText() }
+                val cur = org.json.JSONObject(text).getJSONObject("current")
+                val speed = cur.getDouble("wind_speed_10m"); val from = cur.getDouble("wind_direction_10m")
+                val gust = cur.optDouble("wind_gusts_10m", speed)
+                windDrift = snowDrift(speed, from).toFloat()
+                windGust = (1 + Math.min(3.0, Math.max(0.0, gust - speed) / 3)).toFloat()
+                windStatus = String.format(java.util.Locale.US, "Wind %.0f km/h from %s, gusts %.0f.", speed * 3.6, compass(from), gust * 3.6)
+            } catch (x: Exception) {
+                Log.w(TAG, "weather wind", x); windStatus = "Couldn't reach the weather service; trying again later."
+                windAt = SystemClock.elapsedRealtime() - 25 * 60_000L          // try again in five minutes
+            } finally { windBusy = false }
+        }.start()
+    }
+
+    /** The Mac's rule (LightPrefs.snowDrift): a wind from the west carries the snow right, from the east left. */
+    fun snowDrift(speedMS: Double, fromDeg: Double): Double = Math.max(-120.0, Math.min(120.0, -Math.sin(fromDeg * Math.PI / 180) * speedMS * 12))
+    private fun compass(deg: Double) = arrayOf("N", "NE", "E", "SE", "S", "SW", "W", "NW")[(((deg % 360) + 360) % 360 / 45 + 0.5).toInt() % 8]
 
     // ---- the photo behind the lights (Settings ▸ Background) ------------------------------------------------------
     fun photoFile(): File = File(app.filesDir, "backdrop.jpg")
