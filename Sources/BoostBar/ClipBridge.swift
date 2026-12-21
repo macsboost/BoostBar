@@ -221,6 +221,10 @@ final class ClipBridgeHost: NSObject, EngineUI {
         let store = Store(dir: dir, name: "\(NSUserName()) on \(Host.current().localizedName ?? "Mac")", platform: "mac")
         store.set("enabled", true)              // BoostBar may have quit while it was switched off
         store.set("bluetooth", Self.bluetooth)  // read by the Bluetooth transport: off, it advertises and scans for nothing
+        // December 2026: Settings has no Pause any more (Enable ClipBridge is the on/off), so a pause left from an
+        // earlier version would have no way out: it is cleared.
+        let wasPaused = store.bool("paused")
+        if wasPaused { store.set("paused", false) }
         ClipboardWatcher.cleanReceived(olderThan: 0)
         let clip = ClipboardWatcher()
         let e = Engine(store: store, clip: clip, ui: self)
@@ -235,6 +239,7 @@ final class ClipBridgeHost: NSObject, EngineUI {
         self.dir = dir
         self.clip = clip; self.lan = lan; self.ble = ble; self.portmap = pm
         engine = e
+        if wasPaused { e.log(["what": "unpaused", "note": "a pause from an earlier version was cleared: Settings has no Pause now"]) }
         // the holiday lights keep in step with the other machines of the group over these sessions (LightsSync.swift); Settings ▸ Lights turns it off
         let sync = LightsSyncHost.shared
         sync.me = { [weak e] in e?.meId ?? "" }
@@ -527,7 +532,7 @@ final class ClipBridgeHost: NSObject, EngineUI {
         var lines: [String] = []
         let info = e.linkInfo()
         switch e.status() {
-        case "off": lines.append("On, no machines yet. Choose Add a Machine to pair one.")
+        case "off": lines.append("On, no machines yet. Press Pair to add one.")
         case "paused": lines.append("Paused: copies stay on this Mac.")
         default: lines.append("On: \(info.filter { !$0.links.isEmpty }.count) of \(info.count) \(info.count == 1 ? "machine" : "machines") linked.")
         }
@@ -582,7 +587,7 @@ final class ClipBridgeHost: NSObject, EngineUI {
     private var holdWindow: ClipHoldWindow?
     private var speedWindow: ClipSpeedWindow?
 
-    /// Add a Machine: the pairing screen (hold two keys on both machines), after Touch ID or the password.
+    /// Pair: the pairing screen (hold two keys on both machines), after Touch ID or the password.
     func addMachine() {
         guard let e = engine, running else { return }
         authenticate("pair a machine with ClipBridge") { [weak self] in
@@ -607,7 +612,7 @@ final class ClipBridgeHost: NSObject, EngineUI {
         guard let e = engine, let lan else { return }
         let a = NSAlert()
         a.messageText = "Join a group"
-        a.informativeText = "On a machine already in the group, open Add a Machine and choose Show a Code, then type its code here."
+        a.informativeText = "On a machine already in the group, press Pair and choose Show a Code, then type its code here."
         let code = NSTextField(frame: NSRect(x: 0, y: 30, width: 260, height: 24))
         code.placeholderString = "Invite code"
         let ip = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
@@ -1075,7 +1080,7 @@ final class ClipRadarView: NSView {
     }
 }
 
-/// Add a Machine: the pairing screen. Open it on both machines, press any two letter keys together on both, hold a
+/// Pair: the pairing screen. Open it on both machines, press any two letter keys together on both, hold a
 /// second or two, and let go together. It reads keys only while it is in front, so it needs no keyboard permission.
 /// Below the radar, the code fallback for machines that aren't side by side.
 final class ClipHoldWindow: NSObject, NSWindowDelegate {
@@ -1100,7 +1105,7 @@ final class ClipHoldWindow: NSObject, NSWindowDelegate {
         win = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 440, height: 540), styleMask: [.titled, .closable],
                        backing: .buffered, defer: false)
         super.init()
-        win.title = "Add a Machine"
+        win.title = "Pair"
         win.isReleasedWhenClosed = false
         win.delegate = self
         let head = NSTextField(labelWithString: "Open this screen on both machines.")
