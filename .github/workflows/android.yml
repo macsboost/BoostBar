@@ -152,10 +152,10 @@ jobs:
           [[ -f "$apk" && -f "$aab" ]] || { echo "::error::The release APK or bundle was not made."; ls -R app/build/outputs || true; exit 1; }
           tools="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
           "$tools/aapt2" dump badging "$apk" | grep -E "^package:|^targetSdkVersion|^sdkVersion|uses-feature|uses-implied-feature"
-          # Google Play hides an app from devices without a feature it requires: none should be required
-          if "$tools/aapt2" dump badging "$apk" | grep -E "^uses-feature: name='android\.hardware|^uses-implied-feature" | grep -v "required='false'" | grep -q .; then
-            if "$tools/aapt2" dump badging "$apk" | grep -q "^uses-implied-feature"; then echo "::error::A hardware feature is implied as required (Google Play would hide the app from devices without it)."; exit 1; fi
-          fi
+          # Google Play hides an app from devices without a feature it requires: nothing past the touchscreen every
+          # app is given should be required (Bluetooth, location and Wi-Fi are declared required="false")
+          need=$("$tools/aapt2" dump badging "$apk" | grep -E "^uses-feature: name=|^uses-implied-feature: name=" | grep -vE "touchscreen|faketouch" || true)
+          if [[ -n "$need" ]]; then echo "$need"; echo "::error::Google Play would hide the app from devices without these."; exit 1; fi
           if [[ "$signed" == yes ]]; then
             "$tools/apksigner" verify --print-certs "$apk" | head -3
             jarsigner -verify -certs "$aab" | tail -2
