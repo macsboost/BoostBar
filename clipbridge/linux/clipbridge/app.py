@@ -324,6 +324,63 @@ class Radar(Gtk.DrawingArea):
             y += 17
 
 
+class HoldKeys(Gtk.DrawingArea):
+    """The number row on the pairing screen (December 2026): the ten number keys drawn like the phone's, lighting up the
+    ones held on this keyboard; any other key held (desktop to desktop any two keys work) shows as an extra key."""
+
+    DIGITS = [(2, "1"), (3, "2"), (4, "3"), (5, "4"), (6, "5"), (7, "6"), (8, "7"), (9, "8"), (10, "9"), (11, "0")]
+    KEYPAD = {71, 72, 73, 75, 76, 77, 79, 80, 81, 82}      # evdev KP7..KP0: they don't count
+
+    def __init__(self):
+        super().__init__()
+        self.held = {}
+        self.set_size_request(420, 38)
+        self.connect("draw", self._draw)
+
+    def set(self, code, label):
+        if label is None:
+            self.held.pop(code, None)
+        else:
+            self.held[code] = label
+        self.queue_draw()
+
+    def _draw(self, w, cr):
+        x = [1.0]
+        digits = {c for c, _ in self.DIGITS}
+
+        def cap(label, lit):
+            cw, h, r = 32, 34, 6
+            x0, y0 = x[0], 2
+            cr.new_sub_path()
+            cr.arc(x0 + cw - r, y0 + r, r, -1.5708, 0)
+            cr.arc(x0 + cw - r, y0 + h - r, r, 0, 1.5708)
+            cr.arc(x0 + r, y0 + h - r, r, 1.5708, 3.1416)
+            cr.arc(x0 + r, y0 + r, r, 3.1416, 4.7124)
+            cr.close_path()
+            cr.set_source_rgba(*((1, 0.70, 0, 1) if lit else (0.5, 0.5, 0.52, 0.25)))
+            cr.fill_preserve()
+            cr.set_source_rgba(*((0.78, 0.55, 0, 1) if lit else (0.5, 0.5, 0.52, 0.6)))
+            cr.set_line_width(1)
+            cr.stroke()
+            cr.select_font_face("Sans", 0, 1)
+            cr.set_font_size(15)
+            ext = cr.text_extents(label)
+            fg = self.get_style_context().get_color(Gtk.StateFlags.NORMAL)
+            cr.set_source_rgb(0, 0, 0) if lit else cr.set_source_rgba(fg.red, fg.green, fg.blue, fg.alpha)
+            cr.move_to(x0 + cw / 2 - ext.width / 2 - ext.x_bearing, y0 + h / 2 - ext.height / 2 - ext.y_bearing)
+            cr.show_text(label)
+            x[0] += cw + 5
+
+        for c, label in self.DIGITS:
+            cap(label, c in self.held)
+        extra = sorted((c, l) for c, l in self.held.items() if c not in digits)[:2]
+        if extra:
+            x[0] += 8
+        for _, label in extra:
+            cap(label, True)
+        return False
+
+
 class HoldWindow:
     """The pairing screen for pairing by holding keys (0.4.21). It reads keys only while it is in front."""
 
@@ -331,16 +388,25 @@ class HoldWindow:
         from . import hold as H
         self.shell, self.e, self.H = shell, shell.e, H
         self.tracker = H.Tracker()
-        self.win = Gtk.Window(title="Add a machine")
+        name = getattr(shell, "pair_name", "Add a machine")       # BoostBar calls it Pair
+        self.win = Gtk.Window(title=name)
         self.win.set_default_size(460, 520)
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin=20)
         self.win.add(box)
         steps = Gtk.Label(xalign=0)
         steps.set_line_wrap(True)
-        steps.set_markup("<b>Open this screen on both machines.</b>\n\nPut two fingers on any two letter keys, say F and "
-                         "J. Press them on both machines at the same moment, hold for a second or two, then let go "
-                         "of both together.")
+        # December 2026: number keys first, as the phone shows only those; any two keys still work between computers.
+        steps.set_markup(f"<b>Open {name} on both machines and put them side by side.</b>\n\nPick two number keys "
+                         "on the top row, say 3 and 7 (not the keypad at the side). Press them on both machines at the "
+                         "same moment, hold a second or two, then let go of both together. On a phone, tap the same two "
+                         "numbers on its screen.")
         box.pack_start(steps, False, False, 0)
+        self.keys = HoldKeys()
+        box.pack_start(self.keys, False, False, 0)
+        anykeys = Gtk.Label(xalign=0)
+        anykeys.set_markup("<small>Between two computers any two keys work, letters too.</small>")
+        anykeys.get_style_context().add_class("dim-label")
+        box.pack_start(anykeys, False, False, 0)
         self.radar = Radar(self.e, pairing=True)        # 0.4.21: what's in range: pairing screens and codes bright
         box.pack_start(self.radar, False, False, 0)
         self.ready = Gtk.Label(xalign=0)
@@ -377,10 +443,17 @@ class HoldWindow:
         return True
 
     def _down(self, w, ev):
-        self.tracker.key_down(ev.hardware_keycode - 8, time.monotonic())     # X keycodes are evdev numbers + 8
+        code = ev.hardware_keycode - 8                                     # X keycodes are evdev numbers + 8
+        if code in HoldKeys.KEYPAD:
+            self.result.set_text("Use the number keys on the top row, not the keypad.")
+        elif code not in self.keys.held:
+            ch = chr(Gdk.keyval_to_unicode(ev.keyval) or 0x2022)
+            self.keys.set(code, "\u2423" if ch == " " else ch.upper())
+        self.tracker.key_down(code, time.monotonic())
         return True
 
     def _up(self, w, ev):
+        self.keys.set(ev.hardware_keycode - 8, None)
         got = self.tracker.key_up(ev.hardware_keycode - 8, time.monotonic())
         if got:
             self.result.set_text("Pairing...")
