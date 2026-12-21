@@ -2,7 +2,7 @@
 import PackageDescription
 
 /// ClipBridge's core files (see clipbridge/PROTOCOL.md).
-let clipBridgeCore = ["Ble", "Clipboard", "Crypto", "Engine", "Files", "Hold", "Lan", "PortMap", "Proto", "Store", "Vectors"]
+let clipBridgeCore = ["Ble", "Clipboard", "Crypto", "Engine", "Files", "Hold", "HoldKeys", "Lan", "PortMap", "Proto", "Store", "Vectors"]
 
 let package = Package(
     name: "BoostBar",

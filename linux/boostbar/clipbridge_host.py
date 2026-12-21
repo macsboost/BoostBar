@@ -245,6 +245,8 @@ class ClipBridgeHost:
 
         class EmbeddedShell(Shell):
             """ClipBridge's shell without its own tray icon: BoostBar's bar has the paperclip."""
+            pair_name = "Pair"                     # the pairing window's name in BoostBar (December 2026)
+
             def _build_tray(self):
                 self.ind = None
 
