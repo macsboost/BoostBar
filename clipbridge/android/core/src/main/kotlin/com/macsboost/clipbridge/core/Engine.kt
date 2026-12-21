@@ -859,20 +859,28 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
     }
 
     /** Told by a Bluetooth transport when a link it made ends (or never got going). */
+    /** For the self-test: seconds until this Bluetooth device may be dialled again. */
+    internal fun bleWaitFor(dev: String): Double = synchronized(lock) { (bleDev[dev]?.next ?: 0.0) - Session.now() }
+
     fun bleDialDone(dev: String, pipe: Pipe?, started: Double) {
         val now = Session.now()
         val mid = pipe?.peerId
         val lasted = now - started
+        var rest = false
         val wait = synchronized(lock) {
             val d = bleDev.getOrPut(dev) { BleDev(now) }
             if (mid != null) d.mid = mid
             if (mid != null && lasted >= 10) d.fails = 0 else d.fails += 1     // a link that got going and lasted, or not
-            val w = if (d.fails == 0) 1 else Math.min(30, 1 shl Math.min(d.fails, 5))
+            var w = if (d.fails == 0) 1 else Math.min(30, 1 shl Math.min(d.fails, 5))
+            // a device not known to be a member that made no link UNKNOWN_TRIES times is left alone for UNKNOWN_REST
+            // seconds, then tried again only if it is still advertising (PROTOCOL.md section 6)
+            if (d.mid == null && mid == null && d.fails >= UNKNOWN_TRIES) { w = UNKNOWN_REST; d.fails = 0; rest = true }
             d.next = now + w; d.seen = now; d.why = null
             if (bleDev.size > 64) bleDev.entries.removeAll { now - it.value.seen > 3600 }
             w
         }
-        log("bluetooth", peer = mid, note = "device ${dev.takeLast(8)}: " + (if (mid != null) "link ended" else "no link made") +
+        if (rest) log("bluetooth", note = "device ${dev.takeLast(8)}: no link made after $UNKNOWN_TRIES tries, leaving it alone for ${UNKNOWN_REST / 60} minutes")
+        else log("bluetooth", peer = mid, note = "device ${dev.takeLast(8)}: " + (if (mid != null) "link ended" else "no link made") +
             " after ${String.format("%.1f", lasted)} s, next try in $wait s")
     }
 
@@ -1799,6 +1807,9 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
     fun logText(max: Int = 200): List<Map<String, Any?>> = synchronized(logLines) { logLines.takeLast(max) }
 
     companion object {
+        /** An unknown Bluetooth device gets this many tries, then this long (seconds) left alone. */
+        const val UNKNOWN_TRIES = 3
+        const val UNKNOWN_REST = 600
         const val MY_OS = "android"
         const val MB = 1024L * 1024
         const val DEFAULT_LIMIT_MB = 128L                        // largest copy sent at once (December 2026: fixed, as on the desktops)

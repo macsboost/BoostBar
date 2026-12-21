@@ -186,6 +186,23 @@ object SelfTest {
                 x.any { it in y }
             } }
         }
+        step("an address with 5 failed connections is refused for the 10 minutes after the fifth, then needs 5 new ones") {
+            val r = Refusals(5, 600.0); val ip = "192.168.1.67"
+            val four = (0 until 4).map { r.failed(ip, 1000.0 + it * 30) }
+            val fifth = r.failed(ip, 1120.0)
+            four.none { it } && fifth && r.blocked(ip, 1121.0) && !r.blocked("192.168.1.68", 1121.0) &&
+                r.blocked(ip, 1719.0) &&                                  // the old rule let it in from 1600 on
+                !r.blocked(ip, 1721.0) && !r.failed(ip, 1722.0) && !r.blocked(ip, 1723.0) &&
+                (1..3).none { r.failed(ip, 1722.0 + it * 30) } && r.failed(ip, 1842.0) && r.blocked(ip, 1843.0)
+        }
+        step("a Bluetooth device not known to be a member is left alone for 10 minutes after 3 tries with no link") {
+            val n = Node("lonely")
+            try {
+                val waits = (0 until 3).map { n.engine.bleDialDone("AA:BB:CC:DD:EE:01", null, Session.now() - 15); n.engine.bleWaitFor("AA:BB:CC:DD:EE:01") }
+                waits[0] < 5 && waits[1] < 5 && waits[2] > 590 && waits[2] <= 600 &&
+                    n.engine.logText().any { (it["note"] as? String)?.contains("leaving it alone for 10 minutes") == true }
+            } finally { n.engine.close() }
+        }
         step("a files bundle of one PNG, JPEG or GIF reads as that picture; two files, or one that is not a picture, do not") {
             fun bundle(files: List<Pair<String, ByteArray>>): ByteArray {
                 val man = "{\"files\":[" + files.joinToString(",") { "{\"name\":\"${it.first}\",\"size\":${it.second.size},\"mtime\":1}" } + "],\"dirs\":[]}"

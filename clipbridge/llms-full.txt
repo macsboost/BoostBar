@@ -568,6 +568,9 @@ after that, closes the link for a fresh one once nothing larger than 200 bytes h
 trace is running, at most once per 5 minutes per machine (0.4.8). When the Mac connects to a Windows machine
 instead, Windows cannot ask, the link runs at 60 ms and Windows' notifications back up until the Mac's
 acknowledged writes time out: one more reason Windows connects.
+- A device not yet known to be a member that made no link 3 times running is left alone for 10 minutes, and is
+  tried again after that only if it is still advertising (December 21, 2026). Before, it was dialed for 15 s of
+  every 30 for as long as any member was away.
 - A device not yet known to be a member is not dialed while this machine runs a Bluetooth speed test, and a
   connection to one that is still being set up is given up once every member is linked or such a test starts
   (0.4.8): each pending connection takes radio time from the links in use.
@@ -754,7 +757,10 @@ other networks can connect to it directly. Only one machine of a pair needs this
   so and `pub` stays null.
 - Member addresses travel only in the `where` note, sealed inside member sessions.
 - The listening port refuses an address for 10 minutes once 5 connections from it in 10 minutes did not become a
-  member session (pairing attempts excepted; they have their own limit of five wrong tries).
+  member session (pairing attempts excepted; they have their own limit of five wrong tries). The 10 minutes run from
+  the fifth failure and the count starts again from none afterwards (December 21, 2026; before, the window slid
+  with the oldest failure, so after the first block every later try got in). A refused connection is closed on
+  arrival, with no handshake and no log line; the block is logged once, when it starts.
 - A setting turns it off ("Reachable from other networks", on by default).
 
 ## 9. Copied files and folders (0.4.14, folders 0.4.15)

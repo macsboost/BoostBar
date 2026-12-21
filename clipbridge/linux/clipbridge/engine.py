@@ -1172,6 +1172,8 @@ class Engine:
                 return True
             return not (self.ble_testing or self._all_ble_linked(time.time()))
 
+    UNKNOWN_TRIES, UNKNOWN_REST = 3, 600        # an unknown Bluetooth device: tries, then seconds left alone
+
     def ble_dial_done(self, dev, pipe, started):
         """Told by a Bluetooth transport when a link it made ends (or never got going)."""
         now = time.time()
@@ -1181,12 +1183,21 @@ class Engine:
             d = self.ble_dev.setdefault(dev, {"mid": None, "next": 0.0, "fails": 0, "seen": now, "why": None})
             if mid:
                 d["mid"] = mid
+            rest = False
             if mid and lasted >= 10:              # a link that got going and lasted; a slow failure counts as a failure
                 d["fails"], wait = 0, 1
             else:
                 d["fails"] += 1
                 wait = min(30, 2 ** d["fails"])
+            # A device not known to be a member that made no link UNKNOWN_TRIES times is left alone for UNKNOWN_REST
+            # seconds, then tried again only if it is still advertising (PROTOCOL.md section 6).
+            if d["mid"] is None and not mid and d["fails"] >= self.UNKNOWN_TRIES:
+                wait, d["fails"], rest = self.UNKNOWN_REST, 0, True
             d["next"], d["seen"], d["why"] = now + wait, now, None
+        if rest:
+            self._log(what="bluetooth", note=f"device {dev[-8:]}: no link made after {self.UNKNOWN_TRIES} tries, "
+                      f"leaving it alone for {self.UNKNOWN_REST // 60} minutes")
+            return
         self._log(what="bluetooth", peer=mid, note=f"device {dev[-8:]}: " + ("link ended" if mid else "no link made")
                   + f" after {lasted:.1f} s, next try in {wait} s")
 

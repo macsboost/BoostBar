@@ -223,6 +223,8 @@ namespace ClipBridge
         public const string MyOs = "windows";
         public readonly Dictionary<string, string> PeerOs = new Dictionary<string, string>();   // peer id -> its OS, from its hello
         sealed class BleDial { public string Mid; public DateTime Next = DateTime.MinValue; public int Fails; public DateTime Seen = DateTime.UtcNow; public string Why; }
+        /// <summary>An unknown Bluetooth device gets this many tries, then this long (seconds) left alone (PROTOCOL.md section 6).</summary>
+        public const int UnknownTries = 3, UnknownRest = 600;
         readonly Dictionary<string, BleDial> bleDev = new Dictionary<string, BleDial>();          // Bluetooth device -> dialing state
         readonly Dictionary<string, List<DateTime>> bleLinks = new Dictionary<string, List<DateTime>>();   // peer id -> link times
         public string LastSpeedNote;          // why the last speed test did not run, for the window
@@ -536,16 +538,21 @@ namespace ClipBridge
             var now = DateTime.UtcNow;
             var mid = pipe?.PeerId;
             var lasted = (now - started).TotalSeconds;
-            int wait;
+            int wait; bool rest = false;
             lock (gate)
             {
                 if (!bleDev.TryGetValue(dev, out var d)) bleDev[dev] = d = new BleDial();
                 if (mid != null) d.Mid = mid;
                 // a link that got going and lasted resets the wait; a slow failure counts as a failure
                 if (mid != null && lasted >= 10) { d.Fails = 0; wait = 1; } else { d.Fails++; wait = Math.Min(30, 1 << Math.Min(d.Fails, 5)); }
+                // a device not known to be a member that made no link 3 times is left alone for 10 minutes, then tried
+                // again only if it is still advertising
+                if (d.Mid == null && mid == null && d.Fails >= UnknownTries) { wait = UnknownRest; d.Fails = 0; rest = true; }
                 d.Next = now.AddSeconds(wait); d.Seen = now; d.Why = null;
             }
-            Log(new D { ["what"] = "bluetooth", ["peer"] = mid, ["note"] = $"device {Tail(dev)}: {(mid == null ? "no link made" : "link ended")} after {lasted:0.0} s, next try in {wait} s" });
+            Log(new D { ["what"] = "bluetooth", ["peer"] = mid, ["note"] = rest
+                ? $"device {Tail(dev)}: no link made after {UnknownTries} tries, leaving it alone for {UnknownRest / 60} minutes"
+                : $"device {Tail(dev)}: {(mid == null ? "no link made" : "link ended")} after {lasted:0.0} s, next try in {wait} s" });
         }
 
         // ---- Bluetooth roles, for testing (PROTOCOL.md: ble_role) ----------------------------------------------

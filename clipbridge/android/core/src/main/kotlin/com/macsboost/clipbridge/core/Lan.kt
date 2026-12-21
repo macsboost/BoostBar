@@ -47,7 +47,6 @@ class Lan(private val e: Engine, private val port: Int = PORT, private val loopb
     private val failed = ConcurrentHashMap<String, Double>()    // "ip:port" -> when a connection to it last failed
     private val heard = ConcurrentHashMap<String, ConcurrentHashMap<String, Double>>()  // instance -> "ip:port" -> when
     private val waiters = CopyOnWriteArrayList<Pair<ByteArray, (String, Int) -> Unit>>()
-    private val fails = HashMap<String, MutableList<Double>>()  // ip -> times of connections that became nothing
     @Volatile private var stop = false
     private val tcps = ArrayList<ServerSocket>()
     val tcpPort: Int
@@ -369,14 +368,9 @@ class Lan(private val e: Engine, private val port: Int = PORT, private val loopb
         }
     }
 
-    // A connection that does not become a member session counts as a failure, and an address with FAIL_LIMIT
-    // failures in FAIL_WINDOW seconds is refused for that long (PROTOCOL.md section 8).
-    private fun blocked(ip: String): Boolean = synchronized(fails) {
-        val now = Session.now()
-        val f = (fails[ip] ?: return false).filter { now - it < FAIL_WINDOW }.toMutableList()
-        fails[ip] = f
-        f.size >= FAIL_LIMIT
-    }
+    // A connection that does not become a member session counts as a failure; see Refusals (PROTOCOL.md section 8).
+    private val refusals = Refusals(FAIL_LIMIT, FAIL_WINDOW.toDouble())
+    private fun blocked(ip: String) = refusals.blocked(ip, Session.now())
 
     private fun serve(s: Socket, ip: String) {
         val pipe = try { TcpPipe(s) } catch (x: Exception) { return }
@@ -385,8 +379,7 @@ class Lan(private val e: Engine, private val port: Int = PORT, private val loopb
         } catch (x: Exception) {
         } finally {
             if (pipe.peerId == null && !pipe.pairing) {
-                synchronized(fails) { fails.getOrPut(ip) { ArrayList() }.add(Session.now()) }
-                if (blocked(ip)) e.log("refused", src = "network",
+                if (refusals.failed(ip, Session.now())) e.log("refused", src = "network",
                     note = "$ip: $FAIL_LIMIT failed connections, refusing it for ${FAIL_WINDOW / 60} minutes")
             }
         }
@@ -500,5 +493,29 @@ class Lan(private val e: Engine, private val port: Int = PORT, private val loopb
             } catch (x: Exception) { }
             return out
         }
+    }
+}
+
+/** An address with `limit` failed connections within `window` seconds is refused for the `window` seconds after the
+ *  last of them, closed on arrival with no handshake; then it starts again from none. (Until Dec 21 the window slid
+ *  along with the oldest failure, so after the first block every try got in again.) */
+class Refusals(private val limit: Int, private val window: Double) {
+    private val fails = HashMap<String, MutableList<Double>>()   // ip -> times of connections that became nothing
+    private val until = HashMap<String, Double>()                // ip -> when its refusal ends
+
+    @Synchronized fun blocked(ip: String, now: Double): Boolean {
+        val u = until[ip] ?: return false
+        if (now < u) return true
+        until.remove(ip)
+        return false
+    }
+
+    /** Counts a failed connection from `ip`; true when it starts a block. */
+    @Synchronized fun failed(ip: String, now: Double): Boolean {
+        val f = (fails[ip] ?: ArrayList()).filter { now - it < window }.toMutableList()
+        f.add(now)
+        if (f.size >= limit) { until[ip] = now + window; fails[ip] = ArrayList(); return true }
+        fails[ip] = f
+        return false
     }
 }
