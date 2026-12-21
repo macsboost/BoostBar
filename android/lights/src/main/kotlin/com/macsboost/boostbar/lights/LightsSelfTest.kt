@@ -245,6 +245,17 @@ object LightsSelfTest {
             c.santa = 2; c.holiday = 1; val never = c.santaFor(12) == 2
             follows && always && never
         }
+        check("the bar starts at 180%, settings from before keep a chosen size, and the biggest size fits the screen's width exactly") {
+            val fresh = LightsConfig().barSize == 1.8
+            val old = LightsConfig.fromMap(LightsConfig().also { it.barSize = 1.0 }.toMap().filterKeys { it != "barSizeChosen" }).barSize == 1.8
+            val chosen = LightsConfig.fromMap(LightsConfig().also { it.barSize = 1.0 }.toMap()).barSize == 1.0
+            val c = LightsConfig(); c.barSize = 8.0
+            val pc = Pieces(lights = 0, sw = true, eyes = true, net = 1, cpu = 1)
+            val s = scene(pc)
+            s.step(1.0 / 30, 0f, 1f, pc, c); s.draw(Count(), pc, c, Readings())
+            val wide = s.barRect[2] - s.barRect[0]
+            fresh && old && chosen && s.barMaxScale > 1.8f && wide <= 1080f + 1f && wide >= 1080f - 2f
+        }
         check("nothing is drawn over other apps until it is chosen") { !LightsConfig().apps.anything }
         check("the snow and lights step 30 times a second, whatever the frames do (15 in battery saver)") {
             val pc = Pace(); var steps = 0; var t = 0.0

@@ -40,7 +40,7 @@ class LightsConfig {
     var bells = true                                   // sleigh bells on a hard shake
     var bellSound = "ad"                               // "ad" (the bells with the ClipBridge line), "bells", or "custom"
     var bellName = ""                                  // the custom sound's file name, to show
-    var barSize = 1.0                                  // the bar's size, 0.6 ... 1.8 of normal
+    var barSize = 1.8                                  // the bar's size, 0.6 of normal up to the screen's width (the scene keeps it inside)
     var bulb = BulbType.c9                             // the kind of bulb (the desktop's list, in its order)
     var charging = true                                // the charging animations
     var sync = true                                    // keep the lights in step with the person's other machines
@@ -139,7 +139,7 @@ class LightsConfig {
         m["pattern"] = pattern.name; m["palette"] = palette.name
         m["speed"] = speed.toString(); m["intensity"] = intensity.toString()
         m["bells"] = bells.toString(); m["charging"] = charging.toString(); m["sync"] = sync.toString(); m["hideUntil"] = hideUntil.toString()
-        m["bellSound"] = bellSound; m["bellName"] = bellName; m["barSize"] = barSize.toString(); m["bulb"] = bulb.name
+        m["bellSound"] = bellSound; m["bellName"] = bellName; m["barSize"] = barSize.toString(); m["barSizeChosen"] = "true"; m["bulb"] = bulb.name
         for ((k, v) in nums()) m[k] = v.toString()
         m["retro"] = retro.toString(); m["warmWhite"] = warmWhite.toString(); m["snowOwnSwitch"] = snowOwnSwitch.toString()
         m["snowAmount"] = snowAmount.toString(); m["snowStir"] = snowStir.toString(); m["snowWind"] = snowWind.toString(); m["photo"] = photo.toString(); m["clipDefaulted"] = clipDefaulted.toString()
@@ -181,7 +181,9 @@ class LightsConfig {
             c.hideUntil = m["hideUntil"]?.toLongOrNull() ?: 0L
             c.bellSound = m["bellSound"]?.takeIf { it == "ad" || it == "bells" || it == "custom" } ?: c.bellSound
             c.bellName = m["bellName"] ?: ""
-            c.barSize = m["barSize"]?.toDoubleOrNull()?.coerceIn(0.6, 1.8) ?: c.barSize
+            c.barSize = m["barSize"]?.toDoubleOrNull()?.coerceIn(0.6, 8.0) ?: c.barSize
+            // saved before 0.6.1, when 100% was the size nobody had chosen: take the new 180%
+            if (m["barSizeChosen"] != "true" && c.barSize == 1.0) c.barSize = 1.8
             c.bulb = BulbType.values().firstOrNull { it.name == m["bulb"] } ?: c.bulb
             for ((k, _) in c.nums()) m[k]?.toDoubleOrNull()?.let { c.setNum(k, it) }
             c.retro = b("retro", c.retro); c.warmWhite = b("warmWhite", c.warmWhite); c.snowOwnSwitch = b("snowOwnSwitch", c.snowOwnSwitch)
