@@ -274,6 +274,25 @@ namespace BoostBar
                 return b;
             }
 
+            /// December 2026: the one button a pane wants found: large, filled blue, white bold title, darker on hover.
+            public Button Prominent(string text, Action act, bool indent = false, Func<bool> enabled = null)
+            {
+                Color blue = Color.FromArgb(0, 103, 192), hover = Color.FromArgb(0, 84, 160), off = Color.FromArgb(160, 160, 160);
+                var b = new Button
+                {
+                    Text = text, AutoSize = false, Width = 150, Height = 38, FlatStyle = FlatStyle.Flat, BackColor = blue, ForeColor = Color.White,
+                    Font = new Font("Segoe UI Semibold", 11f), Cursor = Cursors.Hand, UseMnemonic = false,
+                    Margin = new Padding(indent ? 22 : 2, 8, 0, 4),
+                };
+                b.FlatAppearance.BorderSize = 0;
+                b.FlatAppearance.MouseOverBackColor = hover;
+                b.FlatAppearance.MouseDownBackColor = hover;
+                b.Click += (s, e) => { act(); form.RefreshAll(); };
+                Flow.Controls.Add(b);
+                if (enabled != null) Refreshers.Add(() => { b.Enabled = enabled(); b.BackColor = b.Enabled ? blue : off; });
+                return b;
+            }
+
             public void Buttons(params (string Text, Action Act)[] list)
             {
                 var row = new FlowLayoutPanel { AutoSize = true, WrapContents = true, MaximumSize = new Size(Width, 0), Margin = new Padding(0, 6, 0, 4) };
@@ -327,17 +346,20 @@ namespace BoostBar
             p.Check("Enable ClipBridge", () => ClipBridgeHost.Enabled, on => cb.SetEnabled(on));
             p.Note("Copy on one of your machines and paste on another: Windows PCs, Macs and Linux machines running ClipBridge. Copies go straight between your own machines, over your network or by Bluetooth, encrypted. No server carries them.");
             p.Check("Show the paperclip on the taskbar", () => ClipBridgeHost.ShowInBar, on => { ClipBridgeHost.ShowInBar = on; cb.Apply(); }, indent: true, enabled: () => ClipBridgeHost.Enabled);
+            // December 2026: Pair is the one thing to find here, so it sits in the top block, big and blue. No pause:
+            // Enable ClipBridge is the on/off.
+            p.Prominent("Pair", cb.AddMachine, indent: true, enabled: () => ClipBridgeHost.Enabled && cb.Running);
+            p.Note("Put the other machine next to this one and press Pair on both.");
             if (!cb.Running) { p.Dynamic(() => cb.StatusText); return; }
             var e = cb.Engine;
 
             p.Header("Status");
             p.Dynamic(() => cb.StatusText);
-            p.Check("Pause ClipBridge", () => e.Store.Bool("paused"), on => e.Store.Set("paused", on));
-            p.Buttons(("Add a Machine…", cb.AddMachine), ("Speed Test…", cb.SpeedTest));
+            p.Buttons(("Speed Test…", cb.SpeedTest));
 
             p.Header("Machines");
             var machines = cb.Machines();
-            if (machines.Count == 0) p.Note(cb.InGroup ? "No other machines in the group yet." : "No machines yet. Choose Add a Machine above.");
+            if (machines.Count == 0) p.Note(cb.InGroup ? "No other machines in the group yet." : "No machines yet. Press Pair above.");
             foreach (var m in machines)
             {
                 var id = m.Item1;

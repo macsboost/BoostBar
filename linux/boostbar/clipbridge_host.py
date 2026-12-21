@@ -435,7 +435,7 @@ class ClipBridgeHost:
                 return 'Off. It closes its last connections when BoostBar next starts.'
             return 'Off. Switch it on in Settings > ClipBridge.'
         e = self.shell.e
-        return {'off': 'No machines yet. Click the paperclip, then Add a machine.',
+        return {'off': 'No machines yet. Press Pair in Settings > ClipBridge.',
                 'paused': 'Paused: copies stay on this machine.',
                 'alone': 'On. No other machine is reachable right now.',
                 'ready': 'On. Copy here, paste on your other machines.'}[e.status()]
