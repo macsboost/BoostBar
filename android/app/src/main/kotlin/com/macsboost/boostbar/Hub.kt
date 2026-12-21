@@ -143,6 +143,15 @@ object Hub {
 
     fun setPower(on: Boolean) { if (cfg.power != on) { cfg.power = on; changed() } }
 
+    /** Put the settings back as they were (the settings screen's Undo). */
+    fun restore(m: Map<String, String>) { cfg = LightsConfig.fromMap(m); changed() }
+
+    /** The light switch from a widget or the Quick Settings tile: with Holiday mode off it puts the lights up for the
+     *  rest of the season's choice (Holiday mode on) rather than flipping a switch nothing shows. */
+    fun flipFromOutside() {
+        if (!cfg.holidayActive()) { cfg.holiday = 1; cfg.power = true; changed() } else setPower(!cfg.power)
+    }
+
     // ---- sensors and meters, on only while something is showing -------------------------------------------------
     @Synchronized
     fun acquire() { if (users++ == 0) main.post { startSampling() } }
@@ -165,7 +174,7 @@ object Hub {
             if (jolt > 15 && now - lastShake > 2500) {               // a hard shake
                 lastShake = now
                 for (l in listeners) l.onKnock(1f)
-                if (cfg.power && cfg.bells) jingle()
+                if (cfg.power && cfg.bells && cfg.holidayActive()) jingle()
             } else if (jolt > 4.5 && now - lastKnock > 350) {         // a knock or a bump
                 lastKnock = now
                 for (l in listeners) l.onKnock((jolt / 15).toFloat().coerceIn(0.15f, 0.7f))
@@ -200,7 +209,7 @@ object Hub {
             val scale = i.getIntExtra(BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1)
             val level = i.getIntExtra(BatteryManager.EXTRA_LEVEL, 0) * 100 / scale
             val charging = i.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0
-            if (lastLevel >= 0 && cfg.charging) {
+            if (lastLevel >= 0 && cfg.charging && cfg.holidayActive()) {
                 val fx = when {
                     charging && !wasCharging -> "plug"
                     !charging && wasCharging -> "unplug"
@@ -366,7 +375,7 @@ object Hub {
     /** What the eyes need from the phone that the drawing can't know: the month, for the Santa hat. */
     /** Before each frame: the eyes' month (the Santa hat), and what moves the snow besides gravity. */
     fun dress(s: com.macsboost.boostbar.lights.Scene) {
-        s.eyes.month = java.util.Calendar.getInstance().get(java.util.Calendar.MONTH) + 1
+        s.eyes.month = LightsConfig.monthNow()
         s.stir = cfg.snowStir
         s.weatherDrift = if (cfg.snowWind) windDrift else 0f
         s.gustScale = if (cfg.snowWind) windGust else 1f

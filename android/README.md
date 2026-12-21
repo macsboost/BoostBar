@@ -9,8 +9,20 @@ The patterns are the desktop's: `lights/…/Engine.kt` is a line-for-line port o
 `Sources/BoostBar/Lights.swift`, and the self-test checks all nine against the numbers the Mac and Windows builds
 print in the **Holiday Lights Check** workflow.
 
-## What is in this version (0.5.1)
+## What is in this version (0.6.0)
 
+- **Holiday mode: In December, On or Off**, the desktop's *Hang holiday lights* with *In December, hang the lights
+  without being asked*. In December (the default) the lights go up on 1 December and come down on 1 January by the
+  phone's own clock. Off takes down the lights, wires, snow, wall switch, sleigh bells and plug-in run, and the
+  settings show only what is left: ClipBridge, the bar (eyes, meters, paperclip), the eyes and the background photo.
+  The Santa hat's "With Holiday mode" follows it. Each phone keeps its own; light sync does not share it. With it
+  off, the widget's switch and the Quick Settings tile put the lights up again.
+- **A settings screen made for a phone**: Home, Over apps and Lock tabs over a little phone that shrinks as you scroll;
+  a chip for each section; each section a card with its everyday settings, and the rest folded under *Fine-tune*.
+  Colours and bulbs are pictures to tap, patterns open in a sheet with a moving sample of each, sliders show their
+  value (a long press on the name puts one back), switches are Android's own, and every control is at least 44 dp
+  tall and named for TalkBack. Tapping a part of the little phone goes to its settings. Changing Holiday mode or a
+  look offers Undo.
 - **Home screen and lock screen**: a live wallpaper. Lights along the top or all round, wires on or off, snow.
 - **Over other apps**: off until chosen, each piece chosen separately. Touches pass through; Android limits such a
   layer to 80% strength. A notification stays up while it is on, with *Hide for an hour*.

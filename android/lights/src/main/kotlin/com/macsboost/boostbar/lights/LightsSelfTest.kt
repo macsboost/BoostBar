@@ -207,6 +207,44 @@ object LightsSelfTest {
             c.lockSame = false; c.lock = Pieces(lights = 1, eyes = true)
             same && c.of(Place.lock).eyes && c.of(Place.lock).lights == 1
         }
+        check("Holiday mode: on in December by this phone's clock (30 Nov 23:59 off, 1 Dec 00:00 on), or on or off all year") {
+            val cal = java.util.Calendar.getInstance(); cal.clear(); cal.set(2026, java.util.Calendar.NOVEMBER, 30, 23, 59, 0)
+            val nov = LightsConfig.monthOf(cal.timeInMillis); cal.set(2026, java.util.Calendar.DECEMBER, 1, 0, 0, 0)
+            val dec = LightsConfig.monthOf(cal.timeInMillis); cal.set(2027, java.util.Calendar.JANUARY, 1, 0, 0, 0)
+            val jan = LightsConfig.monthOf(cal.timeInMillis)
+            val c = LightsConfig()
+            val auto = c.holiday == 0 && !c.holidayActive(nov) && c.holidayActive(dec) && !c.holidayActive(jan)
+            c.holiday = 1; val on = c.holidayActive(nov) && c.holidayActive(jan)
+            c.holiday = 2; val off = !c.holidayActive(dec)
+            auto && on && off && nov == 11 && dec == 12 && jan == 1
+        }
+        check("Holiday mode is kept, and settings saved before it existed read as In December") {
+            val c = LightsConfig(); c.holiday = 2
+            val back = LightsConfig.fromMap(c.toMap()).holiday
+            val old = LightsConfig.fromMap(c.toMap().filterKeys { it != "holiday" }).holiday
+            back == 2 && old == 0
+        }
+        check("Holiday mode off takes down the lights, wires, snow and wall switch in every place, and keeps the bar") {
+            val c = LightsConfig(); c.apps = Pieces(lights = 2, snow = true, sw = true, net = 2, cpu = 1); c.holiday = 2
+            val all = Place.values().all { p -> val pc = c.of(p, 12); pc.lights == 0 && !pc.snow && !pc.sw }
+            val bar = c.of(Place.home, 12).let { it.eyes && it.net == 1 && it.cpu == 1 } && c.of(Place.apps, 12).let { it.net == 2 && it.cpu == 1 }
+            val kept = c.home.lights == 2 && c.home.snow && c.home.sw          // the choices are kept for when it comes back on
+            c.holiday = 0
+            val back = c.of(Place.home, 12).lights == 2 && c.of(Place.home, 11).lights == 0
+            // nothing at all is drawn for a screen of lights and snow while it is off: no bulb, wire, flake or switch
+            c.holiday = 2; c.home = Pieces(lights = 2, snow = true, sw = true)
+            val s = scene(c.of(Place.home, 11))
+            for (i in 0 until 60) s.step(1.0 / 30, 0f, 1f, c.of(Place.home, 11), c)
+            val drawn = Count(); s.draw(drawn, c.of(Place.home, 11), c, Readings())
+            all && bar && kept && back && drawn.shapes == 0
+        }
+        check("the Santa hat follows Holiday mode, unless it is set to Always or Never") {
+            val c = LightsConfig()
+            val follows = c.santaFor(12) == 1 && c.santaFor(11) == 2
+            c.holiday = 2; c.santa = 1; val always = c.santaFor(12) == 1
+            c.santa = 2; c.holiday = 1; val never = c.santaFor(12) == 2
+            follows && always && never
+        }
         check("nothing is drawn over other apps until it is chosen") { !LightsConfig().apps.anything }
         check("the snow and lights step 30 times a second, whatever the frames do (15 in battery saver)") {
             val pc = Pace(); var steps = 0; var t = 0.0

@@ -20,7 +20,7 @@ class Control : BroadcastReceiver() {
         Hub.init(context)
         val cfg = Hub.cfg
         when (val a = intent.action ?: return) {
-            TOGGLE -> Hub.setPower(!cfg.power)
+            TOGGLE -> Hub.flipFromOutside()
             SNOW -> { cfg.home.snow = !cfg.home.snow; Hub.changed() }
             HIDE -> { cfg.hideUntil = System.currentTimeMillis() + 3_600_000L; Hub.changed() }
             APPS_OFF -> { cfg.apps = Pieces(lights = 0); cfg.hideUntil = 0; Hub.changed() }
@@ -51,8 +51,9 @@ object Widgets {
         PendingIntent.getBroadcast(c, code, Intent(c, Control::class.java).setAction(action), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
 
     private fun switchViews(c: Context) = RemoteViews(c.packageName, R.layout.widget_switch).apply {
-        setImageViewResource(R.id.sw, if (Hub.cfg.power) R.drawable.ic_switch_on else R.drawable.ic_switch_off)
-        setContentDescription(R.id.sw, if (Hub.cfg.power) "Light switch, on. Tap to switch the lights off." else "Light switch, off. Tap to switch the lights on.")
+        val lit = Hub.cfg.power && Hub.cfg.holidayActive()
+        setImageViewResource(R.id.sw, if (lit) R.drawable.ic_switch_on else R.drawable.ic_switch_off)
+        setContentDescription(R.id.sw, if (lit) "Light switch, on. Tap to switch the lights off." else "Light switch, off. Tap to switch the lights on.")
         setOnClickPendingIntent(R.id.sw, send(c, Control.TOGGLE, 10))
     }
 
@@ -60,9 +61,10 @@ object Widgets {
         val cfg = Hub.cfg
         val hidden = cfg.hideUntil > System.currentTimeMillis()
         val over = cfg.of(Place.apps).anything
-        setImageViewResource(R.id.sw, if (cfg.power) R.drawable.ic_switch_on else R.drawable.ic_switch_off)
+        val lit = cfg.power && cfg.holidayActive()
+        setImageViewResource(R.id.sw, if (lit) R.drawable.ic_switch_on else R.drawable.ic_switch_off)
         setOnClickPendingIntent(R.id.sw, send(c, Control.TOGGLE, 10))
-        setTextViewText(R.id.status, if (cfg.power) "Lights on" else "Lights off")
+        setTextViewText(R.id.status, if (!cfg.holidayActive()) "Holiday mode off" else if (cfg.power) "Lights on" else "Lights off")
         setTextViewText(R.id.snow, if (cfg.home.snow) "Snow: on" else "Snow: off")
         setTextViewText(R.id.apps, if (over) "Over apps: on" else "Over apps: off")
         setTextViewText(R.id.hide, if (hidden) "Hidden for now" else "Hide 1 hour")
@@ -100,16 +102,17 @@ class LightsTile : TileService() {
         super.onStartListening()
         Hub.init(this)
         val t = qsTile ?: return
-        t.state = if (Hub.cfg.power) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
+        val up = Hub.cfg.holidayActive()
+        t.state = if (up && Hub.cfg.power) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
         t.label = "Holiday lights"
-        t.subtitle = if (Hub.cfg.power) "On" else "Off"
+        t.subtitle = if (!up) "Holiday mode off" else if (Hub.cfg.power) "On" else "Off"
         t.updateTile()
     }
 
     override fun onClick() {
         super.onClick()
         Hub.init(this)
-        Hub.setPower(!Hub.cfg.power)
+        Hub.flipFromOutside()
         onStartListening()
     }
 }

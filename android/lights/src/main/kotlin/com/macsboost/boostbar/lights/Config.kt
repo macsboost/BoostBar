@@ -23,6 +23,11 @@ enum class Place { home, apps, lock }
 
 /** Every setting of the lights. Kept as plain text pairs so any store can hold it. */
 class LightsConfig {
+    /** Holiday mode, the desktop's "Hang holiday lights" with "In December, hang the lights without being asked":
+     *  0 in December (the default), 1 on all year, 2 off all year. Off takes down the lights, the wires, the snow,
+     *  the wall switch, the bells and the plug-in run; the bar, its eyes and meters, ClipBridge and the photo stay.
+     *  This phone's own: light sync does not share it, as on the desktop. */
+    var holiday = 0
     var power = true                                   // the light switch: bulbs lit (snow goes with them)
     var home = Pieces(lights = 2, snow = true, sw = true, eyes = true, net = 1, cpu = 1)
     var apps = Pieces(lights = 0, net = 0)             // nothing over other apps until the person chooses it
@@ -83,6 +88,16 @@ class LightsConfig {
         }
     }
 
+    /** Holiday mode is on now: chosen on, or "In December" and it is December on this phone's clock. */
+    fun holidayActive(month: Int = monthNow()) = holiday == 1 || (holiday == 0 && month == 12)
+
+    /** One line saying where Holiday mode stands, for the settings card. */
+    fun holidayNote(month: Int = monthNow()): String = when (holiday) {
+        1 -> "On all year."
+        2 -> "Off all year. The bar, its eyes and meters, ClipBridge and your photo stay."
+        else -> if (month == 12) "On for December. Comes down on 1 January." else "Off until 1 December. The bar, ClipBridge and your photo stay."
+    }
+
     /** Snow falls: snow is chosen there, and the lights are on, or snow has its own switch. */
     fun snowing(pc: Pieces) = pc.snow && (power || snowOwnSwitch)
     fun moodOn(e: Emotion) = e.name !in moodsOff.split(',')
@@ -91,11 +106,19 @@ class LightsConfig {
         moodsOff = off.joinToString(",")
     }
 
-    fun of(p: Place): Pieces = when (p) {
-        Place.home -> home
-        Place.apps -> apps
-        Place.lock -> if (lockSame) home.copy().also { it.sw = false; it.eyes = false; it.net = 0; it.cpu = 0; it.clip = false; it.brightness = home.brightness * 0.6 } else lock
+    /** What shows in a place now. With Holiday mode off, the lights, the snow and the wall switch are taken out. */
+    fun of(p: Place, month: Int = monthNow()): Pieces {
+        val pc = when (p) {
+            Place.home -> home
+            Place.apps -> apps
+            Place.lock -> if (lockSame) home.copy().also { it.sw = false; it.eyes = false; it.net = 0; it.cpu = 0; it.clip = false; it.brightness = home.brightness * 0.6 } else lock
+        }
+        if (holidayActive(month)) return pc
+        return pc.copy().also { it.lights = 0; it.snow = false; it.sw = false }
     }
+
+    /** The Santa hat as the eyes take it: "In December" follows Holiday mode, so it is up whenever the lights are. */
+    fun santaFor(month: Int = monthNow()) = if (santa == 0) (if (holidayActive(month)) 1 else 2) else santa
 
     /** The ready-made looks: everything for the home screen in one tap. */
     fun applyLook(name: String) {
@@ -112,7 +135,7 @@ class LightsConfig {
 
     fun toMap(): Map<String, String> {
         val m = LinkedHashMap<String, String>()
-        m["power"] = power.toString(); m["lockSame"] = lockSame.toString()
+        m["holiday"] = holiday.toString(); m["power"] = power.toString(); m["lockSame"] = lockSame.toString()
         m["pattern"] = pattern.name; m["palette"] = palette.name
         m["speed"] = speed.toString(); m["intensity"] = intensity.toString()
         m["bells"] = bells.toString(); m["charging"] = charging.toString(); m["sync"] = sync.toString(); m["hideUntil"] = hideUntil.toString()
@@ -129,6 +152,17 @@ class LightsConfig {
     }
 
     companion object {
+        @Volatile private var monthAt = 0L
+        @Volatile private var month = 0
+        /** This phone's month, 1...12, looked up at most once a minute (the scene asks every frame). */
+        fun monthNow(now: Long = System.currentTimeMillis()): Int {
+            if (month == 0 || now - monthAt > 60_000 || now < monthAt) { month = monthOf(now); monthAt = now }
+            return month
+        }
+
+        /** The month, 1...12, at a moment, on this phone's clock and in its time zone. */
+        fun monthOf(ms: Long): Int = java.util.Calendar.getInstance().apply { timeInMillis = ms }.get(java.util.Calendar.MONTH) + 1
+
         fun fromMap(m: Map<String, String>): LightsConfig {
             val c = LightsConfig()
             fun b(k: String, d: Boolean) = m[k]?.let { it == "true" } ?: d
@@ -137,6 +171,7 @@ class LightsConfig {
                 if (a.size < 9) return d
                 return Pieces(a[0].coerceIn(0, 2), a[1] == 1, a[2] == 1, a[3] == 1, a[4] == 1, a[5] == 1, a[6].coerceIn(0, 2), a[7].coerceIn(0, 3), (a[8] / 100.0).coerceIn(0.1, 1.0), a.getOrNull(9) == 1)
             }
+            c.holiday = (m["holiday"]?.toIntOrNull() ?: c.holiday).coerceIn(0, 2)
             c.power = b("power", c.power); c.lockSame = b("lockSame", c.lockSame)
             c.pattern = LightPattern.values().firstOrNull { it.name == m["pattern"] } ?: c.pattern
             c.palette = LightPalette.values().firstOrNull { it.name == m["palette"] } ?: c.palette
