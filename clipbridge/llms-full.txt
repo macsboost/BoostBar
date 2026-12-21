@@ -106,7 +106,7 @@ Both end the same way: the new machine receives the group (id, secret, members) 
 
 ### 1.1 What the person does
 
-1. Open **Add a Machine** on both machines. (On a Mac this first asks for Touch ID or the login password.)
+1. Open **Pair** on both machines (BoostBar; the standalone ClipBridge apps call it **Add a Machine**). (On a Mac this first asks for Touch ID or the login password.)
 2. Each screen says **"1 other machine is ready"** once it sees the other.
 3. Put one finger on each of any two letter keys (say **F** and **J**) on **both** keyboards, press all four keys at
    the same moment, hold for a second or two, then let go of all four together.
