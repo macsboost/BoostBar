@@ -12,12 +12,12 @@ val parts = appVersion.split(".").map { it.toInt() }
 
 android {
     namespace = "com.macsboost.boostbar"
-    compileSdk = 35
+    compileSdk = 36        // Android 16
 
     defaultConfig {
         applicationId = "com.macsboost.boostbar"
         minSdk = 29            // Android 10
-        targetSdk = 35
+        targetSdk = 36         // Android 16, as Google Play asks of new apps and updates
         versionCode = parts[0] * 10000 + parts[1] * 100 + parts[2]
         versionName = appVersion
     }
