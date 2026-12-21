@@ -4,11 +4,58 @@
 import AppKit
 import ImageIO
 
+/// December 2026: notices when the main thread (which draws the bar and the hover) is held up for more than half a
+/// second, and says for how long and what it was doing, through `report`. Code on the main thread names what it is
+/// doing with `doing(_:)` and `done()`.
+final class MainWatch {
+    static let shared = MainWatch()
+    private let lock = NSLock()
+    private var activity = ""
+    private var started = false
+    private var sent: Date?                     // when the ping now waiting on the main thread was sent
+    private var during = ""                     // what the main thread was doing while that ping waited
+    var report: ((TimeInterval, String) -> Void)?
+
+    func doing(_ what: String) { lock.lock(); activity = what; lock.unlock() }
+    func done() { lock.lock(); activity = ""; lock.unlock() }
+
+    func start() {
+        lock.lock(); defer { lock.unlock() }
+        guard !started else { return }
+        started = true
+        Thread.detachNewThread { [self] in
+            while true {
+                Thread.sleep(forTimeInterval: 0.25)
+                lock.lock()
+                if let t = sent {
+                    // still waiting: remember what the main thread is doing once it has been held up a while
+                    if during.isEmpty, Date().timeIntervalSince(t) > 0.4 { during = activity.isEmpty ? "something not named" : activity }
+                    lock.unlock()
+                    continue
+                }
+                let now = Date()
+                sent = now
+                during = ""
+                lock.unlock()
+                DispatchQueue.main.async { [self] in
+                    let held = Date().timeIntervalSince(now)
+                    lock.lock(); let what = during; sent = nil; lock.unlock()
+                    if held > 0.5 { report?(held, what.isEmpty ? "something not named" : what) }
+                }
+            }
+        }
+    }
+}
+
 final class ClipboardWatcher: ClipboardWriter {
     weak var engine: Engine?
-    private let pb = NSPasteboard.general
+    private let pb: NSPasteboard
     private var last: Int
     private var timer: Timer?
+    /// December 2026: the clipboard's contents are read here, never on the main thread. A copy from the iPhone or iPad
+    /// is only a promise until it is read, and the read waits while macOS brings it from the phone (1.6 s for some
+    /// formatted text in the Dec 20 log): on the main thread that froze the bar and the hover.
+    private let reader = DispatchQueue(label: "com.macsboost.clipbridge.clipboard-read", qos: .userInitiated)
     static let remoteType = NSPasteboard.PasteboardType("com.apple.is-remote-clipboard")
     static let secretTypes = ["org.nspasteboard.ConcealedType", "org.nspasteboard.TransientType", "com.agilebits.onepassword"]
     static let png = NSPasteboard.PasteboardType("public.png")
@@ -16,27 +63,50 @@ final class ClipboardWatcher: ClipboardWriter {
     static let heic = NSPasteboard.PasteboardType("public.heic")
     static let gif = NSPasteboard.PasteboardType("com.compuserve.gif")
 
-    init() { last = pb.changeCount }
+    /// `pasteboard`: the general one, or a private one for the stall test (`ClipboardWatcher.stallTest`).
+    init(pasteboard: NSPasteboard = .general) { pb = pasteboard; last = pasteboard.changeCount }
 
     func start() {
         timer = Timer.scheduledTimer(withTimeInterval: 0.3, repeats: true) { [weak self] _ in self?.poll() }
+        MainWatch.shared.report = { [weak self] held, what in
+            self?.engine?.log(["what": "main thread", "note": String(format: "held up %.1f s, while: %@", held, what)])
+        }
+        MainWatch.shared.start()
     }
 
+    /// On the main thread: only the change counter and the list of types, which come without fetching anything.
+    /// The contents are read on `reader`.
     private func poll() {
         let count = pb.changeCount
         if count == last { return }
         last = count
+        MainWatch.shared.doing("clipboard check")
+        defer { MainWatch.shared.done() }
+        let t0 = Date()
         engine?.localChangeStarted()
         let types = (pb.types ?? []).map { $0.rawValue }
         let remote = types.contains(ClipboardWatcher.remoteType.rawValue)
-        let secret = types.contains { ClipboardWatcher.secretTypes.contains($0) }
         // December 2026: a copy from the iPhone or iPad lights the paperclip at once, before its contents have arrived.
         appleCopy = remote ? count : -1
+        let mainMs = Int(Date().timeIntervalSince(t0) * 1000)
+        reader.async { [weak self] in self?.read(count, types: types, remote: remote, mainMs: mainMs) }
+    }
+
+    /// On `reader`: reads a change's contents and hands them to the engine, exactly once per change (the engine
+    /// counts the changes it was told of in `poll`). read_ms is how long the read took, main_ms how long `poll` held
+    /// the main thread.
+    private func read(_ count: Int, types: [String], remote: Bool, mainMs: Int) {
+        let secret = types.contains { ClipboardWatcher.secretTypes.contains($0) }
         let source = remote ? "apple remote" : "this machine"
+        let e = engine
+        var extra: [String: Any] = ["clip_counter": count, "types": types.prefix(8).joined(separator: ","), "main_ms": mainMs]
+        guard pb.changeCount == count else {
+            extra["note"] = "replaced by a newer copy before it was read"
+            spawn { e?.clipboardChanged(nil, source: source, extra: extra) }
+            return
+        }
         let t0 = Date()
         let text = secret ? "" : pb.string(forType: .string)
-        var extra: [String: Any] = ["clip_counter": count, "types": types.prefix(8).joined(separator: ",")]
-        let e = engine
         // 0.4.13: a picture copied in Notes, Pages, Word and the like comes with a plain-text version that is only
         // the object placeholder U+FFFC (or a line break). That was sent, and Word on Windows showed it as "?".
         // When the text is only placeholders and spaces, send the picture instead.
@@ -92,7 +162,7 @@ final class ClipboardWatcher: ClipboardWriter {
             return
         }
         // A photo copied in the iPhone's or iPad's Photos app arrives through Universal Clipboard as a file, not as
-        // picture data (0.4.9 logged "no text or picture"). It is read off the main thread: the file may still be on
+        // picture data (0.4.9 logged "no text or picture"). It is read on its own thread: the file may still be on
         // its way from the phone.
         if remote, let url = remotePictureFile() {
             let limit = Limits.networkMax
@@ -200,6 +270,7 @@ final class ClipboardWatcher: ClipboardWriter {
         ClipboardWatcher.busyLock.lock(); ClipboardWatcher.busy.remove(dir.lastPathComponent); ClipboardWatcher.busyLock.unlock()
         engine?.log(["what": "files removed", "note": "received files no longer kept (after \(Int(keep)) s)"])
         DispatchQueue.main.async {
+            MainWatch.shared.doing("clipboard write"); defer { MainWatch.shared.done() }
             if change >= 0 && self.pb.changeCount == change {
                 self.pb.clearContents()
                 self.last = self.pb.changeCount
@@ -260,6 +331,7 @@ final class ClipboardWatcher: ClipboardWriter {
         p.info = PasteInfo(from: from, title: ClipboardWatcher.filesTitle(topLevel(man.files, man.dirs), files: man.files.count,
                                                                            size: size, folders: folders), detail: nil)
         DispatchQueue.main.async {
+            MainWatch.shared.doing("clipboard write"); defer { MainWatch.shared.done() }
             guard self.pb.changeCount == self.last else { self.expire(dir, change: -1, keep: keep); return }
             var items: [NSPasteboardItem] = []
             for name in topLevel(man.files, man.dirs) {
@@ -379,11 +451,11 @@ final class ClipboardWatcher: ClipboardWriter {
         let t = Date()
         var raw: Data?
         var why = "the clipboard changed meanwhile"
-        DispatchQueue.main.sync {
-            guard self.pb.changeCount == count else { return }
-            if let d = self.pb.data(forType: .tiff) ?? self.pb.data(forType: ClipboardWatcher.png) ?? self.pb.data(forType: ClipboardWatcher.jpeg) {
+        // December 2026: read here, not on the main thread (it waits while macOS brings the picture from the phone)
+        if pb.changeCount == count {
+            if let d = pb.data(forType: .tiff) ?? pb.data(forType: ClipboardWatcher.png) ?? pb.data(forType: ClipboardWatcher.jpeg) {
                 raw = d
-            } else if let img = NSImage(pasteboard: self.pb), let d = img.tiffRepresentation {
+            } else if let img = NSImage(pasteboard: pb), let d = img.tiffRepresentation {
                 raw = d
             } else { why = "the clipboard gave no picture" }
         }
@@ -550,6 +622,7 @@ final class ClipboardWatcher: ClipboardWriter {
     /// Puts items on the clipboard whose data is handed over when an app asks for it: the paste.
     private func promise(_ items: [[NSPasteboard.PasteboardType: () -> Data?]], _ info: PasteInfo, done: ((Int) -> Void)? = nil) {
         DispatchQueue.main.async {
+            MainWatch.shared.doing("clipboard write"); defer { MainWatch.shared.done() }
             // the user copied something we haven't read yet: theirs wins (done gets -1: nothing of ours to clear later)
             if self.pb.changeCount != self.last || items.isEmpty { done?(-1); return }
             let src = PasteSource(info: info, watcher: self)
@@ -724,5 +797,86 @@ final class PasteSource: NSObject, NSPasteboardItemDataProvider {
         if type == .fileURL, let s = String(data: d, encoding: .utf8) { item.setString(s, forType: type) } else { item.setData(d, forType: type) }
         let after = Date().timeIntervalSince(writtenAt)
         if !logged { logged = true; watcher?.logAsk("Something", after, type.rawValue) }
+    }
+}
+
+
+// MARK: - Stall test (BoostBar --clipboard-stall-test)
+
+extension ClipboardWatcher {
+    /// The second process in the stall test (`--clipboard-stall-provider <pasteboard>`): puts a promised text on a
+    /// private pasteboard and takes `delay` seconds to deliver it when asked, the way a copy from the iPhone arrives.
+    static func serveSlowCopy(on name: String, delay: TimeInterval = 2) -> Never {
+        final class Slow: NSObject, NSPasteboardItemDataProvider {
+            let delay: TimeInterval
+            init(_ d: TimeInterval) { delay = d }
+            func pasteboard(_ pasteboard: NSPasteboard?, item: NSPasteboardItem, provideDataForType type: NSPasteboard.PasteboardType) {
+                Thread.sleep(forTimeInterval: delay)
+                item.setString("ClipBridge stall test", forType: type)
+            }
+            func pasteboardFinishedWithDataProvider(_ pasteboard: NSPasteboard) {}
+        }
+        let pb = NSPasteboard(name: NSPasteboard.Name(name))
+        pb.clearContents()
+        let item = NSPasteboardItem()
+        let provider = Slow(delay)
+        item.setDataProvider(provider, forTypes: [.string])
+        pb.writeObjects([item])
+        RunLoop.main.run(until: Date().addingTimeInterval(15))
+        withExtendedLifetime(provider) {}
+        exit(0)
+    }
+
+    /// Checks that a copy which takes 2 s to arrive (served by a second copy of this program, see `serveSlowCopy`) never
+    /// holds up the main thread, and reaches the engine exactly once. Returns what went wrong (empty: passed).
+    static func stallTest(program: String) -> [String] {
+        final class UI: EngineUI {
+            func stateChanged() {}
+            func transfer(_ t: Transfer) {}
+            func joinRequest(peer: [String: Any], sas: String, respond: @escaping (Bool) -> Void) { respond(false) }
+            func log(_ line: [String: Any]) {}
+            func removedFromGroup() {}
+        }
+        var bad: [String] = []
+        let name = "com.macsboost.clipbridge.stall-test-\(UUID().uuidString)"
+        let pb = NSPasteboard(name: NSPasteboard.Name(name))
+        defer { pb.releaseGlobally() }
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("clipbridge-stall-\(UUID().uuidString)")
+        let watcher = ClipboardWatcher(pasteboard: pb)
+        let ui = UI()
+        let engine = Engine(store: Store(dir: tmp, name: "stall", platform: "mac", keychain: false), clip: watcher, ui: ui)
+        watcher.engine = engine
+        watcher.start()
+
+        // a beat on the main thread every 50 ms: the longest gap between beats is how long the main thread was held up
+        var beat = Date(), worst = 0.0
+        let timer = Timer(timeInterval: 0.05, repeats: true) { _ in
+            let now = Date(); worst = max(worst, now.timeIntervalSince(beat)); beat = now
+        }
+        RunLoop.main.add(timer, forMode: .common)
+
+        let child = Process()
+        child.executableURL = URL(fileURLWithPath: program)
+        child.arguments = ["--clipboard-stall-provider", name]
+        do { try child.run() } catch { return ["could not start the second process: \(error)"] }
+        defer { if child.isRunning { child.terminate() } }
+
+        func lines() -> [[String: Any]] { engine.logSnapshot().filter { $0["clip_counter"] != nil } }
+        let end = Date().addingTimeInterval(10)
+        while Date() < end && lines().isEmpty { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
+        RunLoop.main.run(until: Date().addingTimeInterval(1))      // a second more, to catch the copy arriving twice
+        timer.invalidate()
+
+        let got = lines()
+        for l in got { print("  engine: \(l)") }
+        print(String(format: "  longest the main thread was held up: %.0f ms", worst * 1000))
+        if got.count != 1 { bad.append("the copy reached the engine \(got.count) times, not once") }
+        if let l = got.first {
+            let readMs = (l["read_ms"] as? Int) ?? 0
+            if readMs < 1500 { bad.append("the read took \(readMs) ms: the copy didn't wait 2 s, so the test proves nothing") }
+            if ((l["main_ms"] as? Int) ?? 999) > 100 { bad.append("poll held the main thread \(l["main_ms"] ?? "?") ms") }
+        }
+        if worst > 0.5 { bad.append(String(format: "the main thread was held up %.2f s during the read", worst)) }
+        return bad
     }
 }

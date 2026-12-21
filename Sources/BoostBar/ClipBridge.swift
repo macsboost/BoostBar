@@ -129,6 +129,9 @@ final class ClipBridgeHost: NSObject, EngineUI {
     /// The hover is open on the paperclip: redraw it (the radar's sweep, a transfer's progress).
     var hoverFrame: (() -> Void)?
     var hoverOpen = false { didSet { if hoverOpen != oldValue { setHoverTimer() } } }
+    /// December 2026: the paperclip's hover opening and closing in ClipBridge's log, with why (the pointer, the
+    /// transfer pop-up, a click), so a hover that comes and goes on its own can be told apart from one that lags.
+    func noteHover(_ note: String) { engine?.log(["what": "hover", "note": note]) }
     /// Set by the app: open (true) or let go of (false) the paperclip's hover for a transfer that takes a while.
     var autoHover: ((Bool) -> Void)?
     private var autoShown = false

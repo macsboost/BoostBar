@@ -1039,6 +1039,8 @@ final class StatusGraphView: NSView {
     // MARK: Drawing
 
     override func draw(_ dirtyRect: NSRect) {
+        MainWatch.shared.doing("bar drawing")        // named for the main-thread watchdog (ClipBridge's log)
+        defer { MainWatch.shared.done() }
         // Only the modules that touch the dirty rect are drawn (a slice sets drawRange itself).
         let ownRange = drawRange == nil
         if ownRange { drawRange = dirtyRect.minX...max(dirtyRect.minX, dirtyRect.maxX) }
