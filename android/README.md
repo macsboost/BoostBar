@@ -9,7 +9,13 @@ The patterns are the desktop's: `lights/…/Engine.kt` is a line-for-line port o
 `Sources/BoostBar/Lights.swift`, and the self-test checks all nine against the numbers the Mac and Windows builds
 print in the **Holiday Lights Check** workflow.
 
-## What is in this version (0.6.0)
+## What is in this version (0.6.1)
+
+- The bar's size goes from 60% up to the full width of the screen ("Full width" at the top of the slider), and
+  starts at 180%. A size chosen before is kept; 100% left as it came moves to 180%.
+- "Set as wallpaper" sits right under About BoostBar until BoostBar is the wallpaper.
+
+## 0.6.0
 
 - **Holiday mode: In December, On or Off**, the desktop's *Hang holiday lights* with *In December, hang the lights
   without being asked*. In December (the default) the lights go up on 1 December and come down on 1 January by the

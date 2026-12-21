@@ -561,6 +561,11 @@ class MainActivity : Activity(), Hub.Listener {
 
         // About at the very top, a glaring button (the page with the shop and the tip links)
         list.addView(GlareButton("About BoostBar", true) { Hub.openAbout(this) })
+        // not the wallpaper yet: the step that makes BoostBar show at all, right under About
+        if (!wallpaperSet()) {
+            list.addView(GlareButton("Set as wallpaper", true) { setWallpaper() })
+            into.addView(TextView(this).apply { text = "BoostBar is a live wallpaper: it sits behind your icons. Android asks you to confirm it."; textSize = 14f; setTextColor(SOFT); setPadding(dp(4), dp(4), dp(4), 0) })
+        }
 
         // Holiday mode: the desktop's "Hang holiday lights" and "In December…", as one choice
         card("Holiday", "Holiday mode") {
@@ -685,17 +690,11 @@ class MainActivity : Activity(), Hub.Listener {
     /** The chosen place: what it needs set up, and (in Holiday mode) where the lights go there. */
     private fun screenCard(cfg: LightsConfig, pc: Pieces?, holiday: Boolean) {
         val title = when (place) { Place.home -> "Home screen"; Place.apps -> "Over other apps"; Place.lock -> "Lock screen" }
-        val setup = when (place) {
-            Place.home -> !wallpaperSet()
-            else -> true
-        }
+        val setup = place != Place.home
         if (!setup && !(holiday && pc != null)) return
         card("Screen", title) {
             when (place) {
-                Place.home -> if (!wallpaperSet()) {
-                    note("BoostBar is a live wallpaper: it sits behind your icons. Android asks you to confirm it.")
-                    into.addView(GlareButton("Set as wallpaper", true) { setWallpaper() })
-                }
+                Place.home -> {}
                 Place.apps -> if (!Hub.canOverlay()) {
                     note("To show anything over other apps, Android needs you to allow it for BoostBar. Touches pass straight through; it never reads what is on screen.")
                     into.addView(GlareButton("Allow over other apps", true) {
@@ -742,7 +741,13 @@ class MainActivity : Activity(), Hub.Listener {
             segment("CPU speed", listOf("Off", "Bars", "Slim", "Gauge"), pc.cpu) { pc.cpu = it }
             if (ClipHost.on(this)) toggle("Paperclip", pc.clip, "Tap it to send what you copied") { pc.clip = it }
         }
-        slider("Bar size", (cfg.barSize - 0.6) / 1.2, { "${Math.round((0.6 + it * 1.2) * 100)}%" }, (1.0 - 0.6) / 1.2) { cfg.barSize = 0.6 + it * 1.2 }
+        // from 60% up to as wide as this phone's screen, with the pieces the bar holds here
+        val most = Math.max(1.0, preview.scene.barMaxScale.toDouble())
+        val span = most - 0.6
+        slider("Bar size", ((cfg.barSize.coerceAtMost(most)) - 0.6) / span,
+            { if (it >= 0.995) "Full width" else "${Math.round((0.6 + it * span) * 100)}%" }, ((1.8 - 0.6) / span).coerceAtMost(1.0)) {
+            cfg.barSize = if (it >= 0.995) 8.0 else 0.6 + it * span
+        }
     }
 
     private fun eyesCard(cfg: LightsConfig, holiday: Boolean) {
