@@ -305,6 +305,14 @@ class Lan:
             except OSError:
                 pass
 
+    def call_out(self):
+        """A nudge (Engine.nudge): beacons now, and the 10 s pause before redialing an address whose connection just
+        ended or failed is lifted, so a member's next beacon or answer is dialed at once."""
+        for k, v in list(self.active.items()):
+            if isinstance(v, float):
+                self.active.pop(k, None)
+        self._send_beacons()
+
     def _beacon(self):
         while not self.stop:
             if time.time() - self.ifaces_at >= IFACE_LOOK:

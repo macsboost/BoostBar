@@ -161,6 +161,9 @@ final class ClipBridgeHost: NSObject, EngineUI {
             guard let self, self.running, let e = self.engine else { return }
             spawn { Thread.sleep(forTimeInterval: 1); e.woke() }       // a moment for the network to come back
         }
+        // unlocking means a copy may be coming: call any member that isn't linked, the network first
+        DistributedNotificationCenter.default().addObserver(forName: Notification.Name("com.apple.screenIsUnlocked"),
+                                                            object: nil, queue: nil) { [weak self] _ in self?.nudge("unlocked") }
         let t = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in self?.tick() }
         t.tolerance = 0.02
         RunLoop.main.add(t, forMode: .common)
@@ -185,6 +188,13 @@ final class ClipBridgeHost: NSObject, EngineUI {
             spawn { e.woke() }                     // and the links it has are dropped
         }
         changed(layout: true)
+    }
+
+    /// Something the person did means ClipBridge is about to be used (unlocking, opening the paperclip's hover):
+    /// lost links are called again at once rather than at the next 30 s round (Engine.nudge).
+    func nudge(_ why: String) {
+        guard running, !quiet, let e = engine else { return }
+        spawn { e.nudge(why) }
     }
 
     func setEnabled(_ on: Bool) {

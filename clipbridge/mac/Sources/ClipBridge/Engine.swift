@@ -298,6 +298,8 @@ final class Engine {
     var peerOS: [String: String] = [:]          // peer id -> "mac", "windows" or "linux", from its hello
     private var bleDev: [String: BleDial] = [:] // Bluetooth device we may connect to -> dialing state
     private var bleMemberDrop = Date.distantPast // 0.4.13: when a member's Bluetooth link last ended
+    private var nudged = Date.distantPast        // when a copy or another use last called the members (nudge)
+    private var nudgedUnknown = Date.distantPast // ... and last gave resting unknown Bluetooth devices an extra try
     private var bleLinks: [String: [Date]] = [:] // peer id -> times a Bluetooth link to it was made
     var lastSpeedNote: String?                  // why the last speed test did not run, for the window
     private var roleOverride: [String: (central: String, until: Date?)] = [:]   // peer -> who connects (testing)
@@ -396,6 +398,68 @@ final class Engine {
                 spawn { if (try? s.sendJSON(["t": "probe", "n": "keepalive", "want": 0])) != nil { s.pingDone = Date() } }
             }
         }
+    }
+
+    // MARK: A copy (or unlocking, waking, opening the paperclip) is the moment a lost link matters
+    static let nudgeGap: TimeInterval = 10          // at most one nudge in this many seconds
+    static let nudgeQuiet: TimeInterval = 3         // a link silent this long is asked whether it is still there
+    static let nudgeAnswer: TimeInterval = 2        // how long its answer, and the network's, are waited for
+    static let nudgeUnknownGap: TimeInterval = 120  // a resting unknown Bluetooth device gets one extra try this often
+
+    /// Something the person did means a link is about to be needed (PROTOCOL.md section 3, reconnecting on use).
+    /// Nothing happens when every member is linked and no link has gone quiet. Otherwise, at most once in nudgeGap:
+    /// the network first (beacons now, the redial pause lifted, the missing members' last addresses dialed, quiet
+    /// links pinged); nudgeAnswer later a quiet link that didn't answer is closed and remade over the network; and
+    /// nudgeAnswer after that, Bluetooth only for members still not linked at all (their devices' waits cleared, and
+    /// at most once in nudgeUnknownGap one more try for resting unknown devices).
+    @discardableResult
+    func nudge(_ why: String) -> Bool {
+        let now = Date()
+        lock.lock()
+        guard group != nil, store.bool("enabled"), now.timeIntervalSince(nudged) >= Engine.nudgeGap else { lock.unlock(); return false }
+        let missing = members().map { strv($0["id"]) }.filter { mid in !(sessions[mid] ?? []).contains { now.timeIntervalSince($0.lastRecv) < 20 } }
+        let quiet = sessions.values.flatMap { $0 }.filter { now.timeIntervalSince($0.lastRecv) > Engine.nudgeQuiet }
+        if missing.isEmpty && quiet.isEmpty { lock.unlock(); return false }
+        nudged = now
+        lock.unlock()
+        var parts: [String] = []
+        if !missing.isEmpty { parts.append("\(missing.count) member\(missing.count == 1 ? "" : "s") not linked, calling now") }
+        if !quiet.isEmpty { parts.append("checking \(quiet.count) quiet link\(quiet.count == 1 ? "" : "s")") }
+        log(["what": "nudge", "note": "\(why): " + parts.joined(separator: ", ")])
+        transports.compactMap { $0 as? Lan }.forEach { $0.callOut() }
+        missing.forEach { dialWhere($0) }
+        let asked = Date()
+        for s in quiet {
+            s.lastPing = asked
+            spawn { if (try? s.sendJSON(["t": "probe", "n": "keepalive", "want": 0])) != nil { s.pingDone = Date() } }
+        }
+        spawn { [weak self] in self?.nudgeAfter(quiet, asked: asked) }
+        return true
+    }
+
+    private func nudgeAfter(_ quiet: [Session], asked: Date) {
+        Thread.sleep(forTimeInterval: Engine.nudgeAnswer)
+        for s in quiet where s.lastRecv < asked {
+            log(["what": s.kind, "peer": s.peerId, "note": "no answer to a check made on use, reconnecting"])
+            s.close()
+            if s.kind == "network" { dialWhere(s.peerId) }
+        }
+        Thread.sleep(forTimeInterval: Engine.nudgeAnswer)
+        let now = Date()
+        lock.lock()
+        let still = Set(members().map { strv($0["id"]) }.filter { mid in !(sessions[mid] ?? []).contains { now.timeIntervalSince($0.lastRecv) < 20 } })
+        if still.isEmpty { lock.unlock(); return }
+        for (k, d) in bleDev where d.mid.map({ still.contains($0) }) == true && d.next > now {
+            bleDev[k]?.next = .distantPast; bleDev[k]?.fails = 0; bleDev[k]?.why = nil
+        }
+        let extra = now.timeIntervalSince(nudgedUnknown) >= Engine.nudgeUnknownGap
+        if extra {
+            nudgedUnknown = now
+            for (k, d) in bleDev where d.mid == nil && d.next > now { bleDev[k]?.next = .distantPast; bleDev[k]?.why = nil }
+        }
+        lock.unlock()
+        log(["what": "nudge", "note": "\(still.count) member\(still.count == 1 ? "" : "s") still off the network: Bluetooth may try now"
+             + (extra ? " (one more try for resting unknown devices)" : "")])
     }
 
     /// 0.4.21: the machine woke from sleep. Its links are dead though nothing says so yet: drop them all, so they
@@ -1901,6 +1965,7 @@ final class Engine {
 
     private func offer(kind: String, data: Data, summary: [String: Any], secret: Bool, source: String,
                        extra: [String: Any], content: String?, after: (([String: Any]) -> Void)? = nil) {
+        nudge("a copy")
         let sha = C.hex(C.sha256(data))
         var base: [String: Any] = ["src": source, "kind": kind, "size": data.count, "sha": String(sha.prefix(12))]
         if kind == "files" || kind == "offer" { base["files"] = intv(summary["count"]) }

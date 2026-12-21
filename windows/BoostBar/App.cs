@@ -765,6 +765,7 @@ namespace BoostBar
             var above = !window.TaskbarOnTop && (window.Embedded || b.Y > Screen.FromRectangle(b).Bounds.Height / 2);
             hover.ShowFor(c, anchor, above, z / 1.4f);
             ClipBridgeHost.Shared.HoverOpen = t.Kind == HoverTarget.K.ClipBridge;      // its radar sweeps while it is open
+            if (t.Kind == HoverTarget.K.ClipBridge) ClipBridgeHost.Shared.Nudge("the paperclip was opened");
         }
 
         /// A piece's rect on the strip, on screen (pixels).

@@ -62,6 +62,15 @@ namespace BoostBar
         public bool HoverOpen { get => hoverOpen; set { hoverOpen = value; if (value) { lastFrame = clock.Elapsed.TotalSeconds; anim.Start(); } else anim.Stop(); } }
 
         public bool Running => Engine != null && !quiet;
+
+        /// Something the person did means ClipBridge is about to be used (unlocking, opening the paperclip's hover):
+        /// lost links are called again at once rather than at the next 30 s round (Engine.Nudge).
+        public void Nudge(string why)
+        {
+            if (!Running) return;
+            var e = Engine;
+            T.Spawn(() => e.Nudge(why));
+        }
         public bool ShowsPiece => Enabled && ShowInBar;
         public bool InGroup => Running && Engine.Group != null;
 
@@ -89,6 +98,11 @@ namespace BoostBar
                 if (a.Mode != Microsoft.Win32.PowerModes.Resume || !Running) return;
                 var e = Engine;
                 T.Spawn(() => { System.Threading.Thread.Sleep(2000); e.Woke(); });
+            };
+            // unlocking means a copy may be coming: call any member that isn't linked, the network first
+            Microsoft.Win32.SystemEvents.SessionSwitch += (s5, a5) =>
+            {
+                if (a5.Reason == Microsoft.Win32.SessionSwitchReason.SessionUnlock) Nudge("unlocked");
             };
             Apply();
         }

@@ -226,6 +226,14 @@ namespace ClipBridge
         }
 
         public void GroupChanged() => T.Spawn(SendBeacons);
+
+        /// A nudge (Engine.Nudge): beacons now, and the 10 s pause before redialing an address whose connection just
+        /// ended or failed is lifted, so a member's next beacon or answer is dialed at once.
+        public void CallOut()
+        {
+            lock (active) foreach (var k in active.Where(kv => kv.Value is double).Select(kv => kv.Key).ToList()) active.Remove(k);
+            T.Spawn(SendBeacons);
+        }
         public void InviteChanged() => T.Spawn(SendBeacons);
 
         byte[] Packet(byte typ, byte[] tag) => C.Cat(C.U("CBR1"), new[] { typ }, tag, C.U16((ushort)TcpPort), instance);

@@ -243,6 +243,13 @@ final class Lan: Transport {
     }
 
     func groupChanged() { spawn { self.sendBeacons() } }
+
+    /// A nudge (Engine.nudge): beacons now, and the 10 s pause before redialing an address whose connection just ended
+    /// or failed is lifted, so a member's next beacon or answer is dialed at once.
+    func callOut() {
+        lock.lock(); active = active.filter { $0.value is String }; lock.unlock()
+        spawn { self.sendBeacons() }
+    }
     func inviteChanged() { spawn { self.sendBeacons() } }
 
     private func packet(_ typ: UInt8, _ tag: Data) -> Data {
