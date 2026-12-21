@@ -1456,11 +1456,8 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             p.note("A small bar beside the paperclip, filling left to right, with the speed under it.", indent: true)
 
             p.header("Big Files", visible: on)
-            let sizes = Limits.networkChoicesMB
-            p.popup("Send right away", items: sizes.map { "up to " + ($0 == 1024 ? "1 GB" : "\($0) MB") },
-                    get: { sizes.firstIndex { $0 * 1024 * 1024 == cb.engine?.networkLimit } ?? 0 }, set: { cb.engine?.store.set("network_limit_mb", sizes[$0]) })
             p.check("No size limit for files sent when pasted", get: { cb.engine?.unlimitedFiles ?? false }, set: { cb.engine?.store.set("unlimited_files", $0) })
-            p.note("Small copies travel as soon as you copy. Bigger files wait on this Mac until you paste them on another machine.")
+            p.note("Small copies travel as soon as you copy: text, a picture up to 32 MB, files up to 8 MB. Bigger pictures and files wait on this Mac until you paste them on another machine.")
 
             p.header("Connection", visible: on)
             p.check("Enable Bluetooth", get: { ClipBridgeHost.bluetooth }, set: { cb.setBluetooth($0); p.refresh() })

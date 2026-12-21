@@ -5,6 +5,7 @@ import hashlib
 import hmac
 import json
 import os
+import shutil
 import threading
 import time
 
@@ -13,8 +14,11 @@ from . import hold as H
 from . import transfer as X
 from . import proto as P
 
-LIMIT_NETWORK = 128 * 1024 * 1024          # default largest copy sent on the network; the user may choose more
-NETWORK_CHOICES_MB = (128, 256, 512, 1024)
+LIMIT_NETWORK = 128 * 1024 * 1024          # largest copy sent on the network at once (December 2026: fixed, no setting)
+# December 2026: one picture up to this goes at once, as a picture; a bigger one, or several pictures in one copy, go
+# as files (sent at once up to EAGER_FILES in all, otherwise sent when pasted), so nothing big is pushed unasked
+PICTURE_PUSH = 32 * 1024 * 1024
+PICTURE_EXT = {"image/png": "png", "image/jpeg": "jpg", "image/gif": "gif"}
 LIMIT_NETWORK_MAX = 1024 * 1024 * 1024     # largest copy a member accepts on the network, whatever the sender chose
 ROUTE_MODES = ("auto", "network", "bluetooth")
 SPEED_TEST_BYTES = 64 * 1024
@@ -1300,11 +1304,8 @@ class Engine:
         return m if m in ROUTE_MODES else "auto"
 
     def network_limit(self):
-        try:
-            mb = int(self.store.get("network_limit_mb", 128))
-        except Exception:
-            mb = 128
-        return (mb if mb in NETWORK_CHOICES_MB else 128) * 1024 * 1024
+        """The largest copy sent on the network at once. December 2026: fixed at 128 MB (it was a setting)."""
+        return LIMIT_NETWORK
 
     def route(self, mid):
         """The path a copy to this member takes: the fastest one connected, or only the one the user chose."""
@@ -1659,11 +1660,60 @@ class Engine:
                     content=text if self.show_content and not secret else None)
 
     def clipboard_image(self, data, mime, width, height, source="this machine", counter=None):
-        """Called by the shell's clipboard watcher for a change that holds a picture and no text."""
+        """Called by the shell's clipboard watcher for a change that holds a picture and no text. December 2026: a
+        picture over PICTURE_PUSH goes as a file instead, sent when pasted (clipboard_pictures)."""
         if mime not in IMAGE_MIMES or not data:
             self._finish_local()
             return self._log(what="seen", src=source, note=f"picture in a format not sent ({mime})")
+        if len(data) > PICTURE_PUSH:
+            return self.clipboard_pictures([(data, mime)], source, counter)
         self._offer("image", data, {"mime": mime, "width": int(width), "height": int(height)}, False, source, counter)
+
+    def copied_dir(self):
+        """Where pictures copied here are kept as files while they are offered: beside the store, one folder per copy."""
+        return self._side_path(".copied")
+
+    def clean_copied(self, older_than=86400):
+        """Removes the files of pictures copied here longer ago than `older_than` seconds (offers last 15 minutes
+        after their last progress; a day leaves room for a fetch that keeps going)."""
+        root = self.copied_dir()
+        try:
+            names = os.listdir(root)
+        except OSError:
+            return
+        for n in names:
+            p = os.path.join(root, n)
+            try:
+                if time.time() - os.path.getmtime(p) > older_than:
+                    shutil.rmtree(p, ignore_errors=True)
+            except OSError:
+                pass
+
+    def clipboard_pictures(self, pics, source="this machine", counter=None):
+        """December 2026: one big picture, or several pictures copied together ([(data, mime)]), go as files: written
+        here as "Picture.png" (or "Picture 1.png", "Picture 2.jpg", ...) and copied like files on disk, so they are sent
+        at once when small and when pasted otherwise (PROTOCOL.md sections 9 and 11; nothing new on the wire)."""
+        pics = [(d, m) for d, m in pics if d and m in IMAGE_MIMES]
+        if not pics:
+            self._finish_local()
+            return self._log(what="seen", src=source, note="no picture in a format that is sent", clip_counter=counter)
+        self.clean_copied()
+        folder = os.path.join(self.copied_dir(), time.strftime("%Y%m%d-%H%M%S") + "-" + os.urandom(3).hex())
+        paths = []
+        try:
+            os.makedirs(folder, exist_ok=True)
+            for i, (d, m) in enumerate(pics):
+                name = ("Picture" if len(pics) == 1 else f"Picture {i + 1}") + "." + PICTURE_EXT[m]
+                p = os.path.join(folder, name)
+                with open(p, "wb") as f:
+                    f.write(d)
+                paths.append(p)
+        except OSError as x:
+            self._finish_local()
+            return self._log(what="seen", src=source, clip_counter=counter, note=f"the picture could not be kept to send: {x}")
+        self._log(what="note", src=source, note=f"{len(paths)} picture{'s' if len(paths) > 1 else ''} sent as files"
+                  + ("" if len(pics) > 1 else f": over {human(PICTURE_PUSH)}"))
+        self.clipboard_paths(paths, source, counter)
 
     def plain_only(self):
         return bool(self.store.get("plain_only"))

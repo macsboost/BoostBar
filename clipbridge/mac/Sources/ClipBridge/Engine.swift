@@ -3,8 +3,11 @@
 import Foundation
 
 enum Limits {
-    static let network = 128 * 1024 * 1024          // default largest copy sent on the network; the user may choose more
-    static let networkChoicesMB = [128, 256, 512, 1024]
+    static let network = 128 * 1024 * 1024          // largest copy sent on the network at once (December 2026: fixed, no setting)
+    /// December 2026: one picture up to this goes at once, as a picture; a bigger one, or several pictures in one copy,
+    /// go as files (sent at once up to eagerFiles in all, otherwise sent when pasted), so nothing big is pushed unasked.
+    static let picturePush = 32 * 1024 * 1024
+    static let pictureExt = ["image/png": "png", "image/jpeg": "jpg", "image/gif": "gif"]
     static let networkMax = 1024 * 1024 * 1024      // largest copy a member accepts on the network, whatever the sender chose
     static let routeModes = ["auto", "network", "bluetooth"]
     static let speedTestBytes = 64 * 1024
@@ -1278,10 +1281,8 @@ final class Engine {
         return Limits.routeModes.contains(m) ? m : "auto"
     }
 
-    var networkLimit: Int {
-        let mb = intv(store.get("network_limit_mb"))
-        return (Limits.networkChoicesMB.contains(mb) ? mb : 128) * 1024 * 1024
-    }
+    /// The largest copy sent on the network at once. December 2026: fixed at 128 MB (it was a setting).
+    var networkLimit: Int { Limits.network }
 
     /// The path a copy to this member takes: the fastest one connected, or only the one the user chose.
     func route(_ mid: String) -> String? {
@@ -1754,8 +1755,60 @@ final class Engine {
             log(["what": "seen", "src": source, "note": "picture in a format not sent (\(mime))"].merging(extra) { a, _ in a })
             return
         }
+        if data.count > Limits.picturePush {
+            clipboardPictures([(data, mime)], source: source, extra: extra)
+            return
+        }
         offer(kind: "image", data: data, summary: ["mime": mime, "width": width, "height": height], secret: false,
               source: source, extra: extra, content: nil)
+    }
+
+    /// Where pictures copied here are kept as files while they are offered: beside the store, one folder per copy.
+    var copiedDir: URL { store.dir.appendingPathComponent("Copied", isDirectory: true) }
+
+    /// Removes the files of pictures copied here longer ago than `olderThan` seconds (offers last 15 minutes after
+    /// their last progress; a day leaves room for a fetch that keeps going).
+    func cleanCopied(olderThan: TimeInterval = 86400) {
+        let fm = FileManager.default
+        guard let names = try? fm.contentsOfDirectory(atPath: copiedDir.path) else { return }
+        for n in names {
+            let u = copiedDir.appendingPathComponent(n)
+            if let d = (try? fm.attributesOfItem(atPath: u.path))?[.modificationDate] as? Date, Date().timeIntervalSince(d) > olderThan {
+                try? fm.removeItem(at: u)
+            }
+        }
+    }
+
+    /// December 2026: one big picture, or several pictures copied together, go as files: written here as
+    /// "Picture.png" (or "Picture 1.png", "Picture 2.jpg", ...) and copied like files on disk, so they are sent at once
+    /// when small and when pasted otherwise (PROTOCOL.md sections 9 and 11; nothing new on the wire).
+    func clipboardPictures(_ pics: [(Data, String)], source: String = "this machine", extra: [String: Any] = [:]) {
+        let ok = pics.filter { !$0.0.isEmpty && imageMimes.contains($0.1) }
+        guard !ok.isEmpty else {
+            finishLocal()
+            log(["what": "seen", "src": source, "note": "no picture in a format that is sent"].merging(extra) { a, _ in a })
+            return
+        }
+        cleanCopied()
+        let f = DateFormatter(); f.dateFormat = "yyyyMMdd-HHmmss"; f.locale = Locale(identifier: "en_US_POSIX")
+        let folder = copiedDir.appendingPathComponent(f.string(from: Date()) + "-" + C.hex(C.random(3)), isDirectory: true)
+        var urls: [URL] = []
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            for (i, p) in ok.enumerated() {
+                let name = (ok.count == 1 ? "Picture" : "Picture \(i + 1)") + "." + (Limits.pictureExt[p.1] ?? "png")
+                let u = folder.appendingPathComponent(name)
+                try p.0.write(to: u)
+                urls.append(u)
+            }
+        } catch {
+            finishLocal()
+            log(["what": "seen", "src": source, "note": "the picture could not be kept to send: \(error.localizedDescription)"].merging(extra) { a, _ in a })
+            return
+        }
+        var x = extra
+        x["note"] = ok.count > 1 ? "\(ok.count) pictures sent as files" : "picture sent as a file: over \(human(Double(Limits.picturePush)))"
+        clipboardPaths(urls, source: source, extra: x)
     }
 
     var plainOnly: Bool { store.bool("plain_only") }

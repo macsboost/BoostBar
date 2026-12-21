@@ -93,7 +93,7 @@ final class ClipboardWatcher: ClipboardWriter {
         // picture data (0.4.9 logged "no text or picture"). It is read off the main thread: the file may still be on
         // its way from the phone.
         if remote, let url = remotePictureFile() {
-            let limit = engine?.networkLimit ?? Limits.network
+            let limit = Limits.networkMax
             spawn {
                 var x = extra
                 let pic = ClipboardWatcher.pictureFile(url, limit: limit)
@@ -107,6 +107,17 @@ final class ClipboardWatcher: ClipboardWriter {
                 e?.clipboardImage(pic.data, mime: pic.mime, width: pic.w, height: pic.h, source: source, extra: x)
             }
             return
+        }
+        // December 2026: several pictures copied together (several photos in Photos) go as files, all of them; the
+        // clipboard's picture types read only the first.
+        if let items = pb.pasteboardItems, items.count > 1 {
+            let pics = items.compactMap { ClipboardWatcher.itemPicture($0) }
+            if pics.count > 1 {
+                extra["read_ms"] = Int(Date().timeIntervalSince(t0) * 1000)
+                extra["counter_after_read"] = pb.changeCount
+                spawn { e?.clipboardPictures(pics, source: source, extra: extra) }
+                return
+            }
         }
         // No text: look for a picture. Reading it is what fetches it from the iPhone, so time it too.
         guard let pic = readPicture(types) else {
@@ -285,7 +296,7 @@ final class ClipboardWatcher: ClipboardWriter {
     /// (Notes lists one), else the first picture inside the rich text.
     private func placeholderPicture(_ types: [String]) -> Picture? {
         if let p = readPicture(types) { return p }
-        let limit = engine?.networkLimit ?? Limits.network
+        let limit = Limits.networkMax
         let urls = (pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? []
         for u in urls where ClipboardWatcher.photoExtensions.contains(u.pathExtension.lowercased()) {
             if let p = ClipboardWatcher.pictureFile(u, limit: limit, wait: 0) { return p }
@@ -362,7 +373,7 @@ final class ClipboardWatcher: ClipboardWriter {
     private func readPicture(_ types: [String]) -> Picture? {
         // 0.4.15: a GIF goes as it is, so a moving one keeps moving
         if types.contains(ClipboardWatcher.gif.rawValue), let d = pb.data(forType: ClipboardWatcher.gif), !d.isEmpty,
-           d.count <= (engine?.networkLimit ?? Limits.network) {
+           d.count <= Limits.networkMax {
             let size = ClipboardWatcher.pixelSize(d)
             return Picture(data: d, mime: "image/gif", w: size.0, h: size.1, note: nil)
         }
@@ -374,7 +385,7 @@ final class ClipboardWatcher: ClipboardWriter {
             let raw = (types.contains(ClipboardWatcher.heic.rawValue) ? pb.data(forType: ClipboardWatcher.heic) : nil)
                 ?? pb.data(forType: .tiff)
             guard let r = raw, let rep = NSBitmapImageRep(data: r) else { return nil }
-            if let p = rep.representation(using: .png, properties: [:]), p.count <= (engine?.networkLimit ?? Limits.network) {
+            if let p = rep.representation(using: .png, properties: [:]), p.count <= Limits.networkMax {
                 choices.append((p, "image/png"))
             } else if let j = rep.representation(using: .jpeg, properties: [.compressionFactor: 0.85]) {
                 choices.append((j, "image/jpeg"))
@@ -382,13 +393,23 @@ final class ClipboardWatcher: ClipboardWriter {
             note = "converted from \(types.contains(ClipboardWatcher.heic.rawValue) ? "HEIC" : "TIFF")"
         }
         guard var best = choices.min(by: { $0.0.count < $1.0.count }) else { return nil }
-        if best.0.count > (engine?.networkLimit ?? Limits.network), let rep = NSBitmapImageRep(data: best.0),
+        if best.0.count > Limits.networkMax, let rep = NSBitmapImageRep(data: best.0),
            let j = rep.representation(using: .jpeg, properties: [.compressionFactor: 0.85]) {
             best = (j, "image/jpeg")
             note = "made smaller as JPEG"
         }
         let size = ClipboardWatcher.pixelSize(best.0)
         return Picture(data: best.0, mime: best.1, w: size.0, h: size.1, note: note)
+    }
+
+    /// One item's picture, as PNG, JPEG or GIF (anything else as PNG); nil if it holds none.
+    static func itemPicture(_ item: NSPasteboardItem) -> (Data, String)? {
+        if let d = item.data(forType: gif), !d.isEmpty { return (d, "image/gif") }
+        if let d = item.data(forType: png), !d.isEmpty { return (d, "image/png") }
+        if let d = item.data(forType: jpeg), !d.isEmpty { return (d, "image/jpeg") }
+        guard let raw = item.data(forType: heic) ?? item.data(forType: .tiff), let rep = NSBitmapImageRep(data: raw),
+              let p = rep.representation(using: .png, properties: [:]) else { return nil }
+        return (p, "image/png")
     }
 
     static func pixelSize(_ d: Data) -> (Int, Int) {

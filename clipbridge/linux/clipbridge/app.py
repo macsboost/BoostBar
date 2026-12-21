@@ -14,7 +14,7 @@ from gi.repository import Gdk, GdkPixbuf, GLib, Gtk  # noqa: E402
 import cairo  # noqa: E402
 
 from . import crypto as C  # noqa: E402
-from .engine import (NETWORK_CHOICES_MB, OFFER_WINDOW, Engine, describe, human, parse_manifest,  # noqa: E402
+from .engine import (OFFER_WINDOW, Engine, describe, human, parse_manifest,  # noqa: E402
                      top_level, unpack_bundle)
 from .transfer import place_bundle  # noqa: E402
 
@@ -779,12 +779,11 @@ class Shell:
                          e.paste_notice(), lambda v: e.store.set("paste_notice", v))
         card("Copying", check("Send formatting with text", not e.plain_only(), lambda on: e.store.set("plain_only", not on)),
              keep, notice, note("A copy from another machine turns the paperclip green while it's ready to paste."))
-        net, _ = pick("Send right away up to", [(mb, "1 GB" if mb == 1024 else f"{mb} MB") for mb in NETWORK_CHOICES_MB],
-                      e.network_limit() // (1024 * 1024), lambda v: e.store.set("network_limit_mb", int(v)))
-        card("Big files", net, check("No size limit for files sent when pasted", e.unlimited_files(),
+        card("Big files", check("No size limit for files sent when pasted", e.unlimited_files(),
                                      lambda on: e.store.set("unlimited_files", on)),
-             note("Small copies travel as soon as you copy. This Linux machine fetches bigger files as soon as they're "
-                  "offered, since it can't wait for the paste."))
+             note("Small copies travel as soon as you copy: text, a picture up to 32 MB, files up to 8 MB. Bigger "
+                  "pictures and files wait until they're pasted on another machine. This Linux machine fetches them as "
+                  "soon as they're offered, since it can't wait for the paste."))
         route, _ = pick("Send by", (("auto", "Fastest connection"), ("network", "Network only"), ("bluetooth", "Bluetooth only")),
                         e.route_mode(), lambda v: (e.store.set("route_mode", v), self.state_changed()))
         self.reach = check("Reachable from other networks", e.reachable_enabled(),

@@ -160,6 +160,11 @@ namespace ClipBridge
                 A.Item2.Image = photo; a.ClipboardImage(photo, "image/jpeg", 4032, 3024);
                 if (!Wait(() => B.Item2.Image != null && C.Eq(B.Item2.Image, photo), 20)) bad.Add("picture a to b");
                 if (b.Last == null || b.Last.Kind != "image" || b.Last.Width != 4032) bad.Add("picture summary");
+                // December 2026: a picture over 32 MB goes as a file, sent when pasted (an offer of "Picture.png")
+                B.Item2.Image = null;
+                var huge = C.Random(Limits.PicturePush + 1024);
+                a.LocalChangeStarted(); a.ClipboardImage(huge, "image/png", 9000, 9000);
+                if (!Wait(() => B.Item2.Image != null && Encoding.UTF8.GetString(B.Item2.Image).Contains("Picture.png"), 20)) bad.Add("big picture sent as a file");
                 var sp = a.SpeedTest(b.MeId, "network");
                 if (sp == null || !sp.Up.HasValue || !sp.Down.HasValue || !sp.PingMs.HasValue || sp.UpSize != 10 * 1024 * 1024) bad.Add("speed test");
                 a.Store.Set("route_mode", "bluetooth");

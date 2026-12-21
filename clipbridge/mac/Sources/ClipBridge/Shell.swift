@@ -740,7 +740,6 @@ final class Shell: NSObject, EngineUI, NSMenuDelegate {
     @objc private func toggleContent() { engine.showContent.toggle() }
     @objc private func toggleTrace() { engine.traceToggle(); dirty = true }
     @objc private func setRoute(_ s: NSMenuItem) { engine.store.set("route_mode", s.representedObject as? String ?? "auto"); dirty = true }
-    @objc private func setNetLimit(_ s: NSMenuItem) { engine.store.set("network_limit_mb", s.tag) }
 
     private var speedWindow: SpeedWindow?
 
@@ -1389,10 +1388,8 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
                       selected: { ($0 as! String) == e.pasteNotice }) { [weak self] v in self?.e.store.set("paste_notice", v as! String) },
                 note("A copy from another machine turns the paperclip green while it's ready to paste.")]),
             card("Big files", [
-                popup("Send right away up to", Limits.networkChoicesMB.map { ($0 == 1024 ? "1 GB" : "\($0) MB", $0) },
-                      selected: { ($0 as! Int) * 1024 * 1024 == e.networkLimit }) { [weak self] v in self?.e.store.set("network_limit_mb", v as! Int) },
                 check("No size limit for files sent when pasted", e.unlimitedFiles) { [weak self] on in self?.e.store.set("unlimited_files", on) },
-                note("Small copies travel as soon as you copy. Bigger files wait on this machine until you paste them elsewhere.")]),
+                note("Small copies travel as soon as you copy: text, a picture up to 32 MB, files up to 8 MB. Bigger pictures and files wait on this machine until you paste them elsewhere.")]),
             card("Connection", [
                 popup("Send by", [("Fastest connection", "auto"), ("Network only", "network"), ("Bluetooth only", "bluetooth")],
                       selected: { ($0 as! String) == e.routeMode }) { [weak self] v in self?.e.store.set("route_mode", v as! String); self?.shell?.refresh() },

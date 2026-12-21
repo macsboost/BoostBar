@@ -1480,10 +1480,8 @@ namespace ClipBridge
                      v => (string)v == E.PasteNotice, v => E.Store.Set("paste_notice", (string)v)),
                 Note("A copy from another machine turns the paperclip green while it's ready to paste."));
             Card("Big files",
-                Pick("Send right away up to", Limits.NetworkChoicesMB.Select(mb => Tuple.Create<string, object>(mb == 1024 ? "1 GB" : mb + " MB", mb)).ToArray(),
-                     v => (int)v * 1024 * 1024 == E.NetworkLimit, v => E.Store.Set("network_limit_mb", (int)v)),
                 Check("No size limit for files sent when pasted", E.UnlimitedFiles, on => E.Store.Set("unlimited_files", on)),
-                Note("Small copies travel as soon as you copy. Bigger files wait on this PC until you paste them elsewhere."));
+                Note("Small copies travel as soon as you copy: text, a picture up to 32 MB, files up to 8 MB. Bigger pictures and files wait on this PC until you paste them elsewhere."));
             Card("Connection",
                 Pick("Send by", new[] { Tuple.Create<string, object>("Fastest connection", "auto"), Tuple.Create<string, object>("Network only", "network"), Tuple.Create<string, object>("Bluetooth only", "bluetooth") },
                      v => (string)v == E.RouteMode, v => { E.Store.Set("route_mode", (string)v); shell.Refresh(); }),

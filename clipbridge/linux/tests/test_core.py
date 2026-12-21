@@ -167,9 +167,19 @@ def test_everything():
     a.store.set("route_mode", "auto")
     assert a.route(b.me["id"]) == "network"
 
-    # --- a sender that chose a larger network limit than the default is accepted
+    # --- December 2026: the largest copy sent at once is fixed (an old setting is ignored)
     a.store.set("network_limit_mb", 256)
-    assert a.network_limit() == 256 * 1024 * 1024
+    assert a.network_limit() == 128 * 1024 * 1024
+
+    # --- a picture over 32 MB goes as a file, sent when pasted; several pictures go as files, here at once
+    from clipbridge import engine as E
+    big = b"\x89PNG\r\n\x1a\n" + os.urandom(E.PICTURE_PUSH + 1024)
+    a.local_change_started(); a.clipboard_image(big, "image/png", 9000, 9000)
+    assert wait(lambda: isinstance(cb.text, tuple) and cb.text[0] == "offer" and isinstance(cc.text, tuple) and cc.text[0] == "offer", 20), cb.text
+    assert [f[0] for f in E.parse_manifest(cb.text[2])[0]] == ["Picture.png"], E.parse_manifest(cb.text[2])
+    a.local_change_started(); a.clipboard_pictures([(b"\x89PNG\r\n\x1a\n" + b"1" * 100, "image/png"), (b"\xff\xd8\xff" + b"2" * 100, "image/jpeg")])
+    assert wait(lambda: isinstance(cb.text, tuple) and cb.text[0] == "files" and isinstance(cc.text, tuple) and cc.text[0] == "files", 10), cb.text
+    assert sorted(os.listdir(a.copied_dir()))                      # kept beside the store while offered
 
     # --- two copies at nearly the same moment: everyone ends on the same one
     ca.user_copies("race-A"); cb.user_copies("race-B")

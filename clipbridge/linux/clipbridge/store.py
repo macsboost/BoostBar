@@ -25,7 +25,6 @@ class Store:
         self.d.setdefault("paused", False)
         self.d.setdefault("display_level", 2)
         self.d.setdefault("route_mode", "auto")
-        self.d.setdefault("network_limit_mb", 128)
         self.d.setdefault("group", None)
         self.sign = C.Key(C.unb64(self.d["sign"]))
         self.agree = C.Key(C.unb64(self.d["agree"]))
