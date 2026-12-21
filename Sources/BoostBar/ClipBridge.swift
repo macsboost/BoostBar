@@ -278,7 +278,8 @@ final class ClipBridgeHost: NSObject, EngineUI {
         return s == "off" ? "alone" : s
     }
 
-    var pieceGlow: Bool { running && (clip?.holdsRemote ?? false) }
+    /// Green for a copy from another machine: one ClipBridge brought, or one from the iPhone or iPad (December 2026).
+    var pieceGlow: Bool { running && (clip?.glows ?? false) }
 
     /// How the other machines are linked: "network" if any is by network, "bluetooth" if the only links are Bluetooth,
     /// nil with none. The paperclip rests white on the network and blue on Bluetooth alone.
