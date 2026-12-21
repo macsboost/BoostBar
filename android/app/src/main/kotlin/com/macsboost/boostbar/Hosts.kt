@@ -153,6 +153,8 @@ class LightsWallpaper : WallpaperService() {
 
         override fun onTouchEvent(e: MotionEvent) {
             lastTouch = SystemClock.uptimeMillis(); Hub.lastTouch = lastTouch
+            val lifted = e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_CANCEL
+            scene.finger(if (lifted) Float.NaN else e.x, e.y)              // the finger stirs the snow
             scene.eyes.touch(if (e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_CANCEL) Float.NaN else e.x, e.y, resources.displayMetrics.density)
             gesture.touch(e, scene.switchRect)
             if (clipTap.tap(e, scene.clipRect)) ClipHost.sendClipboard(this@LightsWallpaper)
@@ -182,7 +184,7 @@ class LightsWallpaper : WallpaperService() {
                     c.drawColor(if (lock) 0xFF0B1626.toInt() else 0xFF14365F.toInt())
                     Hub.drawBackdrop(c, lock)               // the person's own photo, if chosen: the snow falls over it
                     scene.look(cfg); scene.layout(c.width, c.height, resources.displayMetrics.density, Hub.statusBarHeight(this@LightsWallpaper), Hub.cornerRadius(this@LightsWallpaper), pc)
-                    scene.shared = ClipHost.shared(); Hub.dressEyes(scene); scene.readingsSeen = Hub.readings
+                    scene.shared = ClipHost.shared(); Hub.dress(scene); scene.readingsSeen = Hub.readings
                     repeat(steps) { scene.step(pace.dt, Hub.gx, Hub.gy, pc, cfg) }
                     painter.canvas = c
                     scene.draw(painter, pc, cfg, Hub.readings)
@@ -235,7 +237,7 @@ class OverlayService : Service(), Hub.Listener {
             val steps = pace.due(now / 1000.0)
             val cfg = Hub.cfg; val pc = cfg.of(Place.apps)
             scene.look(cfg); scene.layout(width, height, resources.displayMetrics.density, Hub.statusBarHeight(context), Hub.cornerRadius(context), pc)
-            scene.shared = ClipHost.shared(); Hub.dressEyes(scene); scene.readingsSeen = Hub.readings
+            scene.shared = ClipHost.shared(); Hub.dress(scene); scene.readingsSeen = Hub.readings
             repeat(steps) { scene.step(pace.dt, Hub.gx, Hub.gy, pc, cfg) }
             painter.canvas = canvas
             scene.draw(painter, pc, cfg, Hub.readings)

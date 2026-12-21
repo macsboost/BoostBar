@@ -81,20 +81,26 @@ final class LightsController {
     var wantMotion: ((Bool) -> Void)?
     private var motionOn = false
     private var tiltNow = 0.0, tiltUsed = 0.0, shakeSum = 0.0, shakeCount = 0
+    // the same readings for the snow, which steps on its own timer: gravity's sideways part, and the shake since its last step
+    private var snowGravityX = 0.0, snowShakeSum = 0.0, snowShakeCount = 0
+    private var motionForBulbs: Bool { LightPrefs.enabled && LightPrefs.physics && LightPrefs.tilt && wantHung }
+    private var motionForSnow: Bool { LightPrefs.snowTilt && !snow.isEmpty }
 
     /// The motion sensor's reading: gravity's sideways part and the Mac's sideways acceleration, both in g.
     func motion(gravityX: Double, shakeX: Double) {
         tiltNow = -asin(max(-1, min(1, gravityX)))
         shakeSum += shakeX; shakeCount += 1
-        if quiet >= 45, abs(shakeX) > 0.04 || abs(tiltNow - tiltUsed) > 0.03 { quiet = 0; retime(fast: true) }
+        snowGravityX = gravityX; snowShakeSum += shakeX; snowShakeCount += 1
+        if motionForBulbs, quiet >= 45, abs(shakeX) > 0.04 || abs(tiltNow - tiltUsed) > 0.03 { quiet = 0; retime(fast: true) }
     }
 
+    /// The sensor runs while the bulbs or the snow use it, and not otherwise.
     private func syncMotion() {
-        let want = LightPrefs.enabled && LightPrefs.physics && LightPrefs.tilt && !paused && wantHung
+        let want = !paused && (motionForBulbs || motionForSnow)
         guard want != motionOn else { return }
         motionOn = want
         wantMotion?(want)
-        if !want { tiltNow = 0; shakeSum = 0; shakeCount = 0 }
+        if !want { tiltNow = 0; shakeSum = 0; shakeCount = 0; snowGravityX = 0; snowShakeSum = 0; snowShakeCount = 0 }
     }
 
     /// The pointer moved: if it is over a string that hangs still, wake up so it can nudge the bulbs.
@@ -117,8 +123,8 @@ final class LightsController {
         push.ax = max(-30000, min(30000, (vx - dragVel.x) / step)); push.ay = max(-30000, min(30000, (vy - dragVel.y) / step))
         dragVel = (vx, vy); dragMoved = (0, 0)
         if abs(tiltNow - tiltUsed) > 0.012 { tiltUsed = tiltNow }
-        push.lean = motionOn ? max(-0.7, min(0.7, tiltUsed)) : 0
-        push.shake = motionOn && shakeCount > 0 ? max(-1.5, min(1.5, shakeSum / Double(shakeCount))) : 0
+        push.lean = motionOn && motionForBulbs ? max(-0.7, min(0.7, tiltUsed)) : 0
+        push.shake = motionOn && motionForBulbs && shakeCount > 0 ? max(-1.5, min(1.5, shakeSum / Double(shakeCount))) : 0
         shakeSum = 0; shakeCount = 0
         let m = NSEvent.mouseLocation
         if let was = pointerWas, dt < 0.2 {
@@ -847,6 +853,7 @@ final class LightsController {
         }
         for s in snow { s.configure(level: level, retro: LightPrefs.retro, piles: LightPrefs.snowPiles) }
         if level == 0 { snowing = 0 }
+        syncMotion()
         if !snow.isEmpty, snowTimer == nil, !paused {
             snowLast = CACurrentMediaTime()
             let t = Timer(timeInterval: frameTime, repeats: true) { [weak self] _ in self?.snowStep() }
@@ -861,6 +868,7 @@ final class LightsController {
         snow = []
         snowTimer?.invalidate(); snowTimer = nil
         snowing = 0
+        syncMotion()
     }
 
     private func snowStep() {
@@ -879,7 +887,12 @@ final class LightsController {
         if snowLevel > 0 { snowing += dt }
         let mouse = NSEvent.mouseLocation
         var alive = false
-        for s in snow where s.step(dt: dt, t: snowClock, mouse: mouse, wisps: LightPrefs.snowWisps) { alive = true }
+        // the MacBook's motion: which way is down (gravity's sideways part, in g) and how hard it was shaken since the last step
+        let useMotion = motionOn && LightPrefs.snowTilt
+        let tilt = useMotion && abs(snowGravityX) > 0.02 ? max(-1, min(1, snowGravityX)) : 0
+        let shake = useMotion && snowShakeCount > 0 ? max(-1.5, min(1.5, snowShakeSum / Double(snowShakeCount))) : 0
+        snowShakeSum = 0; snowShakeCount = 0
+        for s in snow where s.step(dt: dt, t: snowClock, mouse: mouse, wisps: LightPrefs.snowWisps, tilt: tilt, shake: shake) { alive = true }
         if !alive { stopSnow() }      // switched off and the last drift has melted
     }
 }
@@ -978,8 +991,33 @@ final class SnowField {
         l.opacity = Float(retro ? (f.z > 0.35 ? 1 : 0.7) : 0.45 + 0.5 * f.z)
     }
 
-    /// Advances the snow. Returns false once it is switched off and nothing is left on screen.
-    func step(dt: Double, t: Double, mouse: NSPoint, wisps: Bool) -> Bool {
+    /// How fast a tilt carries a flake sideways (points a second): gravity's sideways part `g` (in g, + is down to the
+    /// right), more for near flakes than far ones. The same rule as BoostBar for Android (120 dp a second at full tilt).
+    static func tiltDrift(_ g: Double, z: Double) -> Double { g * 120 * z }
+
+    /// The drifts slump to a natural slope; on a tilted MacBook the slope that holds leans downhill, so the snow slides
+    /// that way, and spills off the downhill edge of the screen.
+    static func slump(_ heights: inout [Double], tilt: Double, dt: Double) {
+        let n = heights.count
+        guard n > 1 else { return }
+        let lean = tilt * 6         // a column's worth of extra height difference the tilt pushes downhill
+        for i in 0..<(n - 1) {
+            let d = heights[i] - heights[i + 1] + lean
+            if abs(d) > 1.4 {
+                var m = (abs(d) - 1.4) * 0.25 * (d > 0 ? 1 : -1)
+                m = d > 0 ? min(m, heights[i]) : max(m, -heights[i + 1])
+                heights[i] -= m; heights[i + 1] += m
+            }
+        }
+        if abs(tilt) > 0.08 {
+            let edge = tilt > 0 ? n - 1 : 0
+            heights[edge] *= exp(-dt * abs(tilt) * 4)
+        }
+    }
+
+    /// Advances the snow. Returns false once it is switched off and nothing is left on screen. `tilt`: gravity's
+    /// sideways part (g, + is down to the right); `shake`: the Mac's sideways acceleration this step (g).
+    func step(dt: Double, t: Double, mouse: NSPoint, wisps: Bool, tilt: Double = 0, shake: Double = 0) -> Bool {
         let f0 = screen.frame
         let mx = Double(mouse.x - f0.minX), my = Double(f0.maxY - mouse.y)
         let inside = mx >= 0 && my >= 0 && mx <= w && my <= h
@@ -1051,7 +1089,11 @@ final class SnowField {
                 }
             }
             let fallV = 20 + 55 * f.z
+            // a shake: the screen moves under the flakes, so they lurch the other way (near ones most)
+            if shake != 0 { f.vx -= shake * 1500 * dt * (0.3 + 0.7 * f.z) }
+            // the pointer, the weather's wind and gusts, and the tilt all add up
             let tx = wx + (sin(t * 0.8 + f.phase) * (5 + 9 * f.z) + gust * gustScale * (0.3 + 0.7 * f.z)) + drift * (0.35 + 0.65 * f.z)
+                + Self.tiltDrift(tilt, z: f.z)
             f.vx += (tx - f.vx) * pull
             f.vy += (fallV + wy - f.vy) * pull
             f.x += f.vx * dt; f.y += f.vy * dt
@@ -1081,9 +1123,13 @@ final class SnowField {
                 for i in heights.indices { heights[i] = heights[i] < 0.3 ? 0 : heights[i] * keep }
                 pileDirty = true
             } else {
-                for i in 0..<(heights.count - 1) {
-                    let d = heights[i] - heights[i + 1]
-                    if abs(d) > 1.4 { let m = (abs(d) - 1.4) * 0.25 * (d > 0 ? 1 : -1); heights[i] -= m; heights[i + 1] += m }
+                Self.slump(&heights, tilt: tilt, dt: dt)
+                if tilt != 0 { pileDirty = true }
+                // a hard shake knocks snow off the drifts
+                if abs(shake) > 0.35 {
+                    let keep = exp(-dt * abs(shake) * 3)
+                    for i in heights.indices { heights[i] *= keep }
+                    pileDirty = true
                 }
                 let c = Int(mx / col)
                 if inside, mspeed > 20, c >= 0, c < heights.count, my > ground - heights[c] - 10 {

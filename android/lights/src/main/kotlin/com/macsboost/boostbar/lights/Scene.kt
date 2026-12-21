@@ -24,7 +24,7 @@ fun fade(argb: Int, k: Double): Int = if (k >= 0.999) argb else ((((argb ushr 24
 class Scene(seed: Long = 42) {
     val engine = LightEngine(seed)
     class Bulb(val ax: Float, val ay: Float, val fixedAngle: Float) { var angle = 0f; var vel = 0f }
-    private class Flake(var x: Float, var y: Float, val size: Float, val depth: Float, var drift: Float)
+    private class Flake(var x: Float, var y: Float, val size: Float, val depth: Float, var drift: Float) { var vx = 0f; var vy = 0f }
 
     var bulbs: List<Bulb> = emptyList(); private set
     private var wire = FloatArray(0)
@@ -64,6 +64,24 @@ class Scene(seed: Long = 42) {
     var readingsSeen = Readings()
     private var tiltSeen = 0f
     private var leverAt = 1f                       // 1 up (on) ... 0 down (off), eased
+
+    // ---- what moves the snow besides gravity: the finger, as the Mac's pointer does, and the weather's wind ----------
+    /** The weather's wind, set by the app: a steady sideways drift (dp a second, + to the right) and how much stronger
+     *  the gusts are than usual (1 = calm). The Mac's numbers (LightPrefs.snowDrift). */
+    var weatherDrift = 0f
+    var gustScale = 1f
+    /** A finger stirs the snow (the home screen and the app's preview; touches pass through the layer over apps). */
+    var stir = true
+    private var fingerX = Float.NaN; private var fingerY = 0f
+    private var fingerWasX = Float.NaN; private var fingerWasY = 0f
+    /** Where the finger is on the screen, in pixels; NaN when it is lifted. */
+    fun finger(x: Float, y: Float) { fingerX = x; fingerY = y }
+    // the air the finger stirs: a coarse grid of wind that fades, and little whirls shed behind a fast swipe
+    private val wind = FloatArray(GW * GH * 2)
+    private var windAlive = false
+    private class Eddy(var x: Float, var y: Float, val vx: Float, val vy: Float, val spin: Float) { var age = 0f }
+    private val eddies = ArrayList<Eddy>()
+    private var eddyTravel = 0f; private var eddySide = 1f
 
     /** Lay the string out for a screen. `topInset` is the height of the status bar; `corner` the screen's corner radius. */
     fun layout(width: Int, height: Int, density: Float, topInset: Float, corner: Float, pc: Pieces) {
@@ -126,9 +144,14 @@ class Scene(seed: Long = 42) {
         flakes.clear()
     }
 
-    /** A hard shake or a knock: the bulbs swing. */
+    /** A hard shake or a knock: the bulbs swing, and the snow is thrown about (near flakes most). */
     fun knock(strength: Float) {
         for (b in bulbs) b.vel += ((rnd.next() - 0.5) * 2 * strength * 600).toFloat()
+        for (k in flakes) {
+            val near = 0.3f + 0.7f * k.depth
+            k.vx += ((rnd.next() - 0.5) * 2 * strength * 380).toFloat() * dp * near
+            k.vy -= (rnd.next() * strength * 160).toFloat() * dp * near
+        }
         if (strength > 0.6f) eyes.dizzy = 2.5
     }
 
@@ -170,15 +193,102 @@ class Scene(seed: Long = 42) {
             while (flakes.size < want) flakes.add(Flake((rnd.next() * w).toFloat(), (rnd.next() * h).toFloat(),
                 (1.2 + rnd.next() * 2.2).toFloat() * dp, (0.35 + rnd.next() * 0.65).toFloat(), (rnd.next() * 6.28).toFloat()))
         }
+        stepAir(f)
+        // every flake eases toward where gravity, the finger's wind, the weather's wind and its own sway carry it
+        val gust = ((10 * Math.sin(clock * 0.13) + 7 * Math.sin(clock * 0.31 + 1)) * gustScale).toFloat()
+        val pull = Math.min(1f, f * 3.5f)
+        val cw = w / GW.toFloat(); val ch = h / GH.toFloat()
         val it = flakes.iterator()
         while (it.hasNext()) {
             val k = it.next()
             k.drift += f * 1.3f
-            k.y += (26 + 60 * k.depth) * dp * f * Math.max(0.2f, gy)
-            k.x += ((Math.sin(k.drift.toDouble()) * 9).toFloat() + gx * 120 * k.depth) * dp * f
-            if (k.y > h + 4 * dp) { if (snowing) { k.y = -4 * dp; k.x = (rnd.next() * w).toFloat() } else it.remove() }
+            var wx = 0f; var wy = 0f
+            val near = 0.12f + 0.88f * k.depth * k.depth          // the near flakes ride the air, the far ones barely feel it
+            if (windAlive) {
+                val i = ((k.y / ch).toInt().coerceIn(0, GH - 1) * GW + (k.x / cw).toInt().coerceIn(0, GW - 1)) * 2
+                wx = wind[i] * near; wy = wind[i + 1] * near
+            }
+            if (eddies.isNotEmpty()) {
+                val r0 = EDDY_R * dp
+                for (e in eddies) {
+                    val dx = k.x - e.x; val dy = k.y - e.y; val r2 = dx * dx + dy * dy
+                    if (r2 > r0 * r0 * 6 || r2 < 1) continue
+                    val r = Math.sqrt(r2.toDouble()).toFloat(); val q = r / r0
+                    val turn = e.spin * (1 - e.age / EDDY_LIFE) * q * Math.exp(0.5 * (1 - q * q)).toFloat() * near / r
+                    wx -= dy * turn; wy += dx * turn
+                }
+            }
+            val fall = (26 + 60 * k.depth) * dp * Math.max(0.2f, gy)
+            val side = ((Math.sin(k.drift.toDouble()) * 9).toFloat() + gx * 120 * k.depth +
+                gust * (0.3f + 0.7f * k.depth) + weatherDrift * (0.35f + 0.65f * k.depth)) * dp
+            k.vx += (side + wx - k.vx) * pull
+            k.vy += (fall + wy - k.vy) * pull
+            k.x += k.vx * f; k.y += k.vy * f
+            if (k.y > h + 4 * dp || k.y < -80 * dp) {
+                if (snowing) { k.y = -4 * dp; k.x = (rnd.next() * w).toFloat(); k.vx = 0f; k.vy = fall } else it.remove()
+            }
             else if (k.x < -6 * dp) k.x = w + 5 * dp else if (k.x > w + 6 * dp) k.x = -5 * dp
         }
+    }
+
+    /** The finger stirs the air, as the Mac's pointer does: a push along its path and a shove out to either side, and
+     *  every so often along a fast swipe a little whirl spinning off one side, then the other. All of it fades. */
+    private fun stepAir(f: Float) {
+        val on = stir && !fingerX.isNaN() && flakes.isNotEmpty()
+        var mvx = 0f; var mvy = 0f
+        if (on && !fingerWasX.isNaN() && f > 0) { mvx = (fingerX - fingerWasX) / f; mvy = (fingerY - fingerWasY) / f }
+        fingerWasX = fingerX; fingerWasY = fingerY
+        val speed = Math.hypot(mvx.toDouble(), mvy.toDouble()).toFloat()
+        for (e in eddies) { e.age += f; e.x += e.vx * f; e.y += e.vy * f }
+        eddies.removeAll { it.age > EDDY_LIFE }
+        if (on && speed > 60 * dp && speed < 20000 * dp) {
+            eddyTravel += speed * f
+            if (eddyTravel > 75 * dp) {
+                eddyTravel = 0f; eddySide = -eddySide
+                val ux = mvx / speed; val uy = mvy / speed
+                if (eddies.size >= 12) eddies.removeAt(0)
+                eddies.add(Eddy(fingerX - uy * 30 * dp * eddySide, fingerY + ux * 30 * dp * eddySide, mvx * 0.12f, mvy * 0.12f,
+                    eddySide * Math.min(speed, 1800 * dp) * 0.24f))
+            }
+        }
+        if (on && speed > 30 * dp && w > 0 && h > 0) {
+            val ux = mvx / speed; val uy = mvy / speed; val nx = -uy; val ny = ux; val reach = 120 * dp
+            val sp = Math.min(speed, 2400 * dp); val cap = 900 * dp; val k = Math.min(1f, f * 12)
+            val cw = w / GW.toFloat(); val ch = h / GH.toFloat()
+            val x0 = Math.max(0, ((fingerX - reach) / cw).toInt()); val x1 = Math.min(GW - 1, ((fingerX + reach) / cw).toInt())
+            val y0 = Math.max(0, ((fingerY - reach) / ch).toInt()); val y1 = Math.min(GH - 1, ((fingerY + reach) / ch).toInt())
+            for (gy in y0..y1) for (gx in x0..x1) {
+                val rx = (gx + 0.5f) * cw - fingerX; val ry = (gy + 0.5f) * ch - fingerY
+                val dist = Math.sqrt((rx * rx + ry * ry).toDouble()).toFloat()
+                if (dist > reach) continue
+                val fall = (1 - dist / reach) * (1 - dist / reach)
+                val side = ((rx * nx + ry * ny) / (45 * dp)).coerceIn(-1f, 1f)
+                val i = (gy * GW + gx) * 2
+                wind[i] = (wind[i] + fall * sp * (ux * 0.5f + nx * side * 0.42f) * k).coerceIn(-cap, cap)
+                wind[i + 1] = (wind[i + 1] + fall * sp * (uy * 0.5f + ny * side * 0.42f) * k).coerceIn(-cap, cap)
+            }
+            windAlive = true
+        }
+        if (windAlive) {
+            val keep = Math.exp(-f / 0.75).toFloat()
+            var most = 0f
+            for (i in wind.indices) { wind[i] *= keep; most = Math.max(most, Math.abs(wind[i])) }
+            if (most < 0.5f * dp) { windAlive = false; wind.fill(0f) }
+        }
+    }
+
+    /** For the self-test: the falling snow's average speed (pixels a second, x then y) and how many flakes there are. */
+    fun snowMotion(): FloatArray {
+        if (flakes.isEmpty()) return floatArrayOf(0f, 0f, 0f)
+        var sx = 0f; var sy = 0f
+        for (k in flakes) { sx += k.vx; sy += k.vy }
+        return floatArrayOf(sx / flakes.size, sy / flakes.size, flakes.size.toFloat())
+    }
+    /** For the self-test: how far the flakes within `r` pixels of (x, y) are moving, on average. */
+    fun snowStirNear(x: Float, y: Float, r: Float): Float {
+        var s = 0f; var n = 0
+        for (k in flakes) if (Math.hypot((k.x - x).toDouble(), (k.y - y).toDouble()) < r) { s += Math.hypot(k.vx.toDouble(), (k.vy - (26 + 60 * k.depth) * dp).toDouble()).toFloat(); n++ }
+        return if (n == 0) 0f else s / n
     }
 
     /** Readings for the CPU meter, set by the app each second. */
@@ -535,5 +645,9 @@ class Scene(seed: Long = 42) {
         val BOOST = arrayOf(doubleArrayOf(0.0, 62.0, 220.0, 64.0), doubleArrayOf(0.28, 196.0, 236.0, 34.0), doubleArrayOf(0.45, 250.0, 214.0, 20.0),
             doubleArrayOf(0.66, 250.0, 128.0, 22.0), doubleArrayOf(0.82, 236.0, 34.0, 40.0), doubleArrayOf(1.0, 236.0, 30.0, 42.0))
         val FX_SECONDS = mapOf("plug" to 4.5, "unplug" to 1.2, "full" to 3.0, "low" to 3.0, "jingle" to 1.8)
+        const val GW = 18          // the finger's air grid, columns by rows (portrait), as the Mac's pointer grid
+        const val GH = 32
+        const val EDDY_LIFE = 1.7f // seconds a whirl behind a swipe lasts
+        const val EDDY_R = 55f     // its radius, dp
     }
 }

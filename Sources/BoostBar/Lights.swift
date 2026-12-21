@@ -260,6 +260,9 @@ enum LightPrefs {
     static var physics: Bool { get { b("lights.physics", true) } set { d.set(newValue, forKey: "lights.physics") } }
     /// The MacBook's motion sensor leans and sways the bulbs (where it has one).
     static var tilt: Bool { get { b("lights.tilt", true) } set { d.set(newValue, forKey: "lights.tilt") } }
+    /// The MacBook's motion sensor moves the snow too: tilting it sends the falling snow and the drifts downhill, as
+    /// on Android, and a shake throws the flakes about and knocks snow off the drifts (where it has the sensor).
+    static var snowTilt: Bool { get { b("lights.snowTilt", true) } set { d.set(newValue, forKey: "lights.snowTilt") } }
     /// Whether this Mac has the motion sensor (looked up once).
     static let hasTiltSensor: Bool = {
         #if APPSTORE

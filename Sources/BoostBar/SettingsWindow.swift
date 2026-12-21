@@ -1315,6 +1315,11 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             p.note("Off: snow falls while the lights are on, and the light switch turns both off; untick Snow to keep the lights without it. On: the Snow tick is also a switch in the bar and the menu, and snow can fall without the lights.")
             p.check("The weather's wind blows the snow (needs the weather gauge on)", get: { LightPrefs.snowWind }, set: { LightPrefs.snowWind = $0; changed() })
             p.check("The pointer stirs the snow (near flakes more than far ones)", get: { LightPrefs.snowWisps }, set: { LightPrefs.snowWisps = $0; changed() })
+            #if !APPSTORE
+            if ShakeDetector.hasSensor {
+                p.check("Tilting or shaking this MacBook moves the snow (it drifts downhill, and a shake throws it about)", get: { LightPrefs.snowTilt }, set: { LightPrefs.snowTilt = $0; changed() })
+            }
+            #endif
             p.check("Snow piles up along the bottom of the screen", get: { LightPrefs.snowPiles }, set: { LightPrefs.snowPiles = $0; changed() })
             p.header("Bulbs")
             p.popup("Bulbs", items: BulbType.allCases.map(\.title), get: { LightPrefs.type.rawValue }, set: { LightPrefs.type = BulbType(rawValue: $0) ?? .c9; changed(); p.refresh() },
