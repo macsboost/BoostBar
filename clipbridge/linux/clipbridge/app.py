@@ -239,23 +239,34 @@ class Radar(Gtk.DrawingArea):
         return w
 
     def _tag(self, cr, W, Ht, tags, s, x, y, side, col):
-        """December 2026, the pairing screen: a name on a dark tag, so it reads over the sweep: beside the dot (or centred
-        under it when side is 0), inside the radar, and moved down when it would cover another tag."""
+        """December 2026, the pairing screen: a name on a dark tag, so it reads over the sweep: beside the dot, else
+        under or over it (only under it when side is 0), inside the radar and off the other names and dots; if nothing is
+        free, moved down. tags: the (x, y, width, height) taken so far."""
         cr.select_font_face("Sans", 0, 1)
         cr.set_font_size(13)
         while len(s) > 4 and cr.text_extents(s).x_advance + 16 > W - 8:
             s = s[:-2] + "\u2026"
         w, h = cr.text_extents(s).x_advance + 16, 21
-        tx = x - w / 2 if side == 0 else x - side - w if x + side + w > W - 4 else x + side
-        tx = max(4, min(tx, W - 4 - w))
-        ty = max(2, min(y if side == 0 else y - h / 2, Ht - 2 - h))
-        hit = True
-        while hit:
-            hit = False
-            for ox, oy, ow in tags:
-                if ox < tx + w and tx < ox + ow and oy < ty + h and ty < oy + h and oy + 2 * h + 2 <= Ht:
-                    ty, hit = oy + h + 2, True
-        tags.append((tx, ty, w))
+        def at(tx, ty):
+            return max(4, min(tx, W - 4 - w)), max(2, min(ty, Ht - 2 - h))
+
+        def hits(tx, ty):
+            return [o for o in tags if o[0] < tx + w and tx < o[0] + o[2] and o[1] < ty + h and ty < o[1] + o[3]]
+        if side == 0:
+            spots = [at(x - w / 2, y)]
+        else:
+            spots = [at(x + side, y - h / 2)] if x + side + w <= W - 4 else []
+            if x - side - w >= 4:
+                spots.append(at(x - side - w, y - h / 2))
+            spots += [at(x - w / 2, y + 8), at(x - w / 2, y - 8 - h)]
+        free = [p for p in spots if not hits(*p)]
+        tx, ty = free[0] if free else spots[0]
+        while not free:
+            low = [o for o in hits(tx, ty) if o[1] + o[3] + 2 + h <= Ht]
+            if not low:
+                break
+            ty = max(o[1] + o[3] for o in low) + 2
+        tags.append((tx, ty, w, h))
         cr.set_source_rgba(14 / 255, 14 / 255, 18 / 255, 0.88)
         cr.new_sub_path()
         for ax, ay, q in ((tx + w - 5, ty + 5, -1), (tx + w - 5, ty + h - 5, 0), (tx + 5, ty + h - 5, 1), (tx + 5, ty + 5, 2)):
@@ -333,6 +344,9 @@ class Radar(Gtk.DrawingArea):
         now = time.monotonic()
         tags = []
         if self.pairing:
+            # the dots first: no name covers one
+            tags = [(cx - 6, cy - 6, 12, 12)] + [(cx + R * b[3] * math.cos(b[2]) - 6, cy + R * b[3] * math.sin(b[2]) - 6, 12, 12)
+                                                 for b in self._blips()]
             self._tag(cr, W, Ht, tags, "this machine", cx, cy + 8, 0, (1, 1, 1))
         for mid, name, a, r, col, cap, away in self._blips():
             x, y = cx + R * r * math.cos(a), cy + R * r * math.sin(a)

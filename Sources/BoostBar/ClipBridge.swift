@@ -1007,18 +1007,33 @@ final class ClipRadar {
         NSBezierPath(ovalIn: NSRect(x: c.x - 3.5, y: c.y - 3.5, width: 7, height: 7)).fill()
     }
 
-    /// December 2026, the pairing screen: a name on a dark tag, so it reads over the sweep: beside the dot (or centred
-    /// under it when `side` is 0), inside the radar, and moved down when it would cover another tag.
+    /// December 2026, the pairing screen: a name on a dark tag, so it reads over the sweep: beside the dot, else
+    /// under or over it (only under it when `side` is 0), inside the radar and off the other names and dots; if nothing
+    /// is free, moved down.
     private func tag(_ text: String, x: CGFloat, y: CGFloat, side: CGFloat, color: NSColor, in r: NSRect, _ tags: inout [NSRect]) {
         let para = NSMutableParagraphStyle()
         para.lineBreakMode = .byTruncatingTail
         para.alignment = .center
         let at: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 13, weight: .semibold), .foregroundColor: color, .paragraphStyle: para]
         let w = min((text as NSString).size(withAttributes: at).width.rounded(.up) + 16, r.width - 8), h: CGFloat = 21
-        var tx = side == 0 ? x - w / 2 : x + side + w > r.maxX - 4 ? x - side - w : x + side
-        tx = max(r.minX + 4, min(tx, r.maxX - 4 - w))
-        var t = NSRect(x: tx, y: max(r.minY + 2, min(side == 0 ? y : y - h / 2, r.maxY - 2 - h)), width: w, height: h)
-        while let hit = tags.first(where: { $0.intersects(t) && $0.maxY + 2 + h <= r.maxY }) { t.origin.y = hit.maxY + 2 }
+        func at(_ tx: CGFloat, _ ty: CGFloat) -> NSRect {
+            NSRect(x: max(r.minX + 4, min(tx, r.maxX - 4 - w)), y: max(r.minY + 2, min(ty, r.maxY - 2 - h)), width: w, height: h)
+        }
+        var spots: [NSRect] = []
+        if side == 0 {
+            spots = [at(x - w / 2, y)]
+        } else {
+            if x + side + w <= r.maxX - 4 { spots.append(at(x + side, y - h / 2)) }
+            if x - side - w >= r.minX + 4 { spots.append(at(x - side - w, y - h / 2)) }
+            spots.append(at(x - w / 2, y + 8))
+            spots.append(at(x - w / 2, y - 8 - h))
+        }
+        var t = spots[0]
+        if let free = spots.first(where: { s in !tags.contains { $0.intersects(s) } }) {
+            t = free
+        } else {
+            while let hit = tags.first(where: { $0.intersects(t) && $0.maxY + 2 + h <= r.maxY }) { t.origin.y = hit.maxY + 2 }
+        }
         tags.append(t)
         NSColor(srgbRed: 14 / 255, green: 14 / 255, blue: 18 / 255, alpha: 0.88).setFill()
         NSBezierPath(roundedRect: t, xRadius: 5, yRadius: 5).fill()
@@ -1043,6 +1058,10 @@ final class ClipRadar {
         let c = NSPoint(x: r.midX, y: r.midY), R = min(r.width, r.height) / 2 - 6
         var tags: [NSRect] = []
         if pairing {
+            // the dots first: no name covers one
+            tags = [NSRect(x: c.x - 6, y: c.y - 6, width: 12, height: 12)] + all.map {
+                NSRect(x: c.x + R * $0.r * cos($0.a) - 6, y: c.y + R * $0.r * sin($0.a) - 6, width: 12, height: 12)
+            }
             tag(label, x: c.x, y: c.y + 8, side: 0, color: white, in: r, &tags)
         } else {
             (label as NSString).draw(at: NSPoint(x: c.x - 18, y: c.y + 6),

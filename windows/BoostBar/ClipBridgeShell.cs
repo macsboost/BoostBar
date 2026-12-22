@@ -709,17 +709,24 @@ namespace ClipBridge
             if (angle > 2 * Math.PI * 1000) angle %= 2 * Math.PI;
         }
 
-        /// A name on a dark tag, so it reads over the sweep: beside the dot (or centred under it when `side` is 0), inside
-        /// the radar, and moved down when it would cover another tag.
+        /// A name on a dark tag, so it reads over the sweep: beside the dot, else under or over it (only under it
+        /// when `side` is 0), inside the radar and off the other names and dots; if nothing is free, moved down.
         void Tag(Graphics g, RectangleF r, List<RectangleF> tags, string text, float x, float y, float side, Color color)
         {
             var sz = g.MeasureString(text, PairFont, 1000, StringFormat.GenericTypographic);
             float w = Math.Min(sz.Width + 14, r.Width - 8), h = 21;
-            float tx = side == 0 ? x - w / 2 : x + side + w > r.Right - 4 ? x - side - w : x + side;
-            float ty = side == 0 ? y : y - h / 2;
-            tx = Math.Max(r.X + 4, Math.Min(tx, r.Right - 4 - w));
-            var t = new RectangleF(tx, Math.Max(r.Y + 2, Math.Min(ty, r.Bottom - 2 - h)), w, h);
-            for (int i = 0; i < tags.Count; i++)
+            RectangleF At(float tx, float ty) => new RectangleF(Math.Max(r.X + 4, Math.Min(tx, r.Right - 4 - w)), Math.Max(r.Y + 2, Math.Min(ty, r.Bottom - 2 - h)), w, h);
+            var spots = new List<RectangleF>();
+            if (side == 0) spots.Add(At(x - w / 2, y));
+            else
+            {
+                if (x + side + w <= r.Right - 4) spots.Add(At(x + side, y - h / 2));
+                if (x - side - w >= r.X + 4) spots.Add(At(x - side - w, y - h / 2));
+                spots.Add(At(x - w / 2, y + 8)); spots.Add(At(x - w / 2, y - 8 - h));
+            }
+            var t = spots[0]; bool free = false;
+            foreach (var c in spots) if (!tags.Any(o => o.IntersectsWith(c))) { t = c; free = true; break; }
+            for (int i = 0; !free && i < tags.Count; i++)
                 if (tags[i].IntersectsWith(t) && tags[i].Bottom + 2 + h <= r.Bottom) { t.Y = tags[i].Bottom + 2; i = -1; }
             tags.Add(t);
             using (var b = new SolidBrush(Color.FromArgb(225, 14, 14, 18))) Art.FillRound(g, b, t, 5);
@@ -752,6 +759,11 @@ namespace ClipBridge
             using (var p = new Pen(Color.FromArgb(242, 150, 225, 255), 1.5f)) g.DrawLine(p, cx, cy, cx + R * (float)Math.Cos(angle), cy + R * (float)Math.Sin(angle));
             g.FillEllipse(Brushes.White, cx - 3.5f, cy - 3.5f, 7, 7);
             var tags = new List<RectangleF>();
+            if (Pairing)                                       // the dots first: no name covers one
+            {
+                tags.Add(new RectangleF(cx - 6, cy - 6, 12, 12));
+                foreach (var d in Blips()) tags.Add(new RectangleF(cx + R * (float)(d.R * Math.Cos(d.A)) - 6, cy + R * (float)(d.R * Math.Sin(d.A)) - 6, 12, 12));
+            }
             if (Pairing) Tag(g, r, tags, CenterLabel, cx, cy + 8, 0, Color.White);
             else using (var b = new SolidBrush(Color.FromArgb(140, 255, 255, 255))) g.DrawString(CenterLabel, SmallFont, b, cx - 18, cy + 6);
             double now = clock.Elapsed.TotalSeconds;
@@ -850,6 +862,10 @@ namespace ClipBridge
             B("Show a code", showCode); B("Type a code...", typeCode);
             flow.Controls.Add(row);
             Controls.Add(flow);
+            // a short screen: the radar gives up height so the buttons stay on it (room for the code and two lines of result)
+            int room = Screen.FromPoint(Cursor.Position).WorkingArea.Height - P(40) - P(64);
+            int need = flow.GetPreferredSize(Size.Empty).Height;
+            if (need > room) radar.Height = Math.Max(P(130), radar.Height - (need - room));
             engine?.OpenHold();
             Application.AddMessageFilter(this);
             timer.Tick += (s, a) => Tick(); timer.Start(); Tick();
