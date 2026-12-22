@@ -222,17 +222,17 @@ final class RadarView: NSView {
         para.alignment = .center
         let at: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 13, weight: .semibold), .foregroundColor: color, .paragraphStyle: para]
         let w = min((text as NSString).size(withAttributes: at).width.rounded(.up) + 16, r.width - 8), h: CGFloat = 21
-        func at(_ tx: CGFloat, _ ty: CGFloat) -> NSRect {
+        func place(_ tx: CGFloat, _ ty: CGFloat) -> NSRect {
             NSRect(x: max(r.minX + 4, min(tx, r.maxX - 4 - w)), y: max(r.minY + 2, min(ty, r.maxY - 2 - h)), width: w, height: h)
         }
         var spots: [NSRect] = []
         if side == 0 {
-            spots = [at(x - w / 2, y)]
+            spots = [place(x - w / 2, y)]
         } else {
-            if x + side + w <= r.maxX - 4 { spots.append(at(x + side, y - h / 2)) }
-            if x - side - w >= r.minX + 4 { spots.append(at(x - side - w, y - h / 2)) }
-            spots.append(at(x - w / 2, y + 8))
-            spots.append(at(x - w / 2, y - 8 - h))
+            if x + side + w <= r.maxX - 4 { spots.append(place(x + side, y - h / 2)) }
+            if x - side - w >= r.minX + 4 { spots.append(place(x - side - w, y - h / 2)) }
+            spots.append(place(x - w / 2, y + 8))
+            spots.append(place(x - w / 2, y - 8 - h))
         }
         var t = spots[0]
         if let free = spots.first(where: { s in !tags.contains { $0.intersects(s) } }) {

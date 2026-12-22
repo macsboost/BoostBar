@@ -1348,7 +1348,6 @@ namespace ClipBridge
         /// For the build's snapshots: made-up machines in range, one of them ready, and a code showing.
         public void Demo()
         {
-            radar.Painter.Angle = -0.9;
             radar.Painter.Demo = new List<RadarBlip> {
                 new RadarBlip { Key = "a", Label = "ready to pair", Kind = "ready", Link = "network", Radius = 0.5f },
                 new RadarBlip { Key = "macbook", Label = "Mac's MacBook Air", Kind = "member", Link = "network", Radius = 0.62f },
