@@ -4,35 +4,35 @@ Hash: SHA512
 Architectures: amd64 arm64
 Codename: stable
 Components: main
-Date: Mon, 21 Dec 2026 22:26:31 +0000
+Date: Tue, 22 Dec 2026 02:09:26 +0000
 Description: BoostBar for Linux
 Label: BoostBar
 Origin: BoostBar
 Suite: stable
 MD5Sum:
- 98676a12533200fd705a745f80f5afa1             7765 main/binary-amd64/Packages
- 93288b9315b92ce19bf6bbeb2d8af718             1792 main/binary-amd64/Packages.gz
- e0a1005725e477dad8743b4ce12b1f24             7765 main/binary-arm64/Packages
- 3241cce1e9b6374d974b95024c71689a             1787 main/binary-arm64/Packages.gz
+ f04ee030adcb720a8b1396a9dca7abe6             7765 main/binary-amd64/Packages
+ ff8fa43f9b75126a6fc844adc4755633             1790 main/binary-amd64/Packages.gz
+ 2122d137863f0fc0e9398b1f16eb896e             7765 main/binary-arm64/Packages
+ d284039348e85a5c268a8a484ad94c0a             1783 main/binary-arm64/Packages.gz
 SHA1:
- c8e2a06088c47826f1d3d555f309fcf9bae02ac0             7765 main/binary-amd64/Packages
- a87cd372f7b993e5e460222e9e61eb088f06ad9a             1792 main/binary-amd64/Packages.gz
- bdbdd6698e91880a545f6d0fc0b277363a025487             7765 main/binary-arm64/Packages
- 5f8a45e098ed6596af51b760128aed2b06230c39             1787 main/binary-arm64/Packages.gz
+ ad2e003584429e70023aa1ac7445b6692ca9e259             7765 main/binary-amd64/Packages
+ 5348e5332c0635bf3d8e0559c664ab07d9a0b720             1790 main/binary-amd64/Packages.gz
+ 012faf8517f8c9ffb23318fe6e6a57579c14675e             7765 main/binary-arm64/Packages
+ 28a3a48b5ab0288a93ad7c61cbdbd913ee6b1da1             1783 main/binary-arm64/Packages.gz
 SHA256:
- 583d719f07d4960b103e06b4a266d24ee1b69fb1e5459a01d81a3beabaa1e7b0             7765 main/binary-amd64/Packages
- dba7b3c9b584e7391d948e8d41a815440047faace670f89496225f50a5d33576             1792 main/binary-amd64/Packages.gz
- 49b85b3e84f6dc6a25a5d7eaede60b72977b342dff69a143f9cd6a4fe6b4b01a             7765 main/binary-arm64/Packages
- b97a068c197b19901377673e4da9cacf8ff67da8b8ed5faa859ebe3bcfabbf52             1787 main/binary-arm64/Packages.gz
+ 30de1cfbf4e57d4c8013e02ed7374b0e61922de0f24008ef69376f2e9b2c65dc             7765 main/binary-amd64/Packages
+ a4dc9f46fae2f980ae43969c2b6c4e7d48537e91bb61b86b5b70ffb0993b00ee             1790 main/binary-amd64/Packages.gz
+ 5bb9a25c75b8261a036669f1ce610202cac9b9343ab1fa013ea3ffee2b1afdcc             7765 main/binary-arm64/Packages
+ d2debaf24d3ec12996719da8ce732dffb79fcfa5e208bedd69d5ae93b1119e6c             1783 main/binary-arm64/Packages.gz
 SHA512:
- 459961575d51ae7eebf834c79c208e6dc3724c830d32fe54e881b9ccbf1291da83f8794483437a63732515451c002365bd10bf023c19d08dbd799371b8727b4c             7765 main/binary-amd64/Packages
- 24695d2d86c291c3f690dbe99b315ad34c78c8abcbb9a3e9beb044ed1b2d773e3116c8e0b102fde8a77eb006156743146314db889750440233f73257eb3ec7cd             1792 main/binary-amd64/Packages.gz
- dcc7c2e399ae8915d11629924b3bdd0251f42ba856cf8e544f2ed67ff1c39e033f824b19bfd931ba17f80a4d11bc182872c135ad2eb8b4030a65ebcbd3c159d3             7765 main/binary-arm64/Packages
- 55427cd9f8f8115e08a38bc2ae1e3b3a0c79eb49356d40e91d21c69bab0ec8f643428b0bee66caed87dbf91f07e182e9dfc42d2c8dd0108f2661fbc9853cd726             1787 main/binary-arm64/Packages.gz
+ 09bbe66394aed88fa65771e468299c3fa9701bc95b88576819c6fc3d5b84d5566b72f3337f64c00a1e2f64a5737303bc1367a4d0da9603929410d95db4e625f0             7765 main/binary-amd64/Packages
+ e2750995808d01c7687a144b6c1eaa33c4a82e28d9ec88cf7cd4a3dd1b939c9240bc980352fb1fa5ab4f98b3ea75c9f613d5de8c8dae8c1ce524396596247988             1790 main/binary-amd64/Packages.gz
+ b77f83728c1b08df6635e855c866fe73072e7ee29d57ae364cde453616a1ba7b9ab33bed00435ee65b0805d5a8ab53bd4fbaafc96d5b14bba280e588fc1f66c5             7765 main/binary-arm64/Packages
+ 87e624db5da627be25ec9df4ca39a5a57d10ac7a7b0420d31f2b1db7e61cacfd913ec965a5842751c00a3914b1cfff1c3eddf7b77d88c8ef081caf27eb826afe             1783 main/binary-arm64/Packages.gz
 -----BEGIN PGP SIGNATURE-----
 
-iHUEARYKAB0WIQRH7QsUlzC+L+Va27KUfHBnB06EVgUCaymnlwAKCRCUfHBnB06E
-Vs8mAP0Wa01NVafSHF8UVE8gPn4jWOqKF8qxKEBfCoDjrBi1DQEA20neb9sGXPpa
-ALcLj4O6afYv411IM6bbdsLziLfSsg0=
-=M3er
+iHUEARYKAB0WIQRH7QsUlzC+L+Va27KUfHBnB06EVgUCaynb1gAKCRCUfHBnB06E
+VjSHAP9bcfoKgSS0PWd2DtqHcDgXLVG5DWLAHkr6Rta+NndCDAEA0Z0aQ7XeflbV
+B/muEdyt85W9iCzgLj12MAKUrc7EZwY=
+=NAxm
 -----END PGP SIGNATURE-----
