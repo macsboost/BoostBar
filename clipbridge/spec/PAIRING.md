@@ -20,7 +20,7 @@ Both end the same way: the new machine receives the group (id, secret, members) 
 
 ### 1.1 What the person does
 
-1. Open **Pair** on both machines (BoostBar; the standalone ClipBridge apps call it **Add a Machine**). (On a Mac this first asks for Touch ID or the login password.)
+1. Open **Pair** on both machines (BoostBar; the standalone ClipBridge apps for Mac and Windows call it **Add a Machine**). (On a Mac this first asks for Touch ID or the login password.)
 2. Each screen says **"1 other machine is ready"** once it sees the other.
 3. Put one finger on each of two number keys on the top row (say **3** and **7**) on **both** machines, press all
    four keys at the same moment, hold for a second or two, then let go of all four together. A phone shows the ten
@@ -48,8 +48,7 @@ An implementation MUST:
 - Never reveal which part of a miss was wrong (keys or timing); it cannot know, and it must not try to find out.
 - Show what is in range. The reference apps draw a radar: machines on a pairing screen or showing a code in amber,
   machines already in the group very dim, distance from the last ping or the Bluetooth signal strength.
-- Suggest **number keys** (top row) in its instructions, since a phone offers only those, and SHOULD show which keys
-  are held on this machine (the reference apps draw the number row and light up the held keys).
+- Suggest **number keys** (top row) in its instructions, since a phone offers only those.
 - Offer code pairing on the same screen ("Show a code", "Type a code") for machines that are not side by side.
 
 ### 1.3 Which keys count

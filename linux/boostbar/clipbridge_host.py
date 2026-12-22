@@ -245,7 +245,7 @@ class ClipBridgeHost:
 
         class EmbeddedShell(Shell):
             """ClipBridge's shell without its own tray icon: BoostBar's bar has the paperclip."""
-            pair_name = "Pair"                     # the pairing window's name in BoostBar (December 2026)
+            has_pause = False                      # Enable ClipBridge is the on/off in BoostBar (December 2026)
 
             def _build_tray(self):
                 self.ind = None
@@ -285,6 +285,10 @@ class ClipBridgeHost:
                 host.app.popup.queue_draw()
 
         try:
+            # a pause left from an earlier version would have no way out: it is cleared
+            if store.get('paused'):
+                store.set('paused', False)
+                print('BoostBar: a ClipBridge pause from an earlier version was cleared (there is no Pause now)')
             self.shell = EmbeddedShell(store, self.dir, transports)
             self.shell.win.set_title('ClipBridge')
             if getattr(self.shell.clip, 'notice', None) is not None:
