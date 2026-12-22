@@ -111,7 +111,7 @@ class Radar(Gtk.DrawingArea):
         self.e, self.angle, self.lit, self.last = engine, 0.0, {}, time.monotonic()
         self._trail = None                           # (radius, surface): the beam's wake, worked out once per size
         self.pairing = pairing                       # the pairing screen: machines in range bright, members dim
-        self.set_size_request(380, 230 if pairing else 300)
+        self.set_size_request(480 if pairing else 380, 260 if pairing else 300)
         self.connect("draw", self._draw)
         GLib.timeout_add(33, self._step)
 
@@ -238,6 +238,47 @@ class Radar(Gtk.DrawingArea):
         cr.show_text(s)
         return w
 
+    def _tag(self, cr, W, Ht, tags, s, x, y, side, col):
+        """December 2026, the pairing screen: a name on a dark tag, so it reads over the sweep: beside the dot, else
+        under or over it (only under it when side is 0), inside the radar and off the other names and dots; if nothing is
+        free, moved down. tags: the (x, y, width, height) taken so far."""
+        cr.select_font_face("Sans", 0, 1)
+        cr.set_font_size(13)
+        while len(s) > 4 and cr.text_extents(s).x_advance + 16 > W - 8:
+            s = s[:-2] + "\u2026"
+        w, h = cr.text_extents(s).x_advance + 16, 21
+        def at(tx, ty):
+            return max(4, min(tx, W - 4 - w)), max(2, min(ty, Ht - 2 - h))
+
+        def hits(tx, ty):
+            return [o for o in tags if o[0] < tx + w and tx < o[0] + o[2] and o[1] < ty + h and ty < o[1] + o[3]]
+        if side == 0:
+            spots = [at(x - w / 2, y)]
+        else:
+            spots = [at(x + side, y - h / 2)] if x + side + w <= W - 4 else []
+            if x - side - w >= 4:
+                spots.append(at(x - side - w, y - h / 2))
+            spots += [at(sx, sy) for sy in (y + 8, y - 8 - h) for sx in (x - w / 2, x - 14, x + 14 - w)]
+        free = [p for p in spots if not hits(*p)]
+        if side == 0 and not free:
+            return                           # this machine's own name: only where there's room
+        tx, ty = free[0] if free else spots[0]
+        while not free:
+            low = [o for o in hits(tx, ty) if o[1] + o[3] + 2 + h <= Ht]
+            if not low:
+                break
+            ty = max(o[1] + o[3] for o in low) + 2
+        tags.append((tx, ty, w, h))
+        cr.set_source_rgba(14 / 255, 14 / 255, 18 / 255, 0.88)
+        cr.new_sub_path()
+        for ax, ay, q in ((tx + w - 5, ty + 5, -1), (tx + w - 5, ty + h - 5, 0), (tx + 5, ty + h - 5, 1), (tx + 5, ty + 5, 2)):
+            cr.arc(ax, ay, 5, q * math.pi / 2, (q + 1) * math.pi / 2)
+        cr.close_path()
+        cr.fill()
+        cr.set_source_rgb(*col)
+        cr.move_to(tx + 8, ty + 15.5)
+        cr.show_text(s)
+
     def _draw(self, w, cr):
         W, Ht = self.get_allocated_width(), self.get_allocated_height()
         cr.set_source_rgb(32 / 255, 32 / 255, 36 / 255)
@@ -272,7 +313,7 @@ class Radar(Gtk.DrawingArea):
                 y += 17
             return
         cx, cy = W / 2, (Ht / 2 if self.pairing else 110)
-        R = min(96, Ht / 2 - 8)
+        R = Ht / 2 - 10 if self.pairing else min(96, Ht / 2 - 8)
         cr.set_source_rgba(1, 1, 1, 0.13)
         cr.set_line_width(1)
         for k in (0.34, 0.68, 1.0):
@@ -290,6 +331,10 @@ class Radar(Gtk.DrawingArea):
         cr.get_source().set_filter(cairo.FILTER_GOOD)
         cr.paint()
         cr.restore()
+        if self.pairing:      # the pairing screen is for reading the names: the wake is turned down behind them
+            cr.set_source_rgba(32 / 255, 32 / 255, 36 / 255, 0.47)
+            cr.arc(cx, cy, R, 0, 2 * math.pi)
+            cr.fill()
         cr.set_source_rgba(0.59, 0.88, 1, 0.95)
         cr.set_line_width(1.5)
         cr.move_to(cx, cy)
@@ -299,10 +344,17 @@ class Radar(Gtk.DrawingArea):
         cr.arc(cx, cy, 3.5, 0, 2 * math.pi)
         cr.fill()
         now = time.monotonic()
+        tags = []
+        if self.pairing:
+            # the dots first: no name covers one
+            tags = [(cx - 6, cy - 6, 12, 12)] + [(cx + R * b[3] * math.cos(b[2]) - 6, cy + R * b[3] * math.sin(b[2]) - 6, 12, 12)
+                                                 for b in self._blips()]
         for mid, name, a, r, col, cap, away in self._blips():
             x, y = cx + R * r * math.cos(a), cy + R * r * math.sin(a)
             age = now - self.lit.get(mid, -99)
             k = (0.25 if away else max(0.2, 1 - age / 2.6)) * cap
+            if self.pairing:
+                k = 0.5 if away else 0.6 if cap < 1 else 1.0         # steady dots
             cr.set_source_rgba(*((1, 1, 1) if away else col), k)
             cr.arc(x, y, 4.5, 0, 2 * math.pi)
             cr.fill()
@@ -311,11 +363,15 @@ class Radar(Gtk.DrawingArea):
                 cr.arc(x, y, 4.5 + age * 22, 0, 2 * math.pi)
                 cr.stroke()
             label = f"{name}: away" if away else name
+            if self.pairing:
+                self._tag(cr, W, Ht, tags, label, x, y, 10, self.AMBER if cap == 1.0 else (0.75, 0.75, 0.77) if away else (1, 1, 1))
+                continue
             cr.set_font_size(11)
             lw = cr.text_extents(label).x_advance
             self._text(cr, x + 8 if x + 8 + lw < W - 4 else x - 8 - lw, y + 4, label, 11,
                        (0.4 if away else 0.45 + 0.5 * k) * (0.6 if cap < 1 else 1))
         if self.pairing:
+            self._tag(cr, W, Ht, tags, "this machine", cx, cy + 8, 0, (1, 1, 1))
             return
         y = cy + R + 22
         for k_, v in self._stats(None):
@@ -334,14 +390,16 @@ class HoldWindow:
         self.shell, self.e, self.H = shell, shell.e, H
         self.tracker = H.Tracker()
         self.win = Gtk.Window(title="Pair")
-        self.win.set_default_size(460, 520)
+        self.win.set_default_size(520, 560)
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin=20)
         self.win.add(box)
         steps = Gtk.Label(xalign=0)
         steps.set_line_wrap(True)
         # December 2026: one line and the radar; the number keys are drawn on the phone only.
-        steps.set_markup("<b>Open Pair on both machines and put them side by side.</b>\n\nPress the same two number "
-                         "keys on both, say 3 and 7. Hold a second or two, then let go together.")
+        steps.set_max_width_chars(52)
+        steps.set_markup("<span size='large' weight='bold'>Open Pair on both machines and put them side by side.</span>\n\n"
+                         "<span size='large'>Press the same two number keys on both, say 3 and 7. Hold a second or two, then "
+                         "let go together.</span>")
         box.pack_start(steps, False, False, 0)
         self.radar = Radar(self.e, pairing=True)        # 0.4.21: what's in range: pairing screens and codes bright
         box.pack_start(self.radar, False, False, 0)
@@ -350,8 +408,8 @@ class HoldWindow:
         self.result = Gtk.Label(xalign=0)
         self.result.set_line_wrap(True)
         box.pack_start(self.result, False, False, 0)
-        other = Gtk.Label(label="Machines not side by side? Use a code instead:", xalign=0)
-        other.get_style_context().add_class("dim-label")
+        self.result.set_max_width_chars(52)
+        other = Gtk.Label(label="Not side by side? Use a code instead:", xalign=0)
         box.pack_start(other, False, False, 0)
         codes = Gtk.Box(spacing=8)
         for label, fn in (("Show a code", lambda b: shell._add()), ("Type a code...", lambda b: shell._join())):
@@ -374,30 +432,36 @@ class HoldWindow:
              "1 other machine is ready." if n == 1 else f"{n} other machines are ready: close all but one.")
         inv = self.e.invite_open()
         if inv:
-            t += f"\nYour code: {inv['code'][:4]} {inv['code'][4:]} ({int(inv['until'] - time.time())} s left). Type it on the other machine."
-        self.ready.set_text(t)
+            code = f"{inv['code'][:4]} {inv['code'][4:]}"
+            self.ready.set_markup("<span size='large'>Type this code on the other machine.</span>\n"
+                                  f"<span size='x-large' weight='bold'>{code}</span>   ({int(inv['until'] - time.time())} s left)")
+        else:
+            self.ready.set_markup(f"<span size='large'>{t}</span>")
         return True
 
     def _down(self, w, ev):
         code = ev.hardware_keycode - 8                                     # X keycodes are evdev numbers + 8
         if code in self.KEYPAD:
-            self.result.set_text("Use the number keys on the top row, not the keypad.")
+            self._say("Use the number keys on the top row, not the keypad.")
         self.tracker.key_down(code, time.monotonic())
         return True
 
     def _up(self, w, ev):
         got = self.tracker.key_up(ev.hardware_keycode - 8, time.monotonic())
         if got:
-            self.result.set_text("Pairing...")
+            self._say("Pairing...")
             self.e.hold_release(got[0], got[1], lambda r, n: GLib.idle_add(self._done, r, n))
         return True
 
+    def _say(self, text):
+        self.result.set_markup(f"<span size='large' weight='bold'>{GLib.markup_escape_text(text)}</span>")
+
     def _done(self, result, note):
         if result == "paired":
-            self.result.set_markup(f"<b>Paired with {GLib.markup_escape_text(note)}.</b>")
+            self._say(f"Paired with {note}.")
             GLib.timeout_add(1500, lambda: self.win.destroy() or False)
         else:
-            self.result.set_text(note)
+            self._say(note)
             if result == "closed":
                 GLib.timeout_add(2500, lambda: self.win.destroy() or False)
         self.shell.state_changed()

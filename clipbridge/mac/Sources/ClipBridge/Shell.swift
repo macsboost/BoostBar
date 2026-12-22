@@ -213,6 +213,42 @@ final class RadarView: NSView {
         needsDisplay = true
     }
 
+    /// December 2026, the pairing screen: a name on a dark tag, so it reads over the sweep: beside the dot, else
+    /// under or over it (only under it when `side` is 0), inside the radar and off the other names and dots; if nothing
+    /// is free, moved down.
+    private func tag(_ text: String, x: CGFloat, y: CGFloat, side: CGFloat, color: NSColor, in r: NSRect, _ tags: inout [NSRect]) {
+        let para = NSMutableParagraphStyle()
+        para.lineBreakMode = .byTruncatingTail
+        para.alignment = .center
+        let at: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 13, weight: .semibold), .foregroundColor: color, .paragraphStyle: para]
+        let w = min((text as NSString).size(withAttributes: at).width.rounded(.up) + 16, r.width - 8), h: CGFloat = 21
+        func place(_ tx: CGFloat, _ ty: CGFloat) -> NSRect {
+            NSRect(x: max(r.minX + 4, min(tx, r.maxX - 4 - w)), y: max(r.minY + 2, min(ty, r.maxY - 2 - h)), width: w, height: h)
+        }
+        var spots: [NSRect] = []
+        if side == 0 {
+            spots = [place(x - w / 2, y)]
+        } else {
+            if x + side + w <= r.maxX - 4 { spots.append(place(x + side, y - h / 2)) }
+            if x - side - w >= r.minX + 4 { spots.append(place(x - side - w, y - h / 2)) }
+            for sy in [y + 8, y - 8 - h] {
+                for sx in [x - w / 2, x - 14, x + 14 - w] { spots.append(place(sx, sy)) }
+            }
+        }
+        var t = spots[0]
+        if let free = spots.first(where: { s in !tags.contains { $0.intersects(s) } }) {
+            t = free
+        } else if side == 0 {
+            return                                            // this machine's own name: only where there's room
+        } else {
+            while let hit = tags.first(where: { $0.intersects(t) && $0.maxY + 2 + h <= r.maxY }) { t.origin.y = hit.maxY + 2 }
+        }
+        tags.append(t)
+        NSColor(srgbRed: 14 / 255, green: 14 / 255, blue: 18 / 255, alpha: 0.88).setFill()
+        NSBezierPath(roundedRect: t, xRadius: 5, yRadius: 5).fill()
+        (text as NSString).draw(in: t.insetBy(dx: 4, dy: 2), withAttributes: at)
+    }
+
     override func draw(_ dirty: NSRect) {
         let r = bounds, white = NSColor.white
         NSColor.white.withAlphaComponent(0.06).setFill()
@@ -240,24 +276,42 @@ final class RadarView: NSView {
             Self.blue.withAlphaComponent(al).setFill()
             p.fill()
         }
+        if pairing {          // the pairing screen is for reading the names: the wake is turned down behind them
+            NSColor(srgbRed: 32 / 255, green: 32 / 255, blue: 36 / 255, alpha: 0.47).setFill()
+            NSBezierPath(ovalIn: NSRect(x: c.x - R, y: c.y - R, width: 2 * R, height: 2 * R)).fill()
+        }
         let beam = NSBezierPath()
         beam.move(to: c); beam.line(to: NSPoint(x: c.x + R * cos(angle), y: c.y + R * sin(angle)))
         NSColor(srgbRed: 0.59, green: 0.88, blue: 1, alpha: 0.95).setStroke()
         beam.lineWidth = 1.5; beam.stroke()
         white.setFill()
         NSBezierPath(ovalIn: NSRect(x: c.x - 3.5, y: c.y - 3.5, width: 7, height: 7)).fill()
-        (centerLabel as NSString).draw(at: NSPoint(x: c.x - 18, y: c.y + 6),
-                                       withAttributes: [.font: NSFont.systemFont(ofSize: 10), .foregroundColor: white.withAlphaComponent(0.55)])
+        var tags: [NSRect] = []
+        if pairing {
+            // the dots first: no name covers one
+            tags = [NSRect(x: c.x - 6, y: c.y - 6, width: 12, height: 12)] + blips().map {
+                NSRect(x: c.x + R * $0.r * cos($0.a) - 6, y: c.y + R * $0.r * sin($0.a) - 6, width: 12, height: 12)
+            }
+        } else {
+            (centerLabel as NSString).draw(at: NSPoint(x: c.x - 18, y: c.y + 6),
+                                           withAttributes: [.font: NSFont.systemFont(ofSize: 10), .foregroundColor: white.withAlphaComponent(0.55)])
+        }
         for b in blips() {
             let p = NSPoint(x: c.x + R * b.r * cos(b.a), y: c.y + R * b.r * sin(b.a))
             let age = lit[b.key].map { Date().timeIntervalSince($0) } ?? 99
-            let k = (b.away ? 0.25 : max(0.2, 1 - CGFloat(age) / 2.6)) * b.cap
+            var k = (b.away ? 0.25 : max(0.2, 1 - CGFloat(age) / 2.6)) * b.cap
+            if pairing { k = b.away ? 0.5 : b.cap < 1 ? 0.6 : 1 }        // steady dots
             (b.away ? NSColor.white : b.color).withAlphaComponent(k).setFill()
             NSBezierPath(ovalIn: NSRect(x: p.x - 4.5, y: p.y - 4.5, width: 9, height: 9)).fill()
             if !b.away && age < 0.4 && b.cap == 1 {                       // a ring flares as the beam passes
                 let g = 4.5 + CGFloat(age) * 22
                 b.color.withAlphaComponent(0.5 * (1 - CGFloat(age) / 0.4)).setStroke()
                 NSBezierPath(ovalIn: NSRect(x: p.x - g, y: p.y - g, width: 2 * g, height: 2 * g)).stroke()
+            }
+            if pairing {
+                tag(b.away ? "\(b.label): away" : b.label, x: p.x, y: p.y, side: 10,
+                    color: b.cap == 1 ? Self.amber : b.away ? NSColor(white: 0.75, alpha: 1) : white, in: r, &tags)
+                continue
             }
             let label = (b.away ? "\(b.label): away" : b.label) as NSString
             let la: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 11),
@@ -266,6 +320,7 @@ final class RadarView: NSView {
             let lx = p.x + 8 + lw > r.maxX - 4 ? p.x - 8 - lw : p.x + 8
             label.draw(at: NSPoint(x: lx, y: p.y - 7), withAttributes: la)
         }
+        if pairing { tag(centerLabel, x: c.x, y: c.y + 8, side: 0, color: white, in: r, &tags) }
     }
 }
 
@@ -1155,6 +1210,7 @@ final class HoldWindow: NSObject, NSWindowDelegate {
     private let changed: () -> Void
     private let win: NSWindow
     private let ready = NSTextField(wrappingLabelWithString: "")
+    private let code = NSTextField(labelWithString: "")
     private let result = NSTextField(wrappingLabelWithString: "")
     private let tracker = Hold.Tracker()
     /// The numeric keypad's digits (kVK_ANSI_Keypad0 to 9): they don't count, so the window says so.
@@ -1177,14 +1233,17 @@ final class HoldWindow: NSObject, NSWindowDelegate {
         win.title = "Add a Machine"
         win.isReleasedWhenClosed = false
         win.delegate = self
-        let head = NSTextField(labelWithString: "Open Add a Machine on both machines and put them side by side.")
-        head.font = .boldSystemFont(ofSize: 14)
+        let head = NSTextField(wrappingLabelWithString: "Open Add a Machine on both machines and put them side by side.")
+        head.font = .boldSystemFont(ofSize: 16)
         // December 2026: one line and the radar; the number keys are drawn on the phone only.
         let steps = NSTextField(wrappingLabelWithString: "Press the same two number keys on both, say 3 and 7. Hold a second or two, then let go together.")
-        ready.textColor = .secondaryLabelColor
-        result.font = .boldSystemFont(ofSize: 13)
-        let other = NSTextField(labelWithString: "Machines not side by side? Use a code instead:")
-        other.textColor = .secondaryLabelColor
+        steps.font = .systemFont(ofSize: 14)
+        ready.font = .systemFont(ofSize: 14, weight: .medium)
+        code.font = .systemFont(ofSize: 20, weight: .semibold)
+        code.isHidden = true
+        result.font = .boldSystemFont(ofSize: 14)
+        let other = NSTextField(labelWithString: "Not side by side? Use a code instead:")
+        other.font = .systemFont(ofSize: 14)
         let show = NSButton(title: "Show a Code", target: self, action: #selector(showCode))
         let type = NSButton(title: "Type a Code…", target: self, action: #selector(typeCode))
         let codes = NSStackView(views: [show, type])
@@ -1197,12 +1256,12 @@ final class HoldWindow: NSObject, NSWindowDelegate {
         radarBox.layer?.cornerRadius = 8
         radarBox.translatesAutoresizingMaskIntoConstraints = false
         radarBox.addSubview(radar)
-        NSLayoutConstraint.activate([radarBox.widthAnchor.constraint(equalToConstant: 400), radarBox.heightAnchor.constraint(equalToConstant: 220),
+        NSLayoutConstraint.activate([radarBox.widthAnchor.constraint(equalToConstant: 460), radarBox.heightAnchor.constraint(equalToConstant: 250),
                                      radar.leadingAnchor.constraint(equalTo: radarBox.leadingAnchor, constant: 8),
                                      radar.trailingAnchor.constraint(equalTo: radarBox.trailingAnchor, constant: -8),
                                      radar.topAnchor.constraint(equalTo: radarBox.topAnchor, constant: 8),
                                      radar.bottomAnchor.constraint(equalTo: radarBox.bottomAnchor, constant: -8)])
-        let stack = NSStackView(views: [head, steps, radarBox, ready, result, other, codes])
+        let stack = NSStackView(views: [head, steps, radarBox, ready, code, result, other, codes])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 12
@@ -1211,8 +1270,9 @@ final class HoldWindow: NSObject, NSWindowDelegate {
         let v = NSView()
         v.addSubview(stack)
         NSLayoutConstraint.activate([stack.leadingAnchor.constraint(equalTo: v.leadingAnchor), stack.trailingAnchor.constraint(equalTo: v.trailingAnchor),
-                                     stack.topAnchor.constraint(equalTo: v.topAnchor), steps.widthAnchor.constraint(equalToConstant: 400),
-                                     result.widthAnchor.constraint(equalToConstant: 400)])
+                                     stack.topAnchor.constraint(equalTo: v.topAnchor), stack.bottomAnchor.constraint(equalTo: v.bottomAnchor),
+                                     ready.widthAnchor.constraint(equalToConstant: 460), head.widthAnchor.constraint(equalToConstant: 460), steps.widthAnchor.constraint(equalToConstant: 460),
+                                     result.widthAnchor.constraint(equalToConstant: 460)])
         win.contentView = v
         engine.openHold()
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self] ev in
@@ -1240,8 +1300,10 @@ final class HoldWindow: NSObject, NSWindowDelegate {
         var t = n == 0 ? "Waiting for the other machine to open its pairing screen…"
             : n == 1 ? "1 other machine is ready." : "\(n) other machines are ready: close all but one."
         if let inv = engine.inviteOpen() {
-            t += "\nYour code: \(inv.code.prefix(4)) \(inv.code.suffix(4)) (\(Int(inv.until - now())) s left). Type it on the other machine."
-        }
+            t = "Type this code on the other machine."
+            code.stringValue = "Your code: \(inv.code.prefix(4)) \(inv.code.suffix(4))   (\(Int(inv.until - now())) s left)"
+            code.isHidden = false
+        } else { code.isHidden = true }
         ready.stringValue = t
     }
 

@@ -243,6 +243,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let i = CommandLine.arguments.firstIndex(of: "--snapshot-settings"), i + 1 < CommandLine.arguments.count {
             settingsWindow.snapshot(to: CommandLine.arguments[i + 1])   // layout check: render every Settings tab, then quit
             SupportWindow.shared.snapshot(to: CommandLine.arguments[i + 1])
+            ClipHoldWindow.snapshot(to: CommandLine.arguments[i + 1])
             #if APPSTORE
             EditionNotice.shared.snapshot(to: CommandLine.arguments[i + 1])
             #endif

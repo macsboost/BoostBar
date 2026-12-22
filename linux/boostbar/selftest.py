@@ -467,6 +467,41 @@ def snapshot_ui(out):
     cr.stroke()
     surf.write_to_png(os.path.join(out, 'radar_sweep.png'))
 
+    # the pairing screen, with made-up machines in range
+    from clipbridge.app import HoldWindow
+    import time as _t
+
+    class FakeEngine:
+        def radar(self, pairing):
+            return [('a', 'ready to pair', 0.5, 'ready', 'network'), ('macbook', "Mac's MacBook Air", 0.62, 'member', 'network'),
+                    ('moto', 'moto g stylus 5G - 2024', 0.94, 'member', None)]
+
+        def hold_ready(self):
+            return [1]
+
+        def invite_open(self):
+            return {'code': '48217730', 'until': _t.time() + 118}
+
+        def open_hold(self):
+            pass
+        close_hold = open_hold
+
+    class FakeShell:
+        e = FakeEngine()
+        _add = _join = state_changed = lambda self, *a: None
+    hw = HoldWindow(FakeShell())
+    hw._tick()
+    hw._say("Didn't match: press the same two keys on both and let go together. 2 tries left.")
+    inner = hw.win.get_child()
+    hw.win.remove(inner)
+    off = Gtk.OffscreenWindow()
+    off.add(inner)
+    off.show_all()
+    while Gtk.events_pending():
+        Gtk.main_iteration()
+    off.get_pixbuf().savev(os.path.join(out, 'pair.png'), 'png', [], [])
+    off.destroy()
+
     # the update window's contents, with the apt instructions
     from . import update_dialog, updater
     box = update_dialog.content('1.3.175', '1.3.174', "The radar window's right column: the next 24 hours of temperature and rain chance always, and your weather station's live readings in place of Now while it's reporting. The paperclip stands upright on Windows and Linux, like the Mac's.", updater.APT_COMMAND)
