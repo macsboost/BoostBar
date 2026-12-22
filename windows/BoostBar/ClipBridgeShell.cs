@@ -627,6 +627,8 @@ namespace ClipBridge
     sealed class RadarPainter
     {
         public Engine Engine; public bool Pairing; public string CenterLabel = "this PC";
+        public List<RadarBlip> Demo;                       // made-up machines, for the build's snapshots
+        static readonly Font PairFont = new Font("Segoe UI Semibold", 14f, GraphicsUnit.Pixel);
         static readonly Font SmallFont = new Font("Segoe UI", 11f, GraphicsUnit.Pixel);
         static readonly Color Blue = Color.FromArgb(62, 194, 255), Green = Color.FromArgb(60, 210, 90), Amber = Color.FromArgb(255, 184, 51);
         readonly System.Diagnostics.Stopwatch clock = System.Diagnostics.Stopwatch.StartNew();
@@ -683,8 +685,8 @@ namespace ClipBridge
         List<Blip> Blips()
         {
             var o = new List<Blip>();
-            if (Engine == null) return o;
-            foreach (var b in Engine.Radar(Pairing))
+            if (Engine == null && Demo == null) return o;
+            foreach (var b in Demo ?? Engine.Radar(Pairing))
             {
                 uint h = 2166136261; foreach (var c in Encoding.UTF8.GetBytes(b.Key)) h = (h ^ c) * 16777619;
                 o.Add(new Blip { Key = b.Key, Label = b.Label, A = (h % 3600) / 3600.0 * 2 * Math.PI, R = b.Radius,
@@ -707,6 +709,25 @@ namespace ClipBridge
             if (angle > 2 * Math.PI * 1000) angle %= 2 * Math.PI;
         }
 
+        /// A name on a dark tag, so it reads over the sweep: beside the dot (or centred under it when `side` is 0), inside
+        /// the radar, and moved down when it would cover another tag.
+        void Tag(Graphics g, RectangleF r, List<RectangleF> tags, string text, float x, float y, float side, Color color)
+        {
+            var sz = g.MeasureString(text, PairFont, 1000, StringFormat.GenericTypographic);
+            float w = Math.Min(sz.Width + 14, r.Width - 8), h = 21;
+            float tx = side == 0 ? x - w / 2 : x + side + w > r.Right - 4 ? x - side - w : x + side;
+            float ty = side == 0 ? y : y - h / 2;
+            tx = Math.Max(r.X + 4, Math.Min(tx, r.Right - 4 - w));
+            var t = new RectangleF(tx, Math.Max(r.Y + 2, Math.Min(ty, r.Bottom - 2 - h)), w, h);
+            for (int i = 0; i < tags.Count; i++)
+                if (tags[i].IntersectsWith(t) && tags[i].Bottom + 2 + h <= r.Bottom) { t.Y = tags[i].Bottom + 2; i = -1; }
+            tags.Add(t);
+            using (var b = new SolidBrush(Color.FromArgb(225, 14, 14, 18))) Art.FillRound(g, b, t, 5);
+            using (var b = new SolidBrush(color))
+            using (var f = new StringFormat(StringFormatFlags.NoWrap) { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter })
+                g.DrawString(text, PairFont, b, new RectangleF(t.X - 6, t.Y, t.Width + 12, t.Height), f);
+        }
+
         public void Paint(Graphics g, RectangleF r)
         {
             using (var b = new SolidBrush(Color.FromArgb(15, 255, 255, 255))) Art.FillRound(g, b, r, 6);
@@ -726,15 +747,20 @@ namespace ClipBridge
                 g.DrawImage(TrailImage(R), -R, -R, 2 * R, 2 * R);
                 g.Restore(st);
             }
+            // the pairing screen is for reading the names: the wake is turned down behind them (December 2026)
+            if (Pairing) using (var b = new SolidBrush(Color.FromArgb(120, 32, 32, 36))) g.FillEllipse(b, cx - R, cy - R, 2 * R, 2 * R);
             using (var p = new Pen(Color.FromArgb(242, 150, 225, 255), 1.5f)) g.DrawLine(p, cx, cy, cx + R * (float)Math.Cos(angle), cy + R * (float)Math.Sin(angle));
             g.FillEllipse(Brushes.White, cx - 3.5f, cy - 3.5f, 7, 7);
-            using (var b = new SolidBrush(Color.FromArgb(140, 255, 255, 255))) g.DrawString(CenterLabel, SmallFont, b, cx - 18, cy + 6);
+            var tags = new List<RectangleF>();
+            if (Pairing) Tag(g, r, tags, CenterLabel, cx, cy + 8, 0, Color.White);
+            else using (var b = new SolidBrush(Color.FromArgb(140, 255, 255, 255))) g.DrawString(CenterLabel, SmallFont, b, cx - 18, cy + 6);
             double now = clock.Elapsed.TotalSeconds;
             foreach (var bl in Blips())
             {
                 float x = cx + R * (float)(bl.R * Math.Cos(bl.A)), y = cy + R * (float)(bl.R * Math.Sin(bl.A));
                 double age = lit.TryGetValue(bl.Key, out var at) ? now - at : 99;
                 double k = (bl.Away ? 0.25 : Math.Max(0.2, 1 - age / 2.6)) * bl.Cap;
+                if (Pairing) k = bl.Away ? 0.5 : bl.Cap < 1 ? 0.6 : 1;                  // steady dots
                 using (var b = new SolidBrush(Color.FromArgb((int)(255 * k), bl.Away ? Color.White : bl.Color))) g.FillEllipse(b, x - 4.5f, y - 4.5f, 9, 9);
                 if (!bl.Away && age < 0.4 && bl.Cap >= 1)
                 {
@@ -742,6 +768,7 @@ namespace ClipBridge
                     using (var p = new Pen(Color.FromArgb((int)(127 * (1 - age / 0.4)), bl.Color))) g.DrawEllipse(p, x - gr, y - gr, 2 * gr, 2 * gr);
                 }
                 var label = bl.Away ? bl.Label + ": away" : bl.Label;
+                if (Pairing) { Tag(g, r, tags, label, x, y, 10, bl.Cap >= 1 ? Amber : bl.Away ? Color.FromArgb(190, 190, 196) : Color.White); continue; }
                 var lw = g.MeasureString(label, SmallFont).Width;
                 float lx = x + 8 + lw > r.Right - 4 ? x - 8 - lw : x + 8;
                 using (var b = new SolidBrush(Color.FromArgb((int)(255 * (bl.Away ? 0.4 : 0.45 + 0.5 * k) * (bl.Cap < 1 ? 0.6 : 1)), 255, 255, 255))) g.DrawString(label, SmallFont, b, lx, y - 8);
@@ -753,6 +780,7 @@ namespace ClipBridge
     sealed class RadarControl : Control
     {
         public readonly RadarPainter Painter = new RadarPainter();
+        public float Zoom;                                 // set by the pairing screen; 0: from the display
         readonly Timer anim = new Timer { Interval = 33 };
         readonly System.Diagnostics.Stopwatch clock = System.Diagnostics.Stopwatch.StartNew();
         double lastT;
@@ -766,7 +794,7 @@ namespace ClipBridge
         protected override void OnPaint(PaintEventArgs pe)
         {
             var g = pe.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias; g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
-            float s = DeviceDpi / 96f; g.ScaleTransform(s, s);
+            float s = Zoom > 0 ? Zoom : DeviceDpi / 96f; g.ScaleTransform(s, s);
             Painter.Paint(g, new RectangleF(6, 6, Width / s - 12, Height / s - 12));
         }
     }
@@ -776,42 +804,86 @@ namespace ClipBridge
     {
         readonly Engine engine;
         readonly Action changed;
-        readonly RadarControl radar = new RadarControl { Left = 20, Top = 92, Width = 420, Height = 230 };
-        readonly Label ready = new Label { AutoSize = false, Left = 20, Top = 330, Width = 420, Height = 40, ForeColor = SystemColors.GrayText };
-        readonly Label result = new Label { AutoSize = false, Left = 20, Top = 372, Width = 420, Height = 40, Font = new Font("Segoe UI Semibold", 10f) };
+        readonly RadarControl radar = new RadarControl();
+        readonly Label ready = new Label(), result = new Label(), code = new Label();
         readonly Hold.Tracker tracker = new Hold.Tracker();
         readonly Stopwatch clock = Stopwatch.StartNew();
         readonly Timer timer = new Timer { Interval = 500 };
 
-        public HoldForm(Engine e, Action changed, Action showCode, Action typeCode)
+        /// Laid out top to bottom by the text's own size, everything scaled for the display (December 2026: with fixed boxes
+        /// the text outgrew them at 125% and up). `zoom` and a null engine are for the build's snapshots.
+        public HoldForm(Engine e, Action changed, Action showCode, Action typeCode, float zoom = 0)
         {
             engine = e; this.changed = changed;
+            float z = zoom > 0 ? zoom : DeviceDpi / 96f;
+            int P(float v) => (int)Math.Round(v * z);
+            int wide = P(500);
+            Font F(string family, float px) => new Font(family, px * z, GraphicsUnit.Pixel);
             Text = "Add a machine"; FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = MinimizeBox = false;
-            StartPosition = FormStartPosition.CenterScreen; AutoScaleMode = AutoScaleMode.Dpi; ClientSize = new Size(460, 500);
-            Font = new Font("Segoe UI", 9.5f);
-            Controls.Add(new Label { Text = "Open Pair on both machines and put them side by side.", Left = 20, Top = 16, Width = 420, Height = 24, Font = new Font("Segoe UI Semibold", 11f) });
+            StartPosition = FormStartPosition.CenterScreen; AutoScaleMode = AutoScaleMode.None;
+            BackColor = Color.White; ForeColor = Color.FromArgb(24, 24, 28);
+            Font = F("Segoe UI", 16);
+            AutoSize = true; AutoSizeMode = AutoSizeMode.GrowAndShrink;
+            var flow = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Padding = new Padding(P(24), P(20), P(24), P(22)) };
+            Label Add(Label l, string family, float px, int gap)
+            {
+                l.AutoSize = true; l.MaximumSize = new Size(wide, 0); l.MinimumSize = new Size(wide, 0); l.Font = F(family, px);
+                l.Margin = new Padding(0, 0, 0, P(gap)); l.UseMnemonic = false; flow.Controls.Add(l); return l;
+            }
+            Add(new Label { Text = "Open Pair on both machines and put them side by side." }, "Segoe UI Semibold", 19, 6);
             // December 2026: one line and the radar; the number keys are drawn on the phone only.
-            Controls.Add(new Label { Text = "Press the same two number keys on both, say 3 and 7. Hold a second or two, then let go together.", Left = 20, Top = 44, Width = 420, Height = 40 });
-            radar.Painter.Engine = e; radar.Painter.Pairing = true;   // what's in range: pairing screens and codes bright, members dim
-            Controls.Add(radar); Controls.Add(ready); Controls.Add(result);
-            Controls.Add(new Label { Text = "Machines not side by side? Use a code instead:", Left = 20, Top = 420, Width = 420, Height = 20, ForeColor = SystemColors.GrayText });
-            var sc = new Button { Text = "Show a code", Left = 20, Top = 444, Width = 130, Height = 28 };
-            var tc = new Button { Text = "Type a code...", Left = 158, Top = 444, Width = 130, Height = 28 };
-            sc.Click += (s, a) => showCode(); tc.Click += (s, a) => typeCode();
-            Controls.Add(sc); Controls.Add(tc);
-            engine.OpenHold();
+            Add(new Label { Text = "Press the same two number keys on both, say 3 and 7. Hold a second or two, then let go together." }, "Segoe UI", 16, 14);
+            radar.Size = new Size(wide, P(260)); radar.Margin = new Padding(0, 0, 0, P(12)); radar.Zoom = z;
+            radar.Painter.Engine = e; radar.Painter.Pairing = true;   // what's in range: pairing screens and codes in amber, members white
+            flow.Controls.Add(radar);
+            Add(ready, "Segoe UI Semibold", 16, 4);
+            Add(code, "Segoe UI Semibold", 22, 4); code.Visible = false;
+            Add(result, "Segoe UI Semibold", 17, 12); result.ForeColor = Color.FromArgb(0, 84, 160);
+            result.MinimumSize = new Size(wide, P(26));
+            Add(new Label { Text = "Not side by side? Use a code instead:" }, "Segoe UI", 16, 8);
+            var row = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, Margin = Padding.Empty };
+            Button B(string text, Action act)
+            {
+                var b = new Button { Text = text, AutoSize = true, MinimumSize = new Size(P(150), P(36)), Font = F("Segoe UI", 15), Margin = new Padding(0, 0, P(10), 0), UseVisualStyleBackColor = true };
+                b.Click += (s, a) => act(); row.Controls.Add(b); return b;
+            }
+            B("Show a code", showCode); B("Type a code...", typeCode);
+            flow.Controls.Add(row);
+            Controls.Add(flow);
+            engine?.OpenHold();
             Application.AddMessageFilter(this);
             timer.Tick += (s, a) => Tick(); timer.Start(); Tick();
-            FormClosed += (s, a) => { Application.RemoveMessageFilter(this); timer.Stop(); engine.CloseHold(); changed(); };
+            FormClosed += (s, a) => { Application.RemoveMessageFilter(this); timer.Stop(); engine?.CloseHold(); changed(); };
+        }
+
+        /// For the build's snapshots: made-up machines in range, one of them ready, and a code showing.
+        public void Demo()
+        {
+            radar.Painter.Angle = -0.9;
+            radar.Painter.Demo = new List<RadarBlip> {
+                new RadarBlip { Key = "a", Label = "ready to pair", Kind = "ready", Link = "network", Radius = 0.5f },
+                new RadarBlip { Key = "macbook", Label = "Mac's MacBook Air", Kind = "member", Link = "network", Radius = 0.62f },
+                new RadarBlip { Key = "moto", Label = "moto g stylus 5G - 2024", Kind = "member", Radius = 0.94f } };
+            ready.Text = "1 other machine is ready."; ShowCodeLine("4821 7730", 118);
+            result.Text = "Didn't match: press the same two keys on both and let go together. 2 tries left.";
+        }
+
+        void ShowCodeLine(string c, int secs)
+        {
+            var t = c == null ? "" : $"Your code: {c}   ({secs} s left)";
+            if (code.Text != t) code.Text = t;
+            if (code.Visible != (c != null)) code.Visible = c != null;
         }
 
         void Tick()
         {
+            if (engine == null) return;
             int n = engine.HoldReady().Count;
             var t = n == 0 ? "Waiting for the other machine to open its pairing screen..." : n == 1 ? "1 other machine is ready." : $"{n} other machines are ready: close all but one.";
             var inv = engine.InviteOpen();
-            if (inv != null) t += $"\nYour code: {inv.Code.Substring(0, 4)} {inv.Code.Substring(4)} ({(int)(inv.Until - T.Now())} s left). Type it on the other machine.";
-            ready.Text = t;
+            if (inv != null) t = "Type this code on the other machine.";
+            ShowCodeLine(inv == null ? null : inv.Code.Substring(0, 4) + " " + inv.Code.Substring(4), inv == null ? 0 : (int)(inv.Until - T.Now()));
+            if (ready.Text != t) ready.Text = t;
         }
 
         /// Key messages for this window, read by their scan code (where the key is), not by letter.

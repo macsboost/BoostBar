@@ -283,6 +283,17 @@ namespace BoostBar
                 }
             }
             catch (Exception e) { File.WriteAllText(Path.Combine(dir, "radar_sweep_error.txt"), e.ToString()); }
+            foreach (var zoom in new[] { 1f, 1.5f })       // the pairing screen, at 100% and 150%
+                try
+                {
+                    using (var h = new global::ClipBridge.HoldForm(null, () => { }, () => { }, () => { }, zoom) { Text = "Pair" })
+                    {
+                        h.Demo(); h.Show(); Application.DoEvents();
+                        using (var bmp = new Bitmap(h.Width, h.Height)) { h.DrawToBitmap(bmp, new Rectangle(0, 0, h.Width, h.Height)); bmp.Save(Path.Combine(dir, $"pair_{(int)(zoom * 100)}.png")); }
+                        h.Close();
+                    }
+                }
+                catch (Exception e) { File.WriteAllText(Path.Combine(dir, "pair_error.txt"), e.ToString()); }
             try
             {
                 using (var u = new UpdatePrompt("1.3.175", "The radar window's right column: the next 24 hours of temperature and rain chance always, and your weather station's live readings in place of Now while it's reporting. The paperclip stands upright on Windows and Linux, like the Mac's."))

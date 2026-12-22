@@ -962,8 +962,8 @@ final class ClipRadar {
 
     private struct Blip { let key: String, label: String, a: CGFloat, r: CGFloat, color: NSColor, cap: CGFloat, away: Bool }
 
-    private func blips(_ e: Engine, pairing: Bool) -> [Blip] {
-        e.radar(pairing: pairing).map { b in
+    private func blips(_ found: [RadarBlip], pairing: Bool) -> [Blip] {
+        found.map { b in
             var h: UInt32 = 2166136261
             for c in b.key.utf8 { h = (h ^ UInt32(c)) &* 16777619 }
             let color = b.kind != "member" ? Self.amber : b.link == "bluetooth" ? Self.blue : Self.green
@@ -973,7 +973,7 @@ final class ClipRadar {
     }
 
     /// The background, the rings, the beam's wake and the beam itself (the build's snapshots draw this too).
-    func drawSweep(in r: NSRect, angle: CGFloat) {
+    func drawSweep(in r: NSRect, angle: CGFloat, pairing: Bool = false) {
         let white = NSColor.white
         white.withAlphaComponent(0.06).setFill()
         NSBezierPath(roundedRect: r, xRadius: 6, yRadius: 6).fill()
@@ -995,6 +995,10 @@ final class ClipRadar {
                      respectFlipped: true, hints: [.interpolation: NSImageInterpolation.high.rawValue])
             ctx.restoreGState()
         }
+        if pairing {          // the pairing screen is for reading the names: the wake is turned down behind them
+            NSColor(srgbRed: 32 / 255, green: 32 / 255, blue: 36 / 255, alpha: 0.47).setFill()
+            NSBezierPath(ovalIn: NSRect(x: c.x - R, y: c.y - R, width: 2 * R, height: 2 * R)).fill()
+        }
         let beam = NSBezierPath()
         beam.move(to: c); beam.line(to: NSPoint(x: c.x + R * cos(angle), y: c.y + R * sin(angle)))
         NSColor(srgbRed: 0.59, green: 0.88, blue: 1, alpha: 0.95).setStroke()
@@ -1003,34 +1007,63 @@ final class ClipRadar {
         NSBezierPath(ovalIn: NSRect(x: c.x - 3.5, y: c.y - 3.5, width: 7, height: 7)).fill()
     }
 
+    /// December 2026, the pairing screen: a name on a dark tag, so it reads over the sweep: beside the dot (or centred
+    /// under it when `side` is 0), inside the radar, and moved down when it would cover another tag.
+    private func tag(_ text: String, x: CGFloat, y: CGFloat, side: CGFloat, color: NSColor, in r: NSRect, _ tags: inout [NSRect]) {
+        let para = NSMutableParagraphStyle()
+        para.lineBreakMode = .byTruncatingTail
+        para.alignment = .center
+        let at: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 13, weight: .semibold), .foregroundColor: color, .paragraphStyle: para]
+        let w = min((text as NSString).size(withAttributes: at).width.rounded(.up) + 16, r.width - 8), h: CGFloat = 21
+        var tx = side == 0 ? x - w / 2 : x + side + w > r.maxX - 4 ? x - side - w : x + side
+        tx = max(r.minX + 4, min(tx, r.maxX - 4 - w))
+        var t = NSRect(x: tx, y: max(r.minY + 2, min(side == 0 ? y : y - h / 2, r.maxY - 2 - h)), width: w, height: h)
+        while let hit = tags.first(where: { $0.intersects(t) && $0.maxY + 2 + h <= r.maxY }) { t.origin.y = hit.maxY + 2 }
+        tags.append(t)
+        NSColor(srgbRed: 14 / 255, green: 14 / 255, blue: 18 / 255, alpha: 0.88).setFill()
+        NSBezierPath(roundedRect: t, xRadius: 5, yRadius: 5).fill()
+        (text as NSString).draw(in: t.insetBy(dx: 4, dy: 2), withAttributes: at)
+    }
+
     /// Draws in a flipped view, stepping the sweep by the time since the last frame (one turn in 3 s).
-    func draw(in r: NSRect, engine e: Engine, pairing: Bool, center label: String) {
+    func draw(in r: NSRect, engine e: Engine?, pairing: Bool, center label: String, demo: [RadarBlip]? = nil) {
         let dt = CGFloat(min(0.1, Date().timeIntervalSince(lastFrame)))
         lastFrame = Date()
         let a0 = angle
         angle += dt * 2 * .pi / 3
-        let all = blips(e, pairing: pairing)
+        let all = blips(demo ?? e?.radar(pairing: pairing) ?? [], pairing: pairing)
         for b in all where !b.away {
             let d = (b.a - a0).truncatingRemainder(dividingBy: 2 * .pi)
             if (d < 0 ? d + 2 * .pi : d) <= angle - a0 { lit[b.key] = Date() }
         }
         if angle > 2 * .pi * 1000 { angle = angle.truncatingRemainder(dividingBy: 2 * .pi) }
 
-        drawSweep(in: r, angle: angle)
+        drawSweep(in: r, angle: angle, pairing: pairing)
         let white = NSColor.white
         let c = NSPoint(x: r.midX, y: r.midY), R = min(r.width, r.height) / 2 - 6
-        (label as NSString).draw(at: NSPoint(x: c.x - 18, y: c.y + 6),
-                                 withAttributes: [.font: NSFont.systemFont(ofSize: 10), .foregroundColor: white.withAlphaComponent(0.55)])
+        var tags: [NSRect] = []
+        if pairing {
+            tag(label, x: c.x, y: c.y + 8, side: 0, color: white, in: r, &tags)
+        } else {
+            (label as NSString).draw(at: NSPoint(x: c.x - 18, y: c.y + 6),
+                                     withAttributes: [.font: NSFont.systemFont(ofSize: 10), .foregroundColor: white.withAlphaComponent(0.55)])
+        }
         for b in all {
             let p = NSPoint(x: c.x + R * b.r * cos(b.a), y: c.y + R * b.r * sin(b.a))
             let age = lit[b.key].map { Date().timeIntervalSince($0) } ?? 99
-            let k = (b.away ? 0.25 : max(0.2, 1 - CGFloat(age) / 2.6)) * b.cap
+            var k = (b.away ? 0.25 : max(0.2, 1 - CGFloat(age) / 2.6)) * b.cap
+            if pairing { k = b.away ? 0.5 : b.cap < 1 ? 0.6 : 1 }        // steady dots
             (b.away ? white : b.color).withAlphaComponent(k).setFill()
             NSBezierPath(ovalIn: NSRect(x: p.x - 4.5, y: p.y - 4.5, width: 9, height: 9)).fill()
             if !b.away && age < 0.4 && b.cap == 1 {                       // a ring flares as the beam passes
                 let g = 4.5 + CGFloat(age) * 22
                 b.color.withAlphaComponent(0.5 * (1 - CGFloat(age) / 0.4)).setStroke()
                 NSBezierPath(ovalIn: NSRect(x: p.x - g, y: p.y - g, width: 2 * g, height: 2 * g)).stroke()
+            }
+            if pairing {
+                tag(b.away ? "\(b.label): away" : b.label, x: p.x, y: p.y, side: 10,
+                    color: b.cap == 1 ? Self.amber : b.away ? NSColor(white: 0.75, alpha: 1) : white, in: r, &tags)
+                continue
             }
             let text = (b.away ? "\(b.label): away" : b.label) as NSString
             let la: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 11),
@@ -1057,6 +1090,7 @@ final class ClipRadarSweepSnapshot: NSView {
 final class ClipRadarView: NSView {
     weak var engine: Engine?
     var pairing = false
+    var demo: [RadarBlip]?                          // made-up machines, for the build's snapshots
     private let radar = ClipRadar()
     private var timer: Timer?
     override var isFlipped: Bool { true }
@@ -1075,8 +1109,8 @@ final class ClipRadarView: NSView {
     }
 
     override func draw(_ dirty: NSRect) {
-        guard let e = engine else { return }
-        radar.draw(in: bounds, engine: e, pairing: pairing, center: "this Mac")
+        guard engine != nil || demo != nil else { return }
+        radar.draw(in: bounds, engine: engine, pairing: pairing, center: "this Mac", demo: demo)
     }
 }
 
@@ -1084,10 +1118,11 @@ final class ClipRadarView: NSView {
 /// second or two, and let go together. It reads keys only while it is in front, so it needs no keyboard permission.
 /// Below the radar, the code fallback for machines that aren't side by side.
 final class ClipHoldWindow: NSObject, NSWindowDelegate {
-    private let engine: Engine
+    private let engine: Engine?          // nil: the build's snapshot, with made-up machines
     private let changed: () -> Void
     private let win: NSWindow
     private let ready = NSTextField(wrappingLabelWithString: "")
+    private let code = NSTextField(labelWithString: "")
     private let result = NSTextField(wrappingLabelWithString: "")
     private let tracker = Hold.Tracker()
     /// The numeric keypad's digits (kVK_ANSI_Keypad0 to 9): they don't count, so the window says so.
@@ -1101,7 +1136,7 @@ final class ClipHoldWindow: NSObject, NSWindowDelegate {
     @objc private func showCode() { onShowCode?() }
     @objc private func typeCode() { onTypeCode?() }
 
-    init(engine: Engine, changed: @escaping () -> Void) {
+    init(engine: Engine?, changed: @escaping () -> Void) {
         self.engine = engine
         self.changed = changed
         win = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 440, height: 540), styleMask: [.titled, .closable],
@@ -1110,14 +1145,17 @@ final class ClipHoldWindow: NSObject, NSWindowDelegate {
         win.title = "Pair"
         win.isReleasedWhenClosed = false
         win.delegate = self
-        let head = NSTextField(labelWithString: "Open Pair on both machines and put them side by side.")
-        head.font = .boldSystemFont(ofSize: 14)
+        let head = NSTextField(wrappingLabelWithString: "Open Pair on both machines and put them side by side.")
+        head.font = .boldSystemFont(ofSize: 16)
         // December 2026: one line and the radar; the number keys are drawn on the phone only.
         let steps = NSTextField(wrappingLabelWithString: "Press the same two number keys on both, say 3 and 7. Hold a second or two, then let go together.")
-        ready.textColor = .secondaryLabelColor
-        result.font = .boldSystemFont(ofSize: 13)
-        let other = NSTextField(labelWithString: "Machines not side by side? Use a code instead:")
-        other.textColor = .secondaryLabelColor
+        steps.font = .systemFont(ofSize: 14)
+        ready.font = .systemFont(ofSize: 14, weight: .medium)
+        code.font = .systemFont(ofSize: 20, weight: .semibold)
+        code.isHidden = true
+        result.font = .boldSystemFont(ofSize: 14)
+        let other = NSTextField(labelWithString: "Not side by side? Use a code instead:")
+        other.font = .systemFont(ofSize: 14)
         let show = NSButton(title: "Show a Code", target: self, action: #selector(showCode))
         let type = NSButton(title: "Type a Code…", target: self, action: #selector(typeCode))
         let codes = NSStackView(views: [show, type])
@@ -1130,12 +1168,12 @@ final class ClipHoldWindow: NSObject, NSWindowDelegate {
         radarBox.layer?.cornerRadius = 8
         radarBox.translatesAutoresizingMaskIntoConstraints = false
         radarBox.addSubview(radar)
-        NSLayoutConstraint.activate([radarBox.widthAnchor.constraint(equalToConstant: 400), radarBox.heightAnchor.constraint(equalToConstant: 220),
+        NSLayoutConstraint.activate([radarBox.widthAnchor.constraint(equalToConstant: 460), radarBox.heightAnchor.constraint(equalToConstant: 250),
                                      radar.leadingAnchor.constraint(equalTo: radarBox.leadingAnchor, constant: 8),
                                      radar.trailingAnchor.constraint(equalTo: radarBox.trailingAnchor, constant: -8),
                                      radar.topAnchor.constraint(equalTo: radarBox.topAnchor, constant: 8),
                                      radar.bottomAnchor.constraint(equalTo: radarBox.bottomAnchor, constant: -8)])
-        let stack = NSStackView(views: [head, steps, radarBox, ready, result, other, codes])
+        let stack = NSStackView(views: [head, steps, radarBox, ready, code, result, other, codes])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 12
@@ -1145,9 +1183,19 @@ final class ClipHoldWindow: NSObject, NSWindowDelegate {
         v.addSubview(stack)
         NSLayoutConstraint.activate([stack.leadingAnchor.constraint(equalTo: v.leadingAnchor), stack.trailingAnchor.constraint(equalTo: v.trailingAnchor),
                                      stack.topAnchor.constraint(equalTo: v.topAnchor), stack.bottomAnchor.constraint(equalTo: v.bottomAnchor),
-                                     steps.widthAnchor.constraint(equalToConstant: 400), result.widthAnchor.constraint(equalToConstant: 400),
-                                     ready.widthAnchor.constraint(equalToConstant: 400)])
+                                     head.widthAnchor.constraint(equalToConstant: 460), steps.widthAnchor.constraint(equalToConstant: 460), result.widthAnchor.constraint(equalToConstant: 460),
+                                     ready.widthAnchor.constraint(equalToConstant: 460)])
         win.contentView = v
+        guard let engine else {
+            radar.demo = [RadarBlip(key: "a", label: "ready to pair", radius: 0.5, kind: "ready", link: "network"),
+                          RadarBlip(key: "pc", label: "SHOP-PC", radius: 0.62, kind: "member", link: "network"),
+                          RadarBlip(key: "moto", label: "moto g stylus 5G - 2024", radius: 0.94, kind: "member", link: nil)]
+            ready.stringValue = "1 other machine is ready."
+            code.stringValue = "Your code: 4821 7730   (118 s left)"
+            code.isHidden = false
+            result.stringValue = "Didn't match: press the same two keys on both and let go together. 2 tries left."
+            return
+        }
         engine.openHold()
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self] ev in
             guard let self, ev.window === self.win else { return ev }
@@ -1164,24 +1212,50 @@ final class ClipHoldWindow: NSObject, NSWindowDelegate {
         front()
     }
 
+    /// The window's contents as a PNG (`--snapshot-settings`, a layout check in CI).
+    static func snapshot(to dir: String) {
+        let w = ClipHoldWindow(engine: nil) {}
+        guard let v = w.win.contentView else { return }
+        for (name, look) in [("pair_light", NSAppearance.Name.aqua), ("pair_dark", .darkAqua)] {
+            w.win.appearance = NSAppearance(named: look)
+            w.win.setContentSize(v.fittingSize)
+            w.win.backgroundColor = .windowBackgroundColor
+            v.layoutSubtreeIfNeeded()
+            guard let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { continue }
+            v.effectiveAppearance.performAsCurrentDrawingAppearance {
+                NSGraphicsContext.saveGraphicsState()
+                NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+                NSColor.windowBackgroundColor.setFill()
+                v.bounds.fill()
+                NSGraphicsContext.restoreGraphicsState()
+            }
+            v.cacheDisplay(in: v.bounds, to: rep)
+            try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: dir).appendingPathComponent(name + ".png"))
+            print("pairing snapshot", name, Int(v.bounds.width), "x", Int(v.bounds.height))
+        }
+    }
+
     func front() {
         NSApp.activate(ignoringOtherApps: true)
         win.makeKeyAndOrderFront(nil)
     }
 
     private func tick() {
+        guard let engine else { return }
         let n = engine.holdReady().count
         var t = n == 0 ? "Waiting for the other machine to open its pairing screen…"
             : n == 1 ? "1 other machine is ready." : "\(n) other machines are ready: close all but one."
         if let inv = engine.inviteOpen() {
-            t += "\nYour code: \(inv.code.prefix(4)) \(inv.code.suffix(4)) (\(Int(inv.until - now())) s left). Type it on the other machine."
-        }
+            t = "Type this code on the other machine."
+            code.stringValue = "Your code: \(inv.code.prefix(4)) \(inv.code.suffix(4))   (\(Int(inv.until - now())) s left)"
+            code.isHidden = false
+        } else { code.isHidden = true }
         if ready.stringValue != t { ready.stringValue = t }
     }
 
     private func release(_ keys: [Int], _ ms: Int) {
         result.stringValue = "Pairing…"
-        engine.holdRelease(keys: keys, ms: ms) { [weak self] r, note in
+        engine?.holdRelease(keys: keys, ms: ms) { [weak self] r, note in
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.result.stringValue = r == "paired" ? "Paired with \(note)." : note
@@ -1198,7 +1272,7 @@ final class ClipHoldWindow: NSObject, NSWindowDelegate {
         timer?.invalidate()
         if let m = monitor { NSEvent.removeMonitor(m) }
         monitor = nil
-        engine.closeHold()
+        engine?.closeHold()
         changed()
     }
 }
