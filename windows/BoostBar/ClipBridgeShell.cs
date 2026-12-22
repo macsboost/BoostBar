@@ -771,50 +771,15 @@ namespace ClipBridge
         }
     }
 
-    /// The number row on the pairing screen (December 2026): the ten number keys drawn like the phone's, lighting up the
-    /// ones held on this keyboard; any other key held (desktop to desktop any two keys work) shows as an extra key.
-    sealed class HoldKeysRow : Control
-    {
-        static readonly (int Scan, string Label)[] Digits = { (0x02, "1"), (0x03, "2"), (0x04, "3"), (0x05, "4"), (0x06, "5"), (0x07, "6"), (0x08, "7"), (0x09, "8"), (0x0A, "9"), (0x0B, "0") };
-        public readonly SortedDictionary<int, string> Held = new SortedDictionary<int, string>();
-        public HoldKeysRow() { DoubleBuffered = true; }
-        public void Set(int scan, string label) { if (label == null) Held.Remove(scan); else Held[scan] = label; Invalidate(); }
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            var g = e.Graphics; g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-            float s = DeviceDpi / 96f, cap = 32 * s, gap = 5 * s, h = Height - 2, x = 1;
-            var amber = Color.FromArgb(255, 179, 0);
-            using var font = new Font("Segoe UI Semibold", 11f);
-            void Cap(string label, bool lit)
-            {
-                var r = new RectangleF(x, 1, cap, h);
-                using var path = new System.Drawing.Drawing2D.GraphicsPath();
-                float d = 10 * s;
-                path.AddArc(r.X, r.Y, d, d, 180, 90); path.AddArc(r.Right - d, r.Y, d, d, 270, 90);
-                path.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90); path.AddArc(r.X, r.Bottom - d, d, d, 90, 90); path.CloseFigure();
-                using (var b = new SolidBrush(lit ? amber : Color.FromArgb(232, 232, 236))) g.FillPath(b, path);
-                using (var p = new Pen(lit ? Color.FromArgb(200, 140, 0) : Color.FromArgb(190, 190, 196))) g.DrawPath(p, path);
-                TextRenderer.DrawText(g, label, font, Rectangle.Round(r), lit ? Color.Black : Color.FromArgb(40, 40, 44),
-                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
-                x += cap + gap;
-            }
-            foreach (var d in Digits) Cap(d.Label, Held.ContainsKey(d.Scan));
-            var extra = Held.Where(k => !Digits.Any(d => d.Scan == k.Key)).Take(2).ToList();
-            if (extra.Count > 0) x += 8 * s;
-            foreach (var k in extra) Cap(k.Value, true);
-        }
-    }
-
     /// The pairing screen for pairing by holding keys. It reads keys only while it is in front.
     sealed class HoldForm : Form, IMessageFilter
     {
         readonly Engine engine;
         readonly Action changed;
-        readonly RadarControl radar = new RadarControl { Left = 20, Top = 178, Width = 420, Height = 230 };
-        readonly Label ready = new Label { AutoSize = false, Left = 20, Top = 416, Width = 420, Height = 40, ForeColor = SystemColors.GrayText };
-        readonly Label result = new Label { AutoSize = false, Left = 20, Top = 458, Width = 420, Height = 40, Font = new Font("Segoe UI Semibold", 10f) };
+        readonly RadarControl radar = new RadarControl { Left = 20, Top = 92, Width = 420, Height = 230 };
+        readonly Label ready = new Label { AutoSize = false, Left = 20, Top = 330, Width = 420, Height = 40, ForeColor = SystemColors.GrayText };
+        readonly Label result = new Label { AutoSize = false, Left = 20, Top = 372, Width = 420, Height = 40, Font = new Font("Segoe UI Semibold", 10f) };
         readonly Hold.Tracker tracker = new Hold.Tracker();
-        readonly HoldKeysRow keys = new HoldKeysRow { Left = 20, Top = 112, Width = 420, Height = 38 };
         readonly Stopwatch clock = Stopwatch.StartNew();
         readonly Timer timer = new Timer { Interval = 500 };
 
@@ -822,21 +787,16 @@ namespace ClipBridge
         {
             engine = e; this.changed = changed;
             Text = "Add a machine"; FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = MinimizeBox = false;
-            StartPosition = FormStartPosition.CenterScreen; AutoScaleMode = AutoScaleMode.Dpi; ClientSize = new Size(460, 586);
+            StartPosition = FormStartPosition.CenterScreen; AutoScaleMode = AutoScaleMode.Dpi; ClientSize = new Size(460, 500);
             Font = new Font("Segoe UI", 9.5f);
             Controls.Add(new Label { Text = "Open Pair on both machines and put them side by side.", Left = 20, Top = 16, Width = 420, Height = 24, Font = new Font("Segoe UI Semibold", 11f) });
-            // December 2026: number keys first, as the phone shows only those; any two keys still work between computers.
-            Controls.Add(new Label { Text = "Pick two number keys on the top row, say 3 and 7 (not the keypad at the side). Press them on both machines "
-                + "at the same moment, hold a second or two, then let go of both together. On a phone, tap the same two numbers on its screen.",
-                Left = 20, Top = 46, Width = 420, Height = 64 });
-            Controls.Add(keys);
-            Controls.Add(new Label { Text = "Between two computers any two keys work, letters too.", Left = 20, Top = 154, Width = 420, Height = 20,
-                ForeColor = SystemColors.GrayText, Font = new Font("Segoe UI", 8.5f) });
+            // December 2026: one line and the radar; the number keys are drawn on the phone only.
+            Controls.Add(new Label { Text = "Press the same two number keys on both, say 3 and 7. Hold a second or two, then let go together.", Left = 20, Top = 44, Width = 420, Height = 40 });
             radar.Painter.Engine = e; radar.Painter.Pairing = true;   // what's in range: pairing screens and codes bright, members dim
             Controls.Add(radar); Controls.Add(ready); Controls.Add(result);
-            Controls.Add(new Label { Text = "Machines not side by side? Use a code instead:", Left = 20, Top = 506, Width = 420, Height = 20, ForeColor = SystemColors.GrayText });
-            var sc = new Button { Text = "Show a code", Left = 20, Top = 530, Width = 130, Height = 28 };
-            var tc = new Button { Text = "Type a code...", Left = 158, Top = 530, Width = 130, Height = 28 };
+            Controls.Add(new Label { Text = "Machines not side by side? Use a code instead:", Left = 20, Top = 420, Width = 420, Height = 20, ForeColor = SystemColors.GrayText });
+            var sc = new Button { Text = "Show a code", Left = 20, Top = 444, Width = 130, Height = 28 };
+            var tc = new Button { Text = "Type a code...", Left = 158, Top = 444, Width = 130, Height = 28 };
             sc.Click += (s, a) => showCode(); tc.Click += (s, a) => typeCode();
             Controls.Add(sc); Controls.Add(tc);
             engine.OpenHold();
@@ -868,15 +828,9 @@ namespace ClipBridge
             if (m.Msg == WM_KEYDOWN || m.Msg == WM_SYSKEYDOWN)
             {
                 if (keypad) result.Text = "Use the number keys on the top row, not the keypad.";
-                else if ((lp & (1L << 30)) == 0 && (lp & (1 << 24)) == 0)                       // first press, not an extended key
-                    keys.Set(scan, vk == 0x20 ? "␣" : (vk >= 0x30 && vk <= 0x39) || (vk >= 0x41 && vk <= 0x5A) ? ((char)vk).ToString() : "•");
                 tracker.KeyDown(scan, t);
             }
-            else
-            {
-                keys.Set(scan, null);
-                var got = tracker.KeyUp(scan, t); if (got != null) Release(got.Item1, got.Item2);
-            }
+            else { var got = tracker.KeyUp(scan, t); if (got != null) Release(got.Item1, got.Item2); }
             return true;                                         // swallowed
         }
 

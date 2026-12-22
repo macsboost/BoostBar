@@ -1157,7 +1157,8 @@ final class HoldWindow: NSObject, NSWindowDelegate {
     private let ready = NSTextField(wrappingLabelWithString: "")
     private let result = NSTextField(wrappingLabelWithString: "")
     private let tracker = Hold.Tracker()
-    private let keys = HoldKeysView()
+    /// The numeric keypad's digits (kVK_ANSI_Keypad0 to 9): they don't count, so the window says so.
+    private static let keypad: Set<UInt16> = [0x52, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5B, 0x5C]
     private let radar = RadarView()
     private var monitor: Any?
     private var timer: Timer?
@@ -1178,14 +1179,8 @@ final class HoldWindow: NSObject, NSWindowDelegate {
         win.delegate = self
         let head = NSTextField(labelWithString: "Open Add a Machine on both machines and put them side by side.")
         head.font = .boldSystemFont(ofSize: 14)
-        // December 2026: number keys first, as the phone shows only those; any two keys still work between computers.
-        let steps = NSTextField(wrappingLabelWithString: "Pick two number keys on the top row, say 3 and 7 (not the keypad at the side). "
-            + "Press them on both machines at the same moment, hold a second or two, then let go of both together. "
-            + "On a phone, tap the same two numbers on its screen.")
-        keys.translatesAutoresizingMaskIntoConstraints = false
-        let anyKeys = NSTextField(wrappingLabelWithString: "Between two computers any two keys work, letters too.")
-        anyKeys.textColor = .secondaryLabelColor
-        anyKeys.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        // December 2026: one line and the radar; the number keys are drawn on the phone only.
+        let steps = NSTextField(wrappingLabelWithString: "Press the same two number keys on both, say 3 and 7. Hold a second or two, then let go together.")
         ready.textColor = .secondaryLabelColor
         result.font = .boldSystemFont(ofSize: 13)
         let other = NSTextField(labelWithString: "Machines not side by side? Use a code instead:")
@@ -1207,7 +1202,7 @@ final class HoldWindow: NSObject, NSWindowDelegate {
                                      radar.trailingAnchor.constraint(equalTo: radarBox.trailingAnchor, constant: -8),
                                      radar.topAnchor.constraint(equalTo: radarBox.topAnchor, constant: 8),
                                      radar.bottomAnchor.constraint(equalTo: radarBox.bottomAnchor, constant: -8)])
-        let stack = NSStackView(views: [head, steps, keys, anyKeys, radarBox, ready, result, other, codes])
+        let stack = NSStackView(views: [head, steps, radarBox, ready, result, other, codes])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 12
@@ -1223,19 +1218,10 @@ final class HoldWindow: NSObject, NSWindowDelegate {
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self] ev in
             guard let self, ev.window === self.win else { return ev }
             let code = Hold.scan(mac: ev.keyCode)
-            if ev.type == .keyDown, HoldKeysView.macKeypad.contains(ev.keyCode) {
-                self.result.stringValue = "Use the number keys on the top row, not the keypad."
-            }
             if ev.type == .keyDown {
-                if !ev.isARepeat, !HoldKeysView.macKeypad.contains(ev.keyCode) {
-                    self.keys.held[code] = (ev.charactersIgnoringModifiers ?? "?").uppercased().trimmingCharacters(in: .whitespaces).isEmpty
-                        ? "␣" : (ev.charactersIgnoringModifiers ?? "?").uppercased()
-                }
+                if Self.keypad.contains(ev.keyCode) { self.result.stringValue = "Use the number keys on the top row, not the keypad." }
                 self.tracker.keyDown(code, ev.timestamp)
-            } else {
-                self.keys.held[code] = nil
-                if let got = self.tracker.keyUp(code, ev.timestamp) { self.release(got.0, got.1) }
-            }
+            } else if let got = self.tracker.keyUp(code, ev.timestamp) { self.release(got.0, got.1) }
             return nil                                       // swallowed: no beep
         }
         timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.tick() }

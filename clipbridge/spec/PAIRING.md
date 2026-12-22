@@ -48,8 +48,7 @@ An implementation MUST:
 - Never reveal which part of a miss was wrong (keys or timing); it cannot know, and it must not try to find out.
 - Show what is in range. The reference apps draw a radar: machines on a pairing screen or showing a code in amber,
   machines already in the group very dim, distance from the last ping or the Bluetooth signal strength.
-- Suggest **number keys** (top row) in its instructions, since a phone offers only those, and SHOULD show which keys
-  are held on this machine (the reference apps draw the number row and light up the held keys).
+- Suggest **number keys** (top row) in its instructions, since a phone offers only those.
 - Offer code pairing on the same screen ("Show a code", "Type a code") for machines that are not side by side.
 
 ### 1.3 Which keys count
