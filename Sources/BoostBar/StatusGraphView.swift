@@ -221,12 +221,10 @@ final class StatusGraphView: NSView {
     private static let linkIconWidth: CGFloat = 13
     var downText = "0.0 KB/s"
     var awake: AwakeState = .normal
-    /// Bloodshot eyes already say "keeping awake", so the yellow dot can go.
-    var eyesShowAwake = false
     private var showsAwakeDot: Bool {
         switch awake {
         case .normal: return false
-        case .keepAwake: return !(eyesShowAwake && showEyes)
+        case .keepAwake: return !showEyes   // the bloodshot eyes already say it
         case .lidAwake: return true   // orange dot = lid-closed mode, which the eyes can't show
         }
     }

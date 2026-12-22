@@ -785,8 +785,6 @@ namespace BoostBar
             p.Check("Allow cross-eyed (each eye follows the pointer on its own)", () => Prefs.AllowCrossEye, v => Prefs.AllowCrossEye = v);
             p.Check("Lazy (they take their time following the pointer)", () => Prefs.LazyEyes, v => Prefs.LazyEyes = v);
             p.Header("Looks");
-            p.Check("Bloodshot", () => Prefs.Bloodshot, v => Prefs.Bloodshot = v);
-            p.Check("Bloodshot while keeping the PC awake", () => Prefs.BloodshotAwake, v => Prefs.BloodshotAwake = v);
             p.Check("Pirate eyepatch", () => Prefs.Pirate, v => Prefs.Pirate = v);
             p.Popup("Lashes", new[] { "None", "Natural", "Fake" }, () => Prefs.Lashes, i => Prefs.Lashes = i);
             p.Popup("Santa hat", new[] { "Auto (in December)", "On", "Off" }, () => Prefs.SantaHat, i => Prefs.SantaHat = i);

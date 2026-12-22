@@ -56,8 +56,8 @@ Most Linux desktops don't let an app draw inside the top bar or the taskbar, so 
 window that floats above the others (on GNOME 46, the extension below puts it in the top bar instead). Drag the
 floating bar anywhere, click it for the menu, and point at a piece for its chart:
 
-- googly eyes that watch the pointer, with moods (bloodshot when the CPU is busy, sleepy when nothing is
-  happening) and a Santa hat in December
+- googly eyes that watch the pointer, bloodshot whenever Keep Awake is on, with moods (sweating when the
+  CPU is busy, sleepy when nothing is happening) and a Santa hat in December
 - network (a graph, a slim bar or numbers; upload above the line, download below)
 - disk lights (reading, writing)
 - battery (laptops)

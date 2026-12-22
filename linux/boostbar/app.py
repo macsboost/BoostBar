@@ -728,6 +728,7 @@ class App(Gtk.Application):
         self.sync_menu()
         self.bar.relayout()
         self.redraw()
+        self.emit_readings()                # the top bar's eyes go bloodshot (or clear up) at once
 
     def update_readouts(self):
         s = self.state
@@ -914,6 +915,7 @@ class App(Gtk.Application):
             self.sync_menu()
             self.bar.relayout()
             self.redraw()
+            self.emit_readings()
             self.toast.show('Keep Awake ON' if on else 'Keep Awake OFF', corner, rect)
         elif action == 'screensaver':
             self.toast.show('Screen saver…', corner, rect)

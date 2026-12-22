@@ -41,8 +41,6 @@ enum Prefs {
         static let eyeBlink = "eyeBlink"
         static let segmentOrder = "segmentOrder"
         static let crossEye = "allowCrossEye"
-        static let bloodshot = "bloodshotEyes"
-        static let bloodshotAwake = "bloodshotWhenAwake"
         static let shakeEyes = "dizzyEyesOnShake"
         static let netSplit = "networkGraphPerConnection"
         static let verticalLabels = "verticalLabels"
@@ -160,8 +158,6 @@ enum Prefs {
             K.googly: true,
             K.eyeBlink: true,
             K.crossEye: true,
-            K.bloodshot: false,
-            K.bloodshotAwake: true,
             K.shakeEyes: true,
             K.netSplit: true,
             K.pirate: false,
@@ -293,7 +289,6 @@ enum Prefs {
     static var lazyEyes: Bool { get { bool(K.lazyEyes) } set { set(newValue, K.lazyEyes) } }
     static var eyeBlink: Bool { get { bool(K.eyeBlink) } set { set(newValue, K.eyeBlink) } }
     /// Each eye aims at the pointer on its own, so they cross when it's between them.
-    static var bloodshot: Bool { get { bool(K.bloodshot) } set { set(newValue, K.bloodshot) } }
     /// The single-bar style's own colour for a meter ("cpu", "gpu", "memory"); nil = automatic.
     static func barColor(_ meter: String) -> NSColor? { tint("\(meter)BarColor") }
     static func setBarColor(_ meter: String, _ c: NSColor?) {
@@ -326,7 +321,6 @@ enum Prefs {
     static var verticalLabels: Bool { get { bool(K.verticalLabels) } set { set(newValue, K.verticalLabels) } }
     static var netSplit: Bool { get { bool(K.netSplit) } set { set(newValue, K.netSplit) } }
     static var shakeEyes: Bool { get { bool(K.shakeEyes) } set { set(newValue, K.shakeEyes) } }
-    static var bloodshotAwake: Bool { get { bool(K.bloodshotAwake) } set { set(newValue, K.bloodshotAwake) } }
     static var cornerAwake: Corner {
         get { Corner(rawValue: d.integer(forKey: K.cornerAwake)) ?? .none }
         set { d.set(newValue.rawValue, forKey: K.cornerAwake) }

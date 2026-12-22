@@ -1265,8 +1265,6 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
                     enabled: { !Prefs.singleEye })
             p.check("Lazy (they take their time following the pointer)", get: { Prefs.lazyEyes }, set: { Prefs.lazyEyes = $0; app.applySettings() })
             p.header("Looks")
-            p.check("Bloodshot", get: { Prefs.bloodshot }, set: { Prefs.bloodshot = $0; app.applySettings() })
-            p.check("Bloodshot while keeping the Mac awake", get: { Prefs.bloodshotAwake }, set: { Prefs.bloodshotAwake = $0; app.applySettings() })
             p.check("Pirate eyepatch", get: { Prefs.pirate }, set: { Prefs.pirate = $0; app.applySettings() },
                     enabled: { !Prefs.singleEye })
             p.popup("Lashes", items: ["None", "Natural", "Fake"], get: { Prefs.lashes }, set: { Prefs.lashes = $0; app.applySettings() })
