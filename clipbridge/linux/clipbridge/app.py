@@ -333,15 +333,14 @@ class HoldWindow:
         from . import hold as H
         self.shell, self.e, self.H = shell, shell.e, H
         self.tracker = H.Tracker()
-        name = getattr(shell, "pair_name", "Add a machine")       # BoostBar calls it Pair
-        self.win = Gtk.Window(title=name)
+        self.win = Gtk.Window(title="Pair")
         self.win.set_default_size(460, 520)
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin=20)
         self.win.add(box)
         steps = Gtk.Label(xalign=0)
         steps.set_line_wrap(True)
         # December 2026: one line and the radar; the number keys are drawn on the phone only.
-        steps.set_markup(f"<b>Open {name} on both machines and put them side by side.</b>\n\nPress the same two number "
+        steps.set_markup("<b>Open Pair on both machines and put them side by side.</b>\n\nPress the same two number "
                          "keys on both, say 3 and 7. Hold a second or two, then let go together.")
         box.pack_start(steps, False, False, 0)
         self.radar = Radar(self.e, pairing=True)        # 0.4.21: what's in range: pairing screens and codes bright
@@ -678,6 +677,8 @@ class Clipboard:
 
 
 class Shell:
+    has_pause = True        # BoostBar's embedded shell sets it off
+
     def __init__(self, store, config_dir, transports):
         self.cache = os.path.join(config_dir, "icons")
         os.makedirs(self.cache, exist_ok=True)
@@ -773,9 +774,14 @@ class Shell:
         e = self.e
         self.status = Gtk.Label(xalign=0)
         self.status.set_line_wrap(True)
+        # December 2026: Pair is the one thing to find here: first, big, in the theme's highlight colour. BoostBar's own
+        # Enable ClipBridge is the on/off there, so only the standalone app has Pause.
+        pair = button("Pair", self._hold)
+        pair.get_style_context().add_class("suggested-action")
+        pair.set_size_request(140, 38)
         self.pause = check("Pause ClipBridge", e.store.get("paused"), lambda on: (e.store.set("paused", on), self.state_changed()))
-        card("Status", self.status, self.pause,
-             row(button("Add a machine...", self._hold), button("Speed test...", self._speed_test)))
+        card("Status", row(pair), note("Put the other machine next to this one and press Pair on both."), self.status,
+             *([self.pause] if self.has_pause else []), row(button("Speed test...", self._speed_test)))
         self.machines = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         self._machines_key = None
         card("Machines", self.machines)
@@ -823,7 +829,7 @@ class Shell:
         for c in self.machines.get_children():
             self.machines.remove(c)
         if not kinds:
-            l = Gtk.Label(label="No machines yet. Choose Add a machine above." if not e.group
+            l = Gtk.Label(label="No machines yet. Press Pair above." if not e.group
                           else "No other machines in the group yet.", xalign=0)
             self.machines.pack_start(l, False, False, 0)
         for mid, name, ble, net in kinds:
@@ -862,7 +868,7 @@ class Shell:
         self.ind.set_status(AppIndicator.IndicatorStatus.ACTIVE)
         m = Gtk.Menu()
         for label, fn in (("ClipBridge settings...", lambda *a: self.win.present()),
-                          ("Add a machine...", lambda *a: self._hold()),
+                          ("Pair...", lambda *a: self._hold()),
                           ("Pause / resume", lambda *a: self.pause.set_active(not self.pause.get_active())),
                           ("Quit", lambda *a: Gtk.main_quit())):
             it = Gtk.MenuItem(label=label)
@@ -919,7 +925,7 @@ class Shell:
             elif getattr(self, "_auto_opened", False) and not tr and not show:
                 self._auto_opened = False
                 self.win.hide()
-        head = {"off": "Off: no machines yet. Choose Add a machine to pair one.",
+        head = {"off": "On, no machines yet. Press Pair to add one.",
                 "paused": "Paused: copies stay on this machine.", "alone": "On. No other machine is reachable right now.",
                 "ready": "On."}[st]
         inv = e.invite_open()
