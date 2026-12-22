@@ -258,7 +258,7 @@ class Radar(Gtk.DrawingArea):
             spots = [at(x + side, y - h / 2)] if x + side + w <= W - 4 else []
             if x - side - w >= 4:
                 spots.append(at(x - side - w, y - h / 2))
-            spots += [at(x - w / 2, y + 8), at(x - w / 2, y - 8 - h)]
+            spots += [at(sx, sy) for sy in (y + 8, y - 8 - h) for sx in (x - w / 2, x - 14, x + 14 - w)]
         free = [p for p in spots if not hits(*p)]
         if side == 0 and not free:
             return                           # this machine's own name: only where there's room

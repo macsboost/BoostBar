@@ -231,8 +231,9 @@ final class RadarView: NSView {
         } else {
             if x + side + w <= r.maxX - 4 { spots.append(place(x + side, y - h / 2)) }
             if x - side - w >= r.minX + 4 { spots.append(place(x - side - w, y - h / 2)) }
-            spots.append(place(x - w / 2, y + 8))
-            spots.append(place(x - w / 2, y - 8 - h))
+            for sy in [y + 8, y - 8 - h] {
+                for sx in [x - w / 2, x - 14, x + 14 - w] { spots.append(place(sx, sy)) }
+            }
         }
         var t = spots[0]
         if let free = spots.first(where: { s in !tags.contains { $0.intersects(s) } }) {

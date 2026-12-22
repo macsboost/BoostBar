@@ -665,7 +665,7 @@ namespace ClipBridge
             {
                 if (x + side + w <= r.Right - 4) spots.Add(At(x + side, y - h / 2));
                 if (x - side - w >= r.X + 4) spots.Add(At(x - side - w, y - h / 2));
-                spots.Add(At(x - w / 2, y + 8)); spots.Add(At(x - w / 2, y - 8 - h));
+                foreach (var sy in new[] { y + 8, y - 8 - h }) foreach (var sx in new[] { x - w / 2, x - 14, x + 14 - w }) spots.Add(At(sx, sy));
             }
             var t = spots[0]; bool free = false;
             foreach (var c in spots) if (!tags.Any(o => o.IntersectsWith(c))) { t = c; free = true; break; }
