@@ -260,6 +260,8 @@ class Radar(Gtk.DrawingArea):
                 spots.append(at(x - side - w, y - h / 2))
             spots += [at(x - w / 2, y + 8), at(x - w / 2, y - 8 - h)]
         free = [p for p in spots if not hits(*p)]
+        if side == 0 and not free:
+            return                           # this machine's own name: only where there's room
         tx, ty = free[0] if free else spots[0]
         while not free:
             low = [o for o in hits(tx, ty) if o[1] + o[3] + 2 + h <= Ht]
@@ -347,7 +349,6 @@ class Radar(Gtk.DrawingArea):
             # the dots first: no name covers one
             tags = [(cx - 6, cy - 6, 12, 12)] + [(cx + R * b[3] * math.cos(b[2]) - 6, cy + R * b[3] * math.sin(b[2]) - 6, 12, 12)
                                                  for b in self._blips()]
-            self._tag(cr, W, Ht, tags, "this machine", cx, cy + 8, 0, (1, 1, 1))
         for mid, name, a, r, col, cap, away in self._blips():
             x, y = cx + R * r * math.cos(a), cy + R * r * math.sin(a)
             age = now - self.lit.get(mid, -99)
@@ -370,6 +371,7 @@ class Radar(Gtk.DrawingArea):
             self._text(cr, x + 8 if x + 8 + lw < W - 4 else x - 8 - lw, y + 4, label, 11,
                        (0.4 if away else 0.45 + 0.5 * k) * (0.6 if cap < 1 else 1))
         if self.pairing:
+            self._tag(cr, W, Ht, tags, "this machine", cx, cy + 8, 0, (1, 1, 1))
             return
         y = cy + R + 22
         for k_, v in self._stats(None):

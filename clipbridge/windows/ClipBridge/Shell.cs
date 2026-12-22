@@ -669,6 +669,7 @@ namespace ClipBridge
             }
             var t = spots[0]; bool free = false;
             foreach (var c in spots) if (!tags.Any(o => o.IntersectsWith(c))) { t = c; free = true; break; }
+            if (!free && side == 0) return;                    // this machine's own name: only where there's room
             for (int i = 0; !free && i < tags.Count; i++)
                 if (tags[i].IntersectsWith(t) && tags[i].Bottom + 2 + h <= r.Bottom) { t.Y = tags[i].Bottom + 2; i = -1; }
             tags.Add(t);
@@ -708,7 +709,6 @@ namespace ClipBridge
                 tags.Add(new RectangleF(cx - 6, cy - 6, 12, 12));
                 foreach (var d in Blips()) tags.Add(new RectangleF(cx + R * (float)(d.R * Math.Cos(d.A)) - 6, cy + R * (float)(d.R * Math.Sin(d.A)) - 6, 12, 12));
             }
-            if (Pairing) Tag(g, r, tags, CenterLabel, cx, cy + 8, 0, Color.White);
             else using (var b = new SolidBrush(Color.FromArgb(140, 255, 255, 255))) g.DrawString(CenterLabel, SmallFont, b, cx - 18, cy + 6);
             double now = clock.Elapsed.TotalSeconds;
             foreach (var bl in Blips())
@@ -729,6 +729,7 @@ namespace ClipBridge
                 float lx = x + 8 + lw > r.Right - 4 ? x - 8 - lw : x + 8;
                 using (var b = new SolidBrush(Color.FromArgb((int)(255 * (bl.Away ? 0.4 : 0.45 + 0.5 * k) * (bl.Cap < 1 ? 0.6 : 1)), 255, 255, 255))) g.DrawString(label, SmallFont, b, lx, y - 8);
             }
+            if (Pairing) Tag(g, r, tags, CenterLabel, cx, cy + 8, 0, Color.White);
         }
     }
 

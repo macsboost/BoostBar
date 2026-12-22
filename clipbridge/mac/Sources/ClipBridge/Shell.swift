@@ -237,6 +237,8 @@ final class RadarView: NSView {
         var t = spots[0]
         if let free = spots.first(where: { s in !tags.contains { $0.intersects(s) } }) {
             t = free
+        } else if side == 0 {
+            return                                            // this machine's own name: only where there's room
         } else {
             while let hit = tags.first(where: { $0.intersects(t) && $0.maxY + 2 + h <= r.maxY }) { t.origin.y = hit.maxY + 2 }
         }
@@ -289,7 +291,6 @@ final class RadarView: NSView {
             tags = [NSRect(x: c.x - 6, y: c.y - 6, width: 12, height: 12)] + blips().map {
                 NSRect(x: c.x + R * $0.r * cos($0.a) - 6, y: c.y + R * $0.r * sin($0.a) - 6, width: 12, height: 12)
             }
-            tag(centerLabel, x: c.x, y: c.y + 8, side: 0, color: white, in: r, &tags)
         } else {
             (centerLabel as NSString).draw(at: NSPoint(x: c.x - 18, y: c.y + 6),
                                            withAttributes: [.font: NSFont.systemFont(ofSize: 10), .foregroundColor: white.withAlphaComponent(0.55)])
@@ -318,6 +319,7 @@ final class RadarView: NSView {
             let lx = p.x + 8 + lw > r.maxX - 4 ? p.x - 8 - lw : p.x + 8
             label.draw(at: NSPoint(x: lx, y: p.y - 7), withAttributes: la)
         }
+        if pairing { tag(centerLabel, x: c.x, y: c.y + 8, side: 0, color: white, in: r, &tags) }
     }
 }
 
