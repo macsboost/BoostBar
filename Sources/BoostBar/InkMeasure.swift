@@ -103,7 +103,24 @@ enum InkMeasure {
             $0.verticalLabels = true; $0.showNetwork = true; $0.showCPU = true; $0.cpuStyle = 1; $0.showDisks = true
             $0.showThermal = true; $0.showClip = true; $0.showLights = true; $0.showWeather = true; $0.showMemory = true; $0.memoryStyle = 1
             $0.order = [.network, .disks, .cpu, .memory, .thermal, .clipbridge, .weather, .lights]
+        }, view {      // split at the notch with the light switch right after the network (it vanished in 1.3.195)
+            $0.showEyes = true; $0.santaMode = 1; $0.showNetwork = true; $0.showLights = true; $0.showLightSwitch = true; $0.showCPU = true; $0.cpuStyle = 1
+            $0.showMemory = true; $0.memoryStyle = 2; $0.showBattery = true; $0.showBoost = true
+            $0.order = [.eyes, .network, .lights, .cpu, .memory, .battery, .boost]
         }] {
+        // a split bar draws each half on its own: every piece must show when only its own part of the bar is drawn
+        _ = bar.layoutSegments(height: 22)
+        guard bar.extents.count > 1 else { print("FAIL slices: nothing laid out"); exit(1) }
+        for e in bar.extents {
+            let r = bar.rect(of: e.seg)
+            bar.sliceSpan = (e.minX, e.maxX)
+            let shown = ink(bar).map { $0.1[max(0, Int(e.minX * 4))..<min($0.1.count, Int(e.maxX * 4))].contains(true) } ?? false
+            bar.sliceSpan = nil
+            if !shown || r.minX < e.minX - 0.01 || r.maxX > e.maxX + 0.01 {
+                print("FAIL slice: \(e.seg.rawValue) drawn=\(shown) rect \(r.minX)..\(r.maxX), its part of the bar \(e.minX)..\(e.maxX)"); exit(1)
+            }
+        }
+        print("PASS slices: each of \(bar.extents.count) pieces draws on its own")
         if let (_, cols) = ink(bar) {
             var gaps: [String] = []
             var gapValues: [CGFloat] = []

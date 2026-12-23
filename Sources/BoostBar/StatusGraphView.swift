@@ -696,7 +696,9 @@ final class StatusGraphView: NSView {
                     lightSwitchRect = showLightSwitch ? NSRect(x: x, y: 0, width: w, height: h) : .zero
                     let sx = showLightSwitch ? x + w - 1 : x
                     snowSwitchRect = showSnowSwitch ? NSRect(x: sx, y: 0, width: w, height: h) : .zero
-                    lightsRect = lightSwitchRect.union(snowSwitchRect)
+                    // not a plain union: an empty rect still counts as the bar's left end in one
+                    lightsRect = snowSwitchRect.isEmpty ? lightSwitchRect
+                        : lightSwitchRect.isEmpty ? snowSwitchRect : lightSwitchRect.union(snowSwitchRect)
                     x = lightsRect.maxX
                 }
             case .clipbridge:
