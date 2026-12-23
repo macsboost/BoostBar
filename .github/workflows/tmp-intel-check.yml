@@ -16,3 +16,14 @@ jobs:
           lipo -info dist/BoostBar.app/Contents/MacOS/BoostBar
       - run: dist/BoostBar.app/Contents/MacOS/BoostBar --selftest
       - run: dist/BoostBar.app/Contents/MacOS/BoostBar --measure-ink
+      - name: The check must fail on 1.3.195's code
+        run: |
+          python3 - <<'PY'
+          import re
+          p='Sources/BoostBar/StatusGraphView.swift'; s=open(p).read()
+          n=re.sub(r'lightsRect = snowSwitchRect\.isEmpty \? lightSwitchRect\s*: lightSwitchRect\.isEmpty \? snowSwitchRect : ', 'lightsRect = ', s)
+          assert n != s; open(p,'w').write(n)
+          PY
+          SIGN_IDENTITY=- UNIVERSAL=1 ./scripts/build-app.sh "$(tr -d '[:space:]' < VERSION)" > /dev/null
+          if dist/BoostBar.app/Contents/MacOS/BoostBar --measure-ink > old.txt; then echo "NOT CAUGHT"; cat old.txt; exit 1; fi
+          echo "CAUGHT: $(grep FAIL old.txt)"
