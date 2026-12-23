@@ -43,8 +43,10 @@ final class BarSliceView: NSView {
             ctx.clip(to: local)
             ctx.translateBy(x: shift, y: 0)
             m.drawRange = lo...max(lo, hi)
+            m.drawLeadOnly = m.extents.first.map { p.span.maxX <= $0.minX + 0.01 } ?? false
             m.draw(NSRect(x: lo, y: 0, width: max(0, hi - lo), height: bounds.height))
             m.drawRange = nil
+            m.drawLeadOnly = false
             ctx.restoreGState()
         }
     }

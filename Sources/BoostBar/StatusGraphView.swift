@@ -114,6 +114,9 @@ final class StatusGraphView: NSView {
     var onInvalidate: ((NSRect?) -> Void)?
     /// Only what falls in this span is drawn (set while one slice is being painted).
     var drawRange: ClosedRange<CGFloat>?
+    /// Set while a slice draws the strip's lead (the alert badge and the awake dot): the piece after it may be in the
+    /// other half, and its edge (the Santa hat's brim) must not show here.
+    var drawLeadOnly = false
 
     /// Does a module fall in what is being drawn? Counted 3 points wider each side: a module's outline can sit just
     /// outside its rect, and the area AppKit clears for a neighbour's repaint is rounded out to whole pixels, so a
@@ -1057,6 +1060,8 @@ final class StatusGraphView: NSView {
             color.setFill()
             NSBezierPath(ovalIn: NSRect(x: Self.pad + lead, y: mid - 2, width: 4, height: 4)).fill()
         }
+
+        if drawLeadOnly { return }
 
         if !showsAnything {
             drawIdleIcon(x: Self.pad + lead + Self.dotWidth, h: h, label: label)
