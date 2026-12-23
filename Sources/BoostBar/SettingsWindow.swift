@@ -285,7 +285,7 @@ private final class Pane: NSViewController {
         p.target = bx; p.action = #selector(ActionBox.run(_:))
         refreshers.append { [weak p] in
             p?.selectItem(at: get())
-            if let enabled { p?.isEnabled = enabled() }
+            if let enabled { p?.isEnabled = enabled(); (trailing as? NSControl)?.isEnabled = enabled() }
         }
         var views: [NSView] = [l, p]
         if let trailing { views.append(trailing) }
@@ -1665,7 +1665,8 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
         // Sleep & Scrolling: the things BoostBar does to the Mac (the App Store edition has no scroll reversing)
         list.append(Pane(title: SettingsWindow.sleepTab, symbol: "moon.zzz") { p in
             p.header("Keep Awake")
-            p.check("Keep Mac Awake", get: { app.sleep.isPreventing }, set: { on in on ? app.sleep.prevent(for: nil) : app.sleep.allow() })
+            p.check("Keep Mac Awake", get: { app.sleep.isPreventing }, set: { on in if on { app.sleep.prevent(for: nil) } else { app.endKeepAwake() } })
+            let awake = { app.sleep.isPreventing }      // the rest go with it: greyed out while it's off
             p.label(indent: true) {
                 if let u = app.sleep.until { return "Until \(DateFormatter.localizedString(from: u, dateStyle: .none, timeStyle: .short))" }
                 return app.sleep.isPreventing ? "Until you turn it off" : ""
@@ -1673,9 +1674,9 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             var forIndex = 2
             let start = p.makeButton("Start") { app.keepAwake(minutes: AppDelegate.awakeDurations[forIndex].minutes) }
             p.popup("Keep awake for", items: AppDelegate.awakeDurations.map(\.label),
-                    get: { forIndex }, set: { forIndex = $0 }, trailing: start)
-            p.check("Keep the display on too", get: { app.sleep.keepDisplayAwake }, set: { app.setKeepDisplayAwake($0) })
-            p.check("Keep Wi-Fi connected with the lid closed", get: { Prefs.keepWifiLidClosed }, set: { Prefs.keepWifiLidClosed = $0; app.sleep.reapply() })
+                    get: { forIndex }, set: { forIndex = $0 }, trailing: start, enabled: awake)
+            p.check("Keep the display on too", get: { app.sleep.keepDisplayAwake }, set: { app.setKeepDisplayAwake($0) }, enabled: awake)
+            p.check("Keep Wi-Fi connected with the lid closed", get: { Prefs.keepWifiLidClosed }, set: { Prefs.keepWifiLidClosed = $0; app.sleep.reapply() }, enabled: awake)
             #if APPSTORE
             p.note("While Keep Awake is on and the Mac is on its power adapter, closing the lid doesn't put it to sleep, so Wi-Fi and downloads carry on. On battery, macOS still sleeps when the lid closes.", indent: true)
             #else
@@ -1684,9 +1685,9 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             p.note("Keep Awake is also in the BoostBar menu for one-click access.")
             #if !APPSTORE
             p.divider()
-            p.check("Stay awake with the lid closed", get: { app.lidSleepDisabled }, set: { _ in app.toggleLidSleep() })
-            p.note("Runs “pmset -a disablesleep 1” (admin password). Stays on after quitting or restarting until you turn it off. Don’t bag a running Mac with this on.", indent: true)
-            p.check("Toggle lid mode without a password", indent: true, get: { LidSleep.helperInstalled }, set: { _ in app.toggleLidHelper() })
+            p.check("Stay awake with the lid closed", get: { app.lidSleepDisabled }, set: { _ in app.toggleLidSleep() }, enabled: awake)
+            p.note("Runs “pmset -a disablesleep 1” (admin password). Turning off Keep Mac Awake ends this too. It stays on after quitting or restarting until you turn it off. Don’t bag a running Mac with this on.", indent: true)
+            p.check("Toggle lid mode without a password", indent: true, get: { LidSleep.helperInstalled }, set: { _ in app.toggleLidHelper() }, enabled: awake)
             #endif
             p.header("Hot Corners")
             let corners = Corner.allCases.map(\.title)

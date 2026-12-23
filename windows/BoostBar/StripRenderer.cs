@@ -164,7 +164,7 @@ namespace BoostBar
         static Color A(Color c, double a) => Color.FromArgb((int)Math.Max(0, Math.Min(255, c.A * a)), c.R, c.G, c.B);
 
         bool ShowsAwakeDot =>
-            Awake == AwakeState.LidAwake || (Awake == AwakeState.KeepAwake && !ShowEyes)   /* the bloodshot eyes already say it */;
+            Awake != AwakeState.Normal && !ShowEyes   /* the bloodshot eyes already say it */;
         bool ShowsBattery => ShowBattery && Battery != null;
         bool ShowsDisks => ShowDisks && Leds.Count > 0;
         bool ShowsAnything => ShowNetwork || ShowsBattery || ShowsDisks || ShowEyes || ShowCPU || ShowGPU || ShowMemory || ShowBoost || ShowThermal || ShowWeather || ShowLights || ShowClip;

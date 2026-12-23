@@ -422,8 +422,13 @@ class SettingsWindow(Gtk.Window):
     def page_awake(self):
         b = self.box()
         self.header(b, 'Keep awake')
-        self.check(b, 'Keep the display on too (not only the computer)', 'keep_display_awake')
-        self.note(b, 'Turn Keep Awake on from the menu, for a while or until you turn it off. A coffee cup shows in the '
+        self.awake_check = Gtk.CheckButton(label='Keep this computer awake')
+        self.awake_handler = self.awake_check.connect('toggled', lambda w: self.app.set_keep_awake(w.get_active(), None))
+        b.pack_start(self.awake_check, False, False, 0)
+        self.display_check = self.check(b, 'Keep the display on too (not only the computer)', 'keep_display_awake')
+        self.display_check.set_margin_start(20)
+        self.sync_awake()
+        self.note(b, 'It is in the menu too, where it can also run for a set time. A coffee cup shows in the '
                      'bar while it is on. It asks the desktop politely and ends when BoostBar quits.')
         self.header(b, 'Hot corners')
         corners = dict(self.p['corners'] or {})
@@ -455,6 +460,16 @@ class SettingsWindow(Gtk.Window):
         b.pack_start(row, False, False, 0)
         self.note(b, 'These use your desktop\'s own screen saver and lock. BoostBar\'s screen saver pack isn\'t on Linux yet.')
         return b
+
+    def sync_awake(self):
+        """The Keep Awake boxes follow the state; what goes with it is greyed out while it's off."""
+        ka = getattr(getattr(self.app, 'state', None), 'keep_awake', None)
+        on = bool(ka and ka.on)
+        self.awake_check.handler_block(self.awake_handler)
+        self.awake_check.set_active(on)
+        self.awake_check.handler_unblock(self.awake_handler)
+        self.display_check.set_active(bool(self.p['keep_display_awake']))
+        self.display_check.set_sensitive(on)
 
     def _set_corner(self, corner, action):
         c = dict(self.p['corners'] or {})

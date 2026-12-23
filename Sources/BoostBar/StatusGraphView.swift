@@ -228,8 +228,7 @@ final class StatusGraphView: NSView {
     private var showsAwakeDot: Bool {
         switch awake {
         case .normal: return false
-        case .keepAwake: return !showEyes   // the bloodshot eyes already say it
-        case .lidAwake: return true   // orange dot = lid-closed mode, which the eyes can't show
+        case .keepAwake, .lidAwake: return !showEyes   // the bloodshot eyes already say it
         }
     }
     var battery: BatteryReading?

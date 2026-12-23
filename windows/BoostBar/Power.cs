@@ -14,7 +14,10 @@ namespace BoostBar
         public event Action Changed;
         bool display;
 
-        public KeepAwake() { expiry.Tick += (s, e) => Allow(); }
+        /// Called when the time is up, to end everything that goes with Keep Awake (null: just Allow).
+        public Action OnExpire;
+
+        public KeepAwake() { expiry.Tick += (s, e) => { expiry.Stop(); if (OnExpire != null) OnExpire(); else Allow(); }; }
 
         public bool KeepDisplayAwake
         {
@@ -82,6 +85,17 @@ namespace BoostBar
         /// Lid action is "Do nothing" both plugged in and on battery.
         public static bool IsDisabled => Read(out var ac, out var dc) && ac == 0 && dc == 0;
 
+        /// BoostBar set the lid action (and will put the old one back), as opposed to someone's own "Do nothing" in
+        /// Windows' power options, which is theirs to keep. Before 1.3.195 only the saved old values told.
+        static bool Ours
+        {
+            get { var v = Prefs.GetInt("lidByBoostBar", -1); return v >= 0 ? v == 1 : Prefs.GetInt("lidPrevAC", -1) >= 0; }
+            set => Prefs.SetInt("lidByBoostBar", value ? 1 : 0);
+        }
+
+        /// Staying awake with the lid closed is on, by BoostBar's doing.
+        public static bool On => Available && Ours && IsDisabled;
+
         /// Laptops only: desktops have no lid setting worth changing.
         public static bool Available => BatteryMonitor.HasBattery;
 
@@ -91,7 +105,7 @@ namespace BoostBar
             uint newAc, newDc;
             if (stayAwake)
             {
-                if (ac != 0 || dc != 0)
+                if (!On)
                 {
                     Prefs.SetInt("lidPrevAC", (int)ac);
                     Prefs.SetInt("lidPrevDC", (int)dc);
@@ -100,18 +114,23 @@ namespace BoostBar
             }
             else
             {
-                newAc = (uint)Math.Max(1, Prefs.GetInt("lidPrevAC", 1));
-                newDc = (uint)Math.Max(1, Prefs.GetInt("lidPrevDC", 1));
+                newAc = (uint)Math.Max(0, Prefs.GetInt("lidPrevAC", 1));
+                newDc = (uint)Math.Max(0, Prefs.GetInt("lidPrevDC", 1));
             }
             if (ActiveScheme(out var s) &&
                 Native.PowerWriteACValueIndex(IntPtr.Zero, ref s, ref ButtonsGroup, ref LidAction, newAc) == 0 &&
                 Native.PowerWriteDCValueIndex(IntPtr.Zero, ref s, ref ButtonsGroup, ref LidAction, newDc) == 0 &&
                 Native.PowerSetActiveScheme(IntPtr.Zero, ref s) == 0)
+            {
+                Ours = stayAwake;
                 return true;
+            }
             // Some managed PCs only allow this as an administrator: ask once through UAC.
             var cmd = $"/c powercfg /setacvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION {newAc} && " +
                       $"powercfg /setdcvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION {newDc} && powercfg /setactive SCHEME_CURRENT";
-            return Shell.RunElevated("cmd.exe", cmd) && IsDisabled == stayAwake;
+            if (!Shell.RunElevated("cmd.exe", cmd) || !Read(out ac, out dc) || ac != newAc || dc != newDc) return false;
+            Ours = stayAwake;
+            return true;
         }
     }
 

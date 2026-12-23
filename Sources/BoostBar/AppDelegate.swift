@@ -456,6 +456,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 #endif
 
         sleep.keepDisplayAwake = Prefs.keepDisplayAwake
+        #if !APPSTORE
+        syncLid()      // lid-closed mode outlives a restart, and it is part of Keep Awake
+        sleep.onExpire = { [weak self] in self?.keepAwakeTimeUp() }
+        #endif
         sleep.onChange = { [weak self] in
             self?.refreshStatus()
             NotificationCenter.default.post(name: .boostBarStateChanged, object: nil)
@@ -547,8 +551,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         #if !APPSTORE
         if c == Prefs.cornerSleep && c != .none {
+            guard endKeepAwake() else { return }      // lid-closed mode blocks this too, so it has to end first
             Toast.shared.show("Sleeping…", symbol: "moon.zzz.fill", near: c, on: screen)
-            sleep.allow()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
                 Shell.run("/usr/bin/pmset", ["sleepnow"])
             }
@@ -565,6 +569,51 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func keepAwake(minutes: Int?) {
         sleep.prevent(for: minutes.map { TimeInterval($0 * 60) })
     }
+
+    /// Keep Awake is the main switch: turning it off ends lid-closed mode with it, so nothing keeps the Mac awake while
+    /// the menu says it's off. False (and still on) when the admin password for that was cancelled.
+    @discardableResult
+    func endKeepAwake() -> Bool {
+        #if !APPSTORE
+        lidSleepDisabled = LidSleep.isDisabled
+        if lidSleepDisabled {
+            LidSleep.set(disabled: false)
+            lidSleepDisabled = LidSleep.isDisabled
+            if lidSleepDisabled {
+                syncLid()
+                refreshStatus()
+                NotificationCenter.default.post(name: .boostBarStateChanged, object: nil)
+                return false
+            }
+        }
+        #endif
+        sleep.allow()
+        return true
+    }
+
+    #if !APPSTORE
+    /// Lid-closed mode found on (from before a restart, or set with pmset) means the Mac is being kept awake: show it so.
+    private func syncLid() {
+        if lidSleepDisabled && !sleep.isPreventing { sleep.prevent(for: nil) }
+    }
+
+    /// The Keep Awake timer ran out, maybe with nobody there: a password for lid-closed mode is asked for without
+    /// holding up the bar, and Keep Awake stays on until it is given.
+    private func keepAwakeTimeUp() {
+        lidSleepDisabled = LidSleep.isDisabled
+        if !lidSleepDisabled || LidSleep.setQuietly(disabled: false) {
+            lidSleepDisabled = LidSleep.isDisabled
+            if !lidSleepDisabled { sleep.allow(); return }
+        }
+        sleep.prevent(for: nil)
+        Shell.runAsAdminInBackground("/usr/bin/pmset -a disablesleep 0",
+                                     prompt: "Keep Awake's time is up. BoostBar wants to turn off staying awake with the lid closed.") { [weak self] _ in
+            guard let self else { return }
+            self.lidSleepDisabled = LidSleep.isDisabled
+            if !self.lidSleepDisabled { self.sleep.allow() }
+        }
+    }
+    #endif
 
     func setKeepDisplayAwake(_ on: Bool) {
         sleep.keepDisplayAwake = on
@@ -1897,6 +1946,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func menuNeedsUpdate(_ menu: NSMenu) {
         #if !APPSTORE
         lidSleepDisabled = LidSleep.isDisabled
+        syncLid()
         #endif
         refreshStatus()
         menu.removeAllItems()
@@ -1927,11 +1977,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             sub.addItem(i)
         }
         forItem.submenu = sub
-        menu.addItem(forItem)
-        menu.addItem(item("Keep Display On Too", #selector(toggleDisplayAwakeMenu), on: sleep.keepDisplayAwake, indent: 1))
+        var options = [forItem, item("Keep Display On Too", #selector(toggleDisplayAwakeMenu), on: sleep.keepDisplayAwake)]
 #if !APPSTORE
-        menu.addItem(item("Stay Awake With Lid Closed", #selector(toggleLidSleep), on: lidSleepDisabled, key: "l"))
+        options.append(item("Stay Awake With Lid Closed", #selector(toggleLidSleep), on: lidSleepDisabled, key: "l"))
 #endif
+        for i in options {                         // these go with Keep Mac Awake: greyed out while it's off
+            i.indentationLevel = 1
+            i.isEnabled = sleep.isPreventing
+            menu.addItem(i)
+        }
 
         if LightPrefs.enabled || LightPrefs.snowOwnSwitch {
             menu.addItem(.separator())
@@ -1975,7 +2029,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func openAlertSettings() { settingsWindow.show(tab: "Alerts") }
 
     @objc func toggleKeepAwake() {
-        sleep.isPreventing ? sleep.allow() : sleep.prevent(for: nil)
+        if sleep.isPreventing { endKeepAwake() } else { sleep.prevent(for: nil) }
     }
 
     @objc private func keepAwakeFor(_ sender: NSMenuItem) {
