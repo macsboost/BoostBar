@@ -1,0 +1,18 @@
+name: Intel check (temporary)
+on:
+  push:
+    branches: [tmp-intel-check]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-15-intel
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          chmod +x scripts/build-app.sh
+          SIGN_IDENTITY=- UNIVERSAL=1 ./scripts/build-app.sh "$(tr -d '[:space:]' < VERSION)"
+          lipo -info dist/BoostBar.app/Contents/MacOS/BoostBar
+      - run: dist/BoostBar.app/Contents/MacOS/BoostBar --selftest
+      - run: dist/BoostBar.app/Contents/MacOS/BoostBar --measure-ink
