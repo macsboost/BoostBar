@@ -16,6 +16,8 @@ final class SleepManager {
     private(set) var isPreventing = false
     private(set) var until: Date?
     var onChange: (() -> Void)?
+    /// Called when the time is up, to end everything that goes with Keep Awake (nil: just `allow`).
+    var onExpire: (() -> Void)?
 
     var keepDisplayAwake = false {
         didSet { if isPreventing { applyAssertions() } }
@@ -28,7 +30,10 @@ final class SleepManager {
         expiryTimer = nil
         if let duration {
             until = Date().addingTimeInterval(duration)
-            let t = Timer(timeInterval: duration, repeats: false) { [weak self] _ in self?.allow() }
+            let t = Timer(timeInterval: duration, repeats: false) { [weak self] _ in
+                guard let self else { return }
+                if let f = self.onExpire { f() } else { self.allow() }
+            }
             RunLoop.main.add(t, forMode: .common)
             expiryTimer = t
         } else {
@@ -104,12 +109,15 @@ enum LidSleep {
     @discardableResult
     static func set(disabled: Bool) -> Bool {
         let v = disabled ? "1" : "0"
-        if helperInstalled,
-           Shell.run("/usr/bin/sudo", ["-n", "/usr/bin/pmset", "-a", "disablesleep", v]).status == 0 {
-            return true
-        }
+        if setQuietly(disabled: disabled) { return true }
         return Shell.runAsAdmin("/usr/bin/pmset -a disablesleep \(v)",
                                 prompt: "BoostBar wants to change lid-closed sleep.")
+    }
+
+    /// Without asking for a password (only with the password-free rule installed).
+    static func setQuietly(disabled: Bool) -> Bool {
+        helperInstalled
+            && Shell.run("/usr/bin/sudo", ["-n", "/usr/bin/pmset", "-a", "disablesleep", disabled ? "1" : "0"]).status == 0
     }
 
     static func installHelper() -> Bool {

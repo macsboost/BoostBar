@@ -432,6 +432,14 @@ def snapshot_ui(out):
     app.clipbridge = clipbridge_host.ClipBridgeHost(app)      # off, as on a fresh install
     from .settings_window import SettingsWindow
     win = SettingsWindow(app)
+    # Keep Awake is the main switch: the display option is greyed out while it's off
+    assert not win.display_check.get_sensitive() and not win.awake_check.get_active()
+    app.state.keep_awake.on = True
+    win.sync_awake()
+    assert win.display_check.get_sensitive() and win.awake_check.get_active()
+    app.state.keep_awake.on = False
+    win.sync_awake()
+    assert not win.display_check.get_sensitive() and not win.awake_check.get_active()
     nb = win.get_child()
     for i in range(nb.get_n_pages()):
         nb.set_current_page(i)

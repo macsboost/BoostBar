@@ -226,13 +226,13 @@ namespace BoostBar
                 return row;
             }
 
-            public ComboBox Popup(string label, string[] items, Func<int> get, Action<int> set)
+            public ComboBox Popup(string label, string[] items, Func<int> get, Action<int> set, Func<bool> enabled = null)
             {
                 var c = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 320 };
                 c.Items.AddRange(items);
                 c.SelectedIndexChanged += (s, e) => { if (!Loading && c.SelectedIndex >= 0) { set(c.SelectedIndex); form.RefreshAll(); } };
                 Row(label, c);
-                Refreshers.Add(() => { var i = get(); if (i >= 0 && i < c.Items.Count) c.SelectedIndex = i; });
+                Refreshers.Add(() => { var i = get(); if (i >= 0 && i < c.Items.Count) c.SelectedIndex = i; if (enabled != null) c.Enabled = enabled(); });
                 return c;
             }
 
@@ -555,15 +555,16 @@ namespace BoostBar
         {
             var app = App.Shared;
             p.Header("Keep Awake");
-            p.Check("Keep PC Awake", () => app?.Sleep.IsPreventing ?? false, v => { if (v) app?.KeepAwakeFor(null); else app?.Sleep.Allow(); });
-            p.Popup("Keep awake for", App.AwakeDurations.Select(d => d.Label).ToArray(), () => 0, i => app?.KeepAwakeFor(App.AwakeDurations[i].Minutes));
-            p.Check("Keep the display on too", () => Prefs.KeepDisplayAwake, v => app?.SetKeepDisplayAwake(v));
+            p.Check("Keep PC Awake", () => app?.Sleep.IsPreventing ?? false, v => { if (v) app?.KeepAwakeFor(null); else app?.EndKeepAwake(); });
+            Func<bool> awake = () => app?.Sleep.IsPreventing ?? false;      // the rest go with it: greyed out while it's off
+            p.Popup("Keep awake for", App.AwakeDurations.Select(d => d.Label).ToArray(), () => 0, i => app?.KeepAwakeFor(App.AwakeDurations[i].Minutes), awake);
+            p.Check("Keep the display on too", () => Prefs.KeepDisplayAwake, v => app?.SetKeepDisplayAwake(v), enabled: awake);
             p.Note("Keep Awake is also in the BoostBar menu for one-click access. It ends when you turn it off, when the timer runs out, or when BoostBar quits.");
             p.Header("Lid Closed");
             if (LidSleep.Available)
             {
-                p.Check("Stay awake with the lid closed", () => app?.LidDisabled ?? false, v => app?.ToggleLidSleep());
-                p.Note("Sets the power plan's lid-close action to “Do nothing” (plugged in and on battery). Stays on after quitting or restarting until you turn it off; then your previous setting comes back. Don't bag a running laptop with this on.");
+                p.Check("Stay awake with the lid closed", () => app?.LidDisabled ?? false, v => app?.ToggleLidSleep(), enabled: awake);
+                p.Note("Goes with Keep PC Awake: turning that off ends this too. Sets the power plan's lid-close action to “Do nothing” (plugged in and on battery). Stays on after quitting or restarting until you turn it off; then your previous setting comes back. Don't bag a running laptop with this on.");
             }
             else p.Note("This PC has no lid (no battery found), so there's nothing to change here.");
             p.Header("Hot Corners");

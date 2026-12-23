@@ -105,8 +105,8 @@ A small native app from [MacsBoost](https://macsboost.com) that lives in the Mac
 - **Rearrange the pieces:** drag a piece left or right right in the menu bar. Settings ▸ Menu Bar ▸ Layout ▸ Reset Order puts it back. (On Windows a floating bar moves as a whole when dragged: hold Shift to rearrange its pieces.)
 - **Choose what's shown:** the network graph and the battery readout can each be turned on or off from the menu.
 - **Reverse mouse scrolling:** flips the wheel direction in every app. You can keep the trackpad's natural scrolling, or reverse it too, plus optional horizontal scrolling.
-- **Keep Mac awake:** one click (⌘K in the menu) keeps the Mac awake indefinitely, or pick 15 min to 8 h. You can keep the display on too. No admin rights needed.
-- **Stay awake with the lid closed:** toggles `pmset -a disablesleep`. It needs admin rights, so macOS asks for your password. Or turn on **Lid Toggle Without Password**. That installs a sudoers rule for your user that allows only `pmset -a disablesleep 0|1`.
+- **Keep Mac awake:** one click (⌘K in the menu) keeps the Mac awake indefinitely, or pick 15 min to 8 h. You can keep the display on too. No admin rights needed. The options under it are greyed out while it's off.
+- **Stay awake with the lid closed:** goes with Keep Mac Awake, and ends when you turn that off. It toggles `pmset -a disablesleep`. It needs admin rights, so macOS asks for your password. Or turn on **Lid Toggle Without Password**. That installs a sudoers rule for your user that allows only `pmset -a disablesleep 0|1`.
 - **Start at login:** Settings ▸ General ▸ Start BoostBar when I log in, using the native macOS login-item API.
 - **Self-updating:** see [Updates](#updates).
 
@@ -164,7 +164,7 @@ The same strip, with the googly eyes, network graph, battery watts, CPU meter an
 
 - **Install:** download [BoostBar-Setup.exe](https://github.com/macsboost/BoostBar/releases/latest/download/BoostBar-Setup.exe) and run it. It installs just for you in `%LOCALAPPDATA%\Programs\BoostBar` with no admin prompt, and can start BoostBar when you sign in. A first install starts set up like the Mac's (see [What a new install starts with](#what-a-new-install-starts-with)). From 1.3.181 the installer, BoostBar, its uninstaller and the screen savers are code-signed by **macsboost incorporated** (Microsoft Artifact Signing). SmartScreen trusts a new publisher gradually, so for a while it may still say it "protected your PC": click **More info ▸ Run anyway**.
 - **Keep Awake** keeps the PC (and optionally the display) awake, indefinitely or for 15 min to 8 h.
-- **Stay awake with the lid closed** (laptops) sets the power plan's lid action to *Do nothing*, plugged in and on battery, and puts your old setting back when you turn it off. Like on the Mac it stays on after quitting until you turn it off.
+- **Stay awake with the lid closed** (laptops) sets the power plan's lid action to *Do nothing*, plugged in and on battery, and puts your old setting back when you turn it off. It goes with Keep PC Awake and ends when you turn that off. Like on the Mac it stays on after quitting until then.
 - **Reverse mouse scrolling** in every app, with no permission needed. (Touchpads keep their own setting in Windows Settings.)
 - **[Hot corners](#hot-corners)** for Keep Awake, Sleep now and the screen saver.
 - **Screen savers:** the same four as on the Mac. The installer asks whether you want the pack and waits for your answer. In **Settings ▸ Screen Saver** pick one, set its options, **Preview** it, and click **Use as My Screen Saver**: Windows lets apps set it directly. They need the Microsoft Edge WebView2 Runtime, which is built into Windows 11 and nearly every Windows 10 PC. More under [Screen savers](#screen-savers).

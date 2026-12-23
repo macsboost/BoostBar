@@ -114,12 +114,16 @@ final class StatusGraphView: NSView {
     var onInvalidate: ((NSRect?) -> Void)?
     /// Only what falls in this span is drawn (set while one slice is being painted).
     var drawRange: ClosedRange<CGFloat>?
+    /// The whole span a slice is painting. A piece whose middle is outside it belongs to another slice, and its edge
+    /// (the Santa hat's brim, a bar's plate) must not show here.
+    var sliceSpan: Span?
 
     /// Does a module fall in what is being drawn? Counted 3 points wider each side: a module's outline can sit just
     /// outside its rect, and the area AppKit clears for a neighbour's repaint is rounded out to whole pixels, so a
     /// module right next to the repainted one is drawn again too (clipped to the cleared area).
     private func vis(_ r: NSRect) -> Bool {
         guard !r.isEmpty else { return false }
+        if let s = sliceSpan, r.midX < s.minX || r.midX > s.maxX { return false }
         guard let d = drawRange else { return true }
         return r.maxX + 3 > d.lowerBound && r.minX - 3 < d.upperBound
     }
@@ -224,8 +228,7 @@ final class StatusGraphView: NSView {
     private var showsAwakeDot: Bool {
         switch awake {
         case .normal: return false
-        case .keepAwake: return !showEyes   // the bloodshot eyes already say it
-        case .lidAwake: return true   // orange dot = lid-closed mode, which the eyes can't show
+        case .keepAwake, .lidAwake: return !showEyes   // the bloodshot eyes already say it
         }
     }
     var battery: BatteryReading?

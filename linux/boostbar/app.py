@@ -668,7 +668,7 @@ class App(Gtk.Application):
         self.awake_item = Gtk.CheckMenuItem(label='Keep Awake')
         self.awake_handler = self.awake_item.connect('toggled', lambda i: self.set_keep_awake(i.get_active(), None))
         m.append(self.awake_item)
-        fr = Gtk.MenuItem(label='Keep Awake For')
+        fr = self.awake_for_item = Gtk.MenuItem(label='Keep Awake For')
         sub = Gtk.Menu()
         for text, minutes in power.DURATIONS[1:]:
             it = Gtk.MenuItem(label=text)
@@ -718,6 +718,10 @@ class App(Gtk.Application):
             if text:
                 item.set_label(text)
             item.handler_unblock(handler)
+        for item in (self.awake_for_item, self.display_item):      # these go with Keep Awake: greyed out while it's off
+            item.set_sensitive(bool(ka.on))
+        if getattr(self, 'settings', None):
+            self.settings.sync_awake()
 
     def set_keep_awake(self, on, minutes):
         ka = self.state.keep_awake
@@ -843,7 +847,7 @@ class App(Gtk.Application):
         self.state.sample()
         self.state.weather.refresh_if_due()
         if self.state.keep_awake.tick():
-            self.sync_menu()
+            self.set_keep_awake(False, None)
         if self.top_bar_at is not None and not self.top_bar_active():
             self.top_bar_at = None          # the extension went quiet (turned off, or the Shell restarted)
             self.apply_bar()
@@ -911,11 +915,8 @@ class App(Gtk.Application):
     def hot_corner(self, corner, rect):
         action = (self.prefs['corners'] or {}).get(corner)
         if action == 'keep_awake':
-            on = self.state.keep_awake.toggle()
-            self.sync_menu()
-            self.bar.relayout()
-            self.redraw()
-            self.emit_readings()
+            on = not self.state.keep_awake.on
+            self.set_keep_awake(on, None)
             self.toast.show('Keep Awake ON' if on else 'Keep Awake OFF', corner, rect)
         elif action == 'screensaver':
             self.toast.show('Screen saver…', corner, rect)
@@ -928,7 +929,7 @@ class App(Gtk.Application):
             GLib.timeout_add(600, lambda: power.display_off() and False)
         elif action == 'sleep':
             self.toast.show('Sleeping…', corner, rect)
-            self.state.keep_awake.stop()
+            self.set_keep_awake(False, None)
             GLib.timeout_add(800, lambda: power.suspend() and False)
 
     def redraw(self):

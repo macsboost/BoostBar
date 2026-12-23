@@ -22,14 +22,26 @@ enum Shell {
     /// Must be called on the main thread (NSAppleScript is not thread-safe).
     @discardableResult
     static func runAsAdmin(_ command: String, prompt: String) -> Bool {
+        var error: NSDictionary?
+        NSAppleScript(source: adminScript(command, prompt: prompt))?.executeAndReturnError(&error)
+        return error == nil
+    }
+
+    /// The same without holding up the main thread while the password dialog waits (nobody may be there to answer it).
+    static func runAsAdminInBackground(_ command: String, prompt: String, done: @escaping (Bool) -> Void) {
+        let source = adminScript(command, prompt: prompt)
+        DispatchQueue.global(qos: .utility).async {
+            let ok = Shell.run("/usr/bin/osascript", ["-e", source]).status == 0
+            DispatchQueue.main.async { done(ok) }
+        }
+    }
+
+    private static func adminScript(_ command: String, prompt: String) -> String {
         let escapedCmd = command
             .replacingOccurrences(of: "\\", with: "\\\\")
             .replacingOccurrences(of: "\"", with: "\\\"")
         let escapedPrompt = prompt.replacingOccurrences(of: "\"", with: "'")
-        let source = "do shell script \"\(escapedCmd)\" with prompt \"\(escapedPrompt)\" with administrator privileges"
-        var error: NSDictionary?
-        NSAppleScript(source: source)?.executeAndReturnError(&error)
-        return error == nil
+        return "do shell script \"\(escapedCmd)\" with prompt \"\(escapedPrompt)\" with administrator privileges"
     }
 
     #endif

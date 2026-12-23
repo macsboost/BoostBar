@@ -103,6 +103,7 @@ namespace BoostBar
             window.Start();
 
             Sleep.KeepDisplayAwake = Prefs.KeepDisplayAwake;
+            Sleep.OnExpire = () => { if (!EndKeepAwake()) Sleep.Prevent(null); };
             Sleep.Changed += () => { ApplySettings(); SettingsForm.RefreshOpen(); };
             corners.OnCorner += HotCorner;
             Disk.DrivesChanged += () => ui.Post(_ => { ApplySettings(); SettingsForm.RefreshOpen(); }, null);
@@ -163,7 +164,7 @@ namespace BoostBar
             };
             clipBridge.SetUp();
 
-            LidDisabled = LidSleep.Available && LidSleep.IsDisabled;
+            SyncLid();
             if (Prefs.ReverseScroll) Scroll.Start();
             Scroll.ReverseHorizontal = Prefs.ReverseHorizontal;
 
@@ -215,6 +216,34 @@ namespace BoostBar
         }
 
         // ---------------- settings → strip ----------------
+
+        /// Reads lid-closed mode, which outlives a restart. It is part of Keep Awake, so finding it on turns that on.
+        void SyncLid()
+        {
+            LidDisabled = LidSleep.On;
+            if (LidDisabled && !Sleep.IsPreventing) Sleep.Prevent(null);
+        }
+
+        /// Keep Awake is the main switch: turning it off ends lid-closed mode with it, so nothing keeps the PC awake while
+        /// the menu says it's off. False (and still on) when Windows didn't allow the lid change.
+        public bool EndKeepAwake()
+        {
+            if (LidSleep.On)
+            {
+                LidSleep.Set(false);
+                LidDisabled = LidSleep.On;
+                if (LidDisabled)
+                {
+                    ApplySettings();
+                    SettingsForm.RefreshOpen();
+                    Toast.Flash("Still awake: Windows didn't allow the lid change", Corner.TopRight, Screen.PrimaryScreen);
+                    return false;
+                }
+            }
+            else LidDisabled = false;
+            Sleep.Allow();
+            return true;
+        }
 
         /// The bar's keep-awake mark and the bloodshot eyes, which go together: any kind of keeping awake counts (the
         /// menu, Settings, a timer, the hot corner or lid-closed mode).
@@ -453,7 +482,7 @@ namespace BoostBar
             if (Prefs.ShowGPU || (Prefs.ShowBoost && Prefs.BoostMetric == BoostMetric.Gpu) || (hoverTarget?.Kind == HoverTarget.K.Gpu)) Gpu.Sample();
             FeedEmotions();
             CheckAlerts();
-            if (LidSleep.Available && clock.Elapsed.TotalSeconds % 10 < 1.05) LidDisabled = LidSleep.IsDisabled;
+            if (LidSleep.Available && clock.Elapsed.TotalSeconds % 10 < 1.05) SyncLid();
             SyncAwake();
             RefreshContent();
             UpdateAccessibleText();
@@ -1143,7 +1172,7 @@ namespace BoostBar
         void BuildMenu()
         {
             menu.Items.Clear();
-            LidDisabled = LidSleep.Available && LidSleep.IsDisabled;
+            SyncLid();
             menu.Items.Add(Item("About BoostBar " + Updater.CurrentVersion + "…", ShowAbout));
             foreach (var a in Alerts.Active)
                 menu.Items.Add(new ToolStripMenuItem("⚠  " + a.Message, null, (s, e) => SettingsForm.ShowShared("Alerts")) { ForeColor = Color.Firebrick });
@@ -1157,9 +1186,10 @@ namespace BoostBar
             menu.Items.Add(Item(title, ToggleKeepAwake, Sleep.IsPreventing));
             var forItem = new ToolStripMenuItem("Keep Awake For");
             foreach (var d in AwakeDurations.Skip(1)) { var m = d.Minutes; forItem.DropDownItems.Add(Item(d.Label, () => KeepAwakeFor(m))); }
+            forItem.Enabled = Sleep.IsPreventing;      // these go with Keep PC Awake: greyed out while it's off
             menu.Items.Add(forItem);
-            menu.Items.Add(Item("    Keep Display On Too", () => SetKeepDisplayAwake(!Sleep.KeepDisplayAwake), Sleep.KeepDisplayAwake));
-            if (LidSleep.Available) menu.Items.Add(Item("Stay Awake With Lid Closed", ToggleLidSleep, LidDisabled));
+            menu.Items.Add(Item("Keep Display On Too", () => SetKeepDisplayAwake(!Sleep.KeepDisplayAwake), Sleep.KeepDisplayAwake, Sleep.IsPreventing));
+            if (LidSleep.Available) menu.Items.Add(Item("Stay Awake With Lid Closed", ToggleLidSleep, LidDisabled, Sleep.IsPreventing));
             if (LightPrefs.Enabled || LightPrefs.SnowOwnSwitch)
             {
                 menu.Items.Add(new ToolStripSeparator());
@@ -1176,19 +1206,19 @@ namespace BoostBar
 
         // ---------------- actions ----------------
 
-        public void ToggleKeepAwake() { if (Sleep.IsPreventing) Sleep.Allow(); else Sleep.Prevent(null); }
+        public void ToggleKeepAwake() { if (Sleep.IsPreventing) EndKeepAwake(); else Sleep.Prevent(null); }
         public void KeepAwakeFor(int? minutes) => Sleep.Prevent(minutes.HasValue ? TimeSpan.FromMinutes(minutes.Value) : (TimeSpan?)null);
         public void SetKeepDisplayAwake(bool on) { Sleep.KeepDisplayAwake = on; Prefs.KeepDisplayAwake = on; }
 
         public void ToggleLidSleep()
         {
-            var disable = !LidSleep.IsDisabled;
+            var disable = !LidSleep.On;
             if (disable && !Prefs.GetBool("lidWarningShown", false))
             {
                 var r = MessageBox.Show(
                     "This sets your power plan's “When I close the lid” action to “Do nothing”, plugged in and on battery, " +
                     "so the PC keeps running with the lid closed. It stays that way after quitting or restarting until you turn it off here " +
-                    "(BoostBar then puts back your previous setting).\n\nThe PC can still sleep when idle. Turn on Keep Awake as well to stop that.\n\n" +
+                    "(BoostBar then puts back your previous setting).\n\nTurning off Keep PC Awake ends this too.\n\n" +
                     "Don't put a running laptop in a bag with this on; it can overheat and drain the battery.",
                     "Stay awake with the lid closed?", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning);
                 if (r != DialogResult.OK) { SettingsForm.RefreshOpen(); return; }
@@ -1196,7 +1226,7 @@ namespace BoostBar
             }
             if (!LidSleep.Set(disable))
                 Updater.Alert("Couldn't change the lid setting", "Windows didn't allow the change. Your power plan may be managed by your organization.");
-            LidDisabled = LidSleep.IsDisabled;
+            LidDisabled = LidSleep.On;
             ScreenSavers.MigrateRenamed();
             ApplySettings();
             SettingsForm.RefreshOpen();
@@ -1216,8 +1246,8 @@ namespace BoostBar
             }
             if (c == Prefs.CornerSleep)
             {
+                if (!EndKeepAwake()) return;
                 Toast.Flash("Sleeping…", c, screen);
-                Sleep.Allow();
                 var t = new Timer { Interval = 800 };
                 t.Tick += (s, e) => { t.Stop(); t.Dispose(); SleepNow.Go(); };
                 t.Start();
