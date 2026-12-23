@@ -185,8 +185,31 @@ class BoostBarButton extends PanelMenu.Button {
         }
     }
 
+    // Red veins from the rim toward the pupil, as in the app's own bar.
+    _veins(cr, cx, cy, r, i) {
+        cr.setSourceRGBA(0.85, 0.07, 0.10, 0.85);
+        (i === 0 ? [0.25, 1.9, 3.3, 4.6, 5.6] : [0.9, 2.6, 3.9, 5.0, 6.0]).forEach((a, k) => {
+            const c = Math.cos(a), s = Math.sin(a);
+            const ex = cx + c * r * 0.8, ey = cy + s * r, nx = cx + c * r * 0.27, ny = cy + s * r * 0.34;
+            const wig = (k % 2 === 0 ? 1 : -1) * r * 0.19;
+            cr.setLineWidth(0.6);
+            cr.moveTo(ex, ey);
+            cr.curveTo((ex * 2 + nx) / 3 - s * wig, (ey * 2 + ny) / 3 + c * wig,
+                (ex + nx * 2) / 3 + s * wig, (ey + ny * 2) / 3 - c * wig, nx, ny);
+            cr.stroke();
+            if (k % 2 === 0) {
+                const mx = (ex + nx) / 2, my = (ey + ny) / 2;
+                cr.setLineWidth(0.45);
+                cr.moveTo(mx, my);
+                cr.lineTo(mx + Math.cos(a + 0.9) * r * 0.22, my + Math.sin(a + 0.9) * r * 0.28);
+                cr.stroke();
+            }
+        });
+    }
+
     _draw_eyes(cr, x, y, w, h) {
         const alarmed = this._data.eyes?.alarmed;
+        const red = Boolean(this._data.keep_awake) && !this._closed;   // bloodshot whenever Keep Awake is on
         const r = h / 2;
         for (const i of [0, 1]) {
             const cx = x + r + i * (w - 2 * r), cy = y + h / 2;
@@ -195,11 +218,13 @@ class BoostBarButton extends PanelMenu.Button {
             cr.scale(0.8, 1);
             cr.arc(0, 0, r, 0, 2 * Math.PI);
             cr.restore();
-            cr.setSourceRGBA(1, 1, 1, 1);
+            cr.setSourceRGBA(1, red ? 0.8 : 1, red ? 0.8 : 1, 1);
             cr.fillPreserve();
-            cr.setSourceRGBA(0, 0, 0, 0.8);
+            cr.setSourceRGBA(red ? 0.6 : 0, red ? 0.05 : 0, red ? 0.08 : 0, red ? 1 : 0.8);
             cr.setLineWidth(0.8);
             cr.stroke();
+            if (red)
+                this._veins(cr, cx, cy, r, i);
             if (this._closed) {
                 cr.setSourceRGBA(0.2, 0.2, 0.2, 1);
                 cr.setLineWidth(1.4);

@@ -1066,7 +1066,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             p.popup("Units", items: ["Celsius (°C)", "Fahrenheit (°F)"], get: { Prefs.fahrenheit ? 1 : 0 },
                     set: { Prefs.fahrenheit = $0 == 1; app.applySettings(); p.refresh() })
             p.label { app.thermalSummary }
-            p.note("The top line is the hottest CPU sensor: amber past 70 °C, red toward 100 °C. At the Running hot temperature (Settings ▸ Alerts) the eyes start to sweat; 5 degrees past it they go bloodshot. Hover over the readout for the CPU and GPU temperatures (or the fan) over time, each fan's speed and range, and macOS's own thermal state.")
+            p.note("The top line is the hottest CPU sensor: amber past 70 °C, red toward 100 °C. At the Running hot temperature (Settings ▸ Alerts) the eyes start to sweat. Hover over the readout for the CPU and GPU temperatures (or the fan) over time, each fan's speed and range, and macOS's own thermal state.")
 
             p.header("Battery")
             p.check(BatteryMonitor.hasBattery ? "Show battery power (watts in / out)" : "Show battery power (this Mac has no battery)",
@@ -1265,8 +1265,6 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
                     enabled: { !Prefs.singleEye })
             p.check("Lazy (they take their time following the pointer)", get: { Prefs.lazyEyes }, set: { Prefs.lazyEyes = $0; app.applySettings() })
             p.header("Looks")
-            p.check("Bloodshot", get: { Prefs.bloodshot }, set: { Prefs.bloodshot = $0; app.applySettings() })
-            p.check("Bloodshot while keeping the Mac awake", get: { Prefs.bloodshotAwake }, set: { Prefs.bloodshotAwake = $0; app.applySettings() })
             p.check("Pirate eyepatch", get: { Prefs.pirate }, set: { Prefs.pirate = $0; app.applySettings() },
                     enabled: { !Prefs.singleEye })
             p.popup("Lashes", items: ["None", "Natural", "Fake"], get: { Prefs.lashes }, set: { Prefs.lashes = $0; app.applySettings() })

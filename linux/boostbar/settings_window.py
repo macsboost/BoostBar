@@ -169,7 +169,7 @@ class SettingsWindow(Gtk.Window):
         self.combo(b, 'Readings', [(1, 'Once a second'), (2, 'Twice a second'), (5, '5 times a second')], 'updates_per_second', cast=int)
         self.note(b, 'Faster readings make livelier graphs and use a little more of the CPU.')
         self.header(b, 'Googly eyes')
-        self.check(b, 'Moods: bloodshot when the CPU is busy, sleepy when nothing is happening', 'eye_moods')
+        self.check(b, 'Moods: sweating when the CPU is busy, sleepy when nothing is happening', 'eye_moods')
         self.combo(b, 'Santa hat', [('december', 'In December'), ('always', 'Always'), ('never', 'Never')], 'santa_hat')
         return b
 

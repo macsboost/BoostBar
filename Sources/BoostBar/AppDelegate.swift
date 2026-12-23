@@ -767,10 +767,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         graphView.alertBadge = Prefs.alertBadge && !alerts.isEmpty
         graphView.eyeSize = Prefs.eyeSize
         graphView.singleEye = Prefs.singleEye
-        let scorching = (thermal.cpu ?? 0) >= Prefs.alertThreshold(.heat) + 5 || ProcessInfo.processInfo.thermalState == .critical
-        graphView.bloodshot = Prefs.bloodshot || (Prefs.bloodshotAwake && (sleep.isPreventing || lidSleepDisabled))
-            || (scorching && Prefs.emotions.contains(.sweating))
-        graphView.eyesShowAwake = Prefs.bloodshotAwake && !Prefs.bloodshot
+        // bloodshot whenever anything keeps the Mac awake: the menu, Settings, a timer, the hot corner or lid-closed mode.
+        // Heat only sweats: red means awake.
+        graphView.bloodshot = sleep.isPreventing || lidSleepDisabled
         graphView.verticalLabels = Prefs.verticalLabels
         graphView.gaugeLabels = Prefs.gaugeLabels
         graphView.cpuBarColor = Prefs.barColor("cpu"); graphView.gpuBarColor = Prefs.barColor("gpu"); graphView.memBarColor = Prefs.barColor("memory")

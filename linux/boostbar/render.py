@@ -260,8 +260,31 @@ class Strip:
 
     # -- the pieces ------------------------------------------------------------------------------------------
 
+    @staticmethod
+    def _veins(cr, cx, cy, r, i):
+        """Red veins from the rim toward the pupil, as on the Mac and Windows."""
+        cr.save()
+        cr.set_source_rgba(0.85, 0.07, 0.10, 0.85)
+        for k, a in enumerate((0.25, 1.9, 3.3, 4.6, 5.6) if i == 0 else (0.9, 2.6, 3.9, 5.0, 6.0)):
+            c, s = math.cos(a), math.sin(a)
+            ex, ey, nx, ny = cx + c * r * 0.8, cy + s * r, cx + c * r * 0.27, cy + s * r * 0.34
+            wig = (1 if k % 2 == 0 else -1) * r * 0.19
+            cr.set_line_width(0.6)
+            cr.move_to(ex, ey)
+            cr.curve_to((ex * 2 + nx) / 3 - s * wig, (ey * 2 + ny) / 3 + c * wig,
+                        (ex + nx * 2) / 3 + s * wig, (ey + ny * 2) / 3 - c * wig, nx, ny)
+            cr.stroke()
+            if k % 2 == 0:
+                mx, my = (ex + nx) / 2, (ey + ny) / 2
+                cr.set_line_width(0.45)
+                cr.move_to(mx, my)
+                cr.line_to(mx + math.cos(a + 0.9) * r * 0.22, my + math.sin(a + 0.9) * r * 0.28)
+                cr.stroke()
+        cr.restore()
+
     def draw_eyes(self, cr, x, y, w, h):
         e = self.s.eyes
+        red = bool(self.s.keep_awake and self.s.keep_awake.on)    # bloodshot whenever Keep Awake is on, however it was turned on
         r = h / 2
         for i in (0, 1):
             cx, cy = x + r + i * (w - 2 * r), y + h / 2
@@ -270,9 +293,9 @@ class Strip:
             cr.scale(0.8, 1)
             cr.arc(0, 0, r, 0, 2 * math.pi)
             cr.restore()
-            cr.set_source_rgb(1, 1, 1)
+            cr.set_source_rgb(*((1.0, 0.80, 0.80) if red and not e.closed else (1, 1, 1)))
             cr.fill_preserve()
-            cr.set_source_rgba(0, 0, 0, 0.8)
+            cr.set_source_rgba(*((0.6, 0.05, 0.08, 1) if red and not e.closed else (0, 0, 0, 0.8)))
             cr.set_line_width(0.8)
             cr.stroke()
             if e.closed:
@@ -282,6 +305,8 @@ class Strip:
                 cr.line_to(cx + r * 0.7, cy)
                 cr.stroke()
                 continue
+            if red:
+                self._veins(cr, cx, cy, r, i)
             alarmed = e.alarmed
             if alarmed:   # startled: a red rim and small pupils staring straight out
                 cr.save()
@@ -301,13 +326,19 @@ class Strip:
             cr.set_source_rgba(1, 1, 1, 0.9)
             cr.fill()
             mood = e.mood
-            if mood == 'stressed' and not alarmed:      # a busy CPU: bloodshot
-                cr.set_source_rgba(0.9, 0.15, 0.15, 0.8)
-                cr.set_line_width(0.6)
-                for a in (2.6, 3.4, 5.9, 0.5):
-                    cr.move_to(cx + math.cos(a) * r * 0.76, cy + math.sin(a) * r * 0.95)
-                    cr.line_to(cx + math.cos(a + 0.25) * r * 0.5, cy + math.sin(a + 0.25) * r * 0.62)
-                cr.stroke()
+            if mood == 'stressed' and not alarmed:      # a busy CPU: a sweat drop (red is for Keep Awake)
+                if i == 1:
+                    sx, sy, d = cx + r * 0.62, cy - r * 0.55, r * 0.26
+                    cr.move_to(sx, sy - d * 2)
+                    cr.curve_to(sx + d * 0.4, sy - d, sx + d, sy - d * 0.6, sx + d, sy)
+                    cr.arc(sx, sy, d, 0, math.pi)
+                    cr.curve_to(sx - d, sy - d * 0.6, sx - d * 0.4, sy - d, sx, sy - d * 2)
+                    cr.close_path()
+                    cr.set_source_rgb(0.35, 0.72, 1.0)
+                    cr.fill_preserve()
+                    cr.set_source_rgba(0.05, 0.2, 0.45, 0.8)
+                    cr.set_line_width(0.5)
+                    cr.stroke()
             elif mood == 'sleepy' and not alarmed:      # nothing happening: heavy lids
                 cr.save()
                 cr.translate(cx, cy)
@@ -746,7 +777,7 @@ class Eyes:
         self.next_blink = time.monotonic() + 4
         self.blink_until = 0
         self.alarm_until = 0.0
-        self.mood = 'normal'       # normal, stressed (busy CPU), sleepy (idle and the pointer still); set by the app
+        self.mood = 'normal'       # normal, stressed (busy CPU: a sweat drop), sleepy (idle and the pointer still); set by the app
         self.hat = False
 
     @property

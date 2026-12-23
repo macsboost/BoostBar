@@ -84,6 +84,29 @@ def selftest():
     expect(corners.corner_of(0, 0, r) == 'top_left' and corners.corner_of(1919, 1079, r) == 'bottom_right'
            and corners.corner_of(900, 0, r) is None and corners.corner_of(1919, 2, r) == 'top_right', 'corner_of')
     expect(set(prefs.default_corners().values()) == {'keep_awake', 'screensaver'}, 'default corners')
+    # the eyes: bloodshot while Keep Awake is on, whatever the mood, and only then
+    try:
+        import cairo
+    except ImportError:
+        cairo = None
+    if cairo:
+        from . import render
+
+        def reds(on, mood, alarmed=False):
+            st = _Fake()
+            st.keep_awake.on, st.eyes.mood, st.eyes.hat = on, mood, False
+            if alarmed:
+                st.eyes.alarm()
+            surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, 160, 80)
+            cr = cairo.Context(surf)
+            cr.scale(4, 4)
+            render.Strip(st).draw_eyes(cr, 2, 1, 34, 18)
+            surf.flush()
+            d = surf.get_data()                 # B, G, R, A
+            return sum(d[i + 2] > 190 and d[i] < 215 and d[i + 1] < 215 and d[i + 2] - d[i] > 35 for i in range(0, len(d), 4))
+        for mood in ('normal', 'stressed', 'sleepy'):
+            expect(reds(True, mood) > 300 and reds(False, mood) == 0, 'bloodshot eyes with Keep Awake on, clear with it off (%s)' % mood)
+        expect(reds(True, 'normal', True) > reds(False, 'normal', True) + 300, 'bloodshot eyes with Keep Awake on during an alert')
     # lights: every pattern runs and keeps brightness in range
     for pat, _ in lights.PATTERNS:
         e = lights.LightsEngine()

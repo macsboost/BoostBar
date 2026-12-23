@@ -140,7 +140,7 @@ namespace BoostBar
                 if (variant < 2) { s.SantaMode = 1; s.SantaSwing = variant == 1 ? -0.9f : 0; }   // the Santa hat on the eyes: at rest, and with the pom swung over them
                 if (variant == 1)
                 {
-                    s.CpuStyle = 0; s.Bloodshot = true; s.Awake = AwakeState.KeepAwake; s.EyesShowAwake = true;
+                    s.CpuStyle = 0; s.Bloodshot = true; s.Awake = AwakeState.KeepAwake;
                     s.Battery = new BatteryReading { Watts = 42, Direction = BatteryReading.Dir.Charging, Percent = 51, ExternalConnected = true };
                     s.UpColor = Palette.Resolve("Boost Green", Color.White); s.DownColor = Palette.Resolve("Lime", Color.White);
                     s.NetDisplay = 3; s.BoostLabel = "DWN";     // the network as one slim bar; the boost gauge on download only

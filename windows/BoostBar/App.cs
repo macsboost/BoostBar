@@ -216,6 +216,14 @@ namespace BoostBar
 
         // ---------------- settings → strip ----------------
 
+        /// The bar's keep-awake mark and the bloodshot eyes, which go together: any kind of keeping awake counts (the
+        /// menu, Settings, a timer, the hot corner or lid-closed mode).
+        void SyncAwake()
+        {
+            strip.Awake = LidDisabled ? AwakeState.LidAwake : Sleep.IsPreventing ? AwakeState.KeepAwake : AwakeState.Normal;
+            strip.Bloodshot = strip.Awake != AwakeState.Normal;
+        }
+
         public void ApplySettings()
         {
             strip.Order = dragging ? strip.Order : Prefs.SegmentOrder;
@@ -246,15 +254,13 @@ namespace BoostBar
             Weather.ApplySettings();
             strip.EyeSize = Prefs.EyeSize;
             strip.SingleEye = Prefs.SingleEye;
-            strip.Bloodshot = Prefs.Bloodshot || (Prefs.BloodshotAwake && (Sleep.IsPreventing || LidDisabled));
-            strip.EyesShowAwake = Prefs.BloodshotAwake && !Prefs.Bloodshot;
             strip.VerticalLabels = Prefs.VerticalLabels; strip.GaugeLabels = Prefs.GaugeLabels;
             strip.CpuBarColor = Prefs.BarColor("cpu"); strip.GpuBarColor = Prefs.BarColor("gpu"); strip.MemBarColor = Prefs.BarColor("memory");
             strip.Pirate = Prefs.Pirate; strip.Lashes = Prefs.Lashes; strip.SantaMode = Prefs.SantaHat;
             strip.LedSize = Prefs.LedSize;
             strip.UpColor = Prefs.UpColor;
             strip.DownColor = Prefs.DownColor;
-            strip.Awake = LidDisabled ? AwakeState.LidAwake : Sleep.IsPreventing ? AwakeState.KeepAwake : AwakeState.Normal;
+            SyncAwake();
             Disk.DurationMs = Prefs.LedDurationMs;
             diskTimer.Interval = Math.Max(10, Math.Min(250, Prefs.LedDurationMs / 2));
             strip.Leds = Disk.Drives.Where(d => Prefs.DiskEnabled(d.Key))
@@ -448,7 +454,7 @@ namespace BoostBar
             FeedEmotions();
             CheckAlerts();
             if (LidSleep.Available && clock.Elapsed.TotalSeconds % 10 < 1.05) LidDisabled = LidSleep.IsDisabled;
-            strip.Awake = LidDisabled ? AwakeState.LidAwake : Sleep.IsPreventing ? AwakeState.KeepAwake : AwakeState.Normal;
+            SyncAwake();
             RefreshContent();
             UpdateAccessibleText();
             if (hover.Visible && hoverTarget != null) { var c = HoverContentFor(hoverTarget); if (c != null) hover.UpdateContent(c); }
