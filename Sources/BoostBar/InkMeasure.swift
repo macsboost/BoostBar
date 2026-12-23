@@ -109,6 +109,8 @@ enum InkMeasure {
             $0.order = [.eyes, .network, .lights, .cpu, .memory, .battery, .boost]
         }] {
         // a split bar draws each half on its own: every piece must show when only its own part of the bar is drawn
+        _ = bar.layoutSegments(height: 22)
+        guard bar.extents.count > 1 else { print("FAIL slices: nothing laid out"); exit(1) }
         for e in bar.extents {
             let r = bar.rect(of: e.seg)
             bar.sliceSpan = (e.minX, e.maxX)
