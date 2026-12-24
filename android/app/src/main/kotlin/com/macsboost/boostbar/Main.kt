@@ -638,8 +638,9 @@ class MainActivity : Activity(), Hub.Listener {
             note(if (holiday) "Your own photo behind the lights, with the snow falling over it." else "Your own photo behind the bar.")
         }
 
-        if (holiday) card("Sounds", "Sounds") {
-            toggle("Sleigh bells", cfg.bells, "A hard shake rings them while the lights are on and the ringer is on") { cfg.bells = it }
+        // the impact sound is its own setting, with Holiday mode on or off
+        card("Sounds", "Sounds") {
+            toggle("Impact sound effect", cfg.bells) { cfg.bells = it }
             if (cfg.bells) {
                 val custom = Hub.customBellFile().exists()
                 segment("Bell sound", listOf("Bells + ClipBridge", "Sleigh bells", if (custom && cfg.bellName.isNotEmpty()) "Your sound" else "Your own…"),
@@ -648,8 +649,10 @@ class MainActivity : Activity(), Hub.Listener {
                 }
                 if (cfg.bellSound == "custom" && custom) { note("Your sound: ${cfg.bellName.ifEmpty { "chosen file" }}"); actions("Choose another sound" to { pickBells() }) }
             }
-            toggle("Plugging in", cfg.charging, "A run of light along the string; full and low battery have their own") { cfg.charging = it }
-            actions("Try the bells" to { Hub.jingle(trying = true) }, "Try plugging in" to { preview.scene.effect("plug", 0.6) })
+            if (holiday) {
+                toggle("Plugging in", cfg.charging, "A run of light along the string; full and low battery have their own") { cfg.charging = it }
+                actions("Try the bells" to { Hub.jingle(trying = true) }, "Try plugging in" to { preview.scene.effect("plug", 0.6) })
+            } else actions("Try the bells" to { Hub.jingle(trying = true) })
         }
 
         card("More", "More") {

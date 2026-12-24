@@ -12,6 +12,9 @@ print in the **Holiday Lights Check** workflow.
 ## What is in this version (0.6.6)
 
 - The ClipBridge card's button for its machines and pairing screen now reads **ClipBridge setup**.
+- **Impact sound effect** (was *Sleigh bells*) has its own switch and nothing else decides it: a hard shake plays the
+  chosen sound with the lights or Holiday mode on or off, unless the phone is on silent or vibrate. Sounds is now in
+  the settings all year.
 
 ## 0.6.5
 

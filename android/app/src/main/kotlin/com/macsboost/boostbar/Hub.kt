@@ -174,7 +174,7 @@ object Hub {
             if (jolt > 15 && now - lastShake > 2500) {               // a hard shake
                 lastShake = now
                 for (l in listeners) l.onKnock(1f)
-                if (cfg.power && cfg.bells && cfg.holidayActive()) jingle()
+                if (cfg.bells) jingle()                             // its own switch alone, whatever the lights are doing
             } else if (jolt > 4.5 && now - lastKnock > 350) {         // a knock or a bump
                 lastKnock = now
                 for (l in listeners) l.onKnock((jolt / 15).toFloat().coerceIn(0.15f, 0.7f))
