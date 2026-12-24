@@ -105,7 +105,7 @@ class MainActivity : Activity(), Bridge.Listener {
         col.addView(button("Run Self-Test") { selfTest(true) }, margins(MATCH, WRAP, top = dp(4)))
         logView = label("", 11f, DIM).apply { typeface = Typeface.MONOSPACE; setTextIsSelectable(true) }
         col.addView(logView, margins(MATCH, WRAP, top = dp(8)))
-        col.addView(label("ClipBridge for Android ${BuildConfig.VERSION_NAME}, Core level with two-number pairing. " +
+        col.addView(label("ClipBridge for Android ${BuildConfig.VERSION_NAME}, Core level with one-key pairing. " +
             "Copyright 2026 Mac McAlpine and macsboost incorporated. Free for noncommercial use under the PolyForm Noncommercial " +
             "License 1.0.0; commercial use needs a licence from macsboost incorporated.", 12f, DIM), margins(MATCH, WRAP, top = dp(18)))
         col.addView(button("macsboost.com") {
@@ -152,6 +152,26 @@ class MainActivity : Activity(), Bridge.Listener {
             val said = Sender.clip(app, clip)
             Bridge.main.post { Toast.makeText(app, said, Toast.LENGTH_SHORT).show() }
         }
+    }
+
+    /** One-key pairing: both people compare the number, and neither machine pairs before its own person says yes. */
+    private fun askNumber(peer: JObj, sas: String, respond: (Boolean) -> Unit) = runOnUiThread {
+        var answered = false
+        fun answer(yes: Boolean, say: String? = null) {
+            if (answered) return
+            answered = true
+            if (say != null) result.text = say
+            respond(yes)
+        }
+        if (!open || isFinishing || isDestroyed) return@runOnUiThread answer(false)
+        val name = peer.str("name").ifEmpty { "the other machine" }
+        asking = AlertDialog.Builder(this)
+            .setTitle("${sas.substring(0, 3)} ${sas.substring(3)}")
+            .setMessage("Does $name show this same number? Answer on both.")
+            .setPositiveButton("They match") { _, _ -> answer(true, "Waiting for the other machine to confirm…") }
+            .setNegativeButton("They don't") { _, _ -> answer(false, "Not paired.") }
+            .setOnDismissListener { answer(false) }
+            .create().apply { setCanceledOnTouchOutside(false); show() }
     }
 
     private fun render() {
@@ -250,8 +270,8 @@ class MainActivity : Activity(), Bridge.Listener {
     companion object { const val NOTIFY = "android.permission.POST_NOTIFICATIONS" }
 }
 
-/** Add a Machine. Two-number pairing: the phone draws the ten number keys, and the person presses the same two
- *  numbers here and on the computer's top row, holds, and lets go together (two-finger key pairing of the standard,
+/** Add a Machine. The phone draws the ten number keys, and the person holds the same number here and on the
+ *  computer's top row, lets go together, and compares the 6-digit number on both (key pairing of the standard,
  *  with the phone's keys limited to the numbers). The radar of what is in range, and codes for machines that are apart.
  *  Keys are read only while this screen is open and in front; nothing is announced once it closes. */
 class PairActivity : Activity(), Bridge.Listener {
@@ -384,8 +404,9 @@ class PairActivity : Activity(), Bridge.Listener {
     private fun released(keys: List<Int>, ms: Long) {
         result.text = if (ms < Hold.MIN_MS) "" else "Checking…"
         Bridge.io { e ->
-            e.holdRelease(keys, ms) { r, note ->
+            e.holdRelease(keys, ms, ::askNumber) { r, note ->
                 runOnUiThread {
+                    asking?.dismiss()
                     when (r) {
                         "paired" -> { result.text = "Paired with $note"; Bridge.main.postDelayed({ finish() }, 1500) }
                         "closed" -> { result.text = note; Bridge.main.postDelayed({ finish() }, 2500) }
@@ -404,7 +425,7 @@ class PairActivity : Activity(), Bridge.Listener {
         status.text = when {
             !open || e.hold == null -> "Opening…"
             n == 0 -> "Open Add a Machine on the other machine and put it next to this phone. Waiting for it…"
-            n == 1 -> "1 other machine is ready. Pick two numbers. Press them here and on the computer's top row of numbers (not the keypad at the side) at the same moment, hold a second or two, and let go together." +
+            n == 1 -> "1 other machine is ready. Hold the same number here and on the other machine, one finger on each. After a second or two, let go of both together. On a computer, use the top row of numbers, not the keypad at the side." +
                 (if (tries != null && tries < Hold.TRIES) "  $tries ${if (tries == 1) "try" else "tries"} left." else "")
             else -> "$n other machines are on their pairing screen: close all but one."
         }

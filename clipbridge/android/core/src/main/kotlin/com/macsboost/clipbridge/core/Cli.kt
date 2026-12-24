@@ -117,7 +117,9 @@ object Cli {
                     "remove" -> e.removeMember(e.members().first { it.str("name") == a[1] }.str("id"))
                     "hold-open" -> { e.openHold(); say("ev" to "hold", "open" to true) }
                     "hold-close" -> { e.closeHold(); say("ev" to "hold", "open" to false) }
-                    "hold-release" -> e.holdRelease(listOf(a[1].toInt(16), a[2].toInt(16)), a[3].toLong()) { r, note -> say("ev" to "hold_result", "result" to r, "note" to note) }
+                    // hold-release <key>[+<key>] <ms> [no]: one key asks for the number; "no" says it doesn't match
+                    "hold-release" -> e.holdRelease(a[1].split("+").map { it.toInt(16) }, a[2].toLong(),
+                        ask = { peer, number, respond -> say("ev" to "hold_number", "sas" to number, "peer" to peer.str("name")); respond(a.getOrNull(3) != "no") }) { r, note -> say("ev" to "hold_result", "result" to r, "note" to note) }
                     "quit" -> break
                 }
             } catch (x: Exception) {

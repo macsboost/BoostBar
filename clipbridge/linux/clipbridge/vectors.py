@@ -40,6 +40,10 @@ def build() -> dict:
                  "sidA": "01020304050607", "sidB": "a1a2a3a4a5a6a7",
                  "presence": Hd.presence_uuid(1, H("a1a2a3a4a5a6a7")),
                  "pair": Hd.pair_uuid(H("a1a2a3a4a5a6a7"), H("01020304050607"))}
+    # one-key pairing: the same exchange with its own secret (key 5, held 2140 ms)
+    p1 = Hd.candidates([0x06], 2140)
+    v["hold_one"] = {"key": 0x06, "ms": 2140, "pw0": p1[0].decode(), "pw1": p1[1].decode(),
+                     "gen": Hd.to_bytes(Hd.generator(p1[0])).hex()}
     ik = C.invite_key("abcd-2345")
     v["invite"] = {"code_typed": "abcd-2345", "code": C.normalize_code("abcd-2345"), "key": ik.hex(),
                    "tag": C.invite_tag(ik).hex(), "ble_uuid": C.invite_ble_uuid(ik)}
@@ -151,6 +155,11 @@ def check(v: dict) -> list:
     eq("hold invite key", Hd.invite_key(hk).hex(), hv["invite_key"])
     eq("hold presence", Hd.presence_uuid(1, H(hv["sidB"])), hv["presence"])
     eq("hold pair", Hd.pair_uuid(H(hv["sidA"]), H(hv["sidB"])), hv["pair"])
+    h1 = v["hold_one"]
+    p1 = Hd.candidates([h1["key"]], h1["ms"])
+    eq("hold one pw0", p1[0].decode(), h1["pw0"])
+    eq("hold one pw1", p1[1].decode(), h1["pw1"])
+    eq("hold one gen", Hd.to_bytes(Hd.generator(p1[0])).hex(), h1["gen"])
     sm = v["summary"]
     eq("summary", C.text_summary(sm["text"]), {k: sm[k] for k in ("chars", "words", "lines")})
     return bad

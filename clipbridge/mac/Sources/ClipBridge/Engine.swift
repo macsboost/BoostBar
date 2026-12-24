@@ -238,7 +238,9 @@ final class HoldState {
     final class Attempt {
         let cands: [Data]
         var used = false
-        var finish: ((Bool, String) -> Void)?
+        var finish: ((Bool, String, Bool) -> Void)?       // paired, why, and whether to stop here (the numbers were not confirmed)
+        var one = false                                   // one key: both people compare the number
+        var ask: Engine.AskNumber?
         init(_ c: [Data]) { cands = c }
     }
     let sid = C.random(7)
@@ -1001,15 +1003,20 @@ final class Engine {
         return h.peers.values.filter { now() - $0.at < Hold.readySecs }
     }
 
-    /// The two keys were let go. `done(result, note)` is called once, from another thread, with result "paired",
-    /// "miss" (note says how many tries are left), "closed" (no tries left) or "refused" (nothing tried).
-    func holdRelease(keys keysIn: [Int], ms: Int, done: @escaping (String, String) -> Void) {
+    /// Shows a peer's name and the 6-digit number, and answers whether this machine's person says they match.
+    typealias AskNumber = (_ peer: [String: Any], _ number: String, _ respond: @escaping (Bool) -> Void) -> Void
+
+    /// The key (or two keys) was let go. `done(result, note)` is called once, from another thread, with result "paired",
+    /// "miss" (note says how many tries are left), "closed" (no tries left, or the numbers were not confirmed) or
+    /// "refused" (nothing tried). One key is easy to guess, so after a one-key match `ask` is called on BOTH machines,
+    /// from another thread, and neither pairs before its own person has said the numbers match. Two keys pair without it.
+    func holdRelease(keys keysIn: [Int], ms: Int, ask: AskNumber? = nil, done: @escaping (String, String) -> Void) {
         guard let h = hold else { return done("refused", "The pairing screen is closed.") }
         if h.busy { return }
         let keys = Array(Set(keysIn)).sorted()
-        guard keys.count == 2, Set(keys).isSubset(of: Hold.keys) else {
-            return done("refused", "Use two letter, number or punctuation keys.") }
-        guard ms >= Hold.minMs else { return done("refused", "Hold the keys a little longer, then let go together.") }
+        guard keys.count == 1 || keys.count == 2, Set(keys).isSubset(of: Hold.keys) else {
+            return done("refused", "Use a number key on the top row.") }
+        guard ms >= Hold.minMs else { return done("refused", "Hold the key a little longer, then let go of both together.") }
         let ready = holdReady()
         guard !ready.isEmpty else { return done("refused", "No other machine is on its pairing screen.") }
         guard ready.count == 1 else {
@@ -1019,27 +1026,33 @@ final class Engine {
         let inviter = mine != peer.flag ? mine == 1 : h.sid.lexicographicallyPrecedes(peer.sid) == false && h.sid != peer.sid
         let cands = Hold.candidates(keys, ms)
         let att = HoldState.Attempt(cands)
+        let one = keys.count == 1
+        att.one = one; att.ask = ask
         h.attempt = att; h.busy = true
         h.pair = Hold.pairUUID(h.sid, peer.sid); h.role = inviter ? "V" : "J"
         inviteDidChange()                                   // Bluetooth: advertise and scan for the pair's id
         let wait = Hold.waitSecs + (peer.ble ? Hold.bleExtra : 0)
         let pairId = h.pair!
-        let finish: (Bool, String) -> Void = { [weak self] ok, why in
+        let finish: (Bool, String, Bool) -> Void = { [weak self] ok, why, over in
             guard let self else { return }
             h.busy = false; h.attempt = nil
             h.pair = nil; h.role = nil
             self.inviteDidChange()
             if ok { self.closeHold(); return done("paired", why) }
             self.log(["what": "hold pairing", "note": "no match: \(why)"])
+            if over {                                       // the key matched but the numbers were not confirmed: stop here
+                if self.hold === h { self.closeHold() }
+                return done("closed", "Not paired: the numbers were not confirmed on both machines. Open the pairing screen again to start over.")
+            }
             h.tries -= 1
             if h.tries <= 0 { self.closeHold(); return done("closed", "Didn't pair. Open the pairing screen again to start over.") }
-            done("miss", "Didn't match: press the same two keys on both and let go together. \(h.tries) \(h.tries == 1 ? "try" : "tries") left.")
+            done("miss", "Didn't match: hold the same key on both and let go together. \(h.tries) \(h.tries == 1 ? "try" : "tries") left.")
         }
         if inviter {
             if group == nil { createGroup() }
             att.finish = finish
             DispatchQueue.global().asyncAfter(deadline: .now() + wait + 1) {
-                if h.attempt === att && !att.used { finish(false, "the other machine didn't connect") }
+                if h.attempt === att && !att.used { finish(false, "the other machine didn't connect", false) }
             }
             return
         }
@@ -1067,16 +1080,31 @@ final class Engine {
             }
             _ = sem.wait(timeout: .now() + wait + 1)
             l.lock(); let pipe = got; l.unlock()
-            guard let p = pipe else { return finish(false, "the other machine didn't answer") }
+            guard let p = pipe else { return finish(false, "the other machine didn't answer", false) }
             let ikey: Data
-            do { ikey = try self.holdJoin(p, cands) } catch { p.close(); return finish(false, "\(error)") }
-            if self.joinWithPipe(p, ikey: ikey, onSas: { _, _ in }) {
+            do { ikey = try self.holdJoin(p, cands) } catch { p.close(); return finish(false, "\(error)", false) }
+            let confirm: ((String, [String: Any]) -> Bool)? = one ? { sas, who in self.askNumber(ask, who, sas) } : nil
+            if self.joinWithPipe(p, ikey: ikey, onSas: { _, _ in }, confirm: confirm) {
                 let names = self.members().map { strv($0["name"]) }.filter { !$0.isEmpty }
-                finish(true, names.isEmpty ? "the other machine" : names.joined(separator: ", "))
+                finish(true, names.isEmpty ? "the other machine" : names.joined(separator: ", "), false)
             } else {
-                finish(false, "joining failed")
+                finish(false, "joining failed", one)
             }
         }
+    }
+
+    /// One-key pairing: whether this machine's person says the other machine shows the same number.
+    private func askNumber(_ ask: AskNumber?, _ peer: [String: Any], _ sas: String) -> Bool {
+        guard let ask else { return false }
+        let done = DispatchSemaphore(value: 0), l = NSLock()
+        var answer: Bool?
+        ask(peer, sas) { yes in
+            l.lock(); if answer == nil { answer = yes }; l.unlock()
+            done.signal()
+        }
+        _ = done.wait(timeout: .now() + Hold.confirmSecs)
+        l.lock(); defer { l.unlock() }
+        return answer ?? false
     }
 
     private func holdJoin(_ pipe: Pipe, _ cands: [Data]) throws -> Data {
@@ -1111,7 +1139,7 @@ final class Engine {
         }
         guard let a = att, let finish = a.finish, !a.used else { pipe.close(); return }
         a.used = true
-        var name = "the other machine"
+        var name = "the other machine", matched = false
         do {
             let r = try expect(pipe, 0x41, 2 * Hold.size)
             let their = [r.subdata(in: r.startIndex..<r.startIndex + Hold.size), r.subdata(in: r.startIndex + Hold.size..<r.endIndex)]
@@ -1124,19 +1152,32 @@ final class Engine {
             let c = [UInt8](try pipe.recv(hsTimeout))
             guard c.count == 19, c[0] == 0x43, c[1] < 2, c[2] < 2,
                   Data(c[3...]) == Hold.tag(ks[Int(c[1])][Int(c[2])], "J") else { throw ProtoError("the keys or the timing didn't match") }
+            matched = true
             let hs = PairingInviter(pipe, Hold.inviteKey(ks[Int(c[1])][Int(c[2])]), me, store.sign)
             _ = try hs.start()
-            admit(hs, pipe)
+            if !a.one {
+                admit(hs, pipe)
+            } else {
+                guard askNumber(a.ask, hs.peer, hs.sas) else {
+                    hs.decline()
+                    throw ProtoError("the numbers were not confirmed here")
+                }
+                guard admit(hs, pipe, timeout: Hold.confirmSecs + 10) else {      // the joiner answers once its person confirms
+                    removeMember(strv(hs.peer["id"]))
+                    throw ProtoError("the numbers were not confirmed on the other machine")
+                }
+            }
             name = strv(hs.peer["name"]).isEmpty ? name : strv(hs.peer["name"])
         } catch {
             pipe.close()
-            return finish(false, "\(error)")
+            return finish(false, "\(error)", matched && a.one)
         }
         pipe.close()
-        finish(true, name)
+        finish(true, name, false)
     }
 
-    private func admit(_ hs: PairingInviter, _ pipe: Pipe) {
+    @discardableResult
+    private func admit(_ hs: PairingInviter, _ pipe: Pipe, timeout: TimeInterval = 10) -> Bool {
         lock.lock()
         var g = group ?? [:]
         var mem = gMembers(g), rem = gRemoved(g)
@@ -1148,10 +1189,12 @@ final class Engine {
         lock.unlock()
         var b = bundle()
         b["secret"] = strv(g["secret"])
-        hs.approve(b)
+        let got = hs.approve(b, timeout: timeout)
+        if timeout > 10 && !got { return false }
         log(["what": "member added", "src": pipe.kind, "note": strv(hs.peer["name"])])
         broadcastMembers()
         groupDidChange()
+        return true
     }
 
     /// Inviter side: a pipe whose first frame is 0x21. Blocks until done.
@@ -1184,13 +1227,16 @@ final class Engine {
         pipe.close()
     }
 
-    /// Joiner side. `onSas` lets the shell show the number. Blocks until decided.
-    func joinWithPipe(_ pipe: Pipe, ikey: Data, onSas: (String, [String: Any]) -> Void) -> Bool {
+    /// Joiner side. `onSas` lets the shell show the number. Blocks until decided. With `confirm` (one-key pairing)
+    /// nothing is joined unless it returns true.
+    func joinWithPipe(_ pipe: Pipe, ikey: Data, onSas: (String, [String: Any]) -> Void,
+                      confirm: ((String, [String: Any]) -> Bool)? = nil) -> Bool {
         let hs = PairingJoiner(pipe, ikey, me, store.sign)
         defer { pipe.close() }
         do {
             let sas = try hs.start()
             onSas(sas, hs.peer)
+            if let confirm, !confirm(sas, hs.peer) { throw ProtoError("the numbers were not confirmed here") }
             let b = try hs.finish()
             var mem: [String: [String: Any]] = [:]
             for e in (b["members"] as? [[String: Any]]) ?? [] { mem[strv(e["id"])] = e }

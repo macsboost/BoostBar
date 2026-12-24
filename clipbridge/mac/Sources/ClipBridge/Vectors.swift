@@ -57,6 +57,10 @@ enum Vectors {
             eq("hold presence", Hold.presenceUUID(1, H(hv["sidB"])), hv["presence"])
             eq("hold pair", Hold.pairUUID(H(hv["sidA"]), H(hv["sidB"])), hv["pair"])
             if Hold.parsePresence(strv(hv["presence"]))?.1 != H(hv["sidB"]) { bad.append("hold parse presence") }
+            let h1 = d(v["hold_one"]), p1 = Hold.candidates([intv(h1["key"])], intv(h1["ms"]))
+            eq("hold one pw0", String(decoding: p1[0], as: UTF8.self), h1["pw0"])
+            eq("hold one pw1", String(decoding: p1[1], as: UTF8.self), h1["pw1"])
+            eq("hold one gen", C.hex(Mod.bytes(Hold.generator(p1[0]))), h1["gen"])
         } else { bad.append("hold vectors missing") }
         let s = d(v["sign"])
         if !C.verify(sA.pub, H(s["msg"]), H(s["sig"])) { bad.append("verify") }
@@ -203,7 +207,45 @@ enum Vectors {
         } else {
             bad.append("IPv6 pairing over ::1")
         }
+        bad += oneKey(make("one-p").0, make("one-q").0)
         try? FileManager.default.removeItem(at: tmp)
+        return bad
+    }
+
+    /// One-key pairing (PROTOCOL.md section 6a) between two fresh engines on ::1: another key misses, a "no" on either
+    /// machine lets nobody in, and two yeses to the same number pair them.
+    private static func oneKey(_ p: Engine, _ q: Engine) -> [String] {
+        let lp = Lan(engine: p, loopbackOnly: true, ipv4: false), lq = Lan(engine: q, loopbackOnly: true, ipv4: false)
+        keep.append(lp); keep.append(lq)
+        final class Seen { let l = NSLock(); var r = ["", ""], n = ["", ""]
+            func set(_ f: (Seen) -> Void) { l.lock(); f(self); l.unlock() }
+            var both: Bool { l.lock(); defer { l.unlock() }; return !r[0].isEmpty && !r[1].isEmpty } }
+        func hold(_ kp: [Int], _ kq: [Int], _ yesP: Bool = true, _ yesQ: Bool = true) -> (String, Seen) {
+            let s = Seen()
+            if p.hold == nil { p.openHold() }
+            if q.hold == nil { q.openHold() }
+            guard let hp = p.hold, let hq = q.hold else { return ("not open", s) }
+            p.holdSeen(flag: 0, sid: hq.sid, ip: "::1", port: lq.tcpPort)
+            q.holdSeen(flag: 0, sid: hp.sid, ip: "::1", port: lp.tcpPort)
+            p.holdRelease(keys: kp, ms: 1500, ask: { _, n, respond in s.set { $0.n[0] = n }; respond(yesP) }) { r, _ in s.set { $0.r[0] = r } }
+            q.holdRelease(keys: kq, ms: 1690, ask: { _, n, respond in s.set { $0.n[1] = n }; respond(yesQ) }) { r, _ in s.set { $0.r[1] = r } }
+            let end = Date().addingTimeInterval(20)
+            while !s.both && Date() < end { Thread.sleep(forTimeInterval: 0.02) }
+            return (s.r.joined(separator: " "), s)
+        }
+        var bad: [String] = []
+        func check(_ what: String, _ got: String, _ want: String) { if got != want { bad.append("one key, \(what): \(got)") } }
+        let miss = hold([0x06], [0x07])
+        check("another key", miss.0, "miss miss")
+        if miss.1.n != ["", ""] { bad.append("one key: a number shown on a miss") }
+        check("one against two", hold([0x06], [0x06, 0x07]).0, "miss miss")
+        check("no here", hold([0x06], [0x06], false, true).0, "closed closed")
+        check("no there", hold([0x06], [0x06], true, false).0, "closed closed")
+        if !p.members().isEmpty || !q.members().isEmpty { bad.append("one key: someone got in after a no") }
+        let ok = hold([0x06], [0x06])
+        check("the same key", ok.0, "paired paired")
+        if ok.1.n[0].count != 6 || ok.1.n[0] != ok.1.n[1] { bad.append("one key: the numbers differ") }
+        if p.members().count != 1 || q.members().count != 1 { bad.append("one key: not in one group") }
         return bad
     }
 

@@ -81,8 +81,8 @@ class RadarView(context: Context) : View(context) {
     }
 }
 
-/** The keys drawn for pairing on a phone: the ten number keys, in two rows of five, big enough for two fingers.
- *  Each reports the PC scan code of that key on a computer's top row, so pressing the same two numbers on the phone
+/** The keys drawn for pairing on a phone: the ten number keys, in two rows of five, big enough to hold.
+ *  Each reports the PC scan code of that key on a computer's top row, so holding the same number on the phone
  *  and on the computer gives the same secret. Several fingers at once are followed separately. */
 class KeyboardView(context: Context) : View(context) {
     /** (scan code, time in ms from the touch event's own monotonic clock) */

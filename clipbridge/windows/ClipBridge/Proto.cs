@@ -354,9 +354,10 @@ namespace ClipBridge
             return Sas;
         }
 
-        public void Approve(Dictionary<string, object> bundle)
+        /// Send the group. True once the joiner says it has it (in one-key pairing, only after its person confirms).
+        public bool Approve(Dictionary<string, object> bundle, double timeout = 10)
         {
-            try { pipe.Send(C.Cat(new byte[] { 0x25 }, C.Seal(kV, 1, J.Bytes(bundle)))); Handshake.Expect(pipe, 0x27, 0, 10); } catch { }
+            try { pipe.Send(C.Cat(new byte[] { 0x25 }, C.Seal(kV, 1, J.Bytes(bundle)))); Handshake.Expect(pipe, 0x27, 0, timeout); return true; } catch { return false; }
         }
 
         public void Decline() { try { pipe.Send(new byte[] { 0x26 }); } catch { } }

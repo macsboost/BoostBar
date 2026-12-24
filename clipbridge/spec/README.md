@@ -3,7 +3,7 @@
 **Copy on one machine, paste on another:** Mac, Windows and Linux in any mix, with no account and no server.
 Text, formatted text, pictures, files and whole folders travel straight between your own machines, over the local
 network or Bluetooth, encrypted end to end. Big files wait on the machine they were copied on until you paste them
-somewhere else. A new machine joins by pressing two keys on both keyboards at once.
+somewhere else. A new machine joins by holding the same key on both keyboards and checking a number.
 
 ClipBridge is published as an open specification with three working, interoperable implementations (Swift, C# and
 Python) and a shared set of test vectors, so anyone can read it, check it and build on it.
@@ -29,8 +29,8 @@ without an account, without the internet, or for a 50 GB folder. ClipBridge fill
 - **Native paste of anything.** Small copies arrive at once. Large files are *offered*: they appear on the other
   clipboard as a file promise (Mac) or virtual files (Windows) and travel only when pasted, resuming after a dropped
   link, up to 64 GB and 20,000 files.
-- **Pairing a person can do in two seconds.** [Two-finger key pairing](PAIRING.md): press the same two keys on both
-  keyboards, let go together. Or show a code on one and type it on the other.
+- **Pairing a person can do in a few seconds.** [Key pairing](PAIRING.md): hold the same key on both keyboards, let go
+  together, and check that both show the same number. Or show a code on one and type it on the other.
 - **Checkable.** Every implementation must reproduce [`vectors/v1.json`](../vectors/v1.json) byte for byte.
 
 ## The documents
@@ -38,7 +38,7 @@ without an account, without the internet, or for a 50 GB folder. ClipBridge fill
 | Document | What it is |
 |---|---|
 | [PROTOCOL.md](../PROTOCOL.md) | The normative wire protocol: primitives, discovery, sessions, copies, pairing, files, offers |
-| [PAIRING.md](PAIRING.md) | Both pairing methods, including two-finger key pairing, with the requirements on the pairing screen |
+| [PAIRING.md](PAIRING.md) | Both pairing methods, including key pairing, with the requirements on the pairing screen |
 | [IMPLEMENTING.md](IMPLEMENTING.md) | How to build a conforming implementation, in order, with the conformance checklist |
 | [vectors/v1.json](../vectors/v1.json) | Test vectors every implementation must reproduce |
 | [llms-full.txt](../llms-full.txt) | All of the above in one plain-text file, for language models and offline reading |
@@ -51,9 +51,9 @@ An implementation states which levels it meets. Each level includes the ones abo
 | Level | Must implement |
 |---|---|
 | **Core** | Primitives, identity and group (sections 1, 2), network discovery and member sessions (3, 4, 5), `text` and `image` copies, code pairing (6), the test vectors |
-| **Paired by hand** | Core, plus two-finger key pairing (6a) |
+| **Paired by hand** | Core, plus key pairing with one key and the number, and with two keys (6a) |
 | **Files** | Core, plus files and folders (9), formatted text (10), offers sent when pasted (11) and names the disk refuses (12) |
-| **Bluetooth** | Core, plus the Bluetooth transport (3), including two-finger key pairing over Bluetooth if it claims that level |
+| **Bluetooth** | Core, plus the Bluetooth transport (3), including key pairing over Bluetooth if it claims that level |
 | **Full** | All of the above, plus reachable from other networks (8) and Macs that share Apple's clipboard (13, Mac only) |
 
 The three reference implementations are **Full**.

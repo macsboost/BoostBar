@@ -53,4 +53,4 @@ macsboost incorporated.
 
 The implementations use only each platform's own libraries (CryptoKit and CoreBluetooth on the Mac, .NET Framework
 and Windows Runtime on Windows, Python's `cryptography` package, GTK and BlueZ on Linux). The 2048-bit group in
-two-finger key pairing is RFC 3526 group 14.
+key pairing is RFC 3526 group 14.

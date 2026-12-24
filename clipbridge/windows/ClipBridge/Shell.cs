@@ -1291,7 +1291,10 @@ namespace ClipBridge
         readonly Engine engine;
         readonly Action changed;
         readonly RadarControl radar = new RadarControl();
-        readonly Label ready = new Label(), result = new Label(), code = new Label();
+        readonly Label ready = new Label(), result = new Label(), code = new Label(), number = new Label();
+        /// One-key pairing: the 6-digit number and this person's yes or no, shown only while it is asked.
+        readonly FlowLayoutPanel asking = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, Visible = false };
+        Action<bool> respond;
         readonly Hold.Tracker tracker = new Hold.Tracker();
         readonly Stopwatch clock = Stopwatch.StartNew();
         readonly Timer timer = new Timer { Interval = 500 };
@@ -1318,7 +1321,7 @@ namespace ClipBridge
             }
             Add(new Label { Text = "Open Add a machine on both machines and put them side by side." }, "Segoe UI Semibold", 19, 6);
             // December 2026: one line and the radar; the number keys are drawn on the phone only.
-            Add(new Label { Text = "Press the same two number keys on both, say 3 and 7. Hold a second or two, then let go together." }, "Segoe UI", 16, 14);
+            Add(new Label { Text = "Hold the same number key on both, one finger on each. After a second or two, let go of both together. Then check that both show the same number." }, "Segoe UI", 16, 14);
             radar.Size = new Size(wide, P(260)); radar.Margin = new Padding(0, 0, 0, P(12)); radar.Zoom = z;
             radar.Painter.Engine = e; radar.Painter.Pairing = true;   // what's in range: pairing screens and codes in amber, members white
             flow.Controls.Add(radar);
@@ -1326,13 +1329,16 @@ namespace ClipBridge
             Add(code, "Segoe UI Semibold", 22, 4); code.Visible = false;
             Add(result, "Segoe UI Semibold", 17, 12); result.ForeColor = Color.FromArgb(0, 84, 160);
             result.MinimumSize = new Size(wide, P(26));
+            Add(number, "Segoe UI Semibold", 34, 6); number.Visible = false;
+            asking.Margin = new Padding(0, 0, 0, P(14)); flow.Controls.Add(asking);
             Add(new Label { Text = "Not side by side? Use a code instead:" }, "Segoe UI", 16, 8);
             var row = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, Margin = Padding.Empty };
-            Button B(string text, Action act)
+            Button B(string text, Action act, FlowLayoutPanel into = null)
             {
                 var b = new Button { Text = text, AutoSize = true, MinimumSize = new Size(P(150), P(36)), Font = F("Segoe UI", 15), Margin = new Padding(0, 0, P(10), 0), UseVisualStyleBackColor = true };
-                b.Click += (s, a) => act(); row.Controls.Add(b); return b;
+                b.Click += (s, a) => act(); (into ?? row).Controls.Add(b); return b;
             }
+            B("They match", () => Answer(true), asking); B("They don't", () => Answer(false), asking);
             B("Show a code", showCode); B("Type a code...", typeCode);
             flow.Controls.Add(row);
             Controls.Add(flow);
@@ -1343,7 +1349,7 @@ namespace ClipBridge
             engine?.OpenHold();
             Application.AddMessageFilter(this);
             timer.Tick += (s, a) => Tick(); timer.Start(); Tick();
-            FormClosed += (s, a) => { Application.RemoveMessageFilter(this); timer.Stop(); engine?.CloseHold(); changed(); };
+            FormClosed += (s, a) => { Answer(false); Application.RemoveMessageFilter(this); timer.Stop(); engine?.CloseHold(); changed(); };
         }
 
         /// For the build's snapshots: made-up machines in range, one of them ready, and a code showing.
@@ -1354,7 +1360,7 @@ namespace ClipBridge
                 new RadarBlip { Key = "macbook", Label = "Mac's MacBook Air", Kind = "member", Link = "network", Radius = 0.62f },
                 new RadarBlip { Key = "moto", Label = "moto g stylus 5G - 2024", Kind = "member", Radius = 0.94f } };
             ready.Text = "1 other machine is ready."; ShowCodeLine("4821 7730", 118);
-            result.Text = "Didn't match: press the same two keys on both and let go together. 2 tries left.";
+            Ask("482913", "Mac's MacBook Air", yes => { });
         }
 
         void ShowCodeLine(string c, int secs)
@@ -1398,11 +1404,31 @@ namespace ClipBridge
         void Release(int[] keys, int ms)
         {
             result.Text = "Pairing...";
-            engine.HoldRelease(keys, ms, (r, note) => { try { BeginInvoke((Action)(() => Done(r, note))); } catch { } });
+            engine.HoldRelease(keys, ms, (r, note) => { try { BeginInvoke((Action)(() => Done(r, note))); } catch { } },
+                (peer, sas, answer) => { try { BeginInvoke((Action)(() => { if (IsDisposed) answer(false); else Ask(sas, peer.Str("name"), answer); })); } catch { answer(false); } });
+        }
+
+        /// Both people compare the number, and neither machine pairs before its own person says yes.
+        void Ask(string sas, string name, Action<bool> answer)
+        {
+            respond = answer;
+            result.Text = "Does " + (name == "" ? "the other machine" : name) + " show this number too?";
+            number.Text = sas.Substring(0, 3) + " " + sas.Substring(3);
+            number.Visible = asking.Visible = true;
+        }
+
+        void Answer(bool yes)
+        {
+            var r = respond; respond = null;
+            if (r == null) return;
+            asking.Visible = false;
+            result.Text = yes ? "Waiting for the other machine to confirm..." : "Not paired.";
+            r(yes);
         }
 
         void Done(string r, string note)
         {
+            respond = null; number.Visible = asking.Visible = false;
             result.Text = r == "paired" ? "Paired with " + note + "." : note;
             changed();
             if (r == "paired" || r == "closed")

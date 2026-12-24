@@ -666,19 +666,23 @@ class Engine:
             return []
         return [p for p in h["peers"].values() if time.time() - p["at"] < H.READY_SECS]
 
-    def hold_release(self, keys, dur_ms, done):
-        """The two keys were let go. `done(result, note)` is called once, from another thread, with result
-        'paired', 'miss' (note says how many tries are left), 'closed' (no tries left) or 'refused' (nothing tried)."""
+    def hold_release(self, keys, dur_ms, done, ask=None):
+        """The key (or two keys) was let go. `done(result, note)` is called once, from another thread, with result
+        'paired', 'miss' (note says how many tries are left), 'closed' (no tries left, or the numbers were not
+        confirmed) or 'refused' (nothing tried).
+        One key is easy to guess, so after a one-key match `ask(peer, number, respond)` is called on BOTH machines,
+        from another thread: show the 6-digit number and call respond(True) only when the person says the other
+        machine shows the same one. Neither machine pairs before its own person has. Two keys pair without it."""
         h = self.hold
         keys = sorted(set(keys))
         if h is None:
             return done("refused", "The pairing screen is closed.")
         if h["busy"]:
             return
-        if len(keys) != 2 or not set(keys) <= H.KEYS:
-            return done("refused", "Use two letter, number or punctuation keys.")
+        if len(keys) not in (1, 2) or not set(keys) <= H.KEYS:
+            return done("refused", "Use a number key on the top row.")
         if dur_ms < H.MIN_MS:
-            return done("refused", "Hold the keys a little longer, then let go together.")
+            return done("refused", "Hold the key a little longer, then let go of both together.")
         ready = self.hold_ready()
         if not ready:
             return done("refused", "No other machine is on its pairing screen.")
@@ -689,13 +693,14 @@ class Engine:
             return done("refused", "Both machines are already in a group with other machines.")
         inviter = bool(mine) if mine != peer["flag"] else h["sid"] > peer["sid"]
         cands = H.candidates(keys, dur_ms)
-        att = {"cands": cands, "at": time.time(), "used": False}
+        one = len(keys) == 1
+        att = {"cands": cands, "at": time.time(), "used": False, "one": one, "ask": ask}
         h["attempt"], h["busy"] = att, True
         h["pair"], h["role"] = H.pair_uuid(h["sid"], peer["sid"]), "V" if inviter else "J"
         self._invite_changed()                  # Bluetooth: advertise and scan for the pair's id
         wait = H.WAIT_SECS + (H.BLE_EXTRA if peer.get("ble") else 0)
 
-        def finish(ok, why):
+        def finish(ok, why, over=False):
             h["busy"] = False
             h["attempt"] = None
             h["pair"], h["role"] = None, None
@@ -704,12 +709,17 @@ class Engine:
                 self.close_hold()
                 return done("paired", why)
             self._log(what="hold pairing", note=f"no match: {why}")
+            if over:                            # the keys matched but the numbers were not confirmed: stop here
+                if self.hold is h:
+                    self.close_hold()
+                return done("closed", "Not paired: the numbers were not confirmed on both machines. "
+                                      "Open the pairing screen again to start over.")
             h["tries"] -= 1
             if h["tries"] <= 0:
                 self.close_hold()
                 return done("closed", "Didn't pair. Open the pairing screen again to start over.")
             left = h["tries"]
-            done("miss", f"Didn't match: press the same two keys on both and let go together. "
+            done("miss", f"Didn't match: hold the same key on both and let go together. "
                          f"{left} {'try' if left == 1 else 'tries'} left.")
 
         def joiner():
@@ -751,11 +761,12 @@ class Engine:
             except Exception as e:
                 pipe.close()
                 return finish(False, str(e))
-            if self.join_with_pipe(pipe, ikey, lambda sas, p: None):
+            confirm = (lambda sas, p: self._ask_number(ask, p, sas)) if one else None
+            if self.join_with_pipe(pipe, ikey, lambda sas, p: None, confirm):
                 g = self.group
                 names = [m.get("name") for m in (g or {}).get("members", {}).values() if m["id"] != self.me["id"]]
                 return finish(True, ", ".join(n for n in names if n) or "the other machine")
-            finish(False, "joining failed")
+            finish(False, "joining failed", over=one)
 
         def inviter_wait():
             time.sleep(wait + 1)
@@ -768,6 +779,19 @@ class Engine:
             threading.Thread(target=inviter_wait, daemon=True).start()
         else:
             threading.Thread(target=joiner, daemon=True).start()
+
+    def _ask_number(self, ask, peer, sas) -> bool:
+        """One-key pairing: whether this machine's person says the other machine shows the same number."""
+        if ask is None:
+            return False
+        done, box = threading.Event(), {}
+
+        def respond(ok):
+            box.setdefault("ok", bool(ok))
+            done.set()
+        ask(peer, sas, respond)
+        done.wait(H.CONFIRM_SECS)
+        return box.get("ok", False)
 
     def _hold_join(self, pipe, cands) -> bytes:
         mine = [H.Speke(c) for c in cands]
@@ -799,6 +823,7 @@ class Engine:
             pipe.close()
             return
         att["used"] = True
+        matched = False
         try:
             r = P._expect(pipe, 0x41, 2 * H.SIZE)
             their = [r[:H.SIZE], r[H.SIZE:]]
@@ -811,16 +836,30 @@ class Engine:
             if r[:1] != b"\x43" or len(r) != 19 or (r[1], r[2]) not in ks \
                     or not hmac.compare_digest(r[3:], H.tag(ks[(r[1], r[2])], b"J")):
                 raise P.ProtoError("the keys or the timing didn't match")
+            matched = True
             hs = P.PairingInviter(pipe, H.invite_key(ks[(r[1], r[2])]), self.me, self.store.sign)
             hs.start()
-            self._admit(hs, pipe)
+            if not att["one"]:
+                self._admit(hs, pipe)
+            else:
+                if not self._ask_number(att["ask"], hs.peer, hs.sas):
+                    hs.decline()
+                    raise P.ProtoError("the numbers were not confirmed here")
+                # The joiner answers once its person confirms. A connection it already closed is a no as well.
+                try:
+                    joined = self._admit(hs, pipe, H.CONFIRM_SECS + 10)
+                except Exception:
+                    joined = False
+                if not joined:
+                    self.remove_member(hs.peer["id"])
+                    raise P.ProtoError("the numbers were not confirmed on the other machine")
         except Exception as e:
             pipe.close()
-            return att["finish"](False, str(e))
+            return att["finish"](False, str(e), over=matched and att["one"])
         pipe.close()
         att["finish"](True, hs.peer.get("name") or "the other machine")
 
-    def _admit(self, hs, pipe):
+    def _admit(self, hs, pipe, timeout=10) -> bool:
         with self.lock:
             g = self.group
             g["members"][hs.peer["id"]] = hs.peer
@@ -828,10 +867,13 @@ class Engine:
             self.store.set("group", g)
         b = self._bundle()
         b["secret"] = g["secret"]
-        hs.approve(b)
+        got = hs.approve(b, timeout)
+        if timeout > 10 and not got:
+            return False
         self._log(what="member added", src=pipe.kind, note=hs.peer["name"])
         self._broadcast_members()
         self._group_changed()
+        return True
 
     def handle_pairing_pipe(self, pipe: P.Pipe):
         """Inviter side: a pipe whose first frame is 0x21. Blocks until done."""
@@ -868,12 +910,15 @@ class Engine:
         finally:
             pipe.close()
 
-    def join_with_pipe(self, pipe: P.Pipe, ikey: bytes, on_sas) -> bool:
-        """Joiner side. `on_sas(sas, peer)` is called so the shell can show the number. Blocks until decided."""
+    def join_with_pipe(self, pipe: P.Pipe, ikey: bytes, on_sas, confirm=None) -> bool:
+        """Joiner side. `on_sas(sas, peer)` is called so the shell can show the number. Blocks until decided.
+        With `confirm(sas, peer)` (one-key pairing) nothing is joined unless it returns True."""
         hs = P.PairingJoiner(pipe, ikey, self.me, self.store.sign)
         try:
             sas = hs.start()
             on_sas(sas, hs.peer)
+            if confirm is not None and not confirm(sas, hs.peer):
+                raise P.ProtoError("the numbers were not confirmed here")
             b = hs.finish()
             g = {"id": b["group_id"], "secret": b["secret"], "members": {}, "removed": b.get("removed", {}), "ctr": 0}
             for e in b["members"]:

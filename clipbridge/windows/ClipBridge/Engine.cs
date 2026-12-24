@@ -164,7 +164,7 @@ namespace ClipBridge
     sealed class HoldState
     {
         public sealed class Peer { public string Ip; public int Port; public byte Flag; public byte[] Sid; public double At; public bool Ble; public double? Rssi; }
-        public sealed class Attempt { public byte[][] Cands; public bool Used; public Action<bool, string> Finish; }
+        public sealed class Attempt { public byte[][] Cands; public bool Used, One; public Action<bool, string, bool> Finish; public Action<D, string, Action<bool>> Ask; }
         public readonly byte[] Sid = C.Random(7);
         public int Tries = Hold.Tries;
         public readonly Dictionary<string, Peer> Peers = new Dictionary<string, Peer>();
@@ -1070,16 +1070,19 @@ namespace ClipBridge
             lock (h.Peers) return h.Peers.Values.Where(p => T.Now() - p.At < Hold.ReadySecs).ToList();
         }
 
-        /// The two keys were let go. `done(result, note)` is called once, from another thread, with result "paired",
-        /// "miss" (note says how many tries are left), "closed" (no tries left) or "refused" (nothing tried).
-        public void HoldRelease(int[] keysIn, int ms, Action<string, string> done)
+        /// The key (or two keys) was let go. `done(result, note)` is called once, from another thread, with result "paired",
+        /// "miss" (note says how many tries are left), "closed" (no tries left, or the numbers were not confirmed) or
+        /// "refused" (nothing tried). One key is easy to guess, so after a one-key match `ask(peer, number, respond)` is
+        /// called on BOTH machines, from another thread, and neither pairs before its own person has said the numbers
+        /// match. Two keys pair without it.
+        public void HoldRelease(int[] keysIn, int ms, Action<string, string> done, Action<D, string, Action<bool>> ask = null)
         {
             var h = HoldOpen;
             if (h == null) { done("refused", "The pairing screen is closed."); return; }
             if (h.Busy) return;
             var keys = keysIn.Distinct().OrderBy(x => x).ToArray();
-            if (keys.Length != 2 || !keys.All(Hold.Keys.Contains)) { done("refused", "Use two letter, number or punctuation keys."); return; }
-            if (ms < Hold.MinMs) { done("refused", "Hold the keys a little longer, then let go together."); return; }
+            if (keys.Length < 1 || keys.Length > 2 || !keys.All(Hold.Keys.Contains)) { done("refused", "Use a number key on the top row."); return; }
+            if (ms < Hold.MinMs) { done("refused", "Hold the key a little longer, then let go of both together."); return; }
             var ready = HoldReady();
             if (ready.Count == 0) { done("refused", "No other machine is on its pairing screen."); return; }
             if (ready.Count > 1) { done("refused", $"{ready.Count} other machines are on their pairing screen: close all but one."); return; }
@@ -1087,28 +1090,34 @@ namespace ClipBridge
             if (peer.Flag == 1 && mine == 1) { done("refused", "Both machines are already in a group with other machines."); return; }
             bool inviter = mine != peer.Flag ? mine == 1 : Compare(h.Sid, peer.Sid) > 0;
             var cands = Hold.Candidates(keys, ms);
-            var att = new HoldState.Attempt { Cands = cands };
+            bool one = keys.Length == 1;
+            var att = new HoldState.Attempt { Cands = cands, One = one, Ask = ask };
             h.Current = att; h.Busy = true;
             h.Pair = Hold.PairUuid(h.Sid, peer.Sid); h.Role = inviter ? "V" : "J";
             InviteDidChange();                                  // Bluetooth: advertise and scan for the pair's id
             double wait = Hold.WaitSecs + (peer.Ble ? Hold.BleExtra : 0);
             var pairId = h.Pair;
-            Action<bool, string> finish = (ok, why) =>
+            Action<bool, string, bool> finish = (ok, why, over) =>
             {
                 h.Busy = false; h.Current = null;
                 h.Pair = null; h.Role = null;
                 InviteDidChange();
                 if (ok) { CloseHold(); done("paired", why); return; }
                 Log(new D { ["what"] = "hold pairing", ["note"] = "no match: " + why });
+                if (over)                                           // the key matched but the numbers were not confirmed: stop here
+                {
+                    if (HoldOpen == h) CloseHold();
+                    done("closed", "Not paired: the numbers were not confirmed on both machines. Open the pairing screen again to start over."); return;
+                }
                 h.Tries--;
                 if (h.Tries <= 0) { CloseHold(); done("closed", "Didn't pair. Open the pairing screen again to start over."); return; }
-                done("miss", $"Didn't match: press the same two keys on both and let go together. {h.Tries} {(h.Tries == 1 ? "try" : "tries")} left.");
+                done("miss", $"Didn't match: hold the same key on both and let go together. {h.Tries} {(h.Tries == 1 ? "try" : "tries")} left.");
             };
             if (inviter)
             {
                 if (Group == null) CreateGroup();
                 att.Finish = finish;
-                T.Spawn(() => { Thread.Sleep(TimeSpan.FromSeconds(wait + 1)); if (h.Current == att && !att.Used) finish(false, "the other machine didn't connect"); });
+                T.Spawn(() => { Thread.Sleep(TimeSpan.FromSeconds(wait + 1)); if (h.Current == att && !att.Used) finish(false, "the other machine didn't connect", false); });
                 return;
             }
             T.Spawn(() =>
@@ -1125,15 +1134,15 @@ namespace ClipBridge
                 foreach (var b in Transports.OfType<Ble>()) T.Spawn(() => { var p = b.FindHold(pairId, wait); if (p != null) take(p); });
                 found.Wait(TimeSpan.FromSeconds(wait + 1));
                 lock (l) { }
-                if (pipe == null) { finish(false, "the other machine didn't answer"); return; }
+                if (pipe == null) { finish(false, "the other machine didn't answer", false); return; }
                 byte[] ikey;
-                try { ikey = HoldJoin(pipe, cands); } catch (Exception e) { pipe.Close(); finish(false, e.Message); return; }
-                if (JoinWithPipe(pipe, ikey, (a, b) => { }))
+                try { ikey = HoldJoin(pipe, cands); } catch (Exception e) { pipe.Close(); finish(false, e.Message, false); return; }
+                if (JoinWithPipe(pipe, ikey, (a, b) => { }, one ? (sas, who) => AskNumber(ask, who, sas) : (Func<string, D, bool>)null))
                 {
                     var names = Members().Select(m => m.Str("name")).Where(n => n != "").ToList();
-                    finish(true, names.Count == 0 ? "the other machine" : string.Join(", ", names));
+                    finish(true, names.Count == 0 ? "the other machine" : string.Join(", ", names), false);
                 }
-                else finish(false, "joining failed");
+                else finish(false, "joining failed", one);
             });
         }
 
@@ -1141,6 +1150,16 @@ namespace ClipBridge
         {
             for (int i = 0; i < Math.Min(a.Length, b.Length); i++) if (a[i] != b[i]) return a[i] < b[i] ? -1 : 1;
             return a.Length.CompareTo(b.Length);
+        }
+
+        /// One-key pairing: whether this machine's person says the other machine shows the same number.
+        static bool AskNumber(Action<D, string, Action<bool>> ask, D peer, string sas)
+        {
+            if (ask == null) return false;
+            var done = new ManualResetEventSlim(); bool? answer = null; var l = new object();
+            ask(peer, sas, yes => { lock (l) { if (answer == null) answer = yes; } done.Set(); });
+            done.Wait(TimeSpan.FromSeconds(Hold.ConfirmSecs));
+            lock (l) return answer ?? false;
         }
 
         byte[] HoldJoin(Pipe pipe, byte[][] cands)
@@ -1172,7 +1191,7 @@ namespace ClipBridge
             while (HoldOpen != null && (att == null || att.Finish == null) && T.Now() < end) { Thread.Sleep(50); att = HoldOpen?.Current; }   // our own keys may go up a moment after theirs
             if (att == null || att.Finish == null || att.Used) { pipe.Close(); return; }
             att.Used = true;
-            string name = "the other machine";
+            string name = "the other machine"; bool matched = false;
             try
             {
                 var r = Handshake.Expect(pipe, 0x41, 2 * Hold.Size);
@@ -1186,17 +1205,27 @@ namespace ClipBridge
                 var c = pipe.Recv(Pipe.HsTimeout);
                 if (c.Length != 19 || c[0] != 0x43 || c[1] > 1 || c[2] > 1 || !C.Eq(C.Sub(c, 3), Hold.Tag(ks[c[1], c[2]], "J")))
                     throw new ProtoError("the keys or the timing didn't match");
+                matched = true;
                 var hs = new PairingInviter(pipe, Hold.InviteKey(ks[c[1], c[2]]), Me, Store.Sign);
                 hs.Start();
-                Admit(hs, pipe);
+                if (!att.One) Admit(hs, pipe);
+                else
+                {
+                    if (!AskNumber(att.Ask, hs.Peer, hs.Sas)) { hs.Decline(); throw new ProtoError("the numbers were not confirmed here"); }
+                    if (!Admit(hs, pipe, Hold.ConfirmSecs + 10))           // the joiner answers once its person confirms
+                    {
+                        RemoveMember(hs.Peer.Str("id"));
+                        throw new ProtoError("the numbers were not confirmed on the other machine");
+                    }
+                }
                 if (hs.Peer.Str("name") != "") name = hs.Peer.Str("name");
             }
-            catch (Exception e) { pipe.Close(); att.Finish(false, e.Message); return; }
+            catch (Exception e) { pipe.Close(); att.Finish(false, e.Message, matched && att.One); return; }
             pipe.Close();
-            att.Finish(true, name);
+            att.Finish(true, name, false);
         }
 
-        void Admit(PairingInviter hs, Pipe pipe)
+        bool Admit(PairingInviter hs, Pipe pipe, double timeout = 10)
         {
             D g;
             lock (gate)
@@ -1207,20 +1236,23 @@ namespace ClipBridge
                 Store.Set("group", g);
             }
             var b = Bundle(); b["secret"] = g.Str("secret");
-            hs.Approve(b);
+            bool got = hs.Approve(b, timeout);
+            if (timeout > 10 && !got) return false;
             Log(new D { ["what"] = "member added", ["src"] = pipe.Kind, ["note"] = hs.Peer.Str("name") });
             BroadcastMembers(null, null);
             GroupDidChange();
+            return true;
         }
 
         /// Joiner side. `onSas` lets the shell show the number. Blocks until decided.
-        public bool JoinWithPipe(Pipe pipe, byte[] ikey, Action<string, D> onSas)
+        public bool JoinWithPipe(Pipe pipe, byte[] ikey, Action<string, D> onSas, Func<string, D, bool> confirm = null)
         {
             var hs = new PairingJoiner(pipe, ikey, Me, Store.Sign);
             try
             {
                 var sas = hs.Start();
                 onSas(sas, hs.Peer);
+                if (confirm != null && !confirm(sas, hs.Peer)) throw new ProtoError("the numbers were not confirmed here");     // one-key pairing
                 var b = hs.Finish();
                 var mem = new D();
                 foreach (var e in b.List("members")) mem[e.Str("id")] = e;

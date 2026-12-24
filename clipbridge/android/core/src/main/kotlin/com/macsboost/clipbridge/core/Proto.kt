@@ -310,9 +310,10 @@ class PairingInviter(private val pipe: Pipe, private val ikey: ByteArray, privat
         return C.sas(th, C.unb64(p.str("sign_pub")), C.unb64(me.str("sign_pub"))).also { sas = it }
     }
 
-    fun approve(bundle: Map<String, Any?>) {
+    /** Send the group. True once the joiner says it has it (in one-key pairing, only after its person confirms). */
+    fun approve(bundle: Map<String, Any?>, timeout: Double = 10.0): Boolean {
         pipe.send(byteArrayOf(0x25) + C.seal(kV, 1, Json.write(bundle).toByteArray(Charsets.UTF_8)))
-        try { Proto.expect(pipe, 0x27, 0, 10.0) } catch (e: Exception) { }
+        return try { Proto.expect(pipe, 0x27, 0, timeout); true } catch (e: Exception) { false }
     }
 
     fun decline() {

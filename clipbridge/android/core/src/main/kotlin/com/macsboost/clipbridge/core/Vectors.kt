@@ -14,7 +14,7 @@ object Vectors {
     /** Top-level entries of v1.json this check covers. An entry it does not know is a failure, so a vector added to
      *  the standard can't be skipped without anyone noticing. */
     private val KNOWN = setOf("version", "keys", "hkdf", "dh", "member_id", "tags", "invite", "aead", "sign", "session",
-        "pairing", "sealed", "http", "summary", "hold")
+        "pairing", "sealed", "http", "summary", "hold", "hold_one")
 
     fun check(json: String): Result {
         val checked = ArrayList<String>()
@@ -121,6 +121,11 @@ eq("hold number keys", Hold.NUMBERS.flatten().map { it.second } == (0x02..0x0B).
             eq("hold key", C.hex(hkey), hv.str("key"))
             eq("hold tags", C.hex(Hold.tag(hkey, "V")) + C.hex(Hold.tag(hkey, "J")), hv.str("tagV") + hv.str("tagJ"))
             eq("hold invite key", C.hex(Hold.inviteKey(hkey)), hv.str("invite_key"))
+            val h1 = v.obj("hold_one")!!
+            val p1 = Hold.candidates(listOf(h1.long("key").toInt()), h1.long("ms"))
+            eq("hold one pw0", String(p1[0], Charsets.UTF_8), h1.str("pw0"))
+            eq("hold one pw1", String(p1[1], Charsets.UTF_8), h1.str("pw1"))
+            eq("hold one gen", C.hex(Hold.toBytes(Hold.generator(p1[0]))), h1.str("gen"))
             eq("hold presence", Hold.presenceUuid(1, h(hv.str("sidB"))), hv.str("presence"))
             eq("hold pair", Hold.pairUuid(h(hv.str("sidA")), h(hv.str("sidB"))), hv.str("pair"))
             eq("hold pair either order", Hold.pairUuid(h(hv.str("sidB")), h(hv.str("sidA"))), hv.str("pair"))

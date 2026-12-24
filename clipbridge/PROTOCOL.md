@@ -267,10 +267,12 @@ Both machines open their pairing screen. While it is open each sends a network b
 tag is `in a group with other machines (1 byte, 0 or 1) ‖ screen id (7 random bytes)`. A machine counts another as
 ready for 5 s after its last type 3 beacon.
 
-On the screen the person presses the same two keys on both machines at once, holds them, and lets go of both
-together. Keys are named by position: PC scan codes (set 1), which Linux's evdev numbers share for these keys; a Mac
+On the screen the person holds the same key on both machines and lets go of both together, then compares a 6-digit
+number (one key, December 24, 2026). Up to 0.4.22 it was two keys on each machine and no number; that form is still
+accepted, so new and old versions pair. Keys are named by position: PC scan codes (set 1), which Linux's evdev numbers share for these keys; a Mac
 maps its virtual key codes to them (`MAC_KEYS` in hold.py). Only letters, digits, punctuation and the space bar count
-(48 keys). The hold runs from the moment both keys are down to the moment the first of them goes up. A third key
+(48 keys). A one-key hold runs from the key going down to it going up. A second key going down meanwhile makes it a
+two-key hold, which runs from the moment both keys are down to the moment the first of them goes up. A third key
 spoils it. Holds under 500 ms don't count.
 
 Nothing is tried unless exactly one other machine is ready. If one machine is in a group with others it is the
@@ -279,7 +281,8 @@ a group). Each side turns its hold into two candidate secrets:
 
 ```
 step = ms div 300; near = step - 1 if ms mod 300 < 150 else step + 1
-pw_k = "CB1 hold 1|" ‖ hex2(lower key) ‖ "+" ‖ hex2(higher key) ‖ "|" ‖ decimal(step or near)     (k = 0, 1)
+pw_k = "CB1 hold one|" ‖ hex2(key) ‖ "|" ‖ decimal(step or near)                                   one key (k = 0, 1)
+pw_k = "CB1 hold 1|" ‖ hex2(lower key) ‖ "+" ‖ hex2(higher key) ‖ "|" ‖ decimal(step or near)     two keys
 ```
 
 Two holds less than 300 ms apart always share a candidate. The check is SPEKE in the RFC 3526 2048-bit MODP group:
@@ -295,7 +298,13 @@ K(i,j) = SHA-256("CB1 hold" ‖ T ‖ i ‖ j ‖ Z(i,j));  tagX = first 16 byte
 invite_key = hkdf(K(i,j), salt = "", info = "CB1 hold invite", 32)
 ```
 
-Then section 6 runs on the same connection with that invite key, and V approves at once (no number to compare).
+Then section 6 runs on the same connection with that invite key. After a **one-key** match both machines show the
+number of section 6 and ask their own person whether the two are the same. V sends 25 (or 26) only after its person
+answers; J reads 25 and answers 27 only after its own person says yes, and otherwise closes the connection. Each
+person has 120 s, and each side waits at least 130 s for the other. If 27 doesn't come, V removes J from its members again.
+A no, or no answer, on either side pairs nobody and closes both pairing screens. After a **two-key** match V approves
+at once (no number to compare).
+
 Someone in the middle has to guess the keys and the hold before either side answers, and gets one guess per try.
 Each pairing screen allows three tries; a miss uses one on both sides, and the screen closes after the third. The
 joiner connects over the network and Bluetooth at once and keeps whichever connection comes first; V waits up to

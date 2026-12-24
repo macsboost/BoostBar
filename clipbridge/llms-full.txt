@@ -14,7 +14,7 @@ FILE: clipbridge/spec/README.md
 **Copy on one machine, paste on another:** Mac, Windows and Linux in any mix, with no account and no server.
 Text, formatted text, pictures, files and whole folders travel straight between your own machines, over the local
 network or Bluetooth, encrypted end to end. Big files wait on the machine they were copied on until you paste them
-somewhere else. A new machine joins by pressing two keys on both keyboards at once.
+somewhere else. A new machine joins by holding the same key on both keyboards and checking a number.
 
 ClipBridge is published as an open specification with three working, interoperable implementations (Swift, C# and
 Python) and a shared set of test vectors, so anyone can read it, check it and build on it.
@@ -40,8 +40,8 @@ without an account, without the internet, or for a 50 GB folder. ClipBridge fill
 - **Native paste of anything.** Small copies arrive at once. Large files are *offered*: they appear on the other
   clipboard as a file promise (Mac) or virtual files (Windows) and travel only when pasted, resuming after a dropped
   link, up to 64 GB and 20,000 files.
-- **Pairing a person can do in two seconds.** [Two-finger key pairing](PAIRING.md): press the same two keys on both
-  keyboards, let go together. Or show a code on one and type it on the other.
+- **Pairing a person can do in a few seconds.** [Key pairing](PAIRING.md): hold the same key on both keyboards, let go
+  together, and check that both show the same number. Or show a code on one and type it on the other.
 - **Checkable.** Every implementation must reproduce [`vectors/v1.json`](../vectors/v1.json) byte for byte.
 
 ## The documents
@@ -49,7 +49,7 @@ without an account, without the internet, or for a 50 GB folder. ClipBridge fill
 | Document | What it is |
 |---|---|
 | [PROTOCOL.md](../PROTOCOL.md) | The normative wire protocol: primitives, discovery, sessions, copies, pairing, files, offers |
-| [PAIRING.md](PAIRING.md) | Both pairing methods, including two-finger key pairing, with the requirements on the pairing screen |
+| [PAIRING.md](PAIRING.md) | Both pairing methods, including key pairing, with the requirements on the pairing screen |
 | [IMPLEMENTING.md](IMPLEMENTING.md) | How to build a conforming implementation, in order, with the conformance checklist |
 | [vectors/v1.json](../vectors/v1.json) | Test vectors every implementation must reproduce |
 | [llms-full.txt](../llms-full.txt) | All of the above in one plain-text file, for language models and offline reading |
@@ -62,9 +62,9 @@ An implementation states which levels it meets. Each level includes the ones abo
 | Level | Must implement |
 |---|---|
 | **Core** | Primitives, identity and group (sections 1, 2), network discovery and member sessions (3, 4, 5), `text` and `image` copies, code pairing (6), the test vectors |
-| **Paired by hand** | Core, plus two-finger key pairing (6a) |
+| **Paired by hand** | Core, plus key pairing with one key and the number, and with two keys (6a) |
 | **Files** | Core, plus files and folders (9), formatted text (10), offers sent when pasted (11) and names the disk refuses (12) |
-| **Bluetooth** | Core, plus the Bluetooth transport (3), including two-finger key pairing over Bluetooth if it claims that level |
+| **Bluetooth** | Core, plus the Bluetooth transport (3), including key pairing over Bluetooth if it claims that level |
 | **Full** | All of the above, plus reachable from other networks (8) and Macs that share Apple's clipboard (13, Mac only) |
 
 The three reference implementations are **Full**.
@@ -95,27 +95,33 @@ how a new machine gets onto that list. There are two ways:
 
 | Method | When | What the person does | What proves it's the right machine |
 |---|---|---|---|
-| **Two-finger key pairing** | The machines are side by side | Presses the same two number keys on both machines at once, holds, lets go together | The keys and the hold time, checked by a password key exchange (SPEKE) |
+| **Key pairing** | The machines are side by side | Holds the same number key on both machines, lets go together, and checks that both show the same 6-digit number | The key and the hold time, checked by a password key exchange (SPEKE), find the machine; the number, confirmed on both, proves it |
 | **Code pairing** | The machines are apart (another room, another network) | Shows an 8-character code on one machine and types it on the other | The code finds the machine; a 6-digit number shown on both proves the key exchange |
 
 Both end the same way: the new machine receives the group (id, secret, members) and every member learns of it.
 
 ---
 
-## 1. Two-finger key pairing
+## 1. Key pairing
 
 ### 1.1 What the person does
 
 1. Open **Pair** on both machines (BoostBar; the standalone ClipBridge apps for Mac and Windows call it **Add a Machine**). (On a Mac this first asks for Touch ID or the login password.)
 2. Each screen says **"1 other machine is ready"** once it sees the other.
-3. Put one finger on each of two number keys on the top row (say **3** and **7**) on **both** machines, press all
-   four keys at the same moment, hold for a second or two, then let go of all four together. A phone shows the ten
-   number keys on its screen; tap the same two there. Between two computers any two of the 48 keys in 1.3 work,
-   letters too.
-4. Both screens say **"Paired with <name>"** and close.
+3. Hold the same number key (say **5**) on **both** machines, one finger on each, for a second or two, then let go of
+   both together. On a computer use the top row of numbers. A phone shows the ten number keys on its screen. Between
+   two computers any of the 48 keys in 1.3 works, letters too.
+4. Both screens show the other machine's name and a **6-digit number**. If they are the same, press **They match** on
+   **both** machines.
+5. Both screens say **"Paired with <name>"** and close.
 
-A miss says **"Didn't match: press the same two keys on both and let go together. 2 tries left."** After the third
-miss the screen closes and must be opened again for three fresh tries.
+A miss says **"Didn't match: hold the same key on both and let go together. 2 tries left."** After the third miss the
+screen closes and must be opened again for three fresh tries. If either person presses **They don't**, or doesn't
+answer within 120 seconds, nobody is paired and both screens close.
+
+**Two keys (0.4.21 to 0.4.22).** Before December 24, 2026 the person pressed two keys on each machine and there was no
+number. That form is still accepted, so a new version pairs with an older one: hold the same two keys on both. See
+1.8 for how the two compare.
 
 ### 1.2 Requirements on the pairing screen
 
@@ -132,6 +138,15 @@ An implementation MUST:
   waiting for someone else's attempt.
 - Allow **three tries** per opening of the screen. A miss uses a try on both sides.
 - Never reveal which part of a miss was wrong (keys or timing); it cannot know, and it must not try to find out.
+- After a one-key match, show the 6-digit number and the other machine's name on **both** machines and ask **each**
+  machine's person whether the numbers match. The inviter MUST NOT send the group, and the joiner MUST NOT accept it,
+  before its own person has said yes. An answer that doesn't come within **120 seconds**, a closed screen or a lost
+  connection is a no.
+- After a no on either machine, pair nobody and close the screen (no further tries). The inviter MUST take the joiner
+  back out of its member list if the joiner's `0x27` never comes.
+- Keep a key that is still held from pressing the yes button (the reference apps give the buttons no keyboard focus).
+- Accept a two-key hold too, without a number, for older versions. A one-key hold MUST NOT pair without the number,
+  and an implementation SHOULD suggest one key in its instructions.
 - Show what is in range. The reference apps draw a radar: machines on a pairing screen or showing a code in amber,
   machines already in the group very dim, distance from the last ping or the Bluetooth signal strength.
 - Suggest **number keys** (top row) in its instructions, since a phone offers only those.
@@ -205,11 +220,13 @@ never one of these keys. Any key outside the table MUST still be tracked (it spo
 
 ### 1.4 Measuring the hold
 
-The hold runs from the moment **both** keys are down to the moment the **first** of them goes up.
+With one key, the hold runs from the moment it goes down to the moment it goes up. If a second key goes down
+meanwhile, it becomes a two-key hold, which runs from the moment **both** are down to the moment the **first** of
+them goes up.
 
 - Auto-repeat key-down events are ignored.
 - A third key going down spoils the hold until every key is up again.
-- Each press of the pair gives at most one hold.
+- Each press gives at most one hold: after it, nothing counts until every key is up again.
 - Holds under 500 ms don't count.
 - Timestamps SHOULD come from a monotonic clock (the event's own timestamp where the platform gives one).
 
@@ -229,16 +246,20 @@ its random 7-byte screen id.
 
 ### 1.6 The secret and the check
 
-Each side turns its two keys `a < b` (scan codes) and its hold time `ms` into two candidate secrets:
+Each side turns its key `a`, or its two keys `a < b` (scan codes), and its hold time `ms` into two candidate secrets:
 
 ```
 step = ms div 300
 near = step - 1 if (ms mod 300) < 150 else step + 1
-pw_0 = "CB1 hold 1|" + hex2(a) + "+" + hex2(b) + "|" + decimal(step)
-pw_1 = "CB1 hold 1|" + hex2(a) + "+" + hex2(b) + "|" + decimal(near)
+
+one key:   pw_0 = "CB1 hold one|" + hex2(a) + "|" + decimal(step)
+           pw_1 = "CB1 hold one|" + hex2(a) + "|" + decimal(near)
+
+two keys:  pw_0 = "CB1 hold 1|" + hex2(a) + "+" + hex2(b) + "|" + decimal(step)
+           pw_1 = "CB1 hold 1|" + hex2(a) + "+" + hex2(b) + "|" + decimal(near)
 ```
 
-`hex2` is two lower-case hex digits. Two holds less than 300 ms apart always share a candidate, and may match up to
+`hex2` is two lower-case hex digits. The two forms differ, so a one-key hold never matches a two-key hold. Two holds less than 300 ms apart always share a candidate, and may match up to
 600 ms apart.
 
 The candidates are checked with **SPEKE** in the RFC 3526 2048-bit MODP group (a safe prime `p`):
@@ -265,8 +286,16 @@ invite_key = HKDF-SHA-256(ikm = K(i,j), salt = "", info = "CB1 hold invite", 32 
 ```
 
 V MUST compare tags in constant time and MUST check that `i` and `j` are 0 or 1. Then the ordinary pairing of
-section 2 below runs **on the same connection** with that `invite_key`, and V approves at once: there is no number
-to compare, because only a machine that knew the keys and the hold could have derived the key.
+section 2 below runs **on the same connection** with that `invite_key`.
+
+- **One key:** both machines show the 6-digit number of section 2. V sends the group (`0x25`) only after its own
+  person says the numbers match. J opens it and answers `0x27` only after its own person has said so too; otherwise J
+  closes the connection. Because each side may wait for a person, each waits at least
+  130 s for the other (V for `0x27`, J for `0x25`).
+- **Two keys:** V approves at once and there is no number to compare.
+
+Why both sides ask: with only V asking, a machine that guessed J's key could answer in V's place and bring J into the
+wrong group without J's person ever being asked.
 
 ### 1.7 Finding each other
 
@@ -286,20 +315,36 @@ to compare, because only a machine that knew the keys and the hold could have de
 
 - **Nothing secret travels.** The keys and the hold time never leave either machine. SPEKE lets the two sides learn
   only whether their secrets matched; a recording of the exchange cannot be tested offline.
-- **An attacker gets one guess per try.** A machine in the middle must commit to a guess of the keys and the hold
-  before either side answers. With about 1,100 key pairs and the hold time on top, a single guess succeeds roughly
-  once in ten thousand tries, and the person gets three tries per screen.
+- **An attacker gets one guess per try, and then has to beat the number.** A machine in the middle must commit to a
+  guess of the key and the hold before either side answers. One key is easy to guess, so on its own it would not be
+  enough; it finds the right machine. What proves it is the 6-digit number: the joiner commits to its key before
+  either side can steer the number, so the numbers agree by luck once in a million.
+- **The odds**, for an attacker who has to guess the key and knows that people hold for about 1 to 2.5 seconds
+  (simulated; earlier versions of this document said once in ten thousand for two keys, which was too optimistic):
+
+  | What is held | One try | Any of three tries |
+  |---|---|---|
+  | One key, then the number confirmed on both | 1 in 1,000,000 | 1 in 333,000 |
+  | Two of the 48 keys, no number | 1 in 1,265 | 1 in 422 |
+  | Two of the ten number keys, no number (a phone, before one-key pairing) | 1 in 50 | 1 in 17 |
+  | One of the 48 keys, if there were no number | 1 in 54 | 1 in 18 |
+  | One of the ten number keys, if there were no number | 1 in 11 | 1 in 4 |
+
+  The number protects only people who look at it. That is why the question is asked on both machines and never
+  answered for the person.
 - **No lurking.** A third machine on a pairing screen stops pairing altogether, and nothing is announced unless a
   person has the screen open.
-- **Limits.** The secret is short by design (it has to be easy for people), so this method is for machines side by
-  side, where the person can see both screens. For anything else use code pairing, which adds the number check.
+- **Limits.** This method is for machines side by side, where the person can see both screens. For anything else use
+  code pairing.
 
 ### 1.9 Test vectors
 
 `vectors/v1.json` key `hold` holds a complete worked example: keys `0x24` and `0x21` (J and F) held 2140 ms give
 `pw0 = "CB1 hold 1|21+24|7"` and `pw1 = "CB1 hold 1|21+24|6"`, then the generator, both public values from fixed
 private exponents, the shared value, `K`, both tags, the invite key, the Mac key mapping for F and J, a presence id
-and a pair id. Every implementation MUST reproduce them.
+and a pair id. Key `hold_one` holds the one-key secret: key `0x06` (the `5` key) held 2140 ms gives
+`pw0 = "CB1 hold one|06|7"` and `pw1 = "CB1 hold one|06|6"`, and the generator. Every implementation MUST reproduce
+them.
 
 ---
 
@@ -402,10 +447,12 @@ At this point the implementation is **Core**: it can join a group made by any re
 pictures with it. Test it against the Linux reference (`cd clipbridge/linux && python3 -m clipbridge`) or
 BoostBar.
 
-## 7. Two-finger key pairing (section 6a, PAIRING.md section 1)
+## 7. Key pairing (section 6a, PAIRING.md section 1)
 
 The key table, the hold tracker, the candidate secrets, SPEKE in the 2048-bit MODP group, messages 0x41 to 0x44, then
-section 6 with the derived key. Vectors: `hold`. Platforms without a big-integer library need modular exponentiation
+section 6 with the derived key. After a one-key match, ask the person on **both** machines whether the 6-digit numbers
+are the same, and pair only on two yeses; a two-key match (older versions) pairs without it. Vectors: `hold`,
+`hold_one`. Platforms without a big-integer library need modular exponentiation
 on 2048-bit numbers; the Swift core (`Hold.swift`, class `Mod`) is a compact Montgomery implementation to follow.
 
 ## 8. Files, formatted text and offers (sections 9 to 12)
@@ -426,8 +473,9 @@ keepalive. Test each platform pair by hand; it is the part most affected by oper
 - [ ] Two copies made on two machines within a second end the same on all members
 - [ ] A copy made while the link was down arrives when it comes back (within 2 minutes)
 - [ ] A non-member is refused before any copy moves; a removed member is refused by everyone
-- [ ] (Paired by hand) Pairs with a reference app by two-finger key pairing; refuses when a third machine is on a
-      pairing screen; three misses close the screen
+- [ ] (Paired by hand) Pairs with a reference app with one key and the number, and with two keys;
+      a no on either machine lets nobody in; refuses when a third machine is on a pairing screen; three misses close
+      the screen
 - [ ] (Files) A folder with an empty subfolder, a file named `Report.txt` next to `report.txt` on Windows, and a
       20 GB file pasted after a dropped link
 - [ ] (Bluetooth) Text both ways with the network off
@@ -717,10 +765,12 @@ Both machines open their pairing screen. While it is open each sends a network b
 tag is `in a group with other machines (1 byte, 0 or 1) ‖ screen id (7 random bytes)`. A machine counts another as
 ready for 5 s after its last type 3 beacon.
 
-On the screen the person presses the same two keys on both machines at once, holds them, and lets go of both
-together. Keys are named by position: PC scan codes (set 1), which Linux's evdev numbers share for these keys; a Mac
+On the screen the person holds the same key on both machines and lets go of both together, then compares a 6-digit
+number (one key, December 24, 2026). Up to 0.4.22 it was two keys on each machine and no number; that form is still
+accepted, so new and old versions pair. Keys are named by position: PC scan codes (set 1), which Linux's evdev numbers share for these keys; a Mac
 maps its virtual key codes to them (`MAC_KEYS` in hold.py). Only letters, digits, punctuation and the space bar count
-(48 keys). The hold runs from the moment both keys are down to the moment the first of them goes up. A third key
+(48 keys). A one-key hold runs from the key going down to it going up. A second key going down meanwhile makes it a
+two-key hold, which runs from the moment both keys are down to the moment the first of them goes up. A third key
 spoils it. Holds under 500 ms don't count.
 
 Nothing is tried unless exactly one other machine is ready. If one machine is in a group with others it is the
@@ -729,7 +779,8 @@ a group). Each side turns its hold into two candidate secrets:
 
 ```
 step = ms div 300; near = step - 1 if ms mod 300 < 150 else step + 1
-pw_k = "CB1 hold 1|" ‖ hex2(lower key) ‖ "+" ‖ hex2(higher key) ‖ "|" ‖ decimal(step or near)     (k = 0, 1)
+pw_k = "CB1 hold one|" ‖ hex2(key) ‖ "|" ‖ decimal(step or near)                                   one key (k = 0, 1)
+pw_k = "CB1 hold 1|" ‖ hex2(lower key) ‖ "+" ‖ hex2(higher key) ‖ "|" ‖ decimal(step or near)     two keys
 ```
 
 Two holds less than 300 ms apart always share a candidate. The check is SPEKE in the RFC 3526 2048-bit MODP group:
@@ -745,7 +796,13 @@ K(i,j) = SHA-256("CB1 hold" ‖ T ‖ i ‖ j ‖ Z(i,j));  tagX = first 16 byte
 invite_key = hkdf(K(i,j), salt = "", info = "CB1 hold invite", 32)
 ```
 
-Then section 6 runs on the same connection with that invite key, and V approves at once (no number to compare).
+Then section 6 runs on the same connection with that invite key. After a **one-key** match both machines show the
+number of section 6 and ask their own person whether the two are the same. V sends 25 (or 26) only after its person
+answers; J reads 25 and answers 27 only after its own person says yes, and otherwise closes the connection. Each
+person has 120 s, and each side waits at least 130 s for the other. If 27 doesn't come, V removes J from its members again.
+A no, or no answer, on either side pairs nobody and closes both pairing screens. After a **two-key** match V approves
+at once (no number to compare).
+
 Someone in the middle has to guess the keys and the hold before either side answers, and gets one guess per try.
 Each pairing screen allows three tries; a miss uses one on both sides, and the screen closes after the third. The
 joiner connects over the network and Bluetooth at once and keeps whichever connection comes first; V waits up to
@@ -982,7 +1039,7 @@ macsboost incorporated.
 
 The implementations use only each platform's own libraries (CryptoKit and CoreBluetooth on the Mac, .NET Framework
 and Windows Runtime on Windows, Python's `cryptography` package, GTK and BlueZ on Linux). The 2048-bit group in
-two-finger key pairing is RFC 3526 group 14.
+key pairing is RFC 3526 group 14.
 
 ================================================================================
 FILE: clipbridge/vectors/v1.json (test vectors; every implementation must reproduce them)
@@ -1125,5 +1182,12 @@ FILE: clipbridge/vectors/v1.json (test vectors; every implementation must reprod
   "sidB": "a1a2a3a4a5a6a7",
   "presence": "82342596-0eb4-1b9c-01a1-a2a3a4a5a6a7",
   "pair": "101d11e1-a03f-0dd4-5eb5-f3f5f479758a"
+ },
+ "hold_one": {
+  "key": 6,
+  "ms": 2140,
+  "pw0": "CB1 hold one|06|7",
+  "pw1": "CB1 hold one|06|6",
+  "gen": "4d298f69411265b408767f0faa1ab1c9968f7a7d8e90544c4fc9dc745b4e5d3660465ce4f4d2d2f9ceda5caf189ff7fd744e93d49d845ab9b79a32f9b2ec525fef60d0d86076de3915425ffe7bd452f0a1a49dea32fbb6e3ff796809551aaa2e75c25fa0994892d3bbf990493a73b126b5811a0f5af263433d6743da5866358779da6cd8dbc6399b596af7bce2b432a71768b856b04708390cf32c67e33b4a89a1e653c35b0034259ab1f7469d3e01ae488ed4ab3df6410789b56d613defd705ff38beb4a96c56a26c72ad0c10ad9d42b7bbd03dfac97624357c0e704caa721c0c040610f67caf884a3b82869f11259babaae3333d8303fcff65060a51cae120"
  }
 }

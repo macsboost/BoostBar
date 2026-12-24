@@ -27,6 +27,7 @@ object Hold {
     const val TRIES = 3                   // tries each time the pairing screen opens
     const val READY_SECS = 5.0            // a machine counts as on its pairing screen this long after its last beacon
     const val WAIT_SECS = 4.0             // how long each side waits for the other after letting go
+    const val CONFIRM_SECS = 120.0        // how long each person has to say the two numbers match (one-key pairing)
     const val BLE_EXTRA = 8.0             // more when the other machine was only seen over Bluetooth
 
     /** The keyboard a touch screen draws: rows of (label printed on a US keyboard, scan code). 48 keys. */
@@ -54,10 +55,11 @@ object Hold {
 
     /** The two secrets a hold could stand for: its own step of hold time first, then the nearer neighbouring step. */
     fun candidates(keys: Collection<Int>, durMs: Long): List<ByteArray> {
-        val (a, b) = keys.sorted()
+        val ks = keys.sorted()                                        // one key, or two; one and two never share a secret
         val step = durMs / BIN_MS
         val near = if (durMs % BIN_MS < BIN_MS / 2) step - 1 else step + 1
-        return listOf(step, near).map { C.ascii(String.format("CB1 hold 1|%02x+%02x|%d", a, b, it)) }
+        if (ks.size == 1) return listOf(step, near).map { C.ascii(String.format("CB1 hold one|%02x|%d", ks[0], it)) }
+        return listOf(step, near).map { C.ascii(String.format("CB1 hold 1|%02x+%02x|%d", ks[0], ks[1], it)) }
     }
 
     fun generator(pw: ByteArray): BigInteger {
@@ -96,8 +98,8 @@ object Hold {
 
     fun inviteKey(k: ByteArray) = C.hkdf(k, ByteArray(0), C.ascii("CB1 hold invite"), 32)
 
-    /** Watches key presses on the pairing screen. Two keys down together start the hold; the first of them to go up
-     *  ends it. A third key spoils it until every key is up again. Times are in milliseconds, from a monotonic clock. */
+    /** Watches key presses on the pairing screen. A key down starts a one-key hold; a second key makes it a two-key
+     *  hold from that moment. The first of them to go up ends it. A third key spoils it until every key is up again. Times are in milliseconds, from a monotonic clock. */
     class Tracker {
         private val down = HashSet<Int>()
         private var keys: Set<Int>? = null
@@ -109,7 +111,7 @@ object Hold {
         fun keyDown(code: Int, tMs: Long) {
             if (code in down) return                                  // auto-repeat
             down.add(code)
-            if (down.size == 2 && start == null && !spoiled) { keys = HashSet(down); start = tMs }
+            if (down.size <= 2 && !spoiled) { keys = HashSet(down); start = tMs }
             else if (down.size > 2) { spoiled = true; start = null }
         }
 
@@ -120,7 +122,7 @@ object Hold {
             val k = keys
             if (s != null && !spoiled && k != null && code in k) {
                 got = Pair(k.sorted(), tMs - s)
-                start = null; spoiled = true                          // one hold per press of the two keys
+                start = null; spoiled = true                          // one hold per press
             }
             down.remove(code)
             if (down.isEmpty()) { keys = null; start = null; spoiled = false }

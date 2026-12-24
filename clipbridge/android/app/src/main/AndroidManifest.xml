@@ -33,7 +33,7 @@
             </intent-filter>
         </activity>
 
-        <!-- Add a Machine: the drawn keyboard for two-finger key pairing, the radar, and codes. -->
+        <!-- Add a Machine: the drawn keyboard for key pairing, the radar, and codes. -->
         <activity
             android:name=".PairActivity"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode"

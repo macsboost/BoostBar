@@ -398,8 +398,8 @@ class HoldWindow:
         # December 2026: one line and the radar; the number keys are drawn on the phone only.
         steps.set_max_width_chars(52)
         steps.set_markup("<span size='large' weight='bold'>Open Pair on both machines and put them side by side.</span>\n\n"
-                         "<span size='large'>Press the same two number keys on both, say 3 and 7. Hold a second or two, then "
-                         "let go together.</span>")
+                         "<span size='large'>Hold the same number key on both, one finger on each. After a second or two, "
+                         "let go of both together. Then check that both show the same number.</span>")
         box.pack_start(steps, False, False, 0)
         self.radar = Radar(self.e, pairing=True)        # 0.4.21: what's in range: pairing screens and codes bright
         box.pack_start(self.radar, False, False, 0)
@@ -409,6 +409,16 @@ class HoldWindow:
         self.result.set_line_wrap(True)
         box.pack_start(self.result, False, False, 0)
         self.result.set_max_width_chars(52)
+        # one-key pairing: the 6-digit number, and this person's yes or no. Shown only while it is asked.
+        self.respond = None
+        self.asking = Gtk.Box(spacing=8)
+        for label, ok in (("They match", True), ("They don't", False)):
+            b = Gtk.Button(label=label)
+            b.set_can_focus(False)                      # a key still held must not press it
+            b.connect("clicked", lambda _b, yes=ok: self._answer(yes))
+            self.asking.pack_start(b, False, False, 0)
+        self.asking.set_no_show_all(True)
+        box.pack_start(self.asking, False, False, 0)
         other = Gtk.Label(label="Not side by side? Use a code instead:", xalign=0)
         box.pack_start(other, False, False, 0)
         codes = Gtk.Box(spacing=8)
@@ -419,7 +429,7 @@ class HoldWindow:
         box.pack_start(codes, False, False, 0)
         self.win.connect("key-press-event", self._down)
         self.win.connect("key-release-event", self._up)
-        self.win.connect("destroy", lambda *a: self.e.close_hold())
+        self.win.connect("destroy", lambda *a: (self._answer(False), self.e.close_hold()))
         self.e.open_hold()
         self.win.show_all()
         GLib.timeout_add(500, self._tick)
@@ -450,13 +460,37 @@ class HoldWindow:
         got = self.tracker.key_up(ev.hardware_keycode - 8, time.monotonic())
         if got:
             self._say("Pairing...")
-            self.e.hold_release(got[0], got[1], lambda r, n: GLib.idle_add(self._done, r, n))
+            self.e.hold_release(got[0], got[1], lambda r, n: GLib.idle_add(self._done, r, n),
+                                lambda peer, sas, respond: GLib.idle_add(self._ask, peer, sas, respond))
         return True
+
+    def _ask(self, peer, sas, respond):
+        if self.win.get_window() is None:
+            respond(False)
+            return False
+        self.respond = respond
+        name = GLib.markup_escape_text(peer.get("name") or "the other machine")
+        self.result.set_markup(f"<span size='large'>Does <b>{name}</b> show this number too?</span>\n"
+                               f"<span size='xx-large' weight='bold'>{sas[:3]} {sas[3:]}</span>")
+        for b in self.asking.get_children():
+            b.show()
+        self.asking.show()
+        return False
+
+    def _answer(self, yes):
+        respond, self.respond = self.respond, None
+        if respond is None:
+            return
+        self.asking.hide()
+        self._say("Waiting for the other machine to confirm..." if yes else "Not paired.")
+        respond(yes)
 
     def _say(self, text):
         self.result.set_markup(f"<span size='large' weight='bold'>{GLib.markup_escape_text(text)}</span>")
 
     def _done(self, result, note):
+        self.respond = None
+        self.asking.hide()
         if result == "paired":
             self._say(f"Paired with {note}.")
             GLib.timeout_add(1500, lambda: self.win.destroy() or False)

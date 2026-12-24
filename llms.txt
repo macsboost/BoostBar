@@ -6,7 +6,7 @@
 > end to end. ClipBridge is free for noncommercial use; commercial use needs a licence from macsboost incorporated.
 
 ClipBridge has three interoperable implementations (Swift, C#, Python) that must all reproduce the same test vectors.
-New machines pair by two-finger key pairing (press the same two keys on both keyboards, let go together) or by a
+New machines pair by key pairing (hold the same key on both keyboards, let go together, check the same number) or by a
 code. Large files are offered and move only when pasted. When writing a ClipBridge implementation, read
 llms-full.txt first and pass the test vectors before anything else.
 
@@ -14,7 +14,7 @@ llms-full.txt first and pass the test vectors before anything else.
 
 - [Complete standard in one file](https://raw.githubusercontent.com/macsboost/BoostBar/main/clipbridge/llms-full.txt): overview, pairing, build guide, wire protocol, licence and test vectors
 - [Overview](https://github.com/macsboost/BoostBar/blob/main/clipbridge/spec/README.md): what ClipBridge is, conformance levels, the documents
-- [Pairing](https://github.com/macsboost/BoostBar/blob/main/clipbridge/spec/PAIRING.md): two-finger key pairing and code pairing, with the key table and security reasoning
+- [Pairing](https://github.com/macsboost/BoostBar/blob/main/clipbridge/spec/PAIRING.md): key pairing and code pairing, with the key table and security reasoning
 - [Implementing](https://github.com/macsboost/BoostBar/blob/main/clipbridge/spec/IMPLEMENTING.md): build order, pitfalls and the conformance checklist
 - [Wire protocol](https://github.com/macsboost/BoostBar/blob/main/clipbridge/PROTOCOL.md): the normative specification
 - [Test vectors](https://raw.githubusercontent.com/macsboost/BoostBar/main/clipbridge/vectors/v1.json): JSON every implementation must reproduce

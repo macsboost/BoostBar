@@ -529,7 +529,7 @@ namespace BoostBar
             });
         }
 
-        /// Pair: the pairing screen (hold two keys on both machines), after Windows Hello or a confirmation.
+        /// Pair: the pairing screen (hold the same key on both machines), after Windows Hello or a confirmation.
         public void AddMachine()
         {
             if (!Running) return;

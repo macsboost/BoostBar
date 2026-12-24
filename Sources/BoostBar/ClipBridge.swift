@@ -587,7 +587,7 @@ final class ClipBridgeHost: NSObject, EngineUI {
     private var holdWindow: ClipHoldWindow?
     private var speedWindow: ClipSpeedWindow?
 
-    /// Pair: the pairing screen (hold two keys on both machines), after Touch ID or the password.
+    /// Pair: the pairing screen (hold the same key on both machines), after Touch ID or the password.
     func addMachine() {
         guard let e = engine, running else { return }
         authenticate("pair a machine with ClipBridge") { [weak self] in
@@ -1136,8 +1136,8 @@ final class ClipRadarView: NSView {
     }
 }
 
-/// Pair: the pairing screen. Open it on both machines, press the same two number keys together on both, hold a
-/// second or two, and let go together. It reads keys only while it is in front, so it needs no keyboard permission.
+/// Pair: the pairing screen. Open it on both machines, hold the same number key on both for a second or two, let go
+/// together, and check that both show the same number. It reads keys only while it is in front, so it needs no keyboard permission.
 /// Below the radar, the code fallback for machines that aren't side by side.
 final class ClipHoldWindow: NSObject, NSWindowDelegate {
     private let engine: Engine?          // nil: the build's snapshot, with made-up machines
@@ -1146,6 +1146,12 @@ final class ClipHoldWindow: NSObject, NSWindowDelegate {
     private let ready = NSTextField(wrappingLabelWithString: "")
     private let code = NSTextField(labelWithString: "")
     private let result = NSTextField(wrappingLabelWithString: "")
+    /// One-key pairing: the 6-digit number and this person's yes or no, shown only while it is asked.
+    private let number = NSTextField(labelWithString: "")
+    private var asking = NSStackView()
+    private var respond: ((Bool) -> Void)?
+    @objc private func numberYes() { answer(true) }
+    @objc private func numberNo() { answer(false) }
     private let tracker = Hold.Tracker()
     /// The numeric keypad's digits (kVK_ANSI_Keypad0 to 9): they don't count, so the window says so.
     private static let keypad: Set<UInt16> = [0x52, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5B, 0x5C]
@@ -1170,12 +1176,19 @@ final class ClipHoldWindow: NSObject, NSWindowDelegate {
         let head = NSTextField(wrappingLabelWithString: "Open Pair on both machines and put them side by side.")
         head.font = .boldSystemFont(ofSize: 16)
         // December 2026: one line and the radar; the number keys are drawn on the phone only.
-        let steps = NSTextField(wrappingLabelWithString: "Press the same two number keys on both, say 3 and 7. Hold a second or two, then let go together.")
+        let steps = NSTextField(wrappingLabelWithString: "Hold the same number key on both, one finger on each. After a second or two, let go of both together. Then check that both show the same number.")
         steps.font = .systemFont(ofSize: 14)
         ready.font = .systemFont(ofSize: 14, weight: .medium)
         code.font = .systemFont(ofSize: 20, weight: .semibold)
         code.isHidden = true
         result.font = .boldSystemFont(ofSize: 14)
+        number.font = .monospacedDigitSystemFont(ofSize: 32, weight: .bold)
+        number.isHidden = true
+        let yes = NSButton(title: "They Match", target: self, action: #selector(numberYes))
+        let no = NSButton(title: "They Don't", target: self, action: #selector(numberNo))
+        for b in [yes, no] { b.refusesFirstResponder = true }       // a key still held must not press one
+        asking = NSStackView(views: [yes, no])
+        asking.isHidden = true
         let other = NSTextField(labelWithString: "Not side by side? Use a code instead:")
         other.font = .systemFont(ofSize: 14)
         let show = NSButton(title: "Show a Code", target: self, action: #selector(showCode))
@@ -1195,7 +1208,7 @@ final class ClipHoldWindow: NSObject, NSWindowDelegate {
                                      radar.trailingAnchor.constraint(equalTo: radarBox.trailingAnchor, constant: -8),
                                      radar.topAnchor.constraint(equalTo: radarBox.topAnchor, constant: 8),
                                      radar.bottomAnchor.constraint(equalTo: radarBox.bottomAnchor, constant: -8)])
-        let stack = NSStackView(views: [head, steps, radarBox, ready, code, result, other, codes])
+        let stack = NSStackView(views: [head, steps, radarBox, ready, code, result, number, asking, other, codes])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 12
@@ -1215,7 +1228,7 @@ final class ClipHoldWindow: NSObject, NSWindowDelegate {
             ready.stringValue = "1 other machine is ready."
             code.stringValue = "Your code: 4821 7730   (118 s left)"
             code.isHidden = false
-            result.stringValue = "Didn't match: press the same two keys on both and let go together. 2 tries left."
+            show("482913", from: "SHOP-PC") { _ in }
             return
         }
         engine.openHold()
@@ -1277,9 +1290,18 @@ final class ClipHoldWindow: NSObject, NSWindowDelegate {
 
     private func release(_ keys: [Int], _ ms: Int) {
         result.stringValue = "Pairing…"
-        engine?.holdRelease(keys: keys, ms: ms) { [weak self] r, note in
+        let ask: Engine.AskNumber = { [weak self] peer, sas, respond in
+            DispatchQueue.main.async {
+                guard let self, self.isOpen else { return respond(false) }
+                self.show(sas, from: strv(peer["name"]), respond)
+            }
+        }
+        engine?.holdRelease(keys: keys, ms: ms, ask: ask) { [weak self] r, note in
             DispatchQueue.main.async {
                 guard let self else { return }
+                self.respond = nil
+                self.number.isHidden = true
+                self.asking.isHidden = true
                 self.result.stringValue = r == "paired" ? "Paired with \(note)." : note
                 self.changed()
                 if r == "paired" || r == "closed" {
@@ -1289,8 +1311,26 @@ final class ClipHoldWindow: NSObject, NSWindowDelegate {
         }
     }
 
+    /// Both people compare the number, and neither machine pairs before its own person says yes.
+    private func show(_ sas: String, from name: String, _ respond: @escaping (Bool) -> Void) {
+        self.respond = respond
+        result.stringValue = "Does \(name.isEmpty ? "the other machine" : name) show this number too?"
+        number.stringValue = "\(sas.prefix(3)) \(sas.suffix(3))"
+        number.isHidden = false
+        asking.isHidden = false
+    }
+
+    private func answer(_ yes: Bool) {
+        guard let r = respond else { return }
+        respond = nil
+        asking.isHidden = true
+        result.stringValue = yes ? "Waiting for the other machine to confirm…" : "Not paired."
+        r(yes)
+    }
+
     func windowWillClose(_ notification: Notification) {
         isOpen = false
+        answer(false)
         timer?.invalidate()
         if let m = monitor { NSEvent.removeMonitor(m) }
         monitor = nil

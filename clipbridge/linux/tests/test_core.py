@@ -821,6 +821,83 @@ def test_pairing_by_holding_keys():
             l.close()
 
 
+def test_pairing_with_one_key():
+    """One key on each machine: a match shows the same number on both, and neither pairs before its own person confirms."""
+    tmp = tempfile.mkdtemp()
+    a, ca, ua, la = make("one-a", tmp)
+    b, cb, ub, lb = make("one-b", tmp)
+    try:
+        out, seen = {}, {}
+
+        def release(e, name, keys, ms, say=True, after=0.0):
+            def ask(peer, sas, respond):
+                seen[name] = (peer["name"], sas)
+                if say is None:
+                    return
+                if after:
+                    threading.Timer(after, lambda: respond(say)).start()
+                else:
+                    respond(say)
+            e.hold_release(keys, ms, lambda r, n: out.__setitem__(name, (r, n)), ask)
+
+        def both(ka, kb, ms_a=1500, ms_b=1600, **kw):
+            out.clear(); seen.clear()
+            for e in (a, b):
+                if e.hold is None:
+                    e.open_hold()
+            assert wait(lambda: len(a.hold_ready()) == 1 and len(b.hold_ready()) == 1)
+            release(a, "a", ka, ms_a, kw.get("a", True), kw.get("a_after", 0.0))
+            release(b, "b", kb, ms_b, kw.get("b", True), kw.get("b_after", 0.0))
+            assert wait(lambda: "a" in out and "b" in out, 25), out
+        # another key, or two keys against one: a miss, and no number is shown
+        both([0x06], [0x07])
+        assert out["a"][0] == "miss" and out["b"][0] == "miss" and not seen, (out, seen)
+        both([0x06], [0x06, 0x07])
+        assert out["a"][0] == "miss" and out["b"][0] == "miss" and not seen, (out, seen)
+        # the same key, but one person says the numbers differ: nobody is let in, whichever side it is
+        for no in ("a", "b", "a", "b"):
+            # the other person answers a moment later, so their yes can land on a connection already closed
+            both([0x06], [0x06], **{no: False, ("b" if no == "a" else "a") + "_after": 0.3})
+            assert out["a"][0] == "closed" and out["b"][0] == "closed", out
+            assert len(a.members(include_me=True)) <= 1 and len(b.members(include_me=True)) <= 1
+            assert a.hold is None and b.hold is None
+        # the same key and both confirm, one of them slower than the other: paired, and both saw the same number
+        for slow in ("a_after", "b_after"):
+            both([0x06], [0x06], **{slow: 12.0 if slow == "a_after" else 1.0})
+            assert out["a"][0] == "paired" and out["b"][0] == "paired", out
+            assert seen["a"][1] == seen["b"][1] and len(seen["a"][1]) == 6
+            assert seen["a"][0] == "one-b" and seen["b"][0] == "one-a"
+            assert a.group["id"] == b.group["id"]
+            assert wait(lambda: a.has_session(b.me["id"]) and b.has_session(a.me["id"]))
+            la.close(); lb.close()
+            a, ca, ua, la = make("one-a", tempfile.mkdtemp())          # two fresh machines for the next one
+            b, cb, ub, lb = make("one-b", tempfile.mkdtemp())
+        # a shell that can't show the number never pairs with one key
+        a.open_hold(); b.open_hold(); out.clear()
+        assert wait(lambda: len(a.hold_ready()) == 1 and len(b.hold_ready()) == 1)
+        a.hold_release([0x06], 1500, lambda r, n: out.__setitem__("a", (r, n)))
+        release(b, "b", [0x06], 1500)
+        assert wait(lambda: "a" in out and "b" in out, 25), out
+        assert out["a"][0] == "closed" and out["b"][0] == "closed"
+    finally:
+        la.close(); lb.close()
+
+
+def test_hold_tracker():
+    from clipbridge import hold as H
+    t = H.Tracker()
+    t.key_down(6, 1.0); t.key_down(6, 1.1)
+    assert t.key_up(6, 2.5) == ([6], 1500)
+    t.key_down(4, 1.0); t.key_down(8, 1.2)               # two keys: timed from the second one down
+    assert t.key_up(4, 2.2) == ([4, 8], 1000) and t.key_up(8, 2.3) is None
+    t.key_down(4, 1.0); t.key_down(8, 1.2); t.key_down(9, 1.3)      # a third spoils it until all are up
+    assert t.key_up(9, 2.0) is None and t.key_up(4, 2.0) is None and t.key_up(8, 2.0) is None
+    t.key_down(6, 3.0)
+    assert t.key_up(6, 4.0) == ([6], 1000)
+    # one key and two keys never share a secret
+    assert not set(H.candidates([6], 1500)) & set(H.candidates([6, 7], 1500))
+
+
 def test_hold_secret():
     from clipbridge import hold as H
     # holds less than a step apart always share a candidate; keys are order-free
