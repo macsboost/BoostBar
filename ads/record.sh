@@ -30,7 +30,7 @@ for try in 1 2 3 4 5; do
   echo "$w" | grep -q 'text="Not now"' && break; echo "pairing try $try: $(tail -1 $OUT/relay.txt)"
 done
 tap 'text="Not now"'; sleep 2
-adb shell am start -n $P/.MainActivity > /dev/null; sleep 4; need 'Linked by' d || exit 1; echo PAIRED
+adb shell am start -n $P/.MainActivity > /dev/null; sleep 4; need 'Linked by' d || { sleep 15; need 'Linked by' d2; } || exit 1; echo PAIRED
 # the gallery's first start, off camera
 ID=$(adb shell content query --uri content://media/external/images/media --projection _id:_display_name | grep SkyRacer | sed 's/.*_id=\([0-9]*\).*/\1/' | tail -1); echo "picture $ID"
 view() { adb shell am start -a android.intent.action.VIEW -d content://media/external/images/media/$ID -t image/jpeg > /dev/null; }

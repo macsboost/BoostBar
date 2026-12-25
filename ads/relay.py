@@ -19,7 +19,7 @@ sh = subprocess.Popen(["adb", "shell", "while read l; do (echo $l | base64 -d | 
 last, n = {}, 0
 while True:
     d, a = u.recvfrom(64)
-    if d[:4] != b"CBR1" or time.time() - last.get(d[4], 0) < 1:
+    if d[:4] != b"CBR1" or a[1] != PORT or time.time() - last.get(d[4], 0) < 1:
         continue
     last[d[4]] = time.time()
     sh.stdin.write(base64.b64encode(d[:13] + struct.pack(">H", REV) + d[15:]).decode() + "\n")
