@@ -13,7 +13,6 @@ adb install -r "$APK"
 for p in POST_NOTIFICATIONS BLUETOOTH_SCAN BLUETOOTH_CONNECT BLUETOOTH_ADVERTISE; do adb shell pm grant $P android.permission.$p; done
 adb shell settings put global device_name "Pixel"
 adb reverse tcp:47999 tcp:47866
-nohup python3 docs/play/video/relay.py > "$OUT/relay.txt" 2>&1 &
 M=$(xdotool search --class mousepad | tail -1)
 contact() { adb shell am start -a android.intent.action.INSERT -t vnd.android.cursor.dir/contact > /dev/null; sleep 3; need 'class="android.widget.EditText"'; tap 'class="android.widget.EditText"'; sleep 2; }
 # Control: before the two are paired, a copy on the computer must not reach the phone by any other way.
@@ -22,6 +21,8 @@ adb shell input text zz; adb shell input keyevent KEYCODE_PASTE; sleep 2
 need 'text="zz'
 if ui | grep -q Riverside; then echo "CONTROL FAILED: the copy reached the phone without ClipBridge"; exit 1; fi
 echo "CONTROL PASS: not paired, nothing arrives"; adb shell am force-stop com.google.android.contacts
+adb shell uptime
+nohup python3 docs/play/video/relay.py > "$OUT/relay.txt" 2>&1 &
 adb shell svc power stayon true
 adb shell am start -n $P/.MainActivity; sleep 5; need 'text="Pair"'
 cat "$CODE"; echo
@@ -33,7 +34,7 @@ adb shell input keyevent KEYCODE_HOME
 adb shell am force-stop com.android.permissioncontroller
 adb shell am start -n $P/.MainActivity; sleep 6
 ui | grep -oE 'text="[^"]+"'
-shot 0-before
+shot 0-before; adb shell uptime
 need 'Linked by'
 # The phone's screen, to look at only: no input and no clipboard go through this window, and the emulator has none.
 nohup ./scrcpy/scrcpy --no-control --no-audio --max-fps 10 --max-size 960 --video-bit-rate 3M --render-driver=software --window-title Phone --window-borderless \

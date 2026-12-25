@@ -14,7 +14,7 @@ u.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
 u.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
 u.bind(("", PORT))
 u.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, socket.inet_aton("239.255.77.66") + socket.inet_aton("0.0.0.0"))
-sh = subprocess.Popen(["adb", "shell", "while read l; do (echo $l | base64 -d | toybox nc -u -w 1 127.0.0.1 %d) & done" % PORT],
+sh = subprocess.Popen(["adb", "shell", "while read l; do (echo $l | base64 -d | timeout 1 toybox nc -u 127.0.0.1 %d) & done" % PORT],
                       stdin=subprocess.PIPE, text=True)
 last, n = {}, 0
 while True:
