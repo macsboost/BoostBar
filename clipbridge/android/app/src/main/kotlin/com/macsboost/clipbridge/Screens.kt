@@ -154,26 +154,6 @@ class MainActivity : Activity(), Bridge.Listener {
         }
     }
 
-    /** One-key pairing: both people compare the number, and neither machine pairs before its own person says yes. */
-    private fun askNumber(peer: JObj, sas: String, respond: (Boolean) -> Unit) = runOnUiThread {
-        var answered = false
-        fun answer(yes: Boolean, say: String? = null) {
-            if (answered) return
-            answered = true
-            if (say != null) result.text = say
-            respond(yes)
-        }
-        if (!open || isFinishing || isDestroyed) return@runOnUiThread answer(false)
-        val name = peer.str("name").ifEmpty { "the other machine" }
-        asking = AlertDialog.Builder(this)
-            .setTitle("${sas.substring(0, 3)} ${sas.substring(3)}")
-            .setMessage("Does $name show this same number? Answer on both.")
-            .setPositiveButton("They match") { _, _ -> answer(true, "Waiting for the other machine to confirm…") }
-            .setNegativeButton("They don't") { _, _ -> answer(false, "Not paired.") }
-            .setOnDismissListener { answer(false) }
-            .create().apply { setCanceledOnTouchOutside(false); show() }
-    }
-
     private fun render() {
         val e = Bridge.engine ?: return
         val members = e.members()
@@ -415,6 +395,26 @@ class PairActivity : Activity(), Bridge.Listener {
                 }
             }
         }
+    }
+
+    /** One-key pairing: both people compare the number, and neither machine pairs before its own person says yes. */
+    private fun askNumber(peer: JObj, sas: String, respond: (Boolean) -> Unit) = runOnUiThread {
+        var answered = false
+        fun answer(yes: Boolean, say: String? = null) {
+            if (answered) return
+            answered = true
+            if (say != null) result.text = say
+            respond(yes)
+        }
+        if (!open || isFinishing || isDestroyed) return@runOnUiThread answer(false)
+        val name = peer.str("name").ifEmpty { "the other machine" }
+        asking = AlertDialog.Builder(this)
+            .setTitle("${sas.substring(0, 3)} ${sas.substring(3)}")
+            .setMessage("Does $name show this same number? Answer on both.")
+            .setPositiveButton("They match") { _, _ -> answer(true, "Waiting for the other machine to confirm…") }
+            .setNegativeButton("They don't") { _, _ -> answer(false, "Not paired.") }
+            .setOnDismissListener { answer(false) }
+            .create().apply { setCanceledOnTouchOutside(false); show() }
     }
 
     private fun render() {
