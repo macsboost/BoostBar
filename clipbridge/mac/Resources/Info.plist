@@ -2,8 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleName</key><string>ClipBridge Beta</string>
-  <key>CFBundleDisplayName</key><string>ClipBridge Beta</string>
+  <key>CFBundleName</key><string>ClipBridge</string>
+  <key>CFBundleDisplayName</key><string>ClipBridge</string>
   <key>CFBundleIdentifier</key><string>com.macsboost.clipbridge-beta</string>
   <key>CFBundleExecutable</key><string>ClipBridge</string>
   <key>CFBundlePackageType</key><string>APPL</string>
@@ -14,6 +14,6 @@
   <key>NSHighResolutionCapable</key><true/>
   <key>NSBluetoothAlwaysUsageDescription</key><string>ClipBridge uses Bluetooth to copy and paste between your own nearby computers when the network will not let them talk.</string>
   <key>NSLocalNetworkUsageDescription</key><string>ClipBridge finds your other computers on the local network to copy and paste between them.</string>
-  <key>NSHumanReadableCopyright</key><string>MacsBoost. Test build.</string>
+  <key>NSHumanReadableCopyright</key><string>Copyright 2026 Mac McAlpine and macsboost incorporated.</string>
 </dict>
 </plist>

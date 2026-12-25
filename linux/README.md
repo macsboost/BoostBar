@@ -98,7 +98,7 @@ The tray icon shows three little bars (CPU, memory, network) and, next to it, th
   radar of your machines and the last transfer, click it for ClipBridge's own window (pairing, the machines in your
   group and every setting). It turns green while a copy from another machine is ready to paste. It needs
   `python3-cryptography` (apt installs it with BoostBar) and uses Bluetooth through BlueZ when it's there. While the
-  standalone ClipBridge Beta app is running, ClipBridge in BoostBar stays off; it takes over the beta's group, so
+  standalone ClipBridge app is running, ClipBridge in BoostBar stays off; it takes over the beta's group, so
   nothing has to be paired again.
 
 ## GNOME top bar (beta)

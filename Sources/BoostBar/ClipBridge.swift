@@ -77,7 +77,7 @@ private func shortAgo(_ t: TimeInterval) -> String {
 }
 
 /// ClipBridge run by BoostBar. Off until it is switched on in Settings ▸ ClipBridge. Only one ClipBridge may run per
-/// login, so while the standalone ClipBridge Beta app is running this one stays off. It takes over the beta's identity,
+/// login, so while the standalone ClipBridge app is running this one stays off. It takes over the beta's identity,
 /// group and settings when the beta has run here, so nothing has to be paired again.
 final class ClipBridgeHost: NSObject, EngineUI {
     static let shared = ClipBridgeHost()
@@ -426,7 +426,7 @@ final class ClipBridgeHost: NSObject, EngineUI {
     }
 
     private var offText: String {
-        if Self.enabled && betaRunning { return "Off while the ClipBridge Beta app is running. Quit it to use ClipBridge here." }
+        if Self.enabled && betaRunning { return "Off while the ClipBridge app is running. Quit it to use ClipBridge here." }
         return Self.enabled ? "Starting…" : "Off. Switch it on in Settings ▸ ClipBridge."
     }
 
@@ -524,7 +524,7 @@ final class ClipBridgeHost: NSObject, EngineUI {
     /// The live lines at the top of the tab.
     var statusText: String {
         guard let e = engine, !quiet else {
-            if Self.enabled && betaRunning { return "Off while the ClipBridge Beta app is running for this login. Quit it, and ClipBridge starts here." }
+            if Self.enabled && betaRunning { return "Off while the ClipBridge app is running for this login. Quit it, and ClipBridge starts here." }
             if Self.enabled && quiet { return "Starting…" }
             if !Self.enabled && engine != nil { return "Off. It closes its last connections when BoostBar next starts." }
             return ""

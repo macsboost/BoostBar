@@ -1,4 +1,4 @@
-"""ClipBridge Beta for Linux: tray paperclip, one window, GTK 3. The window stands in for the hover chart,
+"""ClipBridge for Linux: tray paperclip, one window, GTK 3. The window stands in for the hover chart,
 because tray icons on Linux have no hover."""
 import json
 import math
@@ -13,6 +13,7 @@ gi.require_version("GdkPixbuf", "2.0")
 from gi.repository import Gdk, GdkPixbuf, GLib, Gtk  # noqa: E402
 import cairo  # noqa: E402
 
+from . import about  # noqa: E402
 from . import crypto as C  # noqa: E402
 from .engine import (OFFER_WINDOW, Engine, describe, human, parse_manifest,  # noqa: E402
                      top_level, unpack_bundle)
@@ -775,7 +776,8 @@ class Clipboard:
 
 
 class Shell:
-    has_pause = True        # BoostBar's embedded shell sets it off
+    has_pause = True        # the standalone app; BoostBar's embedded shell sets it off, and has its own About and updates
+    newer = None            # a newer version of the standalone app, when there is one
 
     def __init__(self, store, config_dir, transports):
         self.cache = os.path.join(config_dir, "icons")
@@ -817,7 +819,7 @@ class Shell:
     def _build_window(self):
         """0.4.21: the radar, then every setting in titled cards (everyday first, troubleshooting last): the same
         layout as the Mac and Windows settings windows and ClipBridge's tab in BoostBar."""
-        w = self.win = Gtk.Window(title="ClipBridge Beta")
+        w = self.win = Gtk.Window(title="ClipBridge")
         w.set_default_size(520, 760)
         w.connect("delete-event", lambda *a: w.hide() or True)
         sw = Gtk.ScrolledWindow()
@@ -880,6 +882,11 @@ class Shell:
         self.pause = check("Pause ClipBridge", e.store.get("paused"), lambda on: (e.store.set("paused", on), self.state_changed()))
         card("Status", row(pair), note("Put the other machine next to this one and press Pair on both."), self.status,
              *([self.pause] if self.has_pause else []), row(button("Speed test...", self._speed_test)))
+        if self.has_pause:
+            card("ClipBridge " + about.version(),
+                 note("Free. Shop Amazon through MacsBoost, or buy Mac an energy drink, to keep the boost coming."),
+                 row(button("About ClipBridge", self._about), button("Check for updates...", self._check_updates)))
+            threading.Thread(target=self._watch_updates, daemon=True).start()
         self.machines = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         self._machines_key = None
         card("Machines", self.machines)
@@ -968,11 +975,16 @@ class Shell:
         for label, fn in (("ClipBridge settings...", lambda *a: self.win.present()),
                           ("Pair...", lambda *a: self._hold()),
                           ("Pause / resume", lambda *a: self.pause.set_active(not self.pause.get_active())),
+                          ("About ClipBridge", self._about),
+                          ("Check for updates...", self._check_updates),
                           ("Quit", lambda *a: Gtk.main_quit())):
             it = Gtk.MenuItem(label=label)
             it.connect("activate", fn)
             m.append(it)
         m.show_all()
+        self.newer_item = Gtk.MenuItem()                 # shown once a newer version is out
+        self.newer_item.connect("activate", lambda *a: self._open(about.download_url(self.newer)))
+        m.insert(self.newer_item, 0)
         self.ind.set_menu(m)
 
     # ---- refresh -----------------------------------------------------------------------------------------
@@ -1078,6 +1090,43 @@ class Shell:
         d.run()
         d.destroy()
         return False
+
+    # the standalone app's About and updates (about.py)
+    def _open(self, url):
+        Gtk.show_uri_on_window(self.win, url, Gdk.CURRENT_TIME)
+
+    def _about(self, *a):
+        self._open(about.about_url())
+
+    def _watch_updates(self):
+        while True:
+            try:
+                GLib.idle_add(self._found, about.newer())
+            except Exception:
+                pass                                     # no network now: tomorrow will do
+            time.sleep(86400)
+
+    def _found(self, v):
+        self.newer = v
+        it = getattr(self, "newer_item", None)
+        if it is not None:
+            it.set_label(f"ClipBridge {v} is available...")
+            it.set_visible(bool(v))
+        return False
+
+    def _check_updates(self, *a):
+        def run():
+            try:
+                v = about.newer()
+            except Exception:
+                GLib.idle_add(self._info, "GitHub could not be reached. Try again later.")
+                return
+            GLib.idle_add(self._found, v)
+            if v:
+                GLib.idle_add(self._open, about.download_url(v))
+            else:
+                GLib.idle_add(self._info, f"ClipBridge {about.version()} is the newest version.")
+        threading.Thread(target=run, daemon=True).start()
 
     def _hold(self, *a):
         HoldWindow(self).win.present()

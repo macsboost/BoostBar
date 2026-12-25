@@ -989,6 +989,7 @@ namespace ClipBridge
         readonly HoverForm hover = new HoverForm();
         readonly Timer timer = new Timer { Interval = 100 };
         readonly Control ui;
+        public readonly Updates Updates = new Updates();
         volatile bool dirty = true;
         double lastHover; string lastIconKey = ""; IntPtr lastHicon = IntPtr.Zero;
         Form logForm; TextBox logBox; Form note; Label noteLabel; string noteKey = "";
@@ -1016,7 +1017,8 @@ namespace ClipBridge
             icon.MouseClick += (s, a) => { if (a.Button == MouseButtons.Left) { hover.Pinned = !hover.Pinned; dirty = true; } };   // 0.4.21: a click keeps the panel open
             timer.Tick += (s, a) => Tick();
             timer.Start();
-            Engine.Log(new D { ["what"] = "started", ["note"] = "ClipBridge Beta " + Application.ProductVersion + ", " + Environment.OSVersion });
+            Updates.Start();
+            Engine.Log(new D { ["what"] = "started", ["note"] = "ClipBridge " + Application.ProductVersion + ", " + Environment.OSVersion });
             // 0.4.21: after sleep every link is dead though nothing says so yet: drop them so they are made again at once
             Microsoft.Win32.SystemEvents.PowerModeChanged += (s4, a4) =>
             {
@@ -1158,7 +1160,11 @@ namespace ClipBridge
             Add(m.Items, "Add a machine...", PairByHolding);
             Add(m.Items, "ClipBridge settings...", OpenSettings);
             m.Items.Add(new ToolStripSeparator());
-            Add(m.Items, "Quit ClipBridge Beta", () => { icon.Visible = false; Application.Exit(); });
+            var nv = Updates.Newer;
+            if (nv != null) Add(m.Items, "ClipBridge " + nv + " is available...", () => ClipBridge.Updates.OpenDownload(nv));
+            Add(m.Items, "About ClipBridge", About.Open);
+            Add(m.Items, "Check for updates...", Updates.Ask);
+            Add(m.Items, "Quit ClipBridge", () => { icon.Visible = false; Application.Exit(); });
         }
 
         SpeedForm speedForm;
@@ -1593,6 +1599,9 @@ namespace ClipBridge
             Text = "ClipBridge settings"; StartPosition = FormStartPosition.CenterScreen; AutoScaleMode = AutoScaleMode.Dpi;
             ClientSize = new Size(520, 640); Font = new Font("Segoe UI", 9.5f); BackColor = SystemColors.Window; MinimizeBox = false;
             Controls.Add(page);
+            Card("ClipBridge " + About.Version,
+                Note("Free. Shop Amazon through MacsBoost, or buy Mac an energy drink, to keep the boost coming."),
+                Row(Btn("About ClipBridge", About.Open), Btn("Check for updates...", shell.Updates.Ask)));
             Card("Status", status,
                 Check("Pause ClipBridge", E.Store.Bool("paused"), on => { E.Store.Set("paused", on); shell.Refresh(); }),
                 Row(Btn("Add a machine...", shell.PairByHolding), Btn("Speed test...", shell.SpeedTest)));

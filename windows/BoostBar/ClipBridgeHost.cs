@@ -18,7 +18,7 @@ using D = System.Collections.Generic.Dictionary<string, object>;
 namespace BoostBar
 {
     /// ClipBridge run by BoostBar. Off until it is switched on in Settings ▸ ClipBridge. Only one ClipBridge may run per
-    /// login: while the standalone ClipBridge Beta is running this one stays off, and while this one runs the beta won't
+    /// login: while the standalone ClipBridge is running this one stays off, and while this one runs the beta won't
     /// start (they share the beta's one-per-login lock). It takes over the beta's identity, group and settings when the
     /// beta has run for this login, so nothing has to be paired again.
     sealed class ClipBridgeHost : IEngineUI
@@ -351,7 +351,7 @@ namespace BoostBar
             };
         }
 
-        string OffText => Enabled && betaRunning ? "Off while the ClipBridge Beta is running. Quit it to use ClipBridge here."
+        string OffText => Enabled && betaRunning ? "Off while the ClipBridge app is running. Quit it to use ClipBridge here."
             : Enabled ? "Starting..." : "Off. Switch it on in Settings ▸ ClipBridge.";
 
         string TransferTitle(Transfer t)
@@ -454,7 +454,7 @@ namespace BoostBar
             {
                 if (!Running)
                 {
-                    if (Enabled && betaRunning) return "Off while the ClipBridge Beta is running for this login. Quit it, and ClipBridge starts here.";
+                    if (Enabled && betaRunning) return "Off while the ClipBridge app is running for this login. Quit it, and ClipBridge starts here.";
                     if (!Enabled && Engine != null) return "Off. It closes its last connections when BoostBar next starts.";
                     return "";
                 }
