@@ -18,6 +18,7 @@ on:
 
 permissions:
   contents: write
+  id-token: write      # ClipBridge.exe is code-signed (clipbridge.yml)
 
 concurrency: publish-clipbridge
 
