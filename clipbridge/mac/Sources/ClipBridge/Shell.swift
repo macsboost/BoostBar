@@ -1497,7 +1497,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
         machines.spacing = 6
         let cards: [NSView] = [
             card("ClipBridge \(About.version)", [
-                note("Free. Shop Amazon through MacsBoost, or buy Mac an energy drink, to keep the boost coming."),
+                note("Free. If you like it, buy Mac an energy drink to keep the boost coming."),
                 row([button("About ClipBridge") { About.open() }, button("Check for Updates…") { [weak self] in self?.shell?.checkUpdates() }])]),
             card("Status", [status,
                             check("Pause ClipBridge", e.store.bool("paused")) { [weak self] on in self?.e.store.set("paused", on); self?.shell?.refresh() },

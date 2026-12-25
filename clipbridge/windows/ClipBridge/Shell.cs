@@ -1600,7 +1600,7 @@ namespace ClipBridge
             ClientSize = new Size(520, 640); Font = new Font("Segoe UI", 9.5f); BackColor = SystemColors.Window; MinimizeBox = false;
             Controls.Add(page);
             Card("ClipBridge " + About.Version,
-                Note("Free. Shop Amazon through MacsBoost, or buy Mac an energy drink, to keep the boost coming."),
+                Note("Free. If you like it, buy Mac an energy drink to keep the boost coming."),
                 Row(Btn("About ClipBridge", About.Open), Btn("Check for updates...", shell.Updates.Ask)));
             Card("Status", status,
                 Check("Pause ClipBridge", E.Store.Bool("paused"), on => { E.Store.Set("paused", on); shell.Refresh(); }),

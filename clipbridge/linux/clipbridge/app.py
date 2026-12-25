@@ -884,7 +884,7 @@ class Shell:
              *([self.pause] if self.has_pause else []), row(button("Speed test...", self._speed_test)))
         if self.has_pause:
             card("ClipBridge " + about.version(),
-                 note("Free. Shop Amazon through MacsBoost, or buy Mac an energy drink, to keep the boost coming."),
+                 note("Free. If you like it, buy Mac an energy drink to keep the boost coming."),
                  row(button("About ClipBridge", self._about), button("Check for updates...", self._check_updates)))
             threading.Thread(target=self._watch_updates, daemon=True).start()
         self.machines = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
