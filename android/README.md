@@ -13,6 +13,9 @@ print in the **Holiday Lights Check** workflow.
 
 - **Pairing with one key**: hold the same number on both machines, let go together, then check that both show the same
   6-digit number and answer on both. Two numbers still pair with an older version.
+- **ClipBridge setup is one short page**: the machines this phone is linked with, each with its status and a Remove
+  button, and Pair. Everything else is under **Advanced**: sending by hand, Pause, Bluetooth, Leave Group, the
+  self-test, the log and About.
 
 From 0.6.6:
 

@@ -135,6 +135,8 @@ class MainActivity : Activity(), Hub.Listener {
         if (intent.getBooleanExtra("selftest", false)) { selfTest(); }
         // the build's emulator test: ClipBridge's own self-test, on its own screen
         if (intent.getBooleanExtra("clipselftest", false)) startActivity(Intent(this, com.macsboost.boostbar.clip.ClipBridgeActivity::class.java).putExtra("selftest", true))
+        // the build's pictures of ClipBridge setup ("list" or "advanced"); only debug builds take it
+        intent.getStringExtra("clipdemo")?.let { startActivity(Intent(this, com.macsboost.boostbar.clip.ClipBridgeActivity::class.java).putExtra("clipdemo", it)) }
         // the build's pictures of the settings: Holiday mode set for the picture, and a section to jump to
         intent.getStringExtra("holiday")?.let { h -> when (h) { "on" -> Hub.cfg.holiday = 1; "off" -> Hub.cfg.holiday = 2; "december" -> Hub.cfg.holiday = 0 }; Hub.changed() }
         when (intent.getStringExtra("place")) { "apps" -> place = Place.apps; "lock" -> place = Place.lock }
