@@ -216,6 +216,8 @@ Turn it on in **Settings ▸ ClipBridge** and press **Pair**. With the two machi
 - **A dropped link doesn't lose a copy.** If the link comes back within 2 minutes of the copy, the other machine gets it and you can still paste it. If both machines copied something while apart, both end up with the one copied last.
 - **Notices:** a small "ready to paste" notice for every copy, only for transfers over a second, or none.
 
+**ClipBridge also comes by itself**, for Mac, Windows, Linux and Android, in its own releases tagged `clipbridge-v…`. Use it or BoostBar on a machine, not both: while the standalone app runs, ClipBridge in BoostBar stays off.
+
 **ClipBridge is an open standard.** The specification, the pairing methods (including key pairing) and a build guide are in [`clipbridge/spec`](clipbridge/spec/README.md), the wire protocol in [`clipbridge/PROTOCOL.md`](clipbridge/PROTOCOL.md), and all of it in one file for language models in [`clipbridge/llms-full.txt`](clipbridge/llms-full.txt). It is free for noncommercial use; commercial licences come from macsboost incorporated ([`clipbridge/NOTICE.md`](clipbridge/NOTICE.md)). The Mac, Windows and Linux versions are checked against the same test messages on every build. The Linux build also runs ClipBridge through a simulated bad network (stalls, drops, dead Wi-Fi, one-way Bluetooth) to check that every copy still arrives once and intact.
 
 ## Screen savers

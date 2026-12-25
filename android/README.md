@@ -107,10 +107,10 @@ the wallpaper lights, big files for ClipBridge.
     ./gradlew :lights:snapshot      # pictures in lights/build/snapshots
     ./gradlew :app:assembleDebug    # the APK
 
-Needs JDK 17 and the Android SDK (platform 35). Android 10 or later on the phone.
+Needs JDK 17 and the Android SDK (platform 36). Android 10 or later on the phone.
 
-MIT License, as the rest of BoostBar (see `LICENSE` at the top of the repository), except ClipBridge: its core
-(`clipbridge/android/core`, compiled into this app unchanged) and its shell here (`app/.../boostbar/clip`) are under
+MIT License, as the rest of BoostBar (see `LICENSE` at the top of the repository), except ClipBridge: its core and
+its Android side (`clipbridge/android/core` and `clipbridge/android/shell`, compiled into this app unchanged) are under
 the PolyForm Noncommercial License 1.0.0 with commercial licences from macsboost incorporated (`clipbridge/NOTICE.md`),
 the same arrangement as BoostBar on the Mac and on Windows. The standalone ClipBridge app (`clipbridge/android/app`)
-is unchanged.
+uses the same two.

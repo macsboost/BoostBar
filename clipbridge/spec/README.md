@@ -5,14 +5,14 @@ Text, formatted text, pictures, files and whole folders travel straight between 
 network or Bluetooth, encrypted end to end. Big files wait on the machine they were copied on until you paste them
 somewhere else. A new machine joins by holding the same key on both keyboards and checking a number.
 
-ClipBridge is published as an open specification with three working, interoperable implementations (Swift, C# and
-Python) and a shared set of test vectors, so anyone can read it, check it and build on it.
+ClipBridge is published as an open specification with four working, interoperable implementations (Swift, C#, Kotlin
+and Python) and a shared set of test vectors, so anyone can read it, check it and build on it.
 
 | | |
 |---|---|
 | Specification version | 1 (wire format stable since implementation 0.4.11) |
-| Implementations | macOS (Swift), Windows (C#, .NET Framework 4.8), Linux (Python, the reference) |
-| Shipping in | [BoostBar](../../README.md#clipbridge-) for Mac, Windows and Linux |
+| Implementations | macOS (Swift), Windows (C#, .NET Framework 4.8), Linux (Python, the reference), Android (Kotlin) |
+| Shipping in | [BoostBar](../../README.md#clipbridge-) for Mac, Windows, Linux and Android, and by itself |
 | Steward | macsboost incorporated, <https://macsboost.com> |
 | Licence | Free for noncommercial use; commercial licences from macsboost incorporated ([NOTICE.md](../NOTICE.md)) |
 
