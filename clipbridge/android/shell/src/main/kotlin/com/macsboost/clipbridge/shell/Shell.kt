@@ -18,6 +18,8 @@ interface ShellHost {
     val debug: Boolean
     /** ClipBridge's page, for the notification. */
     val page: Class<out Activity>
+    /** The app's privacy policy, linked under Advanced, About (Google Play asks for the link inside the app too). */
+    val privacy: String? get() = null
 
     /** Whether ClipBridge is switched on. Off: no engine, no network, no notification. */
     fun on(c: Context): Boolean

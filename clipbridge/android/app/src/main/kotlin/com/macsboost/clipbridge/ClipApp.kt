@@ -49,6 +49,7 @@ object Host : ShellHost {
     override val version = BuildConfig.VERSION_NAME
     override val debug = BuildConfig.DEBUG
     override val page = MainActivity::class.java
+    override val privacy = "https://biz-cord.com/boostbar/clipbridge-privacy.html"
 
     fun prefs(c: Context) = c.applicationContext.getSharedPreferences("clipbridge", Context.MODE_PRIVATE)
 
