@@ -436,10 +436,12 @@ final class PairingInviter {
         return sas
     }
 
-    func approve(_ bundle: [String: Any]) {
-        guard let boxed = try? C.seal(kV, 1, jsonData(bundle)) else { return }
+    /// Send the group. True once the joiner says it has it (in one-key pairing, only after its person confirms).
+    @discardableResult
+    func approve(_ bundle: [String: Any], timeout: TimeInterval = 10) -> Bool {
+        guard let boxed = try? C.seal(kV, 1, jsonData(bundle)) else { return false }
         try? pipe.send(Data([0x25]) + boxed)
-        _ = try? expect(pipe, 0x27, 0, timeout: 10)
+        return (try? expect(pipe, 0x27, 0, timeout: timeout)) != nil
     }
 
     func decline() { try? pipe.send(Data([0x26])) }

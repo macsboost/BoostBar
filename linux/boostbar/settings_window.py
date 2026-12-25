@@ -528,7 +528,7 @@ class SettingsWindow(Gtk.Window):
                      'Bluetooth; a copy from another machine turns it green while it\'s ready to paste.')
         self.note(b, 'Pairing, the machines in your group, what gets sent and how are all in ClipBridge\'s own window. '
                      'Click the paperclip in the bar to open it. A copy from another machine turns the paperclip green '
-                     'while it\'s ready to paste. While the ClipBridge Beta app is running, ClipBridge here stays off; '
+                     'while it\'s ready to paste. While the ClipBridge app is running, ClipBridge here stays off; '
                      'it uses the beta\'s group, so nothing has to be paired again.')
 
         def refresh():

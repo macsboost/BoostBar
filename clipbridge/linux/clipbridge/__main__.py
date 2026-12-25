@@ -1,4 +1,5 @@
-"""ClipBridge Beta for Linux.
+"""ClipBridge for Linux, the standalone app. ("beta" stays in its lock and settings folder names: BoostBar shares them,
+and changing them would lose the group of everyone who has it.)
 
   clipbridge                 run the tray app
   clipbridge --selftest      check the shared test messages and run the core tests (no display needed)

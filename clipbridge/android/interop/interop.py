@@ -343,10 +343,15 @@ def main():
     step("a machine outside the group is refused before any copy moves", outsider)
 
     # ---- two-finger key pairing -------------------------------------------------------------------------------
-    def hold(ref, kt, ref_keys, ref_ms, kt_keys, kt_ms):
+    def hold(ref, kt, ref_keys, ref_ms, kt_keys, kt_ms, ref_yes=True, kt_yes=True, seen=None):
         got = {}
-        ref.hold_release(ref_keys, ref_ms, lambda r, note: got.update(r=r, note=note))
-        kt.cmd("hold-release %02x %02x %d" % (kt_keys[0], kt_keys[1], kt_ms))
+
+        def ask(peer, sas, respond):
+            if seen is not None:
+                seen["ref"] = sas
+            respond(ref_yes)
+        ref.hold_release(ref_keys, ref_ms, lambda r, note: got.update(r=r, note=note), ask)
+        kt.cmd("hold-release %s %d%s" % ("+".join("%02x" % c for c in kt_keys), kt_ms, "" if kt_yes else " no"))
         res = kt.expect("hold_result", 20)
         wait(lambda: "r" in got, 20)
         return got.get("r"), res["result"]
@@ -372,6 +377,38 @@ def main():
         cd.user_copies("paired by hand")
         return k2.expect("clip", 10)["text"] == "paired by hand"
     step("a copy flows across the pair made by two-finger key pairing", after_hold)
+
+    # ---- one-key pairing: the same key on both, then the same 6-digit number confirmed on both -------------------
+    k3 = Kotlin(cp, "phone1")
+    o1, co1, uo1, lo1 = reference("oscar")
+
+    def one_ready():
+        o1.open_hold(); k3.cmd("hold-open"); k3.expect("hold", 10)
+        return wait(lambda: len(o1.hold_ready()) == 1 and k3.status()["ready"] == 1, 10)
+
+    def one_miss():
+        d.close_hold(); k2.cmd("hold-close")
+        return one_ready() and hold(o1, k3, [0x06], 1500, [0x07], 1500) == ("miss", "miss") and \
+            hold(o1, k3, [0x06], 1500, [0x06, 0x07], 1500) == ("miss", "miss")
+    step("one-key pairing: another key, or two keys against one, misses on both", one_miss)
+
+    def one_refused():
+        ok = hold(o1, k3, [0x06], 1500, [0x06], 1500, ref_yes=False) == ("closed", "closed") and one_ready()
+        ok = ok and hold(o1, k3, [0x06], 1500, [0x06], 1500, kt_yes=False) == ("closed", "closed")
+        return ok and not o1.members() and k3.status()["members"] == []
+    step("one-key pairing: a no on either machine lets nobody in", one_refused)
+
+    def one_paired():
+        seen = {}
+        if not one_ready():
+            return False
+        k3.queue("hold_number").queue.clear()
+        r = hold(o1, k3, [0x06], 1500, [0x06], 1690, seen=seen)
+        num = k3.expect("hold_number", 5)
+        return r == ("paired", "paired") and seen["ref"] == num["sas"] and num["peer"] == "oscar" and \
+            wait(lambda: o1.has_session(k3.id) and k3.status()["linked"] == 1, 20) and k3.status()["group"] == o1.group["id"]
+    step("one-key pairing: key 5 held on both shows the same number, and two yeses pair them", one_paired)
+    o1.close_hold()
 
     def hold_into_group():
         # Android is in a group with others, so it must be the inviter and bring the new machine in.
@@ -402,7 +439,7 @@ def main():
         return k.status()["group"] is None and wait(lambda: not b.has_session(k.id), 10)
     step("removed by one member: Android leaves the group and every member drops it", removal)
 
-    for x in (k, k2):
+    for x in (k, k2, k3):
         x.quit()
 
     # ---- an IPv6-only network (a phone's hotspot): no IPv4 on either side (PROTOCOL.md section 3, IPv6) ----------

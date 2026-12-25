@@ -80,11 +80,14 @@ class HoldState {
     @Volatile var pair: String? = null
     @Volatile var role: String? = null
 
-    class Attempt(val cands: List<ByteArray>) {
+    class Attempt(val cands: List<ByteArray>, val one: Boolean, val ask: AskNumber?) {
         @Volatile var used = false
-        @Volatile var finish: ((Boolean, String) -> Unit)? = null
+        @Volatile var finish: ((Boolean, String, Boolean) -> Unit)? = null
     }
 }
+
+/** Shows a peer's name and the 6-digit number, and answers whether this machine's person says they match. */
+typealias AskNumber = (peer: JObj, number: String, respond: (Boolean) -> Unit) -> Unit
 
 class RadarItem(val key: String, val label: String, val radius: Double, val kind: String, val linked: String?)
 
@@ -348,7 +351,7 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
         ui.stateChanged()
     }
 
-    private fun admit(hs: PairingInviter, pipe: Pipe) {
+    private fun admit(hs: PairingInviter, pipe: Pipe, timeout: Double = 10.0): Boolean {
         val peer = hs.peer!!
         val b: MutableMap<String, Any?>
         synchronized(lock) {
@@ -362,10 +365,12 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
             b = bundle(g)
             b["secret"] = g.str("secret")
         }
-        hs.approve(b)
+        val got = hs.approve(b, timeout)
+        if (timeout > 10.0 && !got) return false
         log("member added", src = pipe.kind, note = peer.str("name"))
         broadcastMembers()
         groupChanged()
+        return true
     }
 
     /** Inviter side: a pipe whose first frame is 0x21. Blocks until done. */
@@ -397,12 +402,14 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
         }
     }
 
-    /** Joiner side. `onSas(number, inviter's entry)` is called so the shell can show the number. Blocks until decided. */
-    fun joinWithPipe(pipe: Pipe, ikey: ByteArray, onSas: (String, JObj) -> Unit): Boolean {
+    /** Joiner side. `onSas(number, inviter's entry)` is called so the shell can show the number. Blocks until decided.
+     *  With `confirm` (one-key pairing) nothing is joined unless it returns true. */
+    fun joinWithPipe(pipe: Pipe, ikey: ByteArray, confirm: ((String, JObj) -> Boolean)? = null, onSas: (String, JObj) -> Unit): Boolean {
         val hs = PairingJoiner(pipe, ikey, me, store.sign)
         try {
             val sas = hs.start()
             onSas(sas, hs.peer!!)
+            if (confirm != null && !confirm(sas, hs.peer!!)) throw ProtoError("the numbers were not confirmed here")
             val b = hs.finish()
             val mem = LinkedHashMap<String, Any?>()
             for (x in b.list("members")) {
@@ -440,7 +447,7 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
     fun join(code: String, timeout: Double = 10.0, onSas: (String, JObj) -> Unit): String {
         val ikey = C.inviteKey(code)
         val pipe = firstPipe(timeout + 1) { t -> t.findInvite(ikey, timeout) } ?: return "not found"
-        return if (joinWithPipe(pipe, ikey, onSas)) "ok" else "failed"
+        return if (joinWithPipe(pipe, ikey, onSas = onSas)) "ok" else "failed"
     }
 
     /** Runs `find` on every transport at once and keeps the first pipe; the others are closed. */
@@ -534,15 +541,18 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
         return out
     }
 
-    /** The two keys were let go. `done(result, note)` is called once, from another thread, with result "paired", "miss"
-     *  (the note says how many tries are left), "closed" (no tries left) or "refused" (nothing was tried). */
-    fun holdRelease(keys: Collection<Int>, durMs: Long, done: (String, String) -> Unit) {
+    /** The key (or two keys) was let go. `done(result, note)` is called once, from another thread, with result "paired",
+     *  "miss" (the note says how many tries are left), "closed" (no tries left, or the numbers were not confirmed) or
+     *  "refused" (nothing was tried). One key is easy to guess, so after a one-key match `ask(peer, number, respond)` is
+     *  called on BOTH machines, from another thread, and neither pairs before its own person has said the numbers match.
+     *  Two keys pair without it. */
+    fun holdRelease(keys: Collection<Int>, durMs: Long, ask: AskNumber? = null, done: (String, String) -> Unit) {
         val h = hold
         val ks = keys.toSortedSet().toList()
         if (h == null) return done("refused", "The pairing screen is closed.")
         if (h.busy) return
-        if (ks.size != 2 || !Hold.KEYS.containsAll(ks)) return done("refused", "Use two letter, number or punctuation keys.")
-        if (durMs < Hold.MIN_MS) return done("refused", "Hold the keys a little longer, then let go together.")
+        if (ks.size !in 1..2 || !Hold.KEYS.containsAll(ks)) return done("refused", "Use a number key on the top row.")
+        if (durMs < Hold.MIN_MS) return done("refused", "Hold the key a little longer, then let go of both together.")
         val ready = holdReady()
         if (ready.isEmpty()) return done("refused", "No other machine is on its pairing screen.")
         if (ready.size > 1) return done("refused", "${ready.size} other machines are on their pairing screen: close all but one.")
@@ -551,26 +561,31 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
         if (peer.flag == 1 && mine == 1) return done("refused", "Both machines are already in a group with other machines.")
         val inviter = if (mine != peer.flag) mine == 1 else Hold.compare(h.sid, peer.sid) > 0
         val cands = Hold.candidates(ks, durMs)
-        val att = HoldState.Attempt(cands)
+        val one = ks.size == 1
+        val att = HoldState.Attempt(cands, one, ask)
         h.attempt = att; h.busy = true
         h.pair = Hold.pairUuid(h.sid, peer.sid); h.role = if (inviter) "V" else "J"
         inviteChanged()
         val wait = Hold.WAIT_SECS + (if (peer.ble) Hold.BLE_EXTRA else 0.0)
         val finished = java.util.concurrent.atomic.AtomicBoolean(false)
 
-        fun finish(ok: Boolean, why: String) {
+        fun finish(ok: Boolean, why: String, over: Boolean = false) {
             if (!finished.compareAndSet(false, true)) return
             h.busy = false; h.attempt = null; h.pair = null; h.role = null
             inviteChanged()
             if (ok) { closeHold(); return done("paired", why) }
             log("hold pairing", note = "no match: $why")
+            if (over) {                                      // the key matched but the numbers were not confirmed: stop here
+                if (hold === h) closeHold()
+                return done("closed", "Not paired: the numbers were not confirmed on both machines. Open the pairing screen again to start over.")
+            }
             h.tries -= 1
             if (h.tries <= 0) {
                 if (hold === h) closeHold()
                 return done("closed", "Didn't pair. Open the pairing screen again to start over.")
             }
             val left = h.tries
-            done("miss", "Didn't match: press the same two keys on both and let go together. $left ${if (left == 1) "try" else "tries"} left.")
+            done("miss", "Didn't match: hold the same key on both and let go together. $left ${if (left == 1) "try" else "tries"} left.")
         }
 
         if (inviter) {
@@ -604,11 +619,22 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
                 pipe.close()
                 return@thread finish(false, x.message ?: "failed")
             }
-            if (joinWithPipe(pipe, ikey) { _, _ -> }) {
+            val confirm: ((String, JObj) -> Boolean)? = if (one) { sas, who -> askNumber(ask, who, sas) } else null
+            if (joinWithPipe(pipe, ikey, confirm) { _, _ -> }) {
                 val names = members().map { it.str("name") }.filter { it.isNotEmpty() }
                 finish(true, if (names.isEmpty()) "the other machine" else names.joinToString(", "))
-            } else finish(false, "joining failed")
+            } else finish(false, "joining failed", one)
         }
+    }
+
+    /** One-key pairing: whether this machine's person says the other machine shows the same number. */
+    private fun askNumber(ask: AskNumber?, peer: JObj, sas: String): Boolean {
+        if (ask == null) return false
+        val done = CountDownLatch(1)
+        val answer = java.util.concurrent.atomic.AtomicReference<Boolean?>(null)
+        ask(peer, sas) { yes -> answer.compareAndSet(null, yes); done.countDown() }
+        done.await(Hold.CONFIRM_SECS.toLong(), TimeUnit.SECONDS)
+        return answer.get() ?: false
     }
 
     private fun holdJoin(pipe: Pipe, cands: List<ByteArray>): ByteArray {
@@ -629,7 +655,7 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
         throw ProtoError("the keys or the timing didn't match")
     }
 
-    /** Inviter side of two-finger key pairing: a pipe whose first frame is 0x41. */
+    /** Inviter side of key pairing: a pipe whose first frame is 0x41. */
     private fun handleHoldPipe(pipe: Pipe) {
         val h = hold
         val end = Session.now() + Hold.WAIT_SECS + Hold.BLE_EXTRA
@@ -642,6 +668,7 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
         if (h == null || att == null || finish == null || att.used) { pipe.close(); return }
         att.used = true
         val hs: PairingInviter
+        var matched = false
         try {
             val r = Proto.expect(pipe, 0x41, 2 * Hold.SIZE)
             val their = listOf(r.copyOfRange(0, Hold.SIZE), r.copyOfRange(Hold.SIZE, 2 * Hold.SIZE))
@@ -659,15 +686,25 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
             if (a.size != 19 || a[0] != 0x43.toByte() || a[1].toInt() !in 0..1 || a[2].toInt() !in 0..1) throw ProtoError("the keys or the timing didn't match")
             val k = ks[2 * a[1] + a[2]]!!
             if (!C.same(a.copyOfRange(3, 19), Hold.tag(k, "J"))) throw ProtoError("the keys or the timing didn't match")
+            matched = true
             hs = PairingInviter(pipe, Hold.inviteKey(k), me, store.sign)
             hs.start()
-            admit(hs, pipe)                                  // no number to compare: only the right keys and hold give this key
+            if (!att.one) admit(hs, pipe)                    // two keys: no number to compare
+            else {
+                if (!askNumber(att.ask, hs.peer!!, hs.sas!!)) { hs.decline(); throw ProtoError("the numbers were not confirmed here") }
+                // The joiner answers once its person confirms. A connection it already closed is a no as well.
+                val joined = try { admit(hs, pipe, Hold.CONFIRM_SECS + 10) } catch (x: Exception) { false }
+                if (!joined) {
+                    removeMember(hs.peer!!.str("id"))
+                    throw ProtoError("the numbers were not confirmed on the other machine")
+                }
+            }
         } catch (x: Exception) {
             pipe.close()
-            return finish(false, x.message ?: "failed")
+            return finish(false, x.message ?: "failed", matched && att.one)
         }
         pipe.close()
-        finish(true, hs.peer?.str("name")?.ifEmpty { null } ?: "the other machine")
+        finish(true, hs.peer?.str("name")?.ifEmpty { null } ?: "the other machine", false)
     }
 
     // ---- sessions (PROTOCOL.md section 5) ------------------------------------------------------------------

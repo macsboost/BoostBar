@@ -1,5 +1,5 @@
-"""Pairing by holding keys (0.4.21): both machines on their pairing screen, the same two keys pressed and let go
-together on both. Which two keys and how long they were held make a short secret, checked with SPEKE (a password
+"""Pairing by holding keys (0.4.21): both machines on their pairing screen, the same key (or two keys) pressed and let go
+together on both. Which keys and how long they were held make a short secret, checked with SPEKE (a password
 key exchange) so it never travels and can't be tested offline. See PROTOCOL.md section 6a."""
 import hashlib
 import hmac
@@ -26,6 +26,7 @@ MIN_MS = 500                  # shorter holds don't count
 TRIES = 3                     # tries each time the pairing screen opens
 READY_SECS = 5.0              # another machine counts as on its pairing screen this long after its last beacon
 WAIT_SECS = 4.0               # how long each side waits for the other after letting go
+CONFIRM_SECS = 120.0          # how long each person has to say the two 6-digit numbers match (one-key pairing)
 BLE_EXTRA = 8.0               # more when the other machine was only seen over Bluetooth (connecting takes longer)
 
 # Mac virtual key codes (kVK_ANSI_*) to the scan codes above.
@@ -39,11 +40,13 @@ MAC_KEYS = {0x00: 0x1E, 0x01: 0x1F, 0x02: 0x20, 0x03: 0x21, 0x04: 0x23, 0x05: 0x
 
 def candidates(keys, dur_ms):
     """The two secrets a hold could stand for: its own step of hold time first, then the nearer neighbouring step.
-    Two holds less than BIN_MS apart always share one."""
-    a, b = sorted(keys)
+    Two holds less than BIN_MS apart always share one. `keys` is one key, or two; one and two never share a secret."""
+    ks = sorted(keys)
     step, rest = divmod(int(dur_ms), BIN_MS)
     near = step - 1 if rest < BIN_MS // 2 else step + 1
-    return [b"CB1 hold 1|%02x+%02x|%d" % (a, b, s) for s in (step, near)]
+    if len(ks) == 1:
+        return [b"CB1 hold one|%02x|%d" % (ks[0], s) for s in (step, near)]
+    return [b"CB1 hold 1|%02x+%02x|%d" % (ks[0], ks[1], s) for s in (step, near)]
 
 
 def generator(pw: bytes) -> int:
@@ -89,8 +92,9 @@ def invite_key(k: bytes) -> bytes:
 
 
 class Tracker:
-    """Watches key presses on the pairing screen. Two keys down together start the hold; the first of them to go
-    up ends it. A third key spoils it until every key is up again. key_up returns (keys, ms) when a hold ends."""
+    """Watches key presses on the pairing screen. A key down starts a one-key hold; a second key makes it a two-key
+    hold from that moment. The first of them to go up ends it. A third key spoils it until every key is up again.
+    key_up returns (keys, ms) when a hold ends."""
 
     def __init__(self):
         self.down, self.keys, self.start, self.spoiled = set(), None, None, False
@@ -99,7 +103,7 @@ class Tracker:
         if code in self.down:
             return                                  # auto-repeat
         self.down.add(code)
-        if len(self.down) == 2 and self.start is None and not self.spoiled:
+        if len(self.down) <= 2 and not self.spoiled:
             self.keys, self.start = set(self.down), t
         elif len(self.down) > 2:
             self.spoiled, self.start = True, None
@@ -108,7 +112,7 @@ class Tracker:
         got = None
         if self.start is not None and not self.spoiled and code in self.keys:
             got = (sorted(self.keys), int(round((t - self.start) * 1000)))
-            self.start, self.spoiled = None, True   # one hold per press of the two keys
+            self.start, self.spoiled = None, True   # one hold per press
         self.down.discard(code)
         if not self.down:
             self.keys, self.start, self.spoiled = None, None, False

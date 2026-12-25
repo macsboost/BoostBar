@@ -570,7 +570,8 @@ final class Shell: NSObject, EngineUI, NSMenuDelegate {
             self.dirty = true
             self.showLog()
         }
-        engine.log(["what": "started", "note": "ClipBridge Beta \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev"), macOS \(ProcessInfo.processInfo.operatingSystemVersionString)"])
+        engine.log(["what": "started", "note": "ClipBridge \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev"), macOS \(ProcessInfo.processInfo.operatingSystemVersionString)"])
+        updates.start()
     }
 
     // MARK: engine callbacks (any thread)
@@ -758,7 +759,7 @@ final class Shell: NSObject, EngineUI, NSMenuDelegate {
 
     /// The ClipBridge block, laid out as a section of BoostBar's right-click menu: a header, one line per member,
     /// the everyday switches, and everything else under "ClipBridge Settings". At integration BoostBar adds these
-    /// same items to its own menu; the standalone beta adds only Quit below them.
+    /// same items to its own menu; the standalone app adds About, updates and Quit below them.
     func clipBridgeMenuItems() -> [NSMenuItem] {
         let e = engine
         var out: [NSMenuItem] = [header("ClipBridge")]
@@ -791,7 +792,10 @@ final class Shell: NSObject, EngineUI, NSMenuDelegate {
         menu.removeAllItems()
         clipBridgeMenuItems().forEach { menu.addItem($0) }
         menu.addItem(.separator())
-        menu.addItem(mi("Quit ClipBridge Beta", #selector(quit)))
+        if let v = updates.newer { menu.addItem(mi("ClipBridge \(v) is available…", #selector(openUpdate))) }
+        menu.addItem(mi("About ClipBridge", #selector(openAbout)))
+        menu.addItem(mi("Check for Updates…", #selector(checkUpdates)))
+        menu.addItem(mi("Quit ClipBridge", #selector(quit)))
     }
 
     @objc private func setPasteNotice(_ s: NSMenuItem) { engine.store.set("paste_notice", (s.representedObject as? String) ?? "every") }
@@ -812,6 +816,10 @@ final class Shell: NSObject, EngineUI, NSMenuDelegate {
 
     @objc private func setKeep(_ s: NSMenuItem) { engine.store.set("keep_time", s.tag) }
     @objc private func setLevel(_ s: NSMenuItem) { engine.store.set("display_level", s.tag); dirty = true }
+    let updates = Updates()
+    @objc func openAbout() { About.open() }
+    @objc func checkUpdates() { updates.ask() }
+    @objc private func openUpdate() { if let v = updates.newer { updates.openDownload(v) } }
     @objc private func quit() { NSApp.terminate(nil) }
     @objc private func cancelTransfer(_ s: NSMenuItem) { if let id = s.representedObject as? String { engine.cancelTransfer(id) } }
 
@@ -1212,6 +1220,12 @@ final class HoldWindow: NSObject, NSWindowDelegate {
     private let ready = NSTextField(wrappingLabelWithString: "")
     private let code = NSTextField(labelWithString: "")
     private let result = NSTextField(wrappingLabelWithString: "")
+    /// One-key pairing: the 6-digit number and this person's yes or no, shown only while it is asked.
+    private let number = NSTextField(labelWithString: "")
+    private var asking = NSStackView()
+    private var respond: ((Bool) -> Void)?
+    @objc private func numberYes() { answer(true) }
+    @objc private func numberNo() { answer(false) }
     private let tracker = Hold.Tracker()
     /// The numeric keypad's digits (kVK_ANSI_Keypad0 to 9): they don't count, so the window says so.
     private static let keypad: Set<UInt16> = [0x52, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5B, 0x5C]
@@ -1236,12 +1250,19 @@ final class HoldWindow: NSObject, NSWindowDelegate {
         let head = NSTextField(wrappingLabelWithString: "Open Add a Machine on both machines and put them side by side.")
         head.font = .boldSystemFont(ofSize: 16)
         // December 2026: one line and the radar; the number keys are drawn on the phone only.
-        let steps = NSTextField(wrappingLabelWithString: "Press the same two number keys on both, say 3 and 7. Hold a second or two, then let go together.")
+        let steps = NSTextField(wrappingLabelWithString: "Hold the same number key on both, one finger on each. After a second or two, let go of both together. Then check that both show the same number.")
         steps.font = .systemFont(ofSize: 14)
         ready.font = .systemFont(ofSize: 14, weight: .medium)
         code.font = .systemFont(ofSize: 20, weight: .semibold)
         code.isHidden = true
         result.font = .boldSystemFont(ofSize: 14)
+        number.font = .monospacedDigitSystemFont(ofSize: 32, weight: .bold)
+        number.isHidden = true
+        let yes = NSButton(title: "They Match", target: self, action: #selector(numberYes))
+        let no = NSButton(title: "They Don't", target: self, action: #selector(numberNo))
+        for b in [yes, no] { b.refusesFirstResponder = true }       // a key still held must not press one
+        asking = NSStackView(views: [yes, no])
+        asking.isHidden = true
         let other = NSTextField(labelWithString: "Not side by side? Use a code instead:")
         other.font = .systemFont(ofSize: 14)
         let show = NSButton(title: "Show a Code", target: self, action: #selector(showCode))
@@ -1261,7 +1282,7 @@ final class HoldWindow: NSObject, NSWindowDelegate {
                                      radar.trailingAnchor.constraint(equalTo: radarBox.trailingAnchor, constant: -8),
                                      radar.topAnchor.constraint(equalTo: radarBox.topAnchor, constant: 8),
                                      radar.bottomAnchor.constraint(equalTo: radarBox.bottomAnchor, constant: -8)])
-        let stack = NSStackView(views: [head, steps, radarBox, ready, code, result, other, codes])
+        let stack = NSStackView(views: [head, steps, radarBox, ready, code, result, number, asking, other, codes])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 12
@@ -1309,9 +1330,18 @@ final class HoldWindow: NSObject, NSWindowDelegate {
 
     private func release(_ keys: [Int], _ ms: Int) {
         result.stringValue = "Pairing…"
-        engine.holdRelease(keys: keys, ms: ms) { [weak self] r, note in
+        let ask: Engine.AskNumber = { [weak self] peer, sas, respond in
+            DispatchQueue.main.async {
+                guard let self, self.isOpen else { return respond(false) }
+                self.showNumber(sas, from: strv(peer["name"]), respond)
+            }
+        }
+        engine.holdRelease(keys: keys, ms: ms, ask: ask) { [weak self] r, note in
             DispatchQueue.main.async {
                 guard let self else { return }
+                self.respond = nil
+                self.number.isHidden = true
+                self.asking.isHidden = true
                 self.result.stringValue = r == "paired" ? "Paired with \(note)." : note
                 self.changed()
                 if r == "paired" || r == "closed" {
@@ -1321,8 +1351,26 @@ final class HoldWindow: NSObject, NSWindowDelegate {
         }
     }
 
+    /// Both people compare the number, and neither machine pairs before its own person says yes.
+    private func showNumber(_ sas: String, from name: String, _ respond: @escaping (Bool) -> Void) {
+        self.respond = respond
+        result.stringValue = "Does \(name.isEmpty ? "the other machine" : name) show this number too?"
+        number.stringValue = "\(sas.prefix(3)) \(sas.suffix(3))"
+        number.isHidden = false
+        asking.isHidden = false
+    }
+
+    private func answer(_ yes: Bool) {
+        guard let r = respond else { return }
+        respond = nil
+        asking.isHidden = true
+        result.stringValue = yes ? "Waiting for the other machine to confirm…" : "Not paired."
+        r(yes)
+    }
+
     func windowWillClose(_ notification: Notification) {
         isOpen = false
+        answer(false)
         timer?.invalidate()
         if let m = monitor { NSEvent.removeMonitor(m) }
         monitor = nil
@@ -1448,6 +1496,9 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
         machines.alignment = .leading
         machines.spacing = 6
         let cards: [NSView] = [
+            card("ClipBridge \(About.version)", [
+                note("Free. If you like it, buy Mac an energy drink to keep the boost coming."),
+                row([button("About ClipBridge") { About.open() }, button("Check for Updates…") { [weak self] in self?.shell?.checkUpdates() }])]),
             card("Status", [status,
                             check("Pause ClipBridge", e.store.bool("paused")) { [weak self] on in self?.e.store.set("paused", on); self?.shell?.refresh() },
                             row([button("Add a Machine…") { [weak self] in self?.shell?.pairByHolding() },

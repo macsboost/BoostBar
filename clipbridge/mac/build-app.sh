@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds dist/ClipBridge Beta.app and dist/ClipBridge-Beta-macOS.zip. Run from clipbridge/mac.
+# Builds dist/ClipBridge.app and dist/ClipBridge-macOS.zip. Run from clipbridge/mac.
 #   UNIVERSAL=1 for arm64 + x86_64; SIGN_IDENTITY for codesign ("-" = ad-hoc).
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -9,7 +9,7 @@ ARGS=(-c release)
 if [[ "${UNIVERSAL:-0}" == "1" ]]; then ARGS+=(--arch arm64 --arch x86_64); fi
 swift build "${ARGS[@]}"
 BIN="$(swift build "${ARGS[@]}" --show-bin-path)"
-APP="dist/ClipBridge Beta.app"
+APP="dist/ClipBridge.app"
 rm -rf dist
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN/ClipBridge" "$APP/Contents/MacOS/ClipBridge"
@@ -19,5 +19,5 @@ IDENTITY="${SIGN_IDENTITY:--}"
 SIGN=(--force --options runtime --sign "$IDENTITY")
 [[ "$IDENTITY" != "-" ]] && SIGN+=(--timestamp)
 codesign "${SIGN[@]}" "$APP"
-(cd dist && ditto -c -k --sequesterRsrc --keepParent "ClipBridge Beta.app" ClipBridge-Beta-macOS.zip)
+(cd dist && ditto -c -k --sequesterRsrc --keepParent "ClipBridge.app" ClipBridge-macOS.zip)
 echo "built $APP"

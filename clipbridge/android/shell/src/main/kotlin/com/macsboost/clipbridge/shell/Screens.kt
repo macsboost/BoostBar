@@ -1,9 +1,7 @@
 // ClipBridge for Android. Copyright 2026 Mac McAlpine and macsboost incorporated (https://macsboost.com).
-// PolyForm Noncommercial License 1.0.0; see clipbridge/NOTICE.md at the top of the repository.
-package com.macsboost.boostbar.clip
+// PolyForm Noncommercial License 1.0.0; see ../NOTICE.md.
+package com.macsboost.clipbridge.shell
 
-import com.macsboost.boostbar.BuildConfig
-import com.macsboost.boostbar.R
 
 import android.app.Activity
 import android.app.AlertDialog
@@ -47,15 +45,15 @@ private const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
 private val DIM = Color.rgb(150, 158, 170)
 private val ACCENT = Color.rgb(61, 139, 253)
 
-private fun Context.dp(n: Int) = (n * resources.displayMetrics.density).toInt()
+fun Context.dp(n: Int) = (n * resources.displayMetrics.density).toInt()
 
-private fun Context.label(s: String, sp: Float = 15f, color: Int = Color.WHITE, bold: Boolean = false) = TextView(this).apply {
+fun Context.label(s: String, sp: Float = 15f, color: Int = Color.WHITE, bold: Boolean = false) = TextView(this).apply {
     text = s; textSize = sp; setTextColor(color)
     if (bold) typeface = Typeface.DEFAULT_BOLD
     setPadding(0, dp(4), 0, dp(4))
 }
 
-private fun Context.button(s: String, primary: Boolean = false, onClick: () -> Unit) = Button(this).apply {
+fun Context.button(s: String, primary: Boolean = false, onClick: () -> Unit) = Button(this).apply {
     text = s; isAllCaps = false; textSize = 15f; setTextColor(Color.WHITE)
     background = GradientDrawable().apply { cornerRadius = dp(10).toFloat(); setColor(if (primary) ACCENT else Color.rgb(44, 50, 60)) }
     setPadding(dp(14), dp(10), dp(14), dp(10))
@@ -65,7 +63,7 @@ private fun Context.button(s: String, primary: Boolean = false, onClick: () -> U
 
 /** Keeps a screen clear of the status bar, the navigation bar and any camera cut-out: Android 15 draws every app
  *  edge to edge, under those bars, so the screen pads itself by their size (on top of its own padding). */
-internal fun <V : View> V.clearOfBars(): V {
+fun <V : View> V.clearOfBars(): V {
     val l = paddingLeft; val t = paddingTop; val r = paddingRight; val b = paddingBottom
     setOnApplyWindowInsetsListener { v, insets ->
         if (Build.VERSION.SDK_INT >= 30) {
@@ -81,7 +79,7 @@ internal fun <V : View> V.clearOfBars(): V {
     return this
 }
 
-private fun margins(w: Int, h: Int, weight: Float = 0f, top: Int = 0, left: Int = 0) =
+fun margins(w: Int, h: Int, weight: Float = 0f, top: Int = 0, left: Int = 0) =
     LinearLayout.LayoutParams(w, h, weight).apply { topMargin = top; leftMargin = left }
 
 /** Asks for what Bluetooth needs: "Nearby devices" on Android 12 and later. Android 10 and 11 only let an app look
@@ -99,93 +97,144 @@ private fun Activity.askBluetooth(code: Int, evenIfAsked: Boolean = false) {
         .setNegativeButton("Not now", null).show()
 }
 
-/** The main screen: what ClipBridge is linked to, the machines in the group, sending by hand, and the log. */
-class ClipBridgeActivity : Activity(), Bridge.Listener {
-    private lateinit var status: TextView
-    private lateinit var last: TextView
+/** ClipBridge setup: the machines this phone is linked with, each with its status and Remove, and Pair. Everything else
+ *  (sending by hand, Pause, Bluetooth, leaving the group, the self-test and the log) is folded under Advanced. */
+open class ClipBridgeActivity : Activity(), Bridge.Listener {
+    private class Row(val id: String, val name: String, val status: String, val on: Boolean)
+    private lateinit var page: ScrollView
+    private lateinit var notice: TextView
     private lateinit var machines: LinearLayout
+    private lateinit var advancedButton: Button
+    private lateinit var advanced: LinearLayout
+    private lateinit var last: TextView
     private lateinit var pause: Button
     private lateinit var bluetooth: Button
     private lateinit var bluetoothNote: TextView
     private lateinit var leave: Button
     private lateinit var logView: TextView
+    private var shown: String? = null                // the machine rows on screen, so they are only rebuilt when they change
+    var demo = false
+        private set                              // made-up machines, for the build's pictures (debug builds only)
     private val refresh = Runnable { render() }
+
+    private fun card() = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(8), dp(16), dp(8))
+        background = GradientDrawable().apply { cornerRadius = dp(18).toFloat(); setColor(Color.rgb(25, 33, 43)) }
+    }
+
+    /** A titled group of the Advanced part. */
+    fun section(title: String, fill: LinearLayout.() -> Unit) {
+        val c = card()
+        c.addView(label(title, 17f, bold = true).apply { if (Build.VERSION.SDK_INT >= 28) isAccessibilityHeading = true })
+        c.fill()
+        c.setPadding(dp(16), dp(10), dp(16), dp(14))
+        advanced.addView(c, margins(MATCH, WRAP, top = dp(12)))
+    }
+
+    private fun fold(open: Boolean) {
+        advanced.visibility = if (open) View.VISIBLE else View.GONE
+        advancedButton.text = if (open) "Advanced  ▴" else "Advanced  ▾"
+        advancedButton.contentDescription = if (open) "Advanced, open. Double tap to fold away" else "Advanced, folded away. Double tap to open"
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean("advanced", advanced.visibility == View.VISIBLE)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         BridgeService.start(this)
-        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(18), dp(22), dp(18), dp(28)) }
-        col.addView(label("ClipBridge", 26f, bold = true))
-        col.addView(label("One clipboard across your phone, Mac, Windows and Linux machines. No account, no server.", 14f, DIM))
-        status = label("", 16f)
-        col.addView(status, margins(MATCH, WRAP, top = dp(10)))
-        last = label("", 13f, DIM)
-        col.addView(last)
-        col.addView(button("Pair", primary = true) { startActivity(Intent(this, PairActivity::class.java)) }, margins(MATCH, WRAP, top = dp(12)))
-        col.addView(button("Send Clipboard Now") { sendNow() }, margins(MATCH, WRAP, top = dp(8)))
-        // files and folders (PROTOCOL.md sections 9 and 11): small copies go at once, bigger ones when pasted
-        val sendRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        sendRow.addView(button("Send Files…") { pick(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-            .setType("*/*").putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true), PICK_FILES) }, margins(0, WRAP, 1f))
-        sendRow.addView(button("Send a Folder…") { pick(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), PICK_FOLDER) }, margins(0, WRAP, 1f, left = dp(8)))
-        col.addView(sendRow, margins(MATCH, WRAP, top = dp(8)))
-        pause = button("Pause") { Bridge.io { it.setPaused(!it.paused) } }
-        col.addView(pause, margins(MATCH, WRAP, top = dp(8)))
-        bluetooth = button("") {
-            val e = Bridge.engine
-            if (e != null) {
-                val on = !e.bluetoothOn
-                Bridge.io { it.setBluetooth(on) }
-                if (on) askBluetooth(ASK_BLE, evenIfAsked = true)
-            }
+        val shot = if (Shell.host.debug) intent?.getStringExtra("clipdemo") else null
+        demo = shot != null
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(20), dp(16), dp(28)) }
+        col.addView(label("ClipBridge", 26f, bold = true).apply { if (Build.VERSION.SDK_INT >= 28) isAccessibilityHeading = true })
+        Shell.host.top(this, col)
+        notice = label("", 14f, Color.rgb(255, 209, 102))
+        col.addView(notice)
+        machines = card()
+        col.addView(machines, margins(MATCH, WRAP, top = dp(10)))
+        col.addView(button("Pair", primary = true) { startActivity(Intent(this, PairActivity::class.java)) }, margins(MATCH, WRAP, top = dp(16)))
+        advancedButton = button("") {
+            val open = advanced.visibility != View.VISIBLE
+            fold(open)
+            if (open) page.post { page.smoothScrollTo(0, Math.max(0, advancedButton.top - dp(8))) }
         }
-        col.addView(bluetooth, margins(MATCH, WRAP, top = dp(8)))
-        bluetoothNote = label("", 13f, DIM)
-        col.addView(bluetoothNote)
-        col.addView(label("Receiving is automatic. To send from another app, copy, then tap the Send clipboard tile in Quick Settings " +
-            "or the action on the ClipBridge notification, or use Share → Send with ClipBridge. Android lets only the app in front read the clipboard, " +
-            "so sending always takes that one tap.", 13f, DIM), margins(MATCH, WRAP, top = dp(10)))
-        col.addView(label("Machines", 18f, bold = true), margins(MATCH, WRAP, top = dp(18)))
-        machines = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        col.addView(machines)
-        leave = button("Leave Group…") { confirm("Leave the group?", "This phone stops sharing a clipboard with the other machines. They keep theirs.") { Bridge.io { it.leaveGroup() } } }
-        col.addView(leave, margins(MATCH, WRAP, top = dp(8)))
-        col.addView(label("Copy size", 18f, bold = true), margins(MATCH, WRAP, top = dp(18)))
-        col.addView(label("As on the Mac and Windows: text and a picture up to 32 MB go as soon as you send them. A bigger picture, or files, " +
-            "go when they're pasted on another machine. This phone takes copies up to 1 GB, as far as its memory and storage allow.", 13f, DIM))
-        col.addView(label("Troubleshooting", 18f, bold = true), margins(MATCH, WRAP, top = dp(18)))
-        col.addView(button("Run Self-Test") { selfTest(true) }, margins(MATCH, WRAP, top = dp(4)))
-        // The log in its own scrolling box (newest at the top), with a button that copies all of it
-        val logHead = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        logHead.addView(label("Log", 15f, bold = true), margins(0, WRAP, 1f))
-        logHead.addView(button("Copy Log") { copyLog() })
-        col.addView(logHead, margins(MATCH, WRAP, top = dp(10)))
-        logView = label("", 11f, DIM).apply { typeface = Typeface.MONOSPACE; setTextIsSelectable(true); setPadding(dp(8), dp(6), dp(8), dp(6)) }
-        val logBox = ScrollView(this).apply {
-            isVerticalScrollBarEnabled = true
-            isScrollbarFadingEnabled = false
-            isNestedScrollingEnabled = true
-            background = GradientDrawable().apply { setColor(0x22FFFFFF); cornerRadius = dp(6).toFloat(); setStroke(dp(1), 0x44FFFFFF) }
-            addView(logView)
-            // Inside the page's own scrolling: this box keeps the finger while it scrolls
-            setOnTouchListener { v, ev ->
-                if (ev.actionMasked == MotionEvent.ACTION_DOWN || ev.actionMasked == MotionEvent.ACTION_MOVE) v.parent?.requestDisallowInterceptTouchEvent(true)
-                if (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL) v.parent?.requestDisallowInterceptTouchEvent(false)
-                false
-            }
+        col.addView(advancedButton, margins(MATCH, WRAP, top = dp(28)))
+        advanced = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        col.addView(advanced)
+
+        Shell.host.advanced(this)
+        section("Send by hand") {
+            last = label("", 13f, DIM)
+            addView(last)
+            addView(button("Send Clipboard Now") { sendNow() }, margins(MATCH, WRAP, top = dp(6)))
+            // files and folders (PROTOCOL.md sections 9 and 11): small copies go at once, bigger ones when pasted
+            val sendRow = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
+            sendRow.addView(button("Send Files…") { pick(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("*/*").putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true), PICK_FILES) }, margins(0, WRAP, 1f))
+            sendRow.addView(button("Send a Folder…") { pick(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), PICK_FOLDER) }, margins(0, WRAP, 1f, left = dp(8)))
+            addView(sendRow, margins(MATCH, WRAP, top = dp(8)))
+            addView(label("Receiving is automatic. From another app, copy, then tap the Send clipboard tile in Quick Settings or the action on " +
+                "the ClipBridge notification, or use Share → Send with ClipBridge. Text and pictures up to 32 MB go at once; bigger pictures " +
+                "and files go when they're pasted.", 13f, DIM), margins(MATCH, WRAP, top = dp(6)))
         }
-        col.addView(logBox, margins(MATCH, dp(320), top = dp(6)))
-        col.addView(label("ClipBridge in BoostBar for Android ${BuildConfig.VERSION_NAME}, Core level with two-number pairing and Bluetooth. " +
-            "Copyright 2026 Mac McAlpine and macsboost incorporated. Free for noncommercial use under the PolyForm Noncommercial " +
-            "License 1.0.0; commercial use needs a licence from macsboost incorporated.", 12f, DIM), margins(MATCH, WRAP, top = dp(18)))
-        col.addView(button("macsboost.com") {
-            try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://macsboost.com"))) } catch (x: Exception) { }
-        }, margins(WRAP, WRAP, top = dp(4)))
-        setContentView(ScrollView(this).apply { addView(col); clipToPadding = false }.clearOfBars())
+        section("Connection") {
+            pause = button("Pause") { Bridge.io { it.setPaused(!it.paused) } }
+            addView(pause, margins(MATCH, WRAP, top = dp(6)))
+            bluetooth = button("") {
+                val e = Bridge.engine
+                if (e != null) {
+                    val on = !e.bluetoothOn
+                    Bridge.io { it.setBluetooth(on) }
+                    if (on) askBluetooth(ASK_BLE, evenIfAsked = true)
+                }
+            }
+            addView(bluetooth, margins(MATCH, WRAP, top = dp(8)))
+            bluetoothNote = label("", 13f, DIM)
+            addView(bluetoothNote)
+            leave = button("Leave Group…") { confirm("Leave the group?", "This phone stops sharing a clipboard with the other machines. They keep theirs.", "Leave") { Bridge.io { it.leaveGroup() } } }
+            addView(leave, margins(MATCH, WRAP, top = dp(8)))
+        }
+        section("Troubleshooting") {
+            addView(button("Run Self-Test") { selfTest(true) }, margins(MATCH, WRAP, top = dp(6)))
+            // The log in its own scrolling box (newest at the top), with a button that copies all of it
+            val logHead = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            logHead.addView(label("Log", 15f, bold = true), margins(0, WRAP, 1f))
+            logHead.addView(button("Copy Log") { copyLog() })
+            addView(logHead, margins(MATCH, WRAP, top = dp(10)))
+            logView = label("", 11f, DIM).apply { typeface = Typeface.MONOSPACE; setTextIsSelectable(true); setPadding(dp(8), dp(6), dp(8), dp(6)) }
+            val logBox = ScrollView(context).apply {
+                isVerticalScrollBarEnabled = true
+                isScrollbarFadingEnabled = false
+                isNestedScrollingEnabled = true
+                background = GradientDrawable().apply { setColor(0x22FFFFFF); cornerRadius = dp(6).toFloat(); setStroke(dp(1), 0x44FFFFFF) }
+                addView(logView)
+                // Inside the page's own scrolling: this box keeps the finger while it scrolls
+                setOnTouchListener { v, ev ->
+                    if (ev.actionMasked == MotionEvent.ACTION_DOWN || ev.actionMasked == MotionEvent.ACTION_MOVE) v.parent?.requestDisallowInterceptTouchEvent(true)
+                    if (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL) v.parent?.requestDisallowInterceptTouchEvent(false)
+                    false
+                }
+            }
+            addView(logBox, margins(MATCH, dp(260), top = dp(6)))
+        }
+        section("About") {
+            addView(label("${if (Shell.host.name.startsWith("ClipBridge")) "" else "ClipBridge in "}${Shell.host.name} ${Shell.host.version}, Core level with one-key pairing and Bluetooth. " +
+                "Copyright 2026 Mac McAlpine and macsboost incorporated. Free for noncommercial use under the PolyForm Noncommercial " +
+                "License 1.0.0; commercial use needs a licence from macsboost incorporated.", 12f, DIM))
+            addView(button("macsboost.com") {
+                try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://macsboost.com"))) } catch (x: Exception) { }
+            }, margins(WRAP, WRAP, top = dp(4)))
+        }
+        fold(savedInstanceState?.getBoolean("advanced") == true || shot == "advanced")
+        page = ScrollView(this).apply { addView(col); clipToPadding = false }
+        setContentView(page.clearOfBars())
         // One request for everything still needed: Android shows only one at a time.
         val ask = ArrayList<String>()
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(NOTIFY) != PackageManager.PERMISSION_GRANTED) ask.add(NOTIFY)
         val wantsBle = Bridge.engine?.bluetoothOn != false && !BleTransport.granted(this)
+        if (demo) return                             // the build's pictures: nothing over the page
         if (wantsBle && Build.VERSION.SDK_INT >= 31) ask.addAll(BleTransport.permissions())
         if (ask.isNotEmpty()) requestPermissions(ask.toTypedArray(), ASK_BLE)
         else if (wantsBle) askBluetooth(ASK_BLE)
@@ -206,9 +255,9 @@ class ClipBridgeActivity : Activity(), Bridge.Listener {
         Bridge.main.postDelayed(refresh, 150)
     }
 
-    private fun confirm(title: String, message: String, yes: () -> Unit) {
+    private fun confirm(title: String, message: String, act: String, yes: () -> Unit) {
         AlertDialog.Builder(this).setTitle(title).setMessage(message)
-            .setPositiveButton("Yes") { _, _ -> yes() }.setNegativeButton("Cancel", null).show()
+            .setPositiveButton(act) { _, _ -> yes() }.setNegativeButton("Cancel", null).show()
     }
 
 
@@ -240,16 +289,21 @@ class ClipBridgeActivity : Activity(), Bridge.Listener {
     }
 
     private fun render() {
+        if (demo) { notice.visibility = View.GONE; showMachines(DEMO) }
         val e = Bridge.engine ?: return
-        val members = e.members()
-        val linked = members.count { e.hasSession(it.str("id")) }
-        status.text = when {
-            Bridge.networkNote != null -> Bridge.networkNote
-            e.group == null || members.isEmpty() -> "Not in a group yet. Press Pair to start."
-            e.paused -> "Paused: nothing is sent or received."
-            linked == 0 -> "None of your ${members.size} other ${if (members.size == 1) "machine is" else "machines are"} reachable right now."
-            else -> "Linked to $linked of ${members.size} other ${if (members.size == 1) "machine" else "machines"}."
+        val rows = if (demo) DEMO else e.members().map { m ->
+            val id = m.str("id")
+            val on = !e.paused && e.hasSession(id)
+            Row(id, m.str("name"), when {
+                e.paused -> "Paused"
+                !on -> "Not reachable"
+                e.route(id) == "bluetooth" -> "Linked by Bluetooth"
+                else -> "Linked by network"
+            }, on)
         }
+        // only when something needs saying: a network that won't open, or a pause that is easy to forget
+        notice.text = Bridge.networkNote ?: if (e.paused) "Paused: nothing is sent or received. Resume it under Advanced." else ""
+        notice.visibility = if (notice.text.isEmpty()) View.GONE else View.VISIBLE
         val lc = e.lastCopy
         last.text = if (lc == null) "This phone is “${e.me.str("name")}”." else {
             val what = if (lc.str("kind") == "image") "a picture" else "text"
@@ -264,21 +318,33 @@ class ClipBridgeActivity : Activity(), Bridge.Listener {
         bluetoothNote.text = "Bluetooth pairs machines side by side and carries text and pictures up to ${Engine.human(Engine.LIMIT_BLUETOOTH)} when no network links them." +
             (Bridge.ble?.note?.takeIf { it != "On" && it != "Off" && it != "Starting" }?.let { " $it." } ?: "")
         leave.visibility = if (e.group != null) View.VISIBLE else View.GONE
-        machines.removeAllViews()
-        if (members.isEmpty()) machines.addView(label("No other machines yet.", 14f, DIM))
-        for (m in members) {
-            val id = m.str("id")
-            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-            val on = e.hasSession(id)
-            val by = when (e.route(id)) { "bluetooth" -> "  · Bluetooth"; else -> "" }
-            row.addView(label((if (on) "● " else "○ ") + m.str("name") + "  " + m.str("platform") + by, 15f, if (on) Color.WHITE else DIM), margins(0, WRAP, 1f))
-            row.addView(button("Remove…") {
-                confirm("Remove ${m.str("name")}?", "It is taken out of the group on every machine and refused from then on.") { Bridge.io { it.removeMember(id) } }
-            })
-            machines.addView(row, margins(MATCH, WRAP, top = dp(6)))
-        }
+        showMachines(rows)
+        Shell.host.refresh(this)
         val text = logLines(e, 200)
         if (logView.text.toString() != text) logView.text = text
+    }
+
+    private fun showMachines(rows: List<Row>) {
+        val key = rows.joinToString("\n") { "${it.id}|${it.name}|${it.status}" }
+        if (key == shown) return                     // a rebuild under a finger would swallow the tap on Remove
+        shown = key
+        machines.removeAllViews()
+        if (rows.isEmpty()) machines.addView(label("No machines yet. Press Pair here and on the other machine.", 15f, DIM))
+        for ((i, r) in rows.withIndex()) {
+            if (i > 0) machines.addView(View(this).apply { setBackgroundColor(Color.rgb(42, 52, 65)) }, margins(MATCH, Math.max(1, dp(1))))
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(8), 0, dp(8)) }
+            row.addView(View(this).apply {
+                background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(if (r.on) Color.rgb(91, 224, 140) else Color.rgb(90, 102, 119)) }
+            }, margins(dp(10), dp(10)))
+            val words = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            words.addView(label(r.name, 16f, bold = true).apply { setPadding(0, 0, 0, 0) })
+            words.addView(label(r.status, 14f, DIM).apply { setPadding(0, dp(2), 0, 0) })
+            row.addView(words, margins(0, WRAP, 1f, left = dp(12)).apply { rightMargin = dp(10) })
+            row.addView(button("Remove") {
+                confirm("Remove ${r.name}?", "It is taken out of the group on every machine and refused from then on.", "Remove") { Bridge.io { it.removeMember(r.id) } }
+            }.apply { contentDescription = "Remove ${r.name}" })
+            machines.addView(row)
+        }
     }
 
     private fun logLines(e: Engine, max: Int) = e.logText(max).reversed().joinToString("\n") { l ->
@@ -289,7 +355,7 @@ class ClipBridgeActivity : Activity(), Bridge.Listener {
     /** The whole log kept in memory (up to 600 lines, newest first) onto the clipboard, to paste into a message. */
     private fun copyLog() {
         val e = Bridge.engine ?: return
-        val text = "ClipBridge log, BoostBar for Android ${BuildConfig.VERSION_NAME} on ${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE}\n" +
+        val text = "ClipBridge log, ${Shell.host.name} ${Shell.host.version} on ${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE}\n" +
             logLines(e, 600)
         try {
             (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("ClipBridge log", text))
@@ -332,9 +398,9 @@ class ClipBridgeActivity : Activity(), Bridge.Listener {
                     val f = File(dir, "selftest.png")
                     val data = ByteArray(5000) { (it * 7).toByte() }
                     f.writeBytes(data)
-                    val got = contentResolver.openInputStream(Uri.parse("content://${ClipProvider.AUTHORITY}/selftest.png"))!!.use { it.readBytes() }
+                    val got = contentResolver.openInputStream(Uri.parse("content://${ClipProvider.authority}/selftest.png"))!!.use { it.readBytes() }
                     f.delete()
-                    val escaped = try { contentResolver.openInputStream(Uri.parse("content://${ClipProvider.AUTHORITY}/..%2F..%2Ffiles%2Fstate.bin"))?.close(); true } catch (x: Exception) { false }
+                    val escaped = try { contentResolver.openInputStream(Uri.parse("content://${ClipProvider.authority}/..%2F..%2Ffiles%2Fstate.bin"))?.close(); true } catch (x: Exception) { false }
                     got.contentEquals(data) && !escaped
                 }
             } catch (x: Throwable) {
@@ -352,6 +418,8 @@ class ClipBridgeActivity : Activity(), Bridge.Listener {
     }
 
     companion object {
+        private val DEMO = listOf(Row("a", "Mac's MacBook Air", "Linked by network", true), Row("b", "SHOP-PC", "Linked by Bluetooth", true),
+            Row("c", "Linux workstation in the shop", "Not reachable", false))
         const val NOTIFY = "android.permission.POST_NOTIFICATIONS"
         const val ASK_BLE = 1
         const val PICK_FILES = 2
@@ -359,8 +427,8 @@ class ClipBridgeActivity : Activity(), Bridge.Listener {
     }
 }
 
-/** Pair. Two-number pairing: the phone draws the ten number keys, and the person presses the same two
- *  numbers here and on the computer's top row, holds, and lets go together (two-finger key pairing of the standard,
+/** Pair. The phone draws the ten number keys, and the person holds the same number here and on the
+ *  computer's top row, lets go together, and compares the 6-digit number on both (key pairing of the standard,
  *  with the phone's keys limited to the numbers). The radar of what is in range, and codes for machines that are apart.
  *  Keys are read only while this screen is open and in front; nothing is announced once it closes. */
 class PairActivity : Activity(), Bridge.Listener {
@@ -506,8 +574,9 @@ class PairActivity : Activity(), Bridge.Listener {
     private fun released(keys: List<Int>, ms: Long) {
         result.text = if (ms < Hold.MIN_MS) "" else "Checking…"
         Bridge.io { e ->
-            e.holdRelease(keys, ms) { r, note ->
+            e.holdRelease(keys, ms, ::askNumber) { r, note ->
                 runOnUiThread {
+                    asking?.dismiss()
                     when (r) {
                         "paired" -> { result.text = "Paired with $note"; Bridge.main.postDelayed({ finish() }, 1500) }
                         "closed" -> { result.text = note; Bridge.main.postDelayed({ finish() }, 2500) }
@@ -516,6 +585,26 @@ class PairActivity : Activity(), Bridge.Listener {
                 }
             }
         }
+    }
+
+    /** One-key pairing: both people compare the number, and neither machine pairs before its own person says yes. */
+    private fun askNumber(peer: JObj, sas: String, respond: (Boolean) -> Unit) = runOnUiThread {
+        var answered = false
+        fun answer(yes: Boolean, say: String? = null) {
+            if (answered) return
+            answered = true
+            if (say != null) result.text = say
+            respond(yes)
+        }
+        if (!open || isFinishing || isDestroyed) return@runOnUiThread answer(false)
+        val name = peer.str("name").ifEmpty { "the other machine" }
+        asking = AlertDialog.Builder(this)
+            .setTitle("${sas.substring(0, 3)} ${sas.substring(3)}")
+            .setMessage("Does $name show this same number? Answer on both.")
+            .setPositiveButton("They match") { _, _ -> answer(true, "Waiting for the other machine to confirm…") }
+            .setNegativeButton("They don't") { _, _ -> answer(false, "Not paired.") }
+            .setOnDismissListener { answer(false) }
+            .create().apply { setCanceledOnTouchOutside(false); show() }
     }
 
     private fun render() {
@@ -530,7 +619,7 @@ class PairActivity : Activity(), Bridge.Listener {
         status.text = when {
             !open || e.hold == null -> "Opening…"
             n == 0 -> "Press Pair on the other machine and put it next to this phone. Waiting for it…"
-            n == 1 -> "1 other machine is ready. Pick two numbers. Press them here and on the computer's top row of numbers (not the keypad at the side) at the same moment, hold a second or two, and let go together." +
+            n == 1 -> "1 other machine is ready. Hold the same number here and on the other machine, one finger on each. After a second or two, let go of both together. On a computer, use the top row of numbers, not the keypad at the side." +
                 (if (tries != null && tries < Hold.TRIES) "  $tries ${if (tries == 1) "try" else "tries"} left." else "")
             else -> "$n other machines are on their pairing screen: close all but one."
         }

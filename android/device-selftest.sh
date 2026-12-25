@@ -32,6 +32,33 @@ done
 adb logcat -d -s ClipBridgeSelfTest:I | sed 's/^.*ClipBridgeSelfTest: //' | tee device-clipbridge-selftest.txt
 if ! grep -q "RESULT " device-clipbridge-selftest.txt; then adb logcat -d -t 3000 | grep -E "AndroidRuntime|FATAL|boostbar|ActivityTaskManager|ActivityManager: Start" | tail -60 || true; fi
 grep -q "RESULT PASS" device-clipbridge-selftest.txt
+# ClipBridge setup: only the machines, Remove, Pair and Advanced until Advanced is opened. The words on the page and
+# where they sit are printed, and checked.
+page() {
+  adb shell am force-stop com.macsboost.boostbar
+  adb shell am start -n com.macsboost.boostbar/.MainActivity --es clipdemo "$1" > /dev/null
+  sleep 6
+  adb exec-out screencap -p > "settings-clipbridge-$2.png" || true
+  adb shell uiautomator dump /sdcard/page.xml > /dev/null 2>&1 || true
+  adb shell cat /sdcard/page.xml | tr '>' '\n' | sed -n 's/.* text="\([^"]\{1,\}\)".* bounds="\([^"]*\)".*/\2  \1/p' > page.txt
+  echo "---- ClipBridge setup, $2"; cut -c1-110 page.txt
+}
+# the self-test above left Android's permission question on screen: answer it, and put it away
+for p in POST_NOTIFICATIONS BLUETOOTH_SCAN BLUETOOTH_CONNECT BLUETOOTH_ADVERTISE; do
+  adb shell pm grant com.macsboost.boostbar android.permission.$p > /dev/null 2>&1 || true
+done
+adb shell am force-stop com.android.permissioncontroller || true
+adb shell am force-stop com.google.android.permissioncontroller || true
+page list list
+for w in "Linked by network" "Not reachable" "Remove" "Pair" "Advanced"; do grep -q "$w" page.txt || { echo "FAIL ClipBridge setup: no $w"; exit 1; }; done
+if grep -qE "Self-Test|Leave Group|Send Files|Bluetooth: |Pause" page.txt; then echo "FAIL ClipBridge setup: extras showing"; exit 1; fi
+echo "PASS ClipBridge setup: the machines, Remove, Pair and Advanced, nothing else"
+page advanced advanced
+grep -q "Send Clipboard Now" page.txt || { echo "FAIL ClipBridge setup: Advanced is empty"; exit 1; }
+echo "PASS ClipBridge setup: Advanced opens"
+adb shell settings put system font_scale 1.3 || true
+page list large-text
+adb shell settings put system font_scale 1.0 || true
 # Pictures of the settings screen in both of Holiday mode's layouts, on a 412 dp and a 360 dp wide screen and with
 # the largest common text size, to look at in the build's files
 shot() {

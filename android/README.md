@@ -9,7 +9,22 @@ The patterns are the desktop's: `lights/…/Engine.kt` is a line-for-line port o
 `Sources/BoostBar/Lights.swift`, and the self-test checks all nine against the numbers the Mac and Windows builds
 print in the **Holiday Lights Check** workflow.
 
-## What is in this version (0.6.5)
+## What is in this version (0.6.7)
+
+- **Pairing with one key**: hold the same number on both machines, let go together, then check that both show the same
+  6-digit number and answer on both. Two numbers still pair with an older version.
+- **ClipBridge setup is one short page**: the machines this phone is linked with, each with its status and a Remove
+  button, and Pair. Everything else is under **Advanced**: sending by hand, Pause, Bluetooth, Leave Group, the
+  self-test, the log and About.
+
+From 0.6.6:
+
+- The ClipBridge card's button for its machines and pairing screen now reads **ClipBridge setup**.
+- **Impact sound effect** (was *Sleigh bells*) has its own switch and nothing else decides it: a hard shake plays the
+  chosen sound with the lights or Holiday mode on or off, unless the phone is on silent or vibrate. Sounds is now in
+  the settings all year.
+
+## 0.6.5
 
 - Targets Android 16 (API 36), as Google Play requires; still runs on Android 10 and later. Built with Android
   Gradle plugin 8.12 and Gradle 8.13. The build's emulator test now runs on Android 16 as well as 10 and 14.
@@ -68,7 +83,7 @@ print in the **Holiday Lights Check** workflow.
 - **ClipBridge** (off until turned on): one clipboard across this phone and your Mac, Windows and Linux machines,
   as in BoostBar on the desktop. Receives in the background; sends from the paperclip in the bar, the *Send
   clipboard* tile, the notification, or the share sheet (Android lets only the app in front read the clipboard).
-  Two-number and code pairing. The paperclip is the desktop's: plain when on, slashed when paused, a ring while a
+  Pairing by holding the same number on both and checking a 6-digit number, or by a code. The paperclip is the desktop's: plain when on, slashed when paused, a ring while a
   copy is on its way.
 - **ClipBridge over Bluetooth**: pairing with a machine side by side, and text and pictures up to 4 MB, with no
   network between them (a phone hotspot that keeps its guests apart, or no Wi-Fi at all). The network is used
@@ -92,10 +107,10 @@ the wallpaper lights, big files for ClipBridge.
     ./gradlew :lights:snapshot      # pictures in lights/build/snapshots
     ./gradlew :app:assembleDebug    # the APK
 
-Needs JDK 17 and the Android SDK (platform 35). Android 10 or later on the phone.
+Needs JDK 17 and the Android SDK (platform 36). Android 10 or later on the phone.
 
-MIT License, as the rest of BoostBar (see `LICENSE` at the top of the repository), except ClipBridge: its core
-(`clipbridge/android/core`, compiled into this app unchanged) and its shell here (`app/.../boostbar/clip`) are under
+MIT License, as the rest of BoostBar (see `LICENSE` at the top of the repository), except ClipBridge: its core and
+its Android side (`clipbridge/android/core` and `clipbridge/android/shell`, compiled into this app unchanged) are under
 the PolyForm Noncommercial License 1.0.0 with commercial licences from macsboost incorporated (`clipbridge/NOTICE.md`),
 the same arrangement as BoostBar on the Mac and on Windows. The standalone ClipBridge app (`clipbridge/android/app`)
-is unchanged.
+uses the same two.

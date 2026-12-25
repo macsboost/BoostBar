@@ -1,5 +1,5 @@
-// Pairing by holding keys (0.4.21): both machines on their pairing screen, the same two keys pressed and let go
-// together on both. Which two keys and how long they were held make a short secret, checked with SPEKE (a password
+// Pairing by holding keys (0.4.21): both machines on their pairing screen, the same key (or two keys) pressed and let go
+// together on both. Which keys and how long they were held make a short secret, checked with SPEKE (a password
 // key exchange) so it never travels and can't be tested offline. See PROTOCOL.md section 6a; hold.py is the reference.
 using System;
 using System.Collections.Generic;
@@ -37,11 +37,13 @@ namespace ClipBridge
         }
 
         /// The two secrets a hold could stand for: its own step of hold time first, then the nearer neighbouring step.
+        /// `keys` is one key, or two; one and two never share a secret.
         public static byte[][] Candidates(IEnumerable<int> keys, int ms)
         {
             var k = keys.OrderBy(x => x).ToArray();
             int step = ms / BinMs, rest = ms % BinMs;
             int near = rest < BinMs / 2 ? step - 1 : step + 1;
+            if (k.Length == 1) return new[] { step, near }.Select(s => C.U($"CB1 hold one|{k[0]:x2}|{s}")).ToArray();
             return new[] { step, near }.Select(s => C.U($"CB1 hold 1|{k[0]:x2}+{k[1]:x2}|{s}")).ToArray();
         }
 
@@ -81,6 +83,7 @@ namespace ClipBridge
         // after the keys go up both sides advertise and scan for one id made from both screen ids.
         static readonly byte[] BlePrefix = C.Sub(C.Sha256(C.U("CB1 hold ble")), 0, 8);
         public const double BleExtra = 8;
+        public const double ConfirmSecs = 120;               // how long each person has to say the numbers match (one-key pairing)
 
         /// The radar: how far out a machine sits. Ping on a log scale (1 ms near the middle, 300 ms at the edge), or
         /// Bluetooth signal strength (-35 dBm near the middle, -95 dBm at the edge).
@@ -105,8 +108,8 @@ namespace ClipBridge
         public static byte[] Tag(byte[] k, string who) => C.Sub(C.Hmac(k, C.U("CB1 hold " + who)), 0, 16);
         public static byte[] InviteKey(byte[] k) => C.Hkdf(k, new byte[0], C.U("CB1 hold invite"), 32);
 
-        /// Watches key presses on the pairing screen. Two keys down together start the hold; the first of them to go
-        /// up ends it. A third key spoils it until every key is up again.
+        /// Watches key presses on the pairing screen. A key down starts a one-key hold; a second key makes it a
+        /// two-key hold from that moment. The first of them to go up ends it. A third key spoils it until every key is up again.
         public sealed class Tracker
         {
             readonly HashSet<int> down = new HashSet<int>();
@@ -114,7 +117,7 @@ namespace ClipBridge
             public void KeyDown(int code, double t)
             {
                 if (!down.Add(code)) return;
-                if (down.Count == 2 && start == null && !spoiled) { keys = new HashSet<int>(down); start = t; }
+                if (down.Count <= 2 && !spoiled) { keys = new HashSet<int>(down); start = t; }
                 else if (down.Count > 2) { spoiled = true; start = null; }
             }
             public Tuple<int[], int> KeyUp(int code, double t)

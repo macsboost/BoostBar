@@ -1,0 +1,82 @@
+name: Publish ClipBridge
+
+# Releases the standalone ClipBridge apps: builds and checks all four (clipbridge.yml), then makes the GitHub release
+# clipbridge-v<version>. Started by hand, on main, with the version being published typed in.
+#
+# The release is never marked "latest". BoostBar's updaters on the Mac, Windows and Linux, and its download links, read
+# this repository's latest release and must keep finding BoostBar there; the last step checks that they still do.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "The version to publish, as in clipbridge/VERSION (for example 0.5.0)"
+        required: true
+      checks_only:
+        description: "Build and check only, publish nothing"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+  id-token: write      # ClipBridge.exe is code-signed (clipbridge.yml)
+
+concurrency: publish-clipbridge
+
+jobs:
+  ready:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: The version is the one asked for, everywhere, and not out yet
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Not a version: $VERSION"; exit 1; }
+          for f in clipbridge/VERSION clipbridge/android/VERSION; do
+            v=$(tr -d '[:space:]' < $f); [[ "$v" == "$VERSION" ]] || { echo "::error::$f says $v, not $VERSION"; exit 1; }
+          done
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/clipbridge-v$VERSION" > /dev/null 2>&1; then echo "::error::clipbridge-v$VERSION is already out."; exit 1; fi
+          if [[ "${{ inputs.checks_only }}" != "true" && "$GITHUB_REF" != "refs/heads/main" ]]; then echo "::error::Publish from main."; exit 1; fi
+
+  build:
+    needs: ready
+    uses: ./.github/workflows/clipbridge.yml
+    secrets: inherit
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: art
+      - name: Gather the files
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir out
+          find art -name "ClipBridge-macOS.zip" -exec cp {} out/ \;
+          find art -name "ClipBridge-Windows.zip" -exec cp {} out/ \;
+          find art -name "clipbridge_${VERSION}_all.deb" -exec cp {} out/ \;
+          find art/clipbridge-android-release -name "ClipBridge-Android.*" -exec cp {} out/ \;
+          for f in ClipBridge-macOS.zip ClipBridge-Windows.zip "clipbridge_${VERSION}_all.deb" ClipBridge-Android.apk ClipBridge-Android.aab; do
+            [[ -s "out/$f" ]] || { echo "::error::$f is missing"; find art -type f; exit 1; }
+          done
+          (cd out && for f in *; do sha256sum "$f" > "$f.sha256"; done && cat *.sha256)
+      - name: Make the release
+        if: ${{ !inputs.checks_only }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          before=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          gh release create "clipbridge-v$VERSION" out/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest=false \
+            --title "ClipBridge $VERSION" --notes-file clipbridge/RELEASE-NOTES.md
+          after=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          echo "latest release: $before, then $after"
+          [[ "$after" == v* ]] || { echo "::error::The latest release is $after, not BoostBar's. Mark $before as latest now."; exit 1; }

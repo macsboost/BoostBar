@@ -1,6 +1,6 @@
 // ClipBridge for Android. Copyright 2026 Mac McAlpine and macsboost incorporated (https://macsboost.com).
-// PolyForm Noncommercial License 1.0.0; see clipbridge/NOTICE.md at the top of the repository.
-package com.macsboost.boostbar.clip
+// PolyForm Noncommercial License 1.0.0; see ../NOTICE.md.
+package com.macsboost.clipbridge.shell
 
 import android.content.ContentValues
 import android.content.Context
@@ -211,7 +211,7 @@ object FileWork {
         synchronized(this) {
             if (t.state == "active") {
                 val w = wake ?: (app.getSystemService(Context.POWER_SERVICE) as PowerManager)
-                    .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "boostbar:clipbridge-files").also { it.setReferenceCounted(false); wake = it }
+                    .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "clipbridge:files").also { it.setReferenceCounted(false); wake = it }
                 w.acquire(15 * 60 * 1000L)        // renewed while files keep moving; let go when they stop
             } else wake?.let { if (it.isHeld) it.release() }
         }

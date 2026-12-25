@@ -14,6 +14,7 @@ dependencyResolutionManagement {
     }
 }
 rootProject.name = "boostbar-android"
-include(":lights", ":app", ":core")
-// ClipBridge's core is compiled from where it lives (PolyForm Noncommercial; see clipbridge/NOTICE.md)
+include(":lights", ":app", ":core", ":shell")
+// ClipBridge's core and its Android shell are compiled from where they live (PolyForm Noncommercial; see clipbridge/NOTICE.md)
 project(":core").projectDir = file("../clipbridge/android/core")
+project(":shell").projectDir = file("../clipbridge/android/shell")

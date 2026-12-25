@@ -4,9 +4,12 @@ package com.macsboost.boostbar
 import android.content.Context
 import android.content.Intent
 import android.util.Log
-import com.macsboost.boostbar.clip.Bridge
-import com.macsboost.boostbar.clip.BridgeService
-import com.macsboost.boostbar.clip.SendActivity
+import com.macsboost.clipbridge.shell.Bridge
+import com.macsboost.clipbridge.shell.BridgeService
+import com.macsboost.clipbridge.shell.ClipBridgeActivity
+import com.macsboost.clipbridge.shell.SendActivity
+import com.macsboost.clipbridge.shell.Shell
+import com.macsboost.clipbridge.shell.ShellHost
 import com.macsboost.boostbar.lights.LightEngine
 import com.macsboost.boostbar.lights.LightSettings
 import com.macsboost.boostbar.lights.LightsSync
@@ -16,13 +19,20 @@ import com.macsboost.clipbridge.core.Transfer
 /** ClipBridge inside BoostBar: whether it is switched on, the paperclip's state for the bar, and the holiday lights
  *  kept in step with the person's other machines (docs/lights-sync.md): the lights come from UTC time and the
  *  settings alone, and only the settings travel, over the ClipBridge links. ClipBridge's own
- *  code is in the `clip` package (its shell) and in clipbridge/android/core (its core, unchanged). */
-object ClipHost : Bridge.Listener, Hub.Listener {
+ *  code is in clipbridge/android/shell (its Android side) and clipbridge/android/core, shared with the standalone app. */
+object ClipHost : Bridge.Listener, Hub.Listener, ShellHost {
+    override val id = BuildConfig.APPLICATION_ID
+    override val name = "BoostBar for Android"
+    override val version = BuildConfig.VERSION_NAME
+    override val debug = BuildConfig.DEBUG
+    override val page = ClipBridgeActivity::class.java
+    override fun prepare(app: Context) = Hub.init(app)
+
     private var sync: LightsSync? = null
     private var groupId = ""
     private var ticking = false
 
-    fun on(c: Context): Boolean = c.applicationContext.getSharedPreferences("clipbridge", Context.MODE_PRIVATE).getBoolean("on", false)
+    override fun on(c: Context): Boolean = c.applicationContext.getSharedPreferences("clipbridge", Context.MODE_PRIVATE).getBoolean("on", false)
 
     /** Switch ClipBridge on or off for this phone. Off: nothing is sent or received and its notification goes. */
     fun setOn(c: Context, on: Boolean) {
@@ -44,7 +54,7 @@ object ClipHost : Bridge.Listener, Hub.Listener {
     }
 
     /** Called once when ClipBridge's engine starts. */
-    fun attach(e: Engine) {
+    override fun attach(e: Engine) {
         e.onPeerUp = { peer -> Hub.main.post { ready(e)?.peerUp(peer, mine()) } }
         e.onPeerDown = { peer -> Hub.main.post { sync?.peerDown(peer) } }
         e.onExt = { peer, ns, body -> if (ns == LightsSync.NS) Hub.main.post { ready(e)?.onMessage(peer, body) } }
@@ -138,8 +148,16 @@ object ClipHost : Bridge.Listener, Hub.Listener {
         }
     }
 
-    fun transfer(t: Transfer) {
+    override fun transfer(t: Transfer) {
         Hub.readings.clipProgress = if (t.state == "active") t.fraction.toFloat() else -1f
         if (t.state != "active") Hub.main.postDelayed({ Hub.readings.clipProgress = -1f }, 400)
+    }
+}
+
+/** Tells ClipBridge's shell which app it is in, before anything of it runs. */
+class BoostApp : android.app.Application() {
+    override fun attachBaseContext(base: Context) {
+        super.attachBaseContext(base)
+        Shell.host = ClipHost
     }
 }

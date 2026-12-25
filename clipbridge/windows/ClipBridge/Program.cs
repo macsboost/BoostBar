@@ -1,4 +1,5 @@
-// ClipBridge Beta for Windows.
+// ClipBridge for Windows, the standalone app. ("Beta" stays in its lock and folder names: BoostBar shares them, and
+// changing them would lose the group of everyone who has it.)
 //   ClipBridge.exe --selftest FILE     check the shared test messages and a loopback sync, write PASS/FAIL lines to FILE
 //   ClipBridge.exe --render DIR        draw the tray icon states to PNGs in DIR
 using System;
@@ -30,6 +31,8 @@ namespace ClipBridge
                         o.Add(bad.Count == 0 ? "PASS vectors" : "FAIL vectors: " + string.Join(", ", bad)); failed |= bad.Count > 0;
                     }
                     var lb = Vectors.Loopback();
+                    var up = Updates.SelfTest();
+                    o.Add(up.Count == 0 ? "PASS updates" : "FAIL updates: " + string.Join(", ", up)); failed |= up.Count > 0;
                     o.Add(lb.Count == 0 ? "PASS loopback" : "FAIL loopback: " + string.Join(", ", lb)); failed |= lb.Count > 0;
                 }
                 catch (Exception e) { o.Add("FAIL exception: " + e); failed = true; }

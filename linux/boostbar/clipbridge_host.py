@@ -4,7 +4,7 @@ The ClipBridge cores (clipbridge/linux/clipbridge, installed as /usr/lib/boostba
 with a paperclip piece in the bar, the radar in its hover and ClipBridge's own window for its settings. Off until it
 is switched on in Settings > ClipBridge.
 
-Like the Mac and Windows editions: one ClipBridge per login, so while the standalone ClipBridge Beta app is running
+Like the Mac and Windows editions: one ClipBridge per login, so while the standalone ClipBridge app is running
 this one stays off (they share the beta's lock). It takes over the beta's identity, group and settings when the beta
 has run here, so nothing has to be paired again. Switched off after it started, it goes quiet (sends nothing, no
 beacons, no Bluetooth advertising) and closes its last connections when BoostBar next starts."""
@@ -434,7 +434,7 @@ class ClipBridgeHost:
             return self.error
         if not self.running:
             if self.enabled and self.beta_running:
-                return 'Off while the ClipBridge Beta app is running. Quit it, and ClipBridge starts here.'
+                return 'Off while the ClipBridge app is running. Quit it, and ClipBridge starts here.'
             if self.enabled:
                 return 'Starting…'
             if self.shell is not None:

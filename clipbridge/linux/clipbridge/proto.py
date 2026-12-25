@@ -334,12 +334,14 @@ class PairingInviter:
         self.sas = C.sas(th, C.unb64(self.peer["sign_pub"]), C.unb64(self.me["sign_pub"]))
         return self.sas
 
-    def approve(self, bundle: dict):
+    def approve(self, bundle: dict, timeout=10) -> bool:
+        """Send the group. True once the joiner says it has it (in one-key pairing, only after its person confirms)."""
         self.pipe.send(b"\x25" + C.seal(self.kV, 1, json.dumps(bundle, separators=(",", ":")).encode()))
         try:
-            _expect(self.pipe, 0x27, 0, timeout=10)
+            _expect(self.pipe, 0x27, 0, timeout=timeout)
+            return True
         except Exception:
-            pass
+            return False
 
     def decline(self):
         try:

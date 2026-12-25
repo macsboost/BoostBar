@@ -25,7 +25,7 @@ enum class Place { home, apps, lock }
 class LightsConfig {
     /** Holiday mode, the desktop's "Hang holiday lights" with "In December, hang the lights without being asked":
      *  0 in December (the default), 1 on all year, 2 off all year. Off takes down the lights, the wires, the snow,
-     *  the wall switch, the bells and the plug-in run; the bar, its eyes and meters, ClipBridge and the photo stay.
+     *  the wall switch and the plug-in run; the bar, its eyes and meters, the impact sound, ClipBridge and the photo stay.
      *  This phone's own: light sync does not share it, as on the desktop. */
     var holiday = 0
     var power = true                                   // the light switch: bulbs lit (snow goes with them)
@@ -37,7 +37,7 @@ class LightsConfig {
     var palette = LightPalette.classic
     var speed = 0.5
     var intensity = 0.7
-    var bells = true                                   // sleigh bells on a hard shake
+    var bells = true                                   // the impact sound effect, on a hard shake
     var bellSound = "ad"                               // "ad" (the bells with the ClipBridge line), "bells", or "custom"
     var bellName = ""                                  // the custom sound's file name, to show
     var barSize = 1.8                                  // the bar's size, 0.6 of normal up to the screen's width (the scene keeps it inside)

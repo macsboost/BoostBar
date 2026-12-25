@@ -1,6 +1,7 @@
 // ClipBridge for Android. Copyright 2026 Mac McAlpine and macsboost incorporated (https://macsboost.com).
 // PolyForm Noncommercial License 1.0.0; see ../NOTICE.md.
-package com.macsboost.clipbridge
+package com.macsboost.clipbridge.shell
+
 
 import android.content.Context
 import android.graphics.Canvas
@@ -74,15 +75,25 @@ class RadarView(context: Context) : View(context) {
             }
             canvas.drawCircle(x, y, (if (amber) 7 else 5) * dp, dot)
             label.color = Color.argb(Math.min(255, alpha + 60), 255, 255, 255)
-            label.textAlign = if (x > cx) Paint.Align.LEFT else Paint.Align.RIGHT
-            canvas.drawText(m.label, x + (if (x > cx) 10 else -10) * dp, y + 4 * dp, label)
+            // the name beside its dot, kept inside the view (cut short with … if it can't fit either side)
+            label.textAlign = Paint.Align.LEFT
+            val room = Math.max(x - 14 * dp, width - x - 14 * dp) - 4 * dp
+            var name = m.label
+            if (label.measureText(name) > room) {
+                while (name.length > 1 && label.measureText("$name…") > room) name = name.dropLast(1)
+                name = "$name…"
+            }
+            val tw = label.measureText(name)
+            val right = x + 10 * dp + tw <= width - 4 * dp
+            val tx = if (right) x + 10 * dp else Math.max(4 * dp, x - 10 * dp - tw)
+            canvas.drawText(name, tx, y + 4 * dp, label)
         }
         postInvalidateOnAnimation()
     }
 }
 
-/** The keys drawn for pairing on a phone: the ten number keys, in two rows of five, big enough for two fingers.
- *  Each reports the PC scan code of that key on a computer's top row, so pressing the same two numbers on the phone
+/** The keys drawn for pairing on a phone: the ten number keys, in two rows of five, big enough to hold.
+ *  Each reports the PC scan code of that key on a computer's top row, so holding the same number on the phone
  *  and on the computer gives the same secret. Several fingers at once are followed separately. */
 class KeyboardView(context: Context) : View(context) {
     /** (scan code, time in ms from the touch event's own monotonic clock) */

@@ -92,6 +92,10 @@ namespace ClipBridge
                 Eq("hold presence", Hold.PresenceUuid(1, H(hv.Str("sidB"))), hv.Str("presence"));
                 Eq("hold pair", Hold.PairUuid(H(hv.Str("sidA")), H(hv.Str("sidB"))), hv.Str("pair"));
                 if (!C.Eq(Hold.ParsePresence(hv.Str("presence"))?.Item2, H(hv.Str("sidB")))) bad.Add("hold parse presence");
+                var h1 = v.Dict("hold_one"); var p1 = Hold.Candidates(new[] { (int)h1.Int("key") }, (int)h1.Int("ms"));
+                Eq("hold one pw0", Encoding.UTF8.GetString(p1[0]), h1.Str("pw0"));
+                Eq("hold one pw1", Encoding.UTF8.GetString(p1[1]), h1.Str("pw1"));
+                Eq("hold one gen", Try(() => Hold.ToBytes(Hold.Generator(p1[0]))), h1.Str("gen"));
             }
             else bad.Add("hold vectors missing");
             var sm = v.Dict("summary"); var got = C.TextSummary(sm.Str("text"));
@@ -117,6 +121,38 @@ namespace ClipBridge
             public void JoinRequest(D peer, string sas, Action<bool> respond) { Sas = sas; respond(true); }
             public void Log(D line) { }
             public void RemovedFromGroup() { }
+        }
+
+        /// One-key pairing (PROTOCOL.md section 6a) between two fresh engines on ::1: another key misses, a "no" on either
+        /// machine lets nobody in, and two yeses to the same number pair them.
+        static void OneKey(Engine p, Engine q, List<string> bad)
+        {
+            var lp = new Lan(p, loopbackOnly: true, ipv4: false); var lq = new Lan(q, loopbackOnly: true, ipv4: false);
+            Tuple<string, string, string> Hold2(int[] kp, int[] kq, bool yesP = true, bool yesQ = true)
+            {
+                var l = new object(); string rp = "", rq = "", np = "", nq = "";
+                if (p.HoldOpen == null) p.OpenHold();
+                if (q.HoldOpen == null) q.OpenHold();
+                p.HoldSeen(0, q.HoldOpen.Sid, "::1", lq.TcpPort); q.HoldSeen(0, p.HoldOpen.Sid, "::1", lp.TcpPort);
+                p.HoldRelease(kp, 1500, (r, n) => { lock (l) rp = r; }, (who, n, answer) => { lock (l) np = n; answer(yesP); });
+                q.HoldRelease(kq, 1690, (r, n) => { lock (l) rq = r; }, (who, n, answer) => { lock (l) nq = n; answer(yesQ); });
+                var end = DateTime.UtcNow.AddSeconds(20);
+                while (DateTime.UtcNow < end) { lock (l) if (rp != "" && rq != "") break; Thread.Sleep(20); }
+                lock (l) return Tuple.Create(rp + " " + rq, np, nq);
+            }
+            void Check(string what, string got, string want) { if (got != want) bad.Add("one key, " + what + ": " + got); }
+            int[] five = { 0x06 }, six = { 0x07 }, both = { 0x06, 0x07 };
+            var miss = Hold2(five, six);
+            Check("another key", miss.Item1, "miss miss");
+            if (miss.Item2 != "" || miss.Item3 != "") bad.Add("one key: a number shown on a miss");
+            Check("one against two", Hold2(five, both).Item1, "miss miss");
+            Check("no here", Hold2(five, five, false, true).Item1, "closed closed");
+            Check("no there", Hold2(five, five, true, false).Item1, "closed closed");
+            if (p.Members().Count != 0 || q.Members().Count != 0) bad.Add("one key: someone got in after a no");
+            var ok = Hold2(five, five);
+            Check("the same key", ok.Item1, "paired paired");
+            if (ok.Item2.Length != 6 || ok.Item2 != ok.Item3) bad.Add("one key: the numbers differ");
+            if (p.Members().Count != 1 || q.Members().Count != 1) bad.Add("one key: not in one group");
         }
 
         /// Two engines in one process over in-memory pipes: pair, copy both ways, refuse an outsider.
@@ -208,6 +244,7 @@ namespace ClipBridge
                     }
                 }
                 else bad.Add("IPv6: this machine has none");
+                OneKey(Make("one-p").Item1, Make("one-q").Item1, bad);
             }
             catch (Exception e) { bad.Add("exception: " + e.Message); }
             try { Directory.Delete(tmp, true); } catch { }

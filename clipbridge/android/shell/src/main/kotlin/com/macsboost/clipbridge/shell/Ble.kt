@@ -1,6 +1,6 @@
 // ClipBridge for Android. Copyright 2026 Mac McAlpine and macsboost incorporated (https://macsboost.com).
-// PolyForm Noncommercial License 1.0.0; see clipbridge/NOTICE.md at the top of the repository.
-package com.macsboost.boostbar.clip
+// PolyForm Noncommercial License 1.0.0; see ../NOTICE.md.
+package com.macsboost.clipbridge.shell
 
 import android.Manifest
 import android.annotation.SuppressLint

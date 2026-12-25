@@ -23,9 +23,9 @@ on:
   push:
     branches: [main]
     # VERSION too: a new desktop release gets the Android app as well
-    paths: ['android/**', 'clipbridge/android/core/**', 'clipbridge/vectors/**', '.github/workflows/android.yml', 'VERSION']
+    paths: ['android/**', 'clipbridge/android/core/**', 'clipbridge/android/shell/**', 'clipbridge/vectors/**', '.github/workflows/android.yml', 'VERSION']
   pull_request:
-    paths: ['android/**', 'clipbridge/android/core/**', 'clipbridge/vectors/**', '.github/workflows/android.yml']
+    paths: ['android/**', 'clipbridge/android/core/**', 'clipbridge/android/shell/**', 'clipbridge/vectors/**', '.github/workflows/android.yml']
   workflow_dispatch:
 
 permissions:

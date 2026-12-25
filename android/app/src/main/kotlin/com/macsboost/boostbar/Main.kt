@@ -26,7 +26,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
-import com.macsboost.boostbar.clip.clearOfBars
+import com.macsboost.clipbridge.shell.clearOfBars
 import com.macsboost.boostbar.lights.BulbType
 import com.macsboost.boostbar.lights.Emotion
 import com.macsboost.boostbar.lights.LightPalette
@@ -134,7 +134,9 @@ class MainActivity : Activity(), Hub.Listener {
         d = resources.displayMetrics.density
         if (intent.getBooleanExtra("selftest", false)) { selfTest(); }
         // the build's emulator test: ClipBridge's own self-test, on its own screen
-        if (intent.getBooleanExtra("clipselftest", false)) startActivity(Intent(this, com.macsboost.boostbar.clip.ClipBridgeActivity::class.java).putExtra("selftest", true))
+        if (intent.getBooleanExtra("clipselftest", false)) startActivity(Intent(this, com.macsboost.clipbridge.shell.ClipBridgeActivity::class.java).putExtra("selftest", true))
+        // the build's pictures of ClipBridge setup ("list" or "advanced"); only debug builds take it
+        intent.getStringExtra("clipdemo")?.let { startActivity(Intent(this, com.macsboost.clipbridge.shell.ClipBridgeActivity::class.java).putExtra("clipdemo", it)) }
         // the build's pictures of the settings: Holiday mode set for the picture, and a section to jump to
         intent.getStringExtra("holiday")?.let { h -> when (h) { "on" -> Hub.cfg.holiday = 1; "off" -> Hub.cfg.holiday = 2; "december" -> Hub.cfg.holiday = 0 }; Hub.changed() }
         when (intent.getStringExtra("place")) { "apps" -> place = Place.apps; "lock" -> place = Place.lock }
@@ -194,7 +196,7 @@ class MainActivity : Activity(), Hub.Listener {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        if (intent.getBooleanExtra("clipselftest", false)) startActivity(Intent(this, com.macsboost.boostbar.clip.ClipBridgeActivity::class.java).putExtra("selftest", true))
+        if (intent.getBooleanExtra("clipselftest", false)) startActivity(Intent(this, com.macsboost.clipbridge.shell.ClipBridgeActivity::class.java).putExtra("selftest", true))
     }
 
     /** "Wind" on: the approximate location is needed to look the wind up. */
@@ -208,7 +210,7 @@ class MainActivity : Activity(), Hub.Listener {
         if (requestCode == ASK_PLACE) { Hub.windDue(force = true); rebuild() }
     }
 
-    override fun onResume() { super.onResume(); Hub.acquire(); Hub.add(this); OverlayService.sync(this); com.macsboost.boostbar.clip.BridgeService.start(this); rebuild() }
+    override fun onResume() { super.onResume(); Hub.acquire(); Hub.add(this); OverlayService.sync(this); com.macsboost.clipbridge.shell.BridgeService.start(this); rebuild() }
     override fun onPause() { Hub.remove(this); Hub.release(); super.onPause() }
     override fun onConfig() { rebuild() }
     override fun onEffect(name: String, level: Double) = preview.scene.effect(name, level)
@@ -638,8 +640,9 @@ class MainActivity : Activity(), Hub.Listener {
             note(if (holiday) "Your own photo behind the lights, with the snow falling over it." else "Your own photo behind the bar.")
         }
 
-        if (holiday) card("Sounds", "Sounds") {
-            toggle("Sleigh bells", cfg.bells, "A hard shake rings them while the lights are on and the ringer is on") { cfg.bells = it }
+        // the impact sound is its own setting, with Holiday mode on or off
+        card("Sounds", "Sounds") {
+            toggle("Impact sound effect", cfg.bells) { cfg.bells = it }
             if (cfg.bells) {
                 val custom = Hub.customBellFile().exists()
                 segment("Bell sound", listOf("Bells + ClipBridge", "Sleigh bells", if (custom && cfg.bellName.isNotEmpty()) "Your sound" else "Your own…"),
@@ -648,8 +651,10 @@ class MainActivity : Activity(), Hub.Listener {
                 }
                 if (cfg.bellSound == "custom" && custom) { note("Your sound: ${cfg.bellName.ifEmpty { "chosen file" }}"); actions("Choose another sound" to { pickBells() }) }
             }
-            toggle("Plugging in", cfg.charging, "A run of light along the string; full and low battery have their own") { cfg.charging = it }
-            actions("Try the bells" to { Hub.jingle(trying = true) }, "Try plugging in" to { preview.scene.effect("plug", 0.6) })
+            if (holiday) {
+                toggle("Plugging in", cfg.charging, "A run of light along the string; full and low battery have their own") { cfg.charging = it }
+                actions("Try the bells" to { Hub.jingle(trying = true) }, "Try plugging in" to { preview.scene.effect("plug", 0.6) })
+            } else actions("Try the bells" to { Hub.jingle(trying = true) })
         }
 
         card("More", "More") {
@@ -674,9 +679,9 @@ class MainActivity : Activity(), Hub.Listener {
     private fun clipCard(cfg: LightsConfig) = card("ClipBridge", "ClipBridge") {
         if (!ClipHost.on(this)) {
             note("One clipboard across this phone and your Mac, Windows and Linux machines, on your own network: no account, no server. It also keeps these lights in step with your other machines' lights. Off until you turn it on; while on, a notification stays up.")
-            into.addView(GlareButton("Turn on ClipBridge", true) { ClipHost.setOn(this, true); cfg.home.clip = true; Hub.changed(); startActivity(Intent(this, com.macsboost.boostbar.clip.ClipBridgeActivity::class.java)) })
+            into.addView(GlareButton("Turn on ClipBridge", true) { ClipHost.setOn(this, true); cfg.home.clip = true; Hub.changed(); startActivity(Intent(this, com.macsboost.clipbridge.shell.ClipBridgeActivity::class.java)) })
         } else {
-            val e = com.macsboost.boostbar.clip.Bridge.engine
+            val e = com.macsboost.clipbridge.shell.Bridge.engine
             val others = e?.members()?.size ?: 0
             note(when {
                 e == null || e.group == null -> "On. No machines yet: add one to start."
@@ -685,8 +690,8 @@ class MainActivity : Activity(), Hub.Listener {
             })
             val alone = e == null || e.group == null
             // not in a group yet: the next step is adding a machine, so that button is the big glaring one
-            into.addView(GlareButton(if (alone) "Pair" else "Machines and pairing", alone) {
-                startActivity(Intent(this, com.macsboost.boostbar.clip.ClipBridgeActivity::class.java)) })
+            into.addView(GlareButton(if (alone) "Pair" else "ClipBridge setup", alone) {
+                startActivity(Intent(this, com.macsboost.clipbridge.shell.ClipBridgeActivity::class.java)) })
             actions("Send clipboard" to { ClipHost.sendClipboard(this) }, "Turn off" to { ClipHost.setOn(this, false); rebuild() })
         }
     }
@@ -877,11 +882,11 @@ class MainActivity : Activity(), Hub.Listener {
             b.toMap() == a.toMap()
         }
         check("ClipBridge is off until it is turned on: opening BoostBar starts no engine and no network") {
-            ClipHost.on(this) || com.macsboost.boostbar.clip.Bridge.engine == null
+            ClipHost.on(this) || com.macsboost.clipbridge.shell.Bridge.engine == null
         }
         check("the wallpaper, the layer over apps, both widgets, the tiles and ClipBridge's service are in this install") {
             listOf(LightsWallpaper::class.java, OverlayService::class.java, SwitchWidget::class.java, PanelWidget::class.java, LightsTile::class.java, Control::class.java,
-                com.macsboost.boostbar.clip.BridgeService::class.java, com.macsboost.boostbar.clip.SendTileService::class.java, com.macsboost.boostbar.clip.BootReceiver::class.java)
+                com.macsboost.clipbridge.shell.BridgeService::class.java, com.macsboost.boostbar.clip.SendTileService::class.java, com.macsboost.clipbridge.shell.BootReceiver::class.java)
                 .all { c -> try { packageManager.getServiceInfo(ComponentName(this, c), 0); true } catch (x: Exception) {
                     try { packageManager.getReceiverInfo(ComponentName(this, c), 0); true } catch (y: Exception) { false } } }
         }

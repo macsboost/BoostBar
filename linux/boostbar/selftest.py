@@ -522,7 +522,7 @@ def snapshot_ui(out):
         _add = _join = state_changed = lambda self, *a: None
     hw = HoldWindow(FakeShell())
     hw._tick()
-    hw._say("Didn't match: press the same two keys on both and let go together. 2 tries left.")
+    hw._ask({'name': "Mac's MacBook Air"}, '482913', lambda yes: None)
     inner = hw.win.get_child()
     hw.win.remove(inner)
     off = Gtk.OffscreenWindow()

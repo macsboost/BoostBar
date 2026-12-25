@@ -24,4 +24,4 @@ This summary is a convenience; the licence text is what governs.
   built into the APK. It has no other dependencies.
 - `gradlew`, `gradlew.bat` and `gradle/wrapper/gradle-wrapper.jar` are the Gradle wrapper (Apache License 2.0, Gradle
   Inc.), included so the project builds without installing Gradle. They are not covered by the terms above.
-- The 2048-bit group in two-finger key pairing is RFC 3526 group 14.
+- The 2048-bit group in key pairing is RFC 3526 group 14.

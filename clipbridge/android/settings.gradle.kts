@@ -14,4 +14,4 @@ dependencyResolutionManagement {
     }
 }
 rootProject.name = "clipbridge-android"
-include(":core", ":app")
+include(":core", ":shell", ":app")

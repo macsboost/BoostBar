@@ -172,6 +172,17 @@ object SelfTest {
             val got = t.keyUp(0x24, 3340)
             got != null && got.first == listOf(0x21, 0x24) && got.second == 2140L && t.keyUp(0x21, 3400) == null
         }
+        step("hold tracker: one key, down to up; a second key within it makes it a two-key hold") {
+            val t = Hold.Tracker()
+            t.keyDown(0x06, 1000); t.keyDown(0x06, 1100)
+            val one = t.keyUp(0x06, 2500)
+            t.keyDown(0x06, 3000)
+            one?.first == listOf(0x06) && one.second == 1500L && t.keyUp(0x06, 4000)?.second == 1000L
+        }
+        step("hold candidates: one key and two keys never share a secret") {
+            val x = Hold.candidates(listOf(0x06), 1500).map { String(it) }
+            Hold.candidates(listOf(0x06, 0x07), 1500).none { String(it) in x }
+        }
         step("hold tracker: a third key spoils the hold until every key is up") {
             val t = Hold.Tracker()
             t.keyDown(0x21, 0); t.keyDown(0x24, 10); t.keyDown(0x1E, 500)
@@ -425,13 +436,15 @@ object SelfTest {
             val d = Node("delta"); val e = Node("echo")
             try {
                 d.reach(e); e.reach(d)
+                var numD: String? = null; var numE: String? = null; var yesD = true; var yesE = true
                 fun press(keysD: List<Int>, msD: Long, keysE: List<Int>, msE: Long): Pair<String, String> {
+                    numD = null; numE = null
                     var rd: String? = null; var re: String? = null
                     val hd = d.engine.hold!!; val he = e.engine.hold!!
                     d.engine.holdSeen(e.engine.holdFlag(), he.sid, Pair("mem", 1), null)
                     e.engine.holdSeen(d.engine.holdFlag(), hd.sid, Pair("mem", 1), null)
-                    d.engine.holdRelease(keysD, msD) { r, _ -> rd = r }
-                    e.engine.holdRelease(keysE, msE) { r, _ -> re = r }
+                    d.engine.holdRelease(keysD, msD, { _, n, answer -> numD = n; answer(yesD) }) { r, _ -> rd = r }
+                    e.engine.holdRelease(keysE, msE, { _, n, answer -> numE = n; answer(yesE) }) { r, _ -> re = r }
                     wait(15.0) { rd != null && re != null }
                     return Pair(rd ?: "nothing", re ?: "nothing")
                 }
@@ -446,6 +459,41 @@ object SelfTest {
                 step("two-finger key pairing: the third miss closes the screen") {
                     press(listOf(0x02, 0x03), 900, listOf(0x04, 0x05), 900) == Pair("closed", "closed") && d.engine.hold == null && e.engine.hold == null
                 }
+                step("one-key pairing: another key misses, and so does one key against two; no number is shown") {
+                    d.engine.openHold(); e.engine.openHold()
+                    val r = press(listOf(0x06), 1500, listOf(0x07), 1500)
+                    val r2 = press(listOf(0x06), 1500, listOf(0x06, 0x07), 1500)
+                    d.engine.closeHold(); e.engine.closeHold()
+                    r == Pair("miss", "miss") && r2 == Pair("miss", "miss") && numD == null && numE == null
+                }
+                step("one-key pairing: nobody is let in when either person says the numbers differ") {
+                    var fine = true
+                    for (no in listOf(0, 1, 0, 1, 0, 1, 0, 1)) {       // several times: the no can arrive before or after the other yes
+                        d.engine.openHold(); e.engine.openHold()
+                        yesD = no != 0; yesE = no != 1
+                        val r = press(listOf(0x06), 1500, listOf(0x06), 1600)
+                        fine = fine && r == Pair("closed", "closed") && d.engine.members().isEmpty() && e.engine.members().isEmpty() &&
+                            d.engine.hold == null && e.engine.hold == null
+                    }
+                    yesD = true; yesE = true
+                    fine
+                }
+                // two more fresh machines for the match itself (delta and echo go on to the two-key checks below)
+                val h = Node("hotel"); val i = Node("india")
+                try {
+                    h.reach(i); i.reach(h)
+                    step("one-key pairing: the same key shows the same number on both, and both saying yes pairs them") {
+                        h.engine.openHold(); i.engine.openHold()
+                        h.engine.holdSeen(i.engine.holdFlag(), i.engine.hold!!.sid, Pair("mem", 1), null)
+                        i.engine.holdSeen(h.engine.holdFlag(), h.engine.hold!!.sid, Pair("mem", 1), null)
+                        var rh: String? = null; var ri: String? = null; var nh: String? = null; var ni: String? = null
+                        h.engine.holdRelease(listOf(0x06), 1500, { _, n, answer -> nh = n; answer(true) }) { r, _ -> rh = r }
+                        i.engine.holdRelease(listOf(0x06), 1700, { _, n, answer -> ni = n; answer(true) }) { r, _ -> ri = r }
+                        wait(15.0) { rh != null && ri != null }
+                        rh == "paired" && ri == "paired" && nh == ni && nh?.length == 6 && h.engine.group?.str("id") == i.engine.group?.str("id") &&
+                            h.engine.members().map { it.str("name") } == listOf("india")
+                    }
+                } finally { h.engine.close(); i.engine.close() }
                 step("two-finger key pairing: the same keys let go together pair the machines") {
                     d.engine.openHold(); e.engine.openHold()
                     val r = press(listOf(0x24, 0x21), 2140, listOf(0x21, 0x24), 1905)

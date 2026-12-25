@@ -1,4 +1,4 @@
-"""ClipBridge Beta for Linux: tray paperclip, one window, GTK 3. The window stands in for the hover chart,
+"""ClipBridge for Linux: tray paperclip, one window, GTK 3. The window stands in for the hover chart,
 because tray icons on Linux have no hover."""
 import json
 import math
@@ -13,6 +13,7 @@ gi.require_version("GdkPixbuf", "2.0")
 from gi.repository import Gdk, GdkPixbuf, GLib, Gtk  # noqa: E402
 import cairo  # noqa: E402
 
+from . import about  # noqa: E402
 from . import crypto as C  # noqa: E402
 from .engine import (OFFER_WINDOW, Engine, describe, human, parse_manifest,  # noqa: E402
                      top_level, unpack_bundle)
@@ -398,8 +399,8 @@ class HoldWindow:
         # December 2026: one line and the radar; the number keys are drawn on the phone only.
         steps.set_max_width_chars(52)
         steps.set_markup("<span size='large' weight='bold'>Open Pair on both machines and put them side by side.</span>\n\n"
-                         "<span size='large'>Press the same two number keys on both, say 3 and 7. Hold a second or two, then "
-                         "let go together.</span>")
+                         "<span size='large'>Hold the same number key on both, one finger on each. After a second or two, "
+                         "let go of both together. Then check that both show the same number.</span>")
         box.pack_start(steps, False, False, 0)
         self.radar = Radar(self.e, pairing=True)        # 0.4.21: what's in range: pairing screens and codes bright
         box.pack_start(self.radar, False, False, 0)
@@ -409,6 +410,16 @@ class HoldWindow:
         self.result.set_line_wrap(True)
         box.pack_start(self.result, False, False, 0)
         self.result.set_max_width_chars(52)
+        # one-key pairing: the 6-digit number, and this person's yes or no. Shown only while it is asked.
+        self.respond = None
+        self.asking = Gtk.Box(spacing=8)
+        for label, ok in (("They match", True), ("They don't", False)):
+            b = Gtk.Button(label=label)
+            b.set_can_focus(False)                      # a key still held must not press it
+            b.connect("clicked", lambda _b, yes=ok: self._answer(yes))
+            self.asking.pack_start(b, False, False, 0)
+        self.asking.set_no_show_all(True)
+        box.pack_start(self.asking, False, False, 0)
         other = Gtk.Label(label="Not side by side? Use a code instead:", xalign=0)
         box.pack_start(other, False, False, 0)
         codes = Gtk.Box(spacing=8)
@@ -419,7 +430,7 @@ class HoldWindow:
         box.pack_start(codes, False, False, 0)
         self.win.connect("key-press-event", self._down)
         self.win.connect("key-release-event", self._up)
-        self.win.connect("destroy", lambda *a: self.e.close_hold())
+        self.win.connect("destroy", lambda *a: (self._answer(False), self.e.close_hold()))
         self.e.open_hold()
         self.win.show_all()
         GLib.timeout_add(500, self._tick)
@@ -450,13 +461,37 @@ class HoldWindow:
         got = self.tracker.key_up(ev.hardware_keycode - 8, time.monotonic())
         if got:
             self._say("Pairing...")
-            self.e.hold_release(got[0], got[1], lambda r, n: GLib.idle_add(self._done, r, n))
+            self.e.hold_release(got[0], got[1], lambda r, n: GLib.idle_add(self._done, r, n),
+                                lambda peer, sas, respond: GLib.idle_add(self._ask, peer, sas, respond))
         return True
+
+    def _ask(self, peer, sas, respond):
+        if self.win.get_window() is None:
+            respond(False)
+            return False
+        self.respond = respond
+        name = GLib.markup_escape_text(peer.get("name") or "the other machine")
+        self.result.set_markup(f"<span size='large'>Does <b>{name}</b> show this number too?</span>\n"
+                               f"<span size='xx-large' weight='bold'>{sas[:3]} {sas[3:]}</span>")
+        for b in self.asking.get_children():
+            b.show()
+        self.asking.show()
+        return False
+
+    def _answer(self, yes):
+        respond, self.respond = self.respond, None
+        if respond is None:
+            return
+        self.asking.hide()
+        self._say("Waiting for the other machine to confirm..." if yes else "Not paired.")
+        respond(yes)
 
     def _say(self, text):
         self.result.set_markup(f"<span size='large' weight='bold'>{GLib.markup_escape_text(text)}</span>")
 
     def _done(self, result, note):
+        self.respond = None
+        self.asking.hide()
         if result == "paired":
             self._say(f"Paired with {note}.")
             GLib.timeout_add(1500, lambda: self.win.destroy() or False)
@@ -741,7 +776,8 @@ class Clipboard:
 
 
 class Shell:
-    has_pause = True        # BoostBar's embedded shell sets it off
+    has_pause = True        # the standalone app; BoostBar's embedded shell sets it off, and has its own About and updates
+    newer = None            # a newer version of the standalone app, when there is one
 
     def __init__(self, store, config_dir, transports):
         self.cache = os.path.join(config_dir, "icons")
@@ -783,7 +819,7 @@ class Shell:
     def _build_window(self):
         """0.4.21: the radar, then every setting in titled cards (everyday first, troubleshooting last): the same
         layout as the Mac and Windows settings windows and ClipBridge's tab in BoostBar."""
-        w = self.win = Gtk.Window(title="ClipBridge Beta")
+        w = self.win = Gtk.Window(title="ClipBridge")
         w.set_default_size(520, 760)
         w.connect("delete-event", lambda *a: w.hide() or True)
         sw = Gtk.ScrolledWindow()
@@ -846,6 +882,11 @@ class Shell:
         self.pause = check("Pause ClipBridge", e.store.get("paused"), lambda on: (e.store.set("paused", on), self.state_changed()))
         card("Status", row(pair), note("Put the other machine next to this one and press Pair on both."), self.status,
              *([self.pause] if self.has_pause else []), row(button("Speed test...", self._speed_test)))
+        if self.has_pause:
+            card("ClipBridge " + about.version(),
+                 note("Free. If you like it, buy Mac an energy drink to keep the boost coming."),
+                 row(button("About ClipBridge", self._about), button("Check for updates...", self._check_updates)))
+            threading.Thread(target=self._watch_updates, daemon=True).start()
         self.machines = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         self._machines_key = None
         card("Machines", self.machines)
@@ -934,11 +975,16 @@ class Shell:
         for label, fn in (("ClipBridge settings...", lambda *a: self.win.present()),
                           ("Pair...", lambda *a: self._hold()),
                           ("Pause / resume", lambda *a: self.pause.set_active(not self.pause.get_active())),
+                          ("About ClipBridge", self._about),
+                          ("Check for updates...", self._check_updates),
                           ("Quit", lambda *a: Gtk.main_quit())):
             it = Gtk.MenuItem(label=label)
             it.connect("activate", fn)
             m.append(it)
         m.show_all()
+        self.newer_item = Gtk.MenuItem()                 # shown once a newer version is out
+        self.newer_item.connect("activate", lambda *a: self._open(about.download_url(self.newer)))
+        m.insert(self.newer_item, 0)
         self.ind.set_menu(m)
 
     # ---- refresh -----------------------------------------------------------------------------------------
@@ -1044,6 +1090,43 @@ class Shell:
         d.run()
         d.destroy()
         return False
+
+    # the standalone app's About and updates (about.py)
+    def _open(self, url):
+        Gtk.show_uri_on_window(self.win, url, Gdk.CURRENT_TIME)
+
+    def _about(self, *a):
+        self._open(about.about_url())
+
+    def _watch_updates(self):
+        while True:
+            try:
+                GLib.idle_add(self._found, about.newer())
+            except Exception:
+                pass                                     # no network now: tomorrow will do
+            time.sleep(86400)
+
+    def _found(self, v):
+        self.newer = v
+        it = getattr(self, "newer_item", None)
+        if it is not None:
+            it.set_label(f"ClipBridge {v} is available...")
+            it.set_visible(bool(v))
+        return False
+
+    def _check_updates(self, *a):
+        def run():
+            try:
+                v = about.newer()
+            except Exception:
+                GLib.idle_add(self._info, "GitHub could not be reached. Try again later.")
+                return
+            GLib.idle_add(self._found, v)
+            if v:
+                GLib.idle_add(self._open, about.download_url(v))
+            else:
+                GLib.idle_add(self._info, f"ClipBridge {about.version()} is the newest version.")
+        threading.Thread(target=run, daemon=True).start()
 
     def _hold(self, *a):
         HoldWindow(self).win.present()

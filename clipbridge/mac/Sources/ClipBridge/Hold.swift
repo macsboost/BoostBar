@@ -1,5 +1,5 @@
-// Pairing by holding keys (0.4.21): both machines on their pairing screen, the same two keys pressed and let go
-// together on both. Which two keys and how long they were held make a short secret, checked with SPEKE (a password
+// Pairing by holding keys (0.4.21): both machines on their pairing screen, the same key (or two keys) pressed and let
+// go together on both. Which key and how long it was held make a short secret, checked with SPEKE (a password
 // key exchange) so it never travels and can't be tested offline. See PROTOCOL.md section 6a; hold.py is the reference.
 import CryptoKit
 import Foundation
@@ -7,6 +7,7 @@ import Foundation
 enum Hold {
     static let size = 256               // bytes in a group element
     static let binMs = 300, minMs = 500, tries = 3
+    static let confirmSecs: TimeInterval = 120       // how long each person has to say the numbers match (one-key pairing)
     static let readySecs: TimeInterval = 5, waitSecs: TimeInterval = 4
 
     /// The keys that count, by physical position: PC scan codes (set 1). Letters, digits, punctuation, space.
@@ -25,10 +26,12 @@ enum Hold {
     static func scan(mac code: UInt16) -> Int { macKeys[code] ?? (0x1000 + Int(code)) }
 
     /// The two secrets a hold could stand for: its own step of hold time first, then the nearer neighbouring step.
+    /// `keys` is one key, or two; one and two never share a secret.
     static func candidates(_ keys: [Int], _ ms: Int) -> [Data] {
         let k = keys.sorted()
         let step = ms / binMs, rest = ms % binMs
         let near = rest < binMs / 2 ? step - 1 : step + 1
+        if k.count == 1 { return [step, near].map { Data(String(format: "CB1 hold one|%02x|%d", k[0], $0).utf8) } }
         return [step, near].map { Data(String(format: "CB1 hold 1|%02x+%02x|%d", k[0], k[1], $0).utf8) }
     }
 
@@ -91,14 +94,14 @@ enum Hold {
     static func tag(_ k: Data, _ who: String) -> Data { C.hmac256(k, Data("CB1 hold \(who)".utf8)).prefix(16) }
     static func inviteKey(_ k: Data) -> Data { C.hkdf(k, salt: Data(), info: Data("CB1 hold invite".utf8), 32) }
 
-    /// Watches key presses on the pairing screen. Two keys down together start the hold; the first of them to go
-    /// up ends it. A third key spoils it until every key is up again.
+    /// Watches key presses on the pairing screen. A key down starts a one-key hold; a second key makes it a
+    /// two-key hold from that moment. The first of them to go up ends it. A third key spoils it until every key is up again.
     final class Tracker {
         private var down = Set<Int>(), keys: Set<Int>?, start: TimeInterval?, spoiled = false
         func keyDown(_ code: Int, _ t: TimeInterval) {
             if down.contains(code) { return }
             down.insert(code)
-            if down.count == 2, start == nil, !spoiled { keys = down; start = t }
+            if down.count <= 2, !spoiled { keys = down; start = t }
             else if down.count > 2 { spoiled = true; start = nil }
         }
         func keyUp(_ code: Int, _ t: TimeInterval) -> ([Int], Int)? {

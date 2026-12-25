@@ -1,9 +1,10 @@
-name: ClipBridge Beta
+name: ClipBridge
 
-# Builds the three standalone ClipBridge test apps (clipbridge/) and the Android app, and runs their self-tests. Each
+# Builds the standalone ClipBridge apps (clipbridge/: Mac, Windows, Linux and Android) and runs their self-tests. Each
 # must reproduce the shared test messages in clipbridge/vectors/v1.json. The apps are uploaded as build artifacts;
-# nothing is released.
+# nothing is released here: "Publish ClipBridge" (publish-clipbridge.yml) runs this and then makes the release.
 on:
+  workflow_call:
   workflow_dispatch:
   push:
     branches: [clipbridge]
@@ -15,7 +16,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: clipbridge-${{ github.ref }}
+  group: clipbridge-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -36,14 +37,14 @@ jobs:
         run: clipbridge/linux/packaging/build-deb.sh
       - name: Install it and run the self-test
         run: |
-          sudo apt-get install -y ./build/clipbridge/clipbridge-beta_*_all.deb
-          clipbridge-beta --selftest
+          sudo apt-get install -y ./build/clipbridge/clipbridge_*_all.deb
+          clipbridge --selftest
       - name: Start it under a virtual display
         run: |
-          xvfb-run -a clipbridge-beta --show --quit-after 6 2>&1 | tee start.log
+          xvfb-run -a clipbridge --show --quit-after 6 2>&1 | tee start.log
           ! grep -E "Traceback" start.log
       - name: Draw the paperclip icons
-        run: xvfb-run -a clipbridge-beta --icons build/clipbridge/icons
+        run: xvfb-run -a clipbridge --icons build/clipbridge/icons
       - uses: actions/upload-artifact@v4
         with:
           name: clipbridge-linux
@@ -85,9 +86,9 @@ jobs:
           SIGN_IDENTITY: ${{ steps.cert.outputs.identity }}
         run: UNIVERSAL=1 clipbridge/mac/build-app.sh
       - name: Self-test (shared test messages and a loopback sync)
-        run: '"clipbridge/mac/dist/ClipBridge Beta.app/Contents/MacOS/ClipBridge" --selftest'
+        run: '"clipbridge/mac/dist/ClipBridge.app/Contents/MacOS/ClipBridge" --selftest'
       - name: Draw the menu bar states
-        run: '"clipbridge/mac/dist/ClipBridge Beta.app/Contents/MacOS/ClipBridge" --render clipbridge/mac/dist/render'
+        run: '"clipbridge/mac/dist/ClipBridge.app/Contents/MacOS/ClipBridge" --render clipbridge/mac/dist/render'
       - name: Notarize
         if: steps.cert.outputs.identity != '-'
         env:
@@ -102,23 +103,36 @@ jobs:
           KEY="$RUNNER_TEMP/AuthKey.p8"
           if [[ "$APPLE_API_KEY_P8" == *"BEGIN PRIVATE KEY"* ]]; then printf '%s\n' "$APPLE_API_KEY_P8" > "$KEY"
           else echo "$APPLE_API_KEY_P8" | base64 --decode > "$KEY"; fi
-          xcrun notarytool submit ClipBridge-Beta-macOS.zip --key "$KEY" --key-id "$APPLE_API_KEY_ID" \
+          xcrun notarytool submit ClipBridge-macOS.zip --key "$KEY" --key-id "$APPLE_API_KEY_ID" \
             --issuer "$APPLE_API_ISSUER_ID" --wait --timeout 30m --output-format json | tee "$RUNNER_TEMP/notary.json"
           rm -f "$KEY"
           grep -q '"status" *: *"Accepted"' "$RUNNER_TEMP/notary.json" || { echo "::error::Notarization not accepted"; exit 1; }
-          xcrun stapler staple "ClipBridge Beta.app"
-          rm ClipBridge-Beta-macOS.zip
-          ditto -c -k --sequesterRsrc --keepParent "ClipBridge Beta.app" ClipBridge-Beta-macOS.zip
+          xcrun stapler staple "ClipBridge.app"
+          rm ClipBridge-macOS.zip
+          ditto -c -k --sequesterRsrc --keepParent "ClipBridge.app" ClipBridge-macOS.zip
       - uses: actions/upload-artifact@v4
         with:
           name: clipbridge-mac
           path: |
-            clipbridge/mac/dist/ClipBridge-Beta-macOS.zip
+            clipbridge/mac/dist/ClipBridge-macOS.zip
             clipbridge/mac/dist/render
 
   windows:
     runs-on: windows-latest
     timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write      # signs in to Azure for code signing (OpenID Connect), when published from main
+    env:
+      # Code signing with Microsoft Artifact Signing (docs/windows-signing.md). None of these are secret: the sign-in is
+      # OpenID Connect to the app registration below, allowed only for this repository's main branch. Signing starts
+      # once SIGNING_PROFILE names the certificate profile.
+      AZURE_CLIENT_ID: 10ad0e6d-b485-47d5-97db-c11d7b525021
+      AZURE_TENANT_ID: 41575936-ff46-4d50-a2f8-bce731f60d25
+      AZURE_SUBSCRIPTION_ID: 2dcf6463-4c83-4e49-817f-bb7a0f5f3178
+      SIGNING_ENDPOINT: https://eus.codesigning.azure.net/
+      SIGNING_ACCOUNT: boostbar-signing
+      SIGNING_PROFILE: "boostbar-public"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
@@ -142,21 +156,61 @@ jobs:
         run: |
           $p = Start-Process -FilePath build/clipbridge-win/ClipBridge.exe -ArgumentList "--render", "$PWD\build\clipbridge-win-render" -PassThru
           $p.WaitForExit(60000) | Out-Null
+      # Signed when it is being published from main (publish-clipbridge.yml), as BoostBar is; unsigned on pull requests.
+      - name: Sign in to Azure (for code signing)
+        id: azure
+        if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && env.SIGNING_PROFILE != ''
+        uses: azure/login@v2
+        with:
+          client-id: ${{ env.AZURE_CLIENT_ID }}
+          tenant-id: ${{ env.AZURE_TENANT_ID }}
+          subscription-id: ${{ env.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Set up code signing
+        if: steps.azure.outcome == 'success'
+        shell: pwsh
+        run: |
+          $d = "$env:RUNNER_TEMP\artifact-signing"
+          New-Item -ItemType Directory -Force $d | Out-Null
+          # Microsoft's signing library for SignTool, from NuGet
+          Invoke-WebRequest https://www.nuget.org/api/v2/package/Microsoft.ArtifactSigning.Client -OutFile "$d\client.zip"
+          Expand-Archive "$d\client.zip" "$d\client" -Force
+          $dlib = Get-ChildItem "$d\client" -Recurse -Filter Azure.CodeSigning.Dlib.dll | Where-Object { $_.FullName -match '\\x64\\' } | Select-Object -First 1
+          if (-not $dlib) { throw "Azure.CodeSigning.Dlib.dll (x64) not found in the package" }
+          # which account and certificate profile to sign with; the sign-in is the Azure CLI's, from the step above
+          @{ Endpoint = $env:SIGNING_ENDPOINT; CodeSigningAccountName = $env:SIGNING_ACCOUNT; CertificateProfileName = $env:SIGNING_PROFILE
+             ExcludeCredentials = @("ManagedIdentityCredential", "EnvironmentCredential", "WorkloadIdentityCredential", "SharedTokenCacheCredential",
+                                    "VisualStudioCredential", "VisualStudioCodeCredential", "AzurePowerShellCredential", "AzureDeveloperCliCredential",
+                                    "InteractiveBrowserCredential") } | ConvertTo-Json | Set-Content -Encoding utf8 "$d\metadata.json"
+          "BOOSTBAR_SIGN_METADATA=$d\metadata.json" >> $env:GITHUB_ENV
+          "BOOSTBAR_SIGN_DLIB=$($dlib.FullName)" >> $env:GITHUB_ENV
+
+      - name: Sign ClipBridge.exe
+        if: steps.azure.outcome == 'success'
+        shell: pwsh
+        run: |
+          $tool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter signtool.exe | Where-Object { $_.FullName -match '\\x64\\' } | Sort-Object FullName | Select-Object -Last 1
+          & $tool.FullName sign /v /fd SHA256 /tr http://timestamp.acs.microsoft.com /td SHA256 /dlib $env:BOOSTBAR_SIGN_DLIB /dmdf $env:BOOSTBAR_SIGN_METADATA build/clipbridge-win/ClipBridge.exe
+          if ($LASTEXITCODE) { throw "signing failed" }
+          $s = Get-AuthenticodeSignature build/clipbridge-win/ClipBridge.exe
+          "$($s.Status) $($s.SignerCertificate.Subject)"
+          if ($s.Status -ne "Valid" -or $s.SignerCertificate.Subject -notmatch "=macsboost incorporated(,|$)") { throw "not validly signed" }
       - name: Zip
         shell: pwsh
         run: |
           Get-ChildItem build/clipbridge-win -Include *.pdb -Recurse | Remove-Item
-          Compress-Archive -Path build/clipbridge-win/* -DestinationPath build/ClipBridge-Beta-Windows.zip
+          Compress-Archive -Path build/clipbridge-win/* -DestinationPath build/ClipBridge-Windows.zip
       - uses: actions/upload-artifact@v4
         with:
           name: clipbridge-windows
           path: |
-            build/ClipBridge-Beta-Windows.zip
+            build/ClipBridge-Windows.zip
             build/clipbridge-win-render
 
   # The Android app (clipbridge/android, Kotlin). Its core has no Android in it, so it is tested here on the JVM:
   # the shared test messages, pairing and syncing in one process, then against the Python reference over the
-  # loopback network. The APK is a debug build, signed with a key made for this run; nothing is published.
+  # loopback network. The debug APK is for the emulators; the release APK and Play bundle carry the same key as
+  # BoostBar's (the ANDROID_KEYSTORE_ secrets) and are left out when there is no key.
   android:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -189,6 +243,35 @@ jobs:
           name: clipbridge-android
           path: build/clipbridge-android/*.apk
           if-no-files-found: error
+      - name: Build the signed release APK and Play bundle
+        id: release
+        working-directory: clipbridge/android
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${KEYSTORE_BASE64:-}" || -z "${KEYSTORE_PASSWORD:-}" ]]; then echo "::notice::No Android signing key: no release build."; echo "signed=no" >> "$GITHUB_OUTPUT"; exit 0; fi
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/clipbridge.jks"
+          export CLIPBRIDGE_KEYSTORE="$RUNNER_TEMP/clipbridge.jks" CLIPBRIDGE_KEYSTORE_PASSWORD="$KEYSTORE_PASSWORD"
+          ./gradlew --no-daemon :app:assembleRelease :app:bundleRelease
+          rm -f "$RUNNER_TEMP/clipbridge.jks"
+          apk=$(ls app/build/outputs/apk/release/*.apk | head -1)
+          tools="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
+          "$tools/apksigner" verify --print-certs "$apk" | head -2
+          "$tools/aapt2" dump badging "$apk" | grep -E "^package:|^targetSdkVersion|^sdkVersion|uses-feature|uses-implied-feature"
+          need=$("$tools/aapt2" dump badging "$apk" | grep -E "^uses-feature: name=|^uses-implied-feature: name=" | grep -vE "touchscreen|faketouch" || true)
+          if [[ -n "$need" ]]; then echo "$need"; echo "::error::Google Play would hide the app from devices without these."; exit 1; fi
+          mkdir -p ../../build/clipbridge-android-release
+          cp "$apk" ../../build/clipbridge-android-release/ClipBridge-Android.apk
+          cp app/build/outputs/bundle/release/app-release.aab ../../build/clipbridge-android-release/ClipBridge-Android.aab
+          echo "signed=yes" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        if: steps.release.outputs.signed == 'yes'
+        with:
+          name: clipbridge-android-release
+          path: build/clipbridge-android-release/*
+          if-no-files-found: error
 
   # The same self-test inside the app, on Android itself (an emulator): the shared test messages with Android's own
   # cryptography, the Keystore-sealed store and the picture provider. Android 10 is the oldest the app supports.
@@ -199,7 +282,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        api: [29, 34]
+        api: [29, 34, 36]
+        include:
+          - api: 29
+            target: default
+          - api: 34
+            target: default
+          - api: 36            # Android 16, the target: Google's image (there is no plain one)
+            target: google_apis
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -216,7 +306,7 @@ jobs:
         with:
           api-level: ${{ matrix.api }}
           arch: x86_64
-          target: default
+          target: ${{ matrix.target }}
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot
           script: sh clipbridge/android/interop/device-selftest.sh apk/ClipBridge-Android-*-debug.apk
@@ -224,5 +314,7 @@ jobs:
         if: always()
         with:
           name: clipbridge-android-selftest-api${{ matrix.api }}
-          path: device-selftest.txt
+          path: |
+            device-selftest.txt
+            clipbridge-*.png
           if-no-files-found: ignore
