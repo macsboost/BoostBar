@@ -1,6 +1,0 @@
-beacon 1 type 1 from ('10.1.0.68', 47866)
-beacon 21 type 1 from ('10.1.0.68', 47866)
-beacon 41 type 3 from ('10.1.0.68', 47688)
-beacon 61 type 3 from ('10.1.0.68', 47688)
-beacon 81 type 1 from ('10.1.0.68', 47688)
-beacon 101 type 1 from ('10.1.0.68', 47688)

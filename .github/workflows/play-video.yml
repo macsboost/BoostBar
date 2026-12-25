@@ -22,7 +22,7 @@ jobs:
           gh release download clipbridge-v0.5.1 -D dl -p '*.apk' -p '*.deb'
           gh release download -R Genymobile/scrcpy -D dl -p 'scrcpy-linux-x86_64-*.tar.gz' && mkdir scrcpy && tar xzf dl/scrcpy-*.tar.gz -C scrcpy --strip-components 1
           sudo apt-get update -q
-          sudo apt-get install -y -q ./dl/clipbridge_*_all.deb xvfb openbox mousepad xdotool wmctrl ffmpeg bc x11-xserver-utils dbus-x11
+          sudo apt-get install -y -q ./dl/clipbridge_*_all.deb xvfb openbox mousepad xdotool xclip wmctrl ffmpeg bc x11-xserver-utils dbus-x11
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
       - name: The computer's side

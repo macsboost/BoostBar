@@ -1,3 +1,0 @@
-/usr/lib/clipbridge/clipbridge/app.py:13: PyGIWarning: Gdk was imported without specifying a version first. Use gi.require_version('Gdk', '3.0') before import to ensure that the right version gets loaded.
-  from gi.repository import Gdk, GdkPixbuf, GLib, Gtk  # noqa: E402
-approving Pixel 709579

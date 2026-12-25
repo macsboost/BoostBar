@@ -23,6 +23,8 @@ contact() { adb shell am start -a android.intent.action.INSERT -t vnd.android.cu
 contact; xdotool windowactivate --sync $M; xdotool key ctrl+a; sleep 1; xdotool key ctrl+c; sleep 4
 adb shell input text zz; adb shell input keyevent KEYCODE_PASTE; sleep 2
 need 'text="zz'
+echo "the computer's clipboard: $(timeout 5 xclip -o -selection clipboard)"
+[ "$(timeout 5 xclip -o -selection clipboard)" = "Riverside Marina" ] || { echo "CONTROL NOT VALID"; exit 1; }
 if ui | grep -q Riverside; then echo "CONTROL FAILED: the copy reached the phone without ClipBridge"; exit 1; fi
 echo "CONTROL PASS: not paired, nothing arrives"; adb shell am force-stop com.google.android.contacts
 adb shell uptime
@@ -33,7 +35,7 @@ cat "$CODE"; echo
 tap 'text="Pair"'; sleep 3; need 'Type a Code'
 tap 'text="Type a Code'; sleep 2; need 'text="Join"'
 adb shell input text "$(cat "$CODE")"; sleep 1
-tap 'text="Join"'; sleep 15; ui | grep -oE 'text="[^"]+"'
+tap 'text="Join"'; sleep 12; need 'text="Not now"'; tap 'text="Not now"'; sleep 2
 adb shell input keyevent KEYCODE_HOME
 adb shell am force-stop com.android.permissioncontroller
 adb shell am start -n $P/.MainActivity; sleep 6
@@ -68,7 +70,7 @@ adb shell cmd statusbar expand-notifications; sleep 2
 tap 'text="Send clipboard"' || { tap 'text="ClipBridge"'; sleep 2; }
 sleep 5; shot 5-sent
 mark "and paste on the computer"
-xdotool windowactivate --sync $M; xdotool key ctrl+End; xdotool key Return; xdotool key ctrl+v; sleep 5; shot 6-back
+xdotool windowactivate --sync $M; xdotool key ctrl+End; xdotool key Return; xdotool key ctrl+v; sleep 5; shot 6-back; echo "the computer now has: $(timeout 5 xclip -o -selection clipboard)"
 mark end
 kill -INT $FF; wait $FF
 adb exec-out screencap -p > "$OUT/phone.png"
