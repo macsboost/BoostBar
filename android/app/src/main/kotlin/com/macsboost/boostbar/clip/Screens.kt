@@ -288,6 +288,7 @@ class ClipBridgeActivity : Activity(), Bridge.Listener {
     }
 
     private fun render() {
+        if (demo) { notice.visibility = View.GONE; showMachines(DEMO) }
         val e = Bridge.engine ?: return
         val rows = if (demo) DEMO else e.members().map { m ->
             val id = m.str("id")

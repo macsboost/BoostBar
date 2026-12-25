@@ -43,7 +43,12 @@ page() {
   adb shell cat /sdcard/page.xml | tr '>' '\n' | sed -n 's/.* text="\([^"]\{1,\}\)".* bounds="\([^"]*\)".*/\2  \1/p' > page.txt
   echo "---- ClipBridge setup, $2"; cut -c1-110 page.txt
 }
-adb shell pm grant com.macsboost.boostbar android.permission.POST_NOTIFICATIONS > /dev/null 2>&1 || true
+# the self-test above left Android's permission question on screen: answer it, and put it away
+for p in POST_NOTIFICATIONS BLUETOOTH_SCAN BLUETOOTH_CONNECT BLUETOOTH_ADVERTISE; do
+  adb shell pm grant com.macsboost.boostbar android.permission.$p > /dev/null 2>&1 || true
+done
+adb shell am force-stop com.android.permissioncontroller || true
+adb shell am force-stop com.google.android.permissioncontroller || true
 page list list
 for w in "Linked by network" "Not reachable" "Remove" "Pair" "Advanced"; do grep -q "$w" page.txt || { echo "FAIL ClipBridge setup: no $w"; exit 1; }; done
 if grep -qE "Self-Test|Leave Group|Send Files|Bluetooth: |Pause" page.txt; then echo "FAIL ClipBridge setup: extras showing"; exit 1; fi
