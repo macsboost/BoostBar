@@ -1,0 +1,56 @@
+name: ClipBridge ad footage
+on:
+  workflow_dispatch:
+  push:
+    branches: [clipbridge-ads]
+    paths: ["ads/*.sh", "ads/*.py", "ads/*.html", ".github/workflows/clipbridge-ads.yml"]
+permissions:
+  contents: write
+jobs:
+  record:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      GH_TOKEN: ${{ github.token }}
+      DISPLAY: ":99"
+    steps:
+      - uses: actions/checkout@v4
+      - name: The published apps
+        run: |
+          gh release download clipbridge-v0.5.1 -D dl -p '*.apk' -p '*.deb'
+          gh release download -R Genymobile/scrcpy -D dl -p 'scrcpy-linux-x86_64-*.tar.gz' && mkdir scrcpy && tar xzf dl/scrcpy-*.tar.gz -C scrcpy --strip-components 1
+          sudo apt-get update -q
+          sudo apt-get install -y -q ./dl/clipbridge_*_all.deb xvfb openbox feh pcmanfm xdotool xclip wmctrl ffmpeg bc x11-xserver-utils dbus-x11 fonts-inter papirus-icon-theme
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          # a real 500 MB video
+          ffmpeg -loglevel error -loop 1 -framerate 30 -i ads/SkyRacer.jpg -vf "scale=3840:2160,noise=alls=40:allf=t" -t 60 -c:v libx264 -preset ultrafast -qp 12 -pix_fmt yuv420p -fs 500M "/tmp/Race Day 4K.mp4"; ls -l /tmp/*.mp4
+      - name: The computer's side
+        run: |
+          sudo hostname linux-pc; echo "127.0.0.1 linux-pc" | sudo tee -a /etc/hosts
+          mkdir -p ads/out ~/.config/gtk-3.0; printf '[Settings]\ngtk-icon-theme-name=Papirus\ngtk-font-name=Inter 11\n' > ~/.config/gtk-3.0/settings.ini
+          printf 'gtk-icon-theme-name="Papirus"\ngtk-font-name="Inter 11"\n' > ~/.gtkrc-2.0
+          nohup Xvfb :99 -screen 0 1920x1300x24 > /dev/null 2>&1 &
+          sleep 2; nohup openbox > /dev/null 2>&1 &
+          sleep 2; feh --bg-fill ads/wall.png
+          NO_AT_BRIDGE=1 LOGNAME=demo nohup dbus-launch python3 ads/desktop.py /tmp/code > ads/out/desktop.txt 2>&1 &
+          nohup google-chrome --no-sandbox --no-first-run --disable-gpu --user-data-dir=/tmp/ch --force-device-scale-factor=1.1 --app="file://$PWD/ads/post.html" > /dev/null 2>&1 &
+          for i in $(seq 60); do [ -s /tmp/code ] && break; sleep 1; done; cat /tmp/code
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          cores: 4
+          ram-size: 4096M
+          heap-size: 512M
+          disk-size: 8192M
+          disable-animations: false
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot
+          script: bash ads/record.sh $(ls dl/*.apk)
+      - if: always()
+        run: |
+          git add -f ads/out; ls -l ads/out
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -m "Footage" || exit 0
+          git pull -q --rebase && git push
