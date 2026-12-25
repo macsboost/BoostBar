@@ -8,9 +8,9 @@ with sync_playwright() as p:
     if mode=='stills':
         for t in sys.argv[4:]: open(f'st-{ad}-{o}-{float(t):05.2f}.jpg','wb').write(get(float(t)))
     else:
-        dur=float(sys.argv[4]); n=round(dur*30); out=f'v-{ad}-{o}'
+        dur=float(sys.argv[4]); START=int(sys.argv[5]) if len(sys.argv)>5 else 0; n=round(dur*30); out=f'v-{ad}-{o}'+('-end' if START else '')
         ff=subprocess.Popen(['ffmpeg','-loglevel','error','-y','-f','image2pipe','-framerate','30','-c:v','mjpeg','-i','-','-c:v','libx264','-preset','veryfast','-crf','18','-pix_fmt','yuv420p','-movflags','+faststart',out+'.part.mp4'],stdin=subprocess.PIPE); t0=time.time()
-        for i in range(n):
+        for i in range(START,n):
             ff.stdin.write(get(i/30))
         ff.stdin.close(); assert ff.wait()==0; import os; os.rename(out+'.part.mp4',out+'.mp4'); print(out,n,round(time.time()-t0),'s')
     b.close()
