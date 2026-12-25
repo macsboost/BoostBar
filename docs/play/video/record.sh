@@ -2,37 +2,43 @@
 # Records ClipBridge on an emulator beside the published Linux app:  record.sh <apk> <code file> <out folder>
 APK="$1"; CODE="$2"; OUT="$3"; P=com.macsboost.clipbridge; export DISPLAY=:99
 mkdir -p "$OUT"; exec > >(tee "$OUT/log.txt") 2>&1
-ui() { adb shell uiautomator dump /sdcard/p.xml > /dev/null 2>&1; adb shell cat /sdcard/p.xml | tr '>' '\n'; }
+ui() { for _ in 1 2 3 4; do adb shell rm -f /sdcard/p.xml; adb shell uiautomator dump /sdcard/p.xml > /dev/null 2>&1; adb shell "[ -s /sdcard/p.xml ]" && break; sleep 2; done; adb shell cat /sdcard/p.xml | tr '>' '\n'; }
+need() { for _ in 1 2 3 4 5 6 7 8; do ui | grep -qE "$1" && return 0; sleep 3; done; echo "MISSING $1"; ui | grep -oE '(text|content-desc)="[^"]+"' | head -40; shot failed; exit 1; }
 at() { ui | grep -iE "$1" | head -1 | sed 's/.*bounds="\[\([0-9]*\),\([0-9]*\)\]\[\([0-9]*\),\([0-9]*\)\].*/\1 \2 \3 \4/'; }
 tap() { set -- $(at "$1") ; [ $# -ge 4 ] || { echo "NOT FOUND"; ui | grep -oE '(text|content-desc)="[^"]+"' | head -40; return 1; }; adb shell input tap $((($1 + $3) / 2)) $((($2 + $4) / 2)); }
 shot() { ffmpeg -loglevel error -y -f x11grab -video_size 1920x1080 -i :99 -frames:v 1 "$OUT/$1.png"; }
+adb shell wm size 720x1600; adb shell wm density 280
+sleep 25; adb shell uptime
 adb install -r "$APK"
 for p in POST_NOTIFICATIONS BLUETOOTH_SCAN BLUETOOTH_CONNECT BLUETOOTH_ADVERTISE; do adb shell pm grant $P android.permission.$p; done
 adb shell settings put global device_name "Pixel"
 adb reverse tcp:47999 tcp:47866
 nohup python3 docs/play/video/relay.py > "$OUT/relay.txt" 2>&1 &
-# The phone's screen, to look at only: no input and no clipboard go through this window, and the emulator has none.
-nohup ./scrcpy/scrcpy --no-control --no-audio --max-fps 15 --render-driver=software --window-title Phone --window-borderless \
-  --window-x 1420 --window-y 10 --window-height 960 > "$OUT/scrcpy.txt" 2>&1 &
 M=$(xdotool search --class mousepad | tail -1)
-contact() { adb shell am start -a android.intent.action.INSERT -t vnd.android.cursor.dir/contact > /dev/null; sleep 5; tap 'class="android.widget.EditText"'; sleep 1; }
+contact() { adb shell am start -a android.intent.action.INSERT -t vnd.android.cursor.dir/contact > /dev/null; sleep 3; need 'class="android.widget.EditText"'; tap 'class="android.widget.EditText"'; sleep 2; }
 # Control: before the two are paired, a copy on the computer must not reach the phone by any other way.
 contact; xdotool windowactivate --sync $M; xdotool key ctrl+a; sleep 1; xdotool key ctrl+c; sleep 4
-adb shell input keyevent KEYCODE_PASTE; sleep 2
+adb shell input text zz; adb shell input keyevent KEYCODE_PASTE; sleep 2
+need 'text="zz'
 if ui | grep -q Riverside; then echo "CONTROL FAILED: the copy reached the phone without ClipBridge"; exit 1; fi
 echo "CONTROL PASS: not paired, nothing arrives"; adb shell am force-stop com.google.android.contacts
 adb shell svc power stayon true
-adb shell am start -n $P/.MainActivity; sleep 8
+adb shell am start -n $P/.MainActivity; sleep 5; need 'text="Pair"'
 cat "$CODE"; echo
-tap 'text="Pair"'; sleep 4
-tap 'text="Type a Code'; sleep 2
+tap 'text="Pair"'; sleep 3; need 'Type a Code'
+tap 'text="Type a Code'; sleep 2; need 'text="Join"'
 adb shell input text "$(cat "$CODE")"; sleep 1
-tap 'text="Join"'; sleep 15
+tap 'text="Join"'; sleep 15; ui | grep -oE 'text="[^"]+"'
+adb shell input keyevent KEYCODE_HOME
 adb shell am force-stop com.android.permissioncontroller
 adb shell am start -n $P/.MainActivity; sleep 6
 ui | grep -oE 'text="[^"]+"'
 shot 0-before
-ui | grep -q 'Linked by' || { echo 'NOT LINKED'; adb logcat -d | grep -i clipbridge | tail -40; exit 1; }
+need 'Linked by'
+# The phone's screen, to look at only: no input and no clipboard go through this window, and the emulator has none.
+nohup ./scrcpy/scrcpy --no-control --no-audio --max-fps 10 --max-size 960 --video-bit-rate 3M --render-driver=software --window-title Phone --window-borderless \
+  --window-x 1420 --window-y 10 --window-height 960 > "$OUT/scrcpy.txt" 2>&1 &
+sleep 6
 wmctrl -l -G
 # where the windows go
 xdotool windowsize $M 780 420; xdotool windowmove $M 560 40
@@ -60,7 +66,6 @@ mark "and paste on the computer"
 xdotool windowactivate --sync $M; xdotool key ctrl+End; xdotool key Return; xdotool key ctrl+v; sleep 5; shot 6-back
 mark end
 kill -INT $FF; wait $FF
-adb logcat -d -t 400 | grep -iE "clipbridge" | tail -40
 adb exec-out screencap -p > "$OUT/phone.png"
 # captions under the picture
 python3 - "$OUT" <<'PY'

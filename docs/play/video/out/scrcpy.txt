@@ -1,3 +1,0 @@
-/home/runner/work/BoostBar/BoostBar/scrcpy/scrcpy-server: 1 file pushed, 0 skipped. 475.7 MB/s (734678 bytes in 0.001s)
-[server] INFO: Device: [Google] google sdk_gphone64_x86_64 (Android 14)
-WARN: Device disconnected
