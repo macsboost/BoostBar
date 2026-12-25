@@ -1,0 +1,7 @@
+ 06:23:04 up 1 min,  0 users,  load average: 21.03, 5.69, 1.93
+Performing Streamed Install
+Success
+47999
+cat: /sdcard/p.xml: No such file or directory
+MISSING class="android.widget.EditText"
+cat: /sdcard/p.xml: No such file or directory
