@@ -1,0 +1,55 @@
+name: Google Play video
+# Records ClipBridge's background service for Google Play's form, on an emulator beside the published Linux app, and
+# commits the video to the branch it runs on.
+on:
+  workflow_dispatch:
+  push:
+    branches: [play-video]
+    paths: ["docs/play/video/*.sh", "docs/play/video/*.py", ".github/workflows/play-video.yml"]
+permissions:
+  contents: write
+jobs:
+  video:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      DISPLAY: ":99"
+    steps:
+      - uses: actions/checkout@v4
+      - name: The published apps
+        run: |
+          gh release download clipbridge-v0.5.1 -D dl -p '*.apk' -p '*.deb'
+          sudo apt-get update -q
+          sudo apt-get install -y -q ./dl/clipbridge_*_all.deb xvfb openbox mousepad xdotool wmctrl ffmpeg bc x11-xserver-utils dbus-x11 \
+            libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-xinerama0 libpulse0 libnss3 libxcomposite1 libxdamage1 libxtst6 libxi6
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - name: The computer's side
+        run: |
+          sudo hostname linux-pc; echo "127.0.0.1 linux-pc" | sudo tee -a /etc/hosts
+          # the phone's answers to beacons would look like they came from this machine itself
+          sudo iptables -I INPUT -i lo -p udp --dport 47866 -s 127.0.0.1 -d 127.0.0.1 -j DROP
+          nohup Xvfb :99 -screen 0 1920x1080x24 > /dev/null 2>&1 &
+          sleep 2; xsetroot -solid '#14365F'
+          mkdir -p out; printf 'Riverside Marina' > "Note.txt"
+          nohup openbox > /dev/null 2>&1 &
+          nohup python3 docs/play/video/relay.py > out/relay.txt 2>&1 &
+          LOGNAME=demo nohup dbus-launch python3 docs/play/video/desktop.py /tmp/code > out/desktop.txt 2>&1 &
+          nohup dbus-launch mousepad Note.txt > /dev/null 2>&1 &
+          sleep 8; cat out/desktop.txt; ls -l /tmp/code
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          disable-animations: true
+          emulator-options: -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot
+          script: bash docs/play/video/record.sh $(ls dl/*.apk) /tmp/code out
+      - if: always()
+        run: |
+          mkdir -p docs/play/video/out; cp -r out/. docs/play/video/out/ || true
+          git add -f docs/play/video/out
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -m "ClipBridge's background service, recorded" || exit 0
+          git pull -q --rebase && git push
