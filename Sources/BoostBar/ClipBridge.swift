@@ -1228,7 +1228,7 @@ final class ClipHoldWindow: NSObject, NSWindowDelegate {
             ready.stringValue = "1 other machine is ready."
             code.stringValue = "Your code: 4821 7730   (118 s left)"
             code.isHidden = false
-            show("482913", from: "SHOP-PC") { _ in }
+            showNumber("482913", from: "SHOP-PC") { _ in }
             return
         }
         engine.openHold()
@@ -1293,7 +1293,7 @@ final class ClipHoldWindow: NSObject, NSWindowDelegate {
         let ask: Engine.AskNumber = { [weak self] peer, sas, respond in
             DispatchQueue.main.async {
                 guard let self, self.isOpen else { return respond(false) }
-                self.show(sas, from: strv(peer["name"]), respond)
+                self.showNumber(sas, from: strv(peer["name"]), respond)
             }
         }
         engine?.holdRelease(keys: keys, ms: ms, ask: ask) { [weak self] r, note in
@@ -1312,7 +1312,7 @@ final class ClipHoldWindow: NSObject, NSWindowDelegate {
     }
 
     /// Both people compare the number, and neither machine pairs before its own person says yes.
-    private func show(_ sas: String, from name: String, _ respond: @escaping (Bool) -> Void) {
+    private func showNumber(_ sas: String, from name: String, _ respond: @escaping (Bool) -> Void) {
         self.respond = respond
         result.stringValue = "Does \(name.isEmpty ? "the other machine" : name) show this number too?"
         number.stringValue = "\(sas.prefix(3)) \(sas.suffix(3))"
