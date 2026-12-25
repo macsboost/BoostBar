@@ -1,9 +1,53 @@
 Performing Streamed Install
 Success
-ads/SkyRacer.jpg: 1 file pushed, 0 skipped. 3.6 MB/s (344577 bytes in 0.092s)
-/tmp/Race Day 4K.mp4: 1 file pushed, 0 skipped. 206.0 MB/s (509614414 bytes in 2.359s)
+ads/SkyRacer.jpg: 1 file pushed, 0 skipped. 118.7 MB/s (344577 bytes in 0.003s)
+/tmp/Race Day 4K.mp4: 1 file pushed, 0 skipped. 287.3 MB/s (509614414 bytes in 1.692s)
 47999
 Warning: Activity not started, intent has been delivered to currently running top-most instance.
-MISSING Linked by
-content-desc="Advanced, folded away. Double tap to open" content-desc="Remove demo on linux-pc" text="About ClipBridge" text="Advanced  ▾" text="ClipBridge" text="Not reachable" text="Pair" text="Remove" text="demo on linux-pc" 
+PAIRED
+picture 1000000018
+content-desc="Delete" content-desc="Edit" content-desc="Lens" content-desc="More options" content-desc="Navigate up" content-desc="Photo" content-desc="Share" text="Delete" text="Edit" text="Lens" text="Share" 
 
+content-desc="Delete" content-desc="Edit" content-desc="Lens" content-desc="More options" content-desc="Navigate up" content-desc="Photo" content-desc="Share" text="Delete" text="Edit" text="Lens" text="Share" 
+
+0x00800002  0 751  110  1060 640  linux-pc Race weekend post
+0x01400031  0 0    0    576  1280 linux-pc Phone
+== text
+2.005569015 copy 356 579
+6.142435917 paste 356 579
+TEXT OK
+12.034217900 end 356 579
+== photo
+Warning: Activity not started, its current task has been brought to the front
+content-desc="Delete" content-desc="Edit" content-desc="Lens" content-desc="More options" content-desc="Navigate up" content-desc="Photo" content-desc="Share" text="Delete" text="Edit" text="Lens" text="Share" 
+
+.002342030 open 356 579
+share at 57 1450 162 1555
+5.995110960 share 109 1502
+content-desc="Cancel and go back" content-desc="Navigate up" content-desc="Photo taken on Dec 25, 2026 12:09:03 PM" text="1 item selected" text="Add to Maps" text="Bluetooth" text="Drive" text="Gmail" text="Messages" text="Nearby Share" text="Print" text="Search image" text="Send with ClipBridge" 
+
+19.163441678 send 90 1379
+content-desc="Delete" content-desc="Edit" content-desc="Lens" content-desc="More options" content-desc="Navigate up" content-desc="Photo" content-desc="Share" text="Delete" text="Edit" text="Lens" text="Share" 
+
+27.308799685 pastepc 90 1379
+Pasted
+TIMESTAMP TARGETS MULTIPLE SAVE_TARGETS image/png image/jpeg image/bmp image/x-bmp image/x-MS-bmp image/x-icon image/x-ico image/x-win-bitmap image/vnd.microsoft.icon application/ico image/ico image/icon text/ico image/tiff 31.519397163 end 90 1379
+== big
+Warning: Activity not started, its current task has been brought to the front
+content-desc="Advanced, open. Double tap to fold away" text="Advanced  ▴" text="Bluetooth pairs machines side by side and carries text and pictures up to 4 MB when no network links them." text="Bluetooth: On" text="Connection" text="Floats over your other apps. Tap it to send what you copied, hold it to open ClipBridge, drag it to move it." text="Last: a picture sent to demo on linux-pc." text="Leave Group…" text="Paperclip over apps: Off" text="Paperclip" text="Pause" text="Receiving is automatic. From another app, copy, then tap the Send clipboard tile in Quick Settings or the action on the ClipBridge notification, or use Share → Send with ClipBridge. Text and pictures up to 32 MB go at once; bigger pictures and files go when they're pasted." text="Send Clipboard Now" text="Send Files…" text="Send a Folder…" text="Send by hand" 
+
+.002036565 open 360 645
+3.011594774 pick 206 741
+content-desc="Grid view" content-desc="More options" content-desc="Preview the file Race Day 4K.mp4" content-desc="Preview the file SkyRacer.jpg" content-desc="Search" content-desc="Show roots" text="12:09 PM, 345 kB, JPG image" text="12:10 PM, 510 MB, MP4 video" text="Audio" text="Documents" text="Images" text="Race Day 4K.mp4" text="Recent files" text="Recent" text="SkyRacer.jpg" text="Videos" 
+
+14.168113065 chosen 252 385
+18.684107277 send 252 385
+24.028682211 arrived 252 385
+27.303416717 pastepc 252 385
+total 497672
+-rw-r--r-- 1 runner runner 509614414 Dec 25 12:10 Race Day 4K.mp4
+34.415531809 end 252 385
+b1d5865582fd4d2d08295f3f7b7b42f84c88bc766a1d6a9ea6a411789f0af1fd  /tmp/Race Day 4K.mp4
+b1d5865582fd4d2d08295f3f7b7b42f84c88bc766a1d6a9ea6a411789f0af1fd  /home/runner/Race videos/Race Day 4K.mp4
+{"time": "2026-12-25T12:17:48.857", "machine": "demo on linux-pc", "what": "applied", "src": "network", "peer": "551b163e871f5e801f8f1c3651956055", "size": 87, "sha": "ae87e5e7c0bc", "ctr": 3, "secs": 0.005, "rate": 16436, "kind": "offer", "files": 1, "peer_name": "Pixel"}
+{"time": "2026-12-25T12:17:58.218", "machine": "demo on linux-pc", "what": "files fetched", "src": "network", "peer": "551b163e871f5e801f8f1c3651956055", "size": 509614414, "files": 1, "secs": 9.359, "rate": 54449512, "peer_name": "Pixel"}

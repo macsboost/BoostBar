@@ -1,0 +1,5 @@
+/home/runner/work/BoostBar/BoostBar/scrcpy/scrcpy-server: 1 file pushed, 0 skipped. 177.9 MB/s (734678 bytes in 0.004s)
+[server] INFO: Device: [Google] google sdk_gphone64_x86_64 (Android 14)
+libEGL warning: DRI3 error: Could not get DRI3 device
+libEGL warning: Ensure your X server supports DRI3 to get accelerated rendering
+WARN: Device disconnected
