@@ -223,9 +223,11 @@ open class ClipBridgeActivity : Activity(), Bridge.Listener {
             addView(label("${if (Shell.host.name.startsWith("ClipBridge")) "" else "ClipBridge in "}${Shell.host.name} ${Shell.host.version}, Core level with one-key pairing and Bluetooth. " +
                 "Copyright 2026 Mac McAlpine and macsboost incorporated. Free for noncommercial use under the PolyForm Noncommercial " +
                 "License 1.0.0; commercial use needs a licence from macsboost incorporated.", 12f, DIM))
-            addView(button("macsboost.com") {
-                try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://macsboost.com"))) } catch (x: Exception) { }
+            fun link(text: String, url: String) = addView(button(text) {
+                try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) } catch (x: Exception) { }
             }, margins(WRAP, WRAP, top = dp(4)))
+            Shell.host.privacy?.let { link("Privacy policy", it) }
+            link("macsboost.com", "https://macsboost.com")
         }
         fold(savedInstanceState?.getBoolean("advanced") == true || shot == "advanced")
         page = ScrollView(this).apply { addView(col); clipToPadding = false }

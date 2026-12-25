@@ -6,6 +6,8 @@ This is ClipBridge by itself. [BoostBar](https://github.com/macsboost/BoostBar/r
 - **Text, pictures, files and folders**, over your own network or Bluetooth, encrypted between your machines.
 - **Android**: a paperclip that floats over your apps. Tap it to send what you copied. Android 10 or later.
 
+New in 0.5.1: the Android app has a green paperclip icon and links to its privacy policy, under Advanced, About. The other apps are the same as 0.5.0.
+
 | | |
 |---|---|
 | Mac (13 or later) | `ClipBridge-macOS.zip`: open it and drag ClipBridge to Applications |
