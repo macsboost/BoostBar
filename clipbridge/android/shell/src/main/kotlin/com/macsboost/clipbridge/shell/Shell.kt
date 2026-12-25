@@ -14,6 +14,8 @@ interface ShellHost {
     /** The app's id; the clipboard's provider is this and ".clip". */
     val id: String
     val name: String
+    /** Said after ClipBridge at the top of the page: whose it is, in an app of its own. */
+    val by: String get() = ""
     val version: String
     val debug: Boolean
     /** ClipBridge's page, for the notification. */

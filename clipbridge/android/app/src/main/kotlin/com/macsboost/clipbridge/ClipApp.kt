@@ -46,6 +46,7 @@ class ClipApp : Application() {
 object Host : ShellHost {
     override val id = BuildConfig.APPLICATION_ID
     override val name = "ClipBridge for Android"
+    override val by = " by BoostBar"
     override val version = BuildConfig.VERSION_NAME
     override val debug = BuildConfig.DEBUG
     override val page = MainActivity::class.java
