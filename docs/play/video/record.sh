@@ -8,7 +8,11 @@ at() { ui | grep -iE "$1" | head -1 | sed 's/.*bounds="\[\([0-9]*\),\([0-9]*\)\]
 tap() { set -- $(at "$1") ; [ $# -ge 4 ] || { echo "NOT FOUND"; ui | grep -oE '(text|content-desc)="[^"]+"' | head -40; return 1; }; adb shell input tap $((($1 + $3) / 2)) $((($2 + $4) / 2)); }
 shot() { ffmpeg -loglevel error -y -f x11grab -video_size 1920x1080 -i :99 -frames:v 1 "$OUT/$1.png"; }
 adb shell wm size 720x1600; adb shell wm density 280
-sleep 25; adb shell uptime
+adb shell settings put global hide_error_dialogs 1
+for i in $(seq 40); do sleep 5; l=$(adb shell cat /proc/loadavg | cut -d' ' -f1); [ "$(echo "$l < 3.5" | bc)" = 1 ] && [ $i -gt 6 ] && break; done; adb shell uptime
+adb shell input keyevent KEYCODE_HOME
+adb shell am start -a android.intent.action.INSERT -t vnd.android.cursor.dir/contact > /dev/null; sleep 20    # its first start is slow
+adb shell am force-stop com.google.android.contacts
 adb install -r "$APK"
 for p in POST_NOTIFICATIONS BLUETOOTH_SCAN BLUETOOTH_CONNECT BLUETOOTH_ADVERTISE; do adb shell pm grant $P android.permission.$p; done
 adb shell settings put global device_name "Pixel"

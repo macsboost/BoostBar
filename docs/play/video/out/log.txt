@@ -1,8 +1,0 @@
- 06:31:26 up 1 min,  0 users,  load average: 16.10, 4.55, 1.56
-Performing Streamed Install
-Success
-47999
-MISSING class="android.widget.EditText"
-text="Pixel Launcher isn't responding"
-text="Close app"
-text="Wait"
