@@ -19,6 +19,8 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.text.InputType
+import android.text.SpannableString
+import android.text.style.RelativeSizeSpan
 import android.util.Log
 import android.view.Gravity
 import android.view.KeyEvent
@@ -148,7 +150,9 @@ open class ClipBridgeActivity : Activity(), Bridge.Listener {
         val shot = if (Shell.host.debug) intent?.getStringExtra("clipdemo") else null
         demo = shot != null
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(20), dp(16), dp(28)) }
-        col.addView(label("ClipBridge", 26f, bold = true).apply { if (Build.VERSION.SDK_INT >= 28) isAccessibilityHeading = true })
+        val title = SpannableString("ClipBridge" + Shell.host.by)
+        title.setSpan(RelativeSizeSpan(0.65f), "ClipBridge".length, title.length, 0)
+        col.addView(label("", 26f, bold = true).apply { text = title; if (Build.VERSION.SDK_INT >= 28) isAccessibilityHeading = true })
         Shell.host.top(this, col)
         notice = label("", 14f, Color.rgb(255, 209, 102))
         col.addView(notice)
