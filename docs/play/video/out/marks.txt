@@ -1,0 +1,7 @@
+.001620027 ClipBridge on the phone, linked to the computer on the left
+5.030159593 ClipBridge is now in the background. Its notification shows that it stays connected
+12.210387219 Another app is open on the phone. Text is copied on the computer...
+26.808991666 ...and pasted on the phone: ClipBridge received it in the background
+33.204797693 The other way: copy on the phone, then Send clipboard in the notification
+48.420333425 and paste on the computer
+53.672638555 end

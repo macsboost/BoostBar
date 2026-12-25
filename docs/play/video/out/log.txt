@@ -1,0 +1,50 @@
+ 06:47:04 up 3 min,  0 users,  load average: 3.24, 3.66, 1.60
+Performing Streamed Install
+Success
+47999
+the computer's clipboard: Riverside Marina
+CONTROL PASS: not paired, nothing arrives
+ 06:47:47 up 3 min,  0 users,  load average: 3.04, 3.55, 1.66
+Starting: Intent { cmp=com.macsboost.clipbridge/.MainActivity }
+WKX6YFN3
+Starting: Intent { cmp=com.macsboost.clipbridge/.MainActivity }
+Warning: Activity not started, its current task has been brought to the front
+text="ClipBridge"
+text="About ClipBridge"
+text="demo on linux-pc"
+text="Linked by network"
+text="Remove"
+text="Pair"
+text="Advanced  ▾"
+ 06:48:48 up 4 min,  0 users,  load average: 3.32, 3.65, 1.82
+0x00400003  0 641  327  640  480  linux-pc ~/work/BoostBar/BoostBar/Note.txt - Mousepad
+0x00600007  0 60   187  520  760  linux-pc ClipBridge
+0x00c00033  0 1420 10   432  960  linux-pc Phone
+0x00400003  0 562  80   780  420  linux-pc ~/work/BoostBar/BoostBar/Note.txt - Mousepad
+0x00600007  0 12   80   520  900  linux-pc ClipBridge
+0x00c00033  0 1420 10   432  960  linux-pc Phone
+.001620027 ClipBridge on the phone, linked to the computer on the left
+5.030159593 ClipBridge is now in the background. Its notification shows that it stays connected
+12.210387219 Another app is open on the phone. Text is copied on the computer...
+26.808991666 ...and pasted on the phone: ClipBridge received it in the background
+PASTED ON THE PHONE
+33.204797693 The other way: copy on the phone, then Send clipboard in the notification
+48.420333425 and paste on the computer
+the computer now has: Riverside Marina Phone
+53.672638555 end
+total 2340
+-rw-r--r-- 1 runner runner   82058 Dec 25 06:48 0-before.png
+-rw-r--r-- 1 runner runner  125513 Dec 25 06:48 1-placed.png
+-rw-r--r-- 1 runner runner  159772 Dec 25 06:49 2-notification.png
+-rw-r--r-- 1 runner runner  167773 Dec 25 06:49 3-copied.png
+-rw-r--r-- 1 runner runner  169771 Dec 25 06:49 4-pasted.png
+-rw-r--r-- 1 runner runner  180512 Dec 25 06:49 5-sent.png
+-rw-r--r-- 1 runner runner  178091 Dec 25 06:49 6-back.png
+-rw-r--r-- 1 runner runner     867 Dec 25 06:49 captions.ass
+-rw-r--r-- 1 runner runner 1191755 Dec 25 06:50 clipbridge-background-service.mp4
+-rw-r--r-- 1 runner runner     296 Dec 25 06:48 desktop.txt
+-rw-r--r-- 1 runner runner    1586 Dec 25 06:49 log.txt
+-rw-r--r-- 1 runner runner     473 Dec 25 06:49 marks.txt
+-rw-r--r-- 1 runner runner   97990 Dec 25 06:49 phone.png
+-rw-r--r-- 1 runner runner     258 Dec 25 06:49 relay.txt
+-rw-r--r-- 1 runner runner     192 Dec 25 06:48 scrcpy.txt
