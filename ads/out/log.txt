@@ -1,0 +1,9 @@
+Performing Streamed Install
+Success
+ads/SkyRacer.jpg: 1 file pushed, 0 skipped. 3.6 MB/s (344577 bytes in 0.092s)
+/tmp/Race Day 4K.mp4: 1 file pushed, 0 skipped. 206.0 MB/s (509614414 bytes in 2.359s)
+47999
+Warning: Activity not started, intent has been delivered to currently running top-most instance.
+MISSING Linked by
+content-desc="Advanced, folded away. Double tap to open" content-desc="Remove demo on linux-pc" text="About ClipBridge" text="Advanced  ▾" text="ClipBridge" text="Not reachable" text="Pair" text="Remove" text="demo on linux-pc" 
+

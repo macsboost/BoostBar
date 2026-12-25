@@ -1,0 +1,5 @@
+beacon 1 type 1 from ('10.1.0.143', 47866)
+beacon 21 type 3 from ('10.1.0.143', 56719)
+beacon 41 type 1 from ('10.1.0.143', 47866)
+beacon 61 type 3 from ('10.1.0.143', 56719)
+beacon 81 type 1 from ('10.1.0.143', 56719)
