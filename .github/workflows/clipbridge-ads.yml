@@ -53,4 +53,4 @@ jobs:
         run: |
           git add -f ads/out; ls -l ads/out
           git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -m "Footage" || exit 0
-          git pull -q --rebase && git push
+          git pull -q --rebase --autostash && git push

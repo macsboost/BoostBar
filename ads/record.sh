@@ -22,8 +22,14 @@ adb shell settings put global device_name "Pixel"; adb shell svc power stayon tr
 adb reverse tcp:47999 tcp:47866
 nohup python3 ads/relay.py > $OUT/relay.txt 2>&1 &
 adb shell am start -n $P/.MainActivity > /dev/null; sleep 5; need 'text="Pair"' a || exit 1
-tap 'text="Pair"'; sleep 3; tap 'text="Type a Code'; sleep 2; need 'text="Join"' b || exit 1
-adb shell input text "$(cat $CODE)"; sleep 1; tap 'text="Join"'; sleep 12; need 'text="Not now"' c; tap 'text="Not now"'; sleep 2
+tap 'text="Pair"'; sleep 6
+for try in 1 2 3 4 5; do
+  tap 'text="Type a Code'; sleep 3; need 'text="Join"' b || exit 1
+  adb shell input text "$(cat $CODE)"; sleep 1; tap 'text="Join"'
+  for i in 1 2 3 4 5 6; do sleep 3; w=$(ui); echo "$w" | grep -qE 'text="Not now"|No machine is showing' && break; done
+  echo "$w" | grep -q 'text="Not now"' && break; echo "pairing try $try: $(tail -1 $OUT/relay.txt)"
+done
+tap 'text="Not now"'; sleep 2
 adb shell am start -n $P/.MainActivity > /dev/null; sleep 4; need 'Linked by' d || exit 1; echo PAIRED
 # the gallery's first start, off camera
 ID=$(adb shell content query --uri content://media/external/images/media --projection _id:_display_name | grep SkyRacer | sed 's/.*_id=\([0-9]*\).*/\1/' | tail -1); echo "picture $ID"
