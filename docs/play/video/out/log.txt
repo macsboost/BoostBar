@@ -1,0 +1,51 @@
+Performing Streamed Install
+Success
+OK
+Starting: Intent { cmp=com.macsboost.clipbridge/.MainActivity }
+ZKQKXQJS
+Starting: Intent { cmp=com.macsboost.clipbridge/.MainActivity }
+Warning: Activity not started, intent has been delivered to currently running top-most instance.
+text="Pair"
+text="Press Pair on the other machine and put it next to this phone. Waiting for it…"
+text="No machine is showing that code here. Check the code, and that the two are on the same network or within Bluetooth range; some networks block machines from talking to each other."
+text="Show a Code"
+text="Type a Code…"
+0x00200003  0 641  327  640  480  linux-pc ~/work/BoostBar/BoostBar/Note.txt - Mousepad
+0x00400007  0 60   187  520  760  linux-pc ClipBridge
+0x00a0000a  0 490  120  54   506  linux-pc Emulator
+0x00a00007  0 102  140  388  863  linux-pc Android Emulator - test:5554
+0x00a00010  0 2    349  500  127  linux-pc Emulator Running in Nested Virtualization
+0x00200003  0 562  80   780  420  linux-pc ~/work/BoostBar/BoostBar/Note.txt - Mousepad
+0x00400007  0 12   80   520  900  linux-pc ClipBridge
+0x00a0000a  0 1833 5    54   506  linux-pc Emulator
+0x00a00007  0 1401 25   432  960  linux-pc Android Emulator - test:5554
+0x00a00010  0 2    349  500  127  linux-pc Emulator Running in Nested Virtualization
+.009420455 ClipBridge on the phone, linked to the computer on the left
+5.718184831 ClipBridge is now in the background. Its notification shows that it stays connected
+13.346623059 The person copies text on the computer
+30.278488703 and pastes it on the phone, in another app
+text="Create contact"
+text="Save"
+text="Add photo"
+text="Riverside Marina"
+text="Last name"
+text="Company"
+text="Phone"
+38.019829585 The other way: copy on the phone, then Send clipboard in the notification
+53.994891822 and paste on the computer
+59.301710818 end
+total 3024
+-rw-r--r-- 1 runner runner  121619 Dec 25 06:00 0-before.png
+-rw-r--r-- 1 runner runner  197689 Dec 25 06:00 1-placed.png
+-rw-r--r-- 1 runner runner  162194 Dec 25 06:00 2-notification.png
+-rw-r--r-- 1 runner runner  481302 Dec 25 06:00 3-copied.png
+-rw-r--r-- 1 runner runner  171124 Dec 25 06:00 4-pasted.png
+-rw-r--r-- 1 runner runner  179152 Dec 25 06:01 5-sent.png
+-rw-r--r-- 1 runner runner  174693 Dec 25 06:01 6-back.png
+-rw-r--r-- 1 runner runner     812 Dec 25 06:01 captions.ass
+-rw-r--r-- 1 runner runner 1415526 Dec 25 06:01 clipbridge-background-service.mp4
+-rw-r--r-- 1 runner runner    3466 Dec 25 05:57 desktop.txt
+-rw-r--r-- 1 runner runner    1841 Dec 25 06:01 log.txt
+-rw-r--r-- 1 runner runner     418 Dec 25 06:01 marks.txt
+-rw-r--r-- 1 runner runner  158511 Dec 25 06:01 phone.png
+-rw-r--r-- 1 runner runner    1299 Dec 25 06:01 relay.txt

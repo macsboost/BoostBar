@@ -1,0 +1,14 @@
+[Script Info]
+PlayResX: 1920
+PlayResY: 1080
+[V4+ Styles]
+Format: Name,Fontname,Fontsize,PrimaryColour,BackColour,Bold,BorderStyle,Outline,Shadow,Alignment,MarginL,MarginR,MarginV
+Style: D,DejaVu Sans,38,&H00FFFFFF,&H00000000,1,1,0,0,2,40,40,28
+[Events]
+Format: Start,End,Style,Text
+Dialogue: 0:00:00.01,0:00:05.72,D,ClipBridge on the phone, linked to the computer on the left
+Dialogue: 0:00:05.72,0:00:13.35,D,ClipBridge is now in the background. Its notification shows that it stays connected
+Dialogue: 0:00:13.35,0:00:30.28,D,The person copies text on the computer
+Dialogue: 0:00:30.28,0:00:38.02,D,and pastes it on the phone, in another app
+Dialogue: 0:00:38.02,0:00:53.99,D,The other way: copy on the phone, then Send clipboard in the notification
+Dialogue: 0:00:53.99,0:00:59.30,D,and paste on the computer

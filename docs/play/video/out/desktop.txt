@@ -1,4 +1,58 @@
 /usr/lib/clipbridge/clipbridge/app.py:13: PyGIWarning: Gdk was imported without specifying a version first. Use gi.require_version('Gdk', '3.0') before import to ensure that the right version gets loaded.
   from gi.repository import Gdk, GdkPixbuf, GLib, Gtk  # noqa: E402
+Timeout (0:00:25)!
+Thread 0x00007f2abbfff6c0 (most recent call first):
+  File "/usr/lib/clipbridge/clipbridge/lan.py", line 333 in _listen
+  File "/usr/lib/clipbridge/clipbridge/lan.py", line 215 in <lambda>
+  File "/usr/lib/python3.12/threading.py", line 1010 in run
+  File "/usr/lib/python3.12/threading.py", line 1073 in _bootstrap_inner
+  File "/usr/lib/python3.12/threading.py", line 1030 in _bootstrap
 
-(desktop.py:5480): dbind-WARNING **: 05:49:11.881: AT-SPI: Error retrieving accessibility bus address: org.freedesktop.DBus.Error.ServiceUnknown: The name org.a11y.Bus was not provided by any .service files
+Thread 0x00007f2ac9ffd6c0 (most recent call first):
+  File "/usr/lib/clipbridge/clipbridge/lan.py", line 333 in _listen
+  File "/usr/lib/clipbridge/clipbridge/lan.py", line 215 in <lambda>
+  File "/usr/lib/python3.12/threading.py", line 1010 in run
+  File "/usr/lib/python3.12/threading.py", line 1073 in _bootstrap_inner
+  File "/usr/lib/python3.12/threading.py", line 1030 in _bootstrap
+
+Thread 0x00007f2acaffe6c0 (most recent call first):
+  File "/usr/lib/python3.12/socket.py", line 295 in accept
+  File "/usr/lib/clipbridge/clipbridge/lan.py", line 418 in _accept
+  File "/usr/lib/clipbridge/clipbridge/lan.py", line 214 in <lambda>
+  File "/usr/lib/python3.12/threading.py", line 1010 in run
+  File "/usr/lib/python3.12/threading.py", line 1073 in _bootstrap_inner
+  File "/usr/lib/python3.12/threading.py", line 1030 in _bootstrap
+
+Thread 0x00007f2acbfff6c0 (most recent call first):
+  File "/usr/lib/python3.12/socket.py", line 295 in accept
+  File "/usr/lib/clipbridge/clipbridge/lan.py", line 418 in _accept
+  File "/usr/lib/clipbridge/clipbridge/lan.py", line 214 in <lambda>
+  File "/usr/lib/python3.12/threading.py", line 1010 in run
+  File "/usr/lib/python3.12/threading.py", line 1073 in _bootstrap_inner
+  File "/usr/lib/python3.12/threading.py", line 1030 in _bootstrap
+
+Thread 0x00007f2ad90fd6c0 (most recent call first):
+  File "/usr/lib/clipbridge/clipbridge/lan.py", line 321 in _beacon
+  File "/usr/lib/python3.12/threading.py", line 1010 in run
+  File "/usr/lib/python3.12/threading.py", line 1073 in _bootstrap_inner
+  File "/usr/lib/python3.12/threading.py", line 1030 in _bootstrap
+
+Thread 0x00007f2ada0fe6c0 (most recent call first):
+  File "/usr/lib/clipbridge/clipbridge/engine.py", line 443 in _where_loop
+  File "/usr/lib/python3.12/threading.py", line 1010 in run
+  File "/usr/lib/python3.12/threading.py", line 1073 in _bootstrap_inner
+  File "/usr/lib/python3.12/threading.py", line 1030 in _bootstrap
+
+Thread 0x00007f2adb0ff6c0 (most recent call first):
+  File "/usr/lib/clipbridge/clipbridge/engine.py", line 1110 in _keepalive
+  File "/usr/lib/python3.12/threading.py", line 1010 in run
+  File "/usr/lib/python3.12/threading.py", line 1073 in _bootstrap_inner
+  File "/usr/lib/python3.12/threading.py", line 1030 in _bootstrap
+
+Thread 0x00007f2af1926080 (most recent call first):
+  File "/usr/lib/clipbridge/clipbridge/ble.py", line 87 in __init__
+  File "/usr/lib/clipbridge/clipbridge/__main__.py", line 66 in transports
+  File "/usr/lib/clipbridge/clipbridge/app.py", line 789 in __init__
+  File "/home/runner/work/BoostBar/BoostBar/docs/play/video/desktop.py", line 14 in __init__
+  File "/usr/lib/clipbridge/clipbridge/__main__.py", line 72 in main
+  File "/home/runner/work/BoostBar/BoostBar/docs/play/video/desktop.py", line 30 in <module>
