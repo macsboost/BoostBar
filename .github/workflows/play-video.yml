@@ -35,9 +35,9 @@ jobs:
           mkdir -p out; printf 'Riverside Marina' > "Note.txt"
           nohup openbox > /dev/null 2>&1 &
           nohup python3 docs/play/video/relay.py > out/relay.txt 2>&1 &
-          LOGNAME=demo nohup dbus-launch python3 docs/play/video/desktop.py /tmp/code > out/desktop.txt 2>&1 &
+          NO_AT_BRIDGE=1 LOGNAME=demo nohup dbus-launch python3 docs/play/video/desktop.py /tmp/code --show > out/desktop.txt 2>&1 &
           nohup dbus-launch mousepad Note.txt > /dev/null 2>&1 &
-          sleep 8; cat out/desktop.txt; ls -l /tmp/code
+          for i in $(seq 60); do [ -s /tmp/code ] && break; sleep 1; done; cat out/desktop.txt; cat /tmp/code
       - uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 34
