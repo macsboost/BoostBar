@@ -9,7 +9,18 @@ shot() { ffmpeg -loglevel error -y -f x11grab -video_size 1920x1080 -i :99 -fram
 adb install -r "$APK"
 for p in POST_NOTIFICATIONS BLUETOOTH_SCAN BLUETOOTH_CONNECT BLUETOOTH_ADVERTISE; do adb shell pm grant $P android.permission.$p; done
 adb shell settings put global device_name "Pixel"
-adb emu redir add udp:47900:47866
+adb reverse tcp:47999 tcp:47866
+nohup python3 docs/play/video/relay.py > "$OUT/relay.txt" 2>&1 &
+# The phone's screen, to look at only: no input and no clipboard go through this window, and the emulator has none.
+nohup ./scrcpy/scrcpy --no-control --no-audio --max-fps 15 --render-driver=software --window-title Phone --window-borderless \
+  --window-x 1420 --window-y 10 --window-height 960 > "$OUT/scrcpy.txt" 2>&1 &
+M=$(xdotool search --class mousepad | tail -1)
+contact() { adb shell am start -a android.intent.action.INSERT -t vnd.android.cursor.dir/contact > /dev/null; sleep 5; tap 'class="android.widget.EditText"'; sleep 1; }
+# Control: before the two are paired, a copy on the computer must not reach the phone by any other way.
+contact; xdotool windowactivate --sync $M; xdotool key ctrl+a; sleep 1; xdotool key ctrl+c; sleep 4
+adb shell input keyevent KEYCODE_PASTE; sleep 2
+if ui | grep -q Riverside; then echo "CONTROL FAILED: the copy reached the phone without ClipBridge"; exit 1; fi
+echo "CONTROL PASS: not paired, nothing arrives"; adb shell am force-stop com.google.android.contacts
 adb shell svc power stayon true
 adb shell am start -n $P/.MainActivity; sleep 8
 cat "$CODE"; echo
@@ -21,10 +32,10 @@ adb shell am force-stop com.android.permissioncontroller
 adb shell am start -n $P/.MainActivity; sleep 6
 ui | grep -oE 'text="[^"]+"'
 shot 0-before
+ui | grep -q 'Linked by' || { echo 'NOT LINKED'; adb logcat -d | grep -i clipbridge | tail -40; exit 1; }
 wmctrl -l -G
 # where the windows go
-E1=$(xdotool search --name "Android Emulator" | tail -1); xdotool windowsize $E1 440 960; xdotool windowmove $E1 1400 5
-M=$(xdotool search --class mousepad | tail -1); xdotool windowsize $M 780 420; xdotool windowmove $M 560 40
+xdotool windowsize $M 780 420; xdotool windowmove $M 560 40
 C=$(xdotool search --name '^ClipBridge$' | tail -1); xdotool windowsize $C 520 900; xdotool windowmove $C 10 40
 sleep 3; wmctrl -l -G; shot 1-placed
 ffmpeg -loglevel error -y -f x11grab -framerate 15 -video_size 1920x1080 -i :99 -c:v libx264 -preset ultrafast -crf 16 "$OUT/raw.mp4" < /dev/null & FF=$!
@@ -34,13 +45,11 @@ mark "ClipBridge on the phone, linked to the computer on the left"; sleep 4
 adb shell input keyevent KEYCODE_HOME; sleep 1
 mark "ClipBridge is now in the background. Its notification shows that it stays connected"; adb shell cmd statusbar expand-notifications; sleep 6; shot 2-notification
 adb shell cmd statusbar collapse; sleep 1
-mark "The person copies text on the computer"
-xdotool windowactivate --sync $M; xdotool key ctrl+a; sleep 1; xdotool key ctrl+c; sleep 4; shot 3-copied
-adb shell am start -a android.intent.action.INSERT -t vnd.android.cursor.dir/contact > /dev/null; sleep 4
-tap 'class="android.widget.EditText"'; sleep 1
-mark "and pastes it on the phone, in another app"
+mark "Another app is open on the phone. Text is copied on the computer..."
+contact; xdotool windowactivate --sync $M; xdotool key ctrl+a; sleep 1; xdotool key ctrl+c; sleep 4; shot 3-copied
+mark "...and pasted on the phone: ClipBridge received it in the background"
 adb shell input keyevent KEYCODE_PASTE; sleep 4; shot 4-pasted
-ui | grep -oE 'text="[^"]+"' | head -20
+ui | grep -q "Riverside Marina" && echo "PASTED ON THE PHONE" || { echo "NOT PASTED"; exit 1; }
 mark "The other way: copy on the phone, then Send clipboard in the notification"
 adb shell input keycombination 113 29; sleep 1; adb shell input keyevent KEYCODE_MOVE_END
 adb shell input text "%sPhone"; sleep 1; adb shell input keycombination 113 29; sleep 1; adb shell input keycombination 113 31; sleep 2

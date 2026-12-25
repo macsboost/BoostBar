@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """The published ClipBridge for Linux, as installed from its .deb, with one thing done for the person: an invite is opened
 at the start and the phone that types its code is approved (pairing is done before the recording starts)."""
-import faulthandler
+
 import sys
-faulthandler.dump_traceback_later(25)
+
 sys.path.insert(0, "/usr/lib/clipbridge")
 from gi.repository import GLib                       # noqa: E402
 from clipbridge import app, __main__ as m            # noqa: E402

@@ -1,7 +1,0 @@
-.009420455 ClipBridge on the phone, linked to the computer on the left
-5.718184831 ClipBridge is now in the background. Its notification shows that it stays connected
-13.346623059 The person copies text on the computer
-30.278488703 and pastes it on the phone, in another app
-38.019829585 The other way: copy on the phone, then Send clipboard in the notification
-53.994891822 and paste on the computer
-59.301710818 end
