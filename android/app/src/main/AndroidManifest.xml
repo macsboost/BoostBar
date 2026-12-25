@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- BoostBar for Android. Copyright (c) 2026 Mac McAlpine / MacsBoost. MIT License. -->
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <!-- The layer over other apps (asked for on its own screen, only when something is chosen for over apps). -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
@@ -30,7 +31,7 @@
     <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" android:maxSdkVersion="30" />
     <!-- Bluetooth before Android 12, and the weather's wind for the snow (approximate place only) -->
-    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" tools:remove="android:maxSdkVersion" />
 
     <uses-feature android:name="android.software.live_wallpaper" android:required="false" />
     <uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />
@@ -44,6 +45,7 @@
     <uses-feature android:name="android.hardware.wifi" android:required="false" />
 
     <application
+        android:name=".BoostApp"
         android:allowBackup="false"
         android:largeHeap="true"
         android:icon="@drawable/ic_launcher"
@@ -103,57 +105,7 @@
             <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_panel" />
         </receiver>
 
-        <!-- ClipBridge inside BoostBar (the clip package is its shell; its core is clipbridge/android/core). -->
-        <activity android:name=".clip.ClipBridgeActivity" android:exported="false" android:label="@string/clip_name" android:launchMode="singleTop" />
-        <activity
-            android:name=".clip.PairActivity"
-            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode"
-            android:exported="false"
-            android:windowSoftInputMode="stateAlwaysHidden" />
-        <!-- Sending: Android lets only the app in front read the clipboard, so the paperclip, the tile and the
-             notification action open this see-through screen for a moment; it reads the clipboard, sends it and closes. -->
-        <activity
-            android:name=".clip.SendActivity"
-            android:excludeFromRecents="true"
-            android:exported="false"
-            android:noHistory="true"
-            android:taskAffinity=""
-            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <activity
-            android:name=".clip.ShareActivity"
-            android:excludeFromRecents="true"
-            android:exported="true"
-            android:label="@string/share_label"
-            android:noHistory="true"
-            android:taskAffinity=""
-            android:theme="@android:style/Theme.Translucent.NoTitleBar">
-            <intent-filter>
-                <action android:name="android.intent.action.SEND" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <data android:mimeType="text/plain" />
-            </intent-filter>
-            <intent-filter>
-                <action android:name="android.intent.action.SEND" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <data android:mimeType="image/*" />
-            </intent-filter>
-            <intent-filter>
-                <action android:name="android.intent.action.SEND" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <data android:mimeType="*/*" />
-            </intent-filter>
-            <intent-filter>
-                <action android:name="android.intent.action.SEND_MULTIPLE" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <data android:mimeType="*/*" />
-            </intent-filter>
-            <intent-filter>
-                <action android:name="android.intent.action.PROCESS_TEXT" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <data android:mimeType="text/plain" />
-            </intent-filter>
-        </activity>
-        <service android:name=".clip.BridgeService" android:exported="false" android:foregroundServiceType="connectedDevice" />
+        <!-- ClipBridge: everything else of it is declared by its shell (clipbridge/android/shell). -->
         <service
             android:name=".clip.SendTileService"
             android:exported="true"
@@ -164,15 +116,5 @@
                 <action android:name="android.service.quicksettings.action.QS_TILE" />
             </intent-filter>
         </service>
-        <provider
-            android:name=".clip.ClipProvider"
-            android:authorities="com.macsboost.boostbar.clip"
-            android:exported="false"
-            android:grantUriPermissions="true" />
-        <receiver android:name=".clip.BootReceiver" android:exported="true">
-            <intent-filter>
-                <action android:name="android.intent.action.BOOT_COMPLETED" />
-            </intent-filter>
-        </receiver>
     </application>
 </manifest>

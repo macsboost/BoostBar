@@ -31,13 +31,6 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    sourceSets {
-        getByName("main") {
-            // ClipBridge's shared test vectors go into the app as they are, for its self-test on the phone.
-            assets.srcDir(rootProject.file("../clipbridge/vectors"))
-        }
-    }
-
     // Release signing: the key comes from the build machine, never from the repository. CI writes it from the
     // ANDROID_KEYSTORE_BASE64 and ANDROID_KEYSTORE_PASSWORD secrets (alias "boostbar"); without them a release build
     // is left unsigned and the release job attaches nothing. Every release must use the same key, or phones refuse
@@ -72,5 +65,5 @@ kotlin {
 
 dependencies {
     implementation(project(":lights"))
-    implementation(project(":core"))        // ClipBridge's core, unchanged, from clipbridge/android/core
+    implementation(project(":shell"))       // ClipBridge: its Android shell and core, from clipbridge/android
 }

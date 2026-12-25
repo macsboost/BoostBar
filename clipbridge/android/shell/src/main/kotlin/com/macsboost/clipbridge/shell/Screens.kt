@@ -1,9 +1,7 @@
 // ClipBridge for Android. Copyright 2026 Mac McAlpine and macsboost incorporated (https://macsboost.com).
-// PolyForm Noncommercial License 1.0.0; see clipbridge/NOTICE.md at the top of the repository.
-package com.macsboost.boostbar.clip
+// PolyForm Noncommercial License 1.0.0; see ../NOTICE.md.
+package com.macsboost.clipbridge.shell
 
-import com.macsboost.boostbar.BuildConfig
-import com.macsboost.boostbar.R
 
 import android.app.Activity
 import android.app.AlertDialog
@@ -47,15 +45,15 @@ private const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
 private val DIM = Color.rgb(150, 158, 170)
 private val ACCENT = Color.rgb(61, 139, 253)
 
-private fun Context.dp(n: Int) = (n * resources.displayMetrics.density).toInt()
+fun Context.dp(n: Int) = (n * resources.displayMetrics.density).toInt()
 
-private fun Context.label(s: String, sp: Float = 15f, color: Int = Color.WHITE, bold: Boolean = false) = TextView(this).apply {
+fun Context.label(s: String, sp: Float = 15f, color: Int = Color.WHITE, bold: Boolean = false) = TextView(this).apply {
     text = s; textSize = sp; setTextColor(color)
     if (bold) typeface = Typeface.DEFAULT_BOLD
     setPadding(0, dp(4), 0, dp(4))
 }
 
-private fun Context.button(s: String, primary: Boolean = false, onClick: () -> Unit) = Button(this).apply {
+fun Context.button(s: String, primary: Boolean = false, onClick: () -> Unit) = Button(this).apply {
     text = s; isAllCaps = false; textSize = 15f; setTextColor(Color.WHITE)
     background = GradientDrawable().apply { cornerRadius = dp(10).toFloat(); setColor(if (primary) ACCENT else Color.rgb(44, 50, 60)) }
     setPadding(dp(14), dp(10), dp(14), dp(10))
@@ -65,7 +63,7 @@ private fun Context.button(s: String, primary: Boolean = false, onClick: () -> U
 
 /** Keeps a screen clear of the status bar, the navigation bar and any camera cut-out: Android 15 draws every app
  *  edge to edge, under those bars, so the screen pads itself by their size (on top of its own padding). */
-internal fun <V : View> V.clearOfBars(): V {
+fun <V : View> V.clearOfBars(): V {
     val l = paddingLeft; val t = paddingTop; val r = paddingRight; val b = paddingBottom
     setOnApplyWindowInsetsListener { v, insets ->
         if (Build.VERSION.SDK_INT >= 30) {
@@ -81,7 +79,7 @@ internal fun <V : View> V.clearOfBars(): V {
     return this
 }
 
-private fun margins(w: Int, h: Int, weight: Float = 0f, top: Int = 0, left: Int = 0) =
+fun margins(w: Int, h: Int, weight: Float = 0f, top: Int = 0, left: Int = 0) =
     LinearLayout.LayoutParams(w, h, weight).apply { topMargin = top; leftMargin = left }
 
 /** Asks for what Bluetooth needs: "Nearby devices" on Android 12 and later. Android 10 and 11 only let an app look
@@ -101,7 +99,7 @@ private fun Activity.askBluetooth(code: Int, evenIfAsked: Boolean = false) {
 
 /** ClipBridge setup: the machines this phone is linked with, each with its status and Remove, and Pair. Everything else
  *  (sending by hand, Pause, Bluetooth, leaving the group, the self-test and the log) is folded under Advanced. */
-class ClipBridgeActivity : Activity(), Bridge.Listener {
+open class ClipBridgeActivity : Activity(), Bridge.Listener {
     private class Row(val id: String, val name: String, val status: String, val on: Boolean)
     private lateinit var page: ScrollView
     private lateinit var notice: TextView
@@ -115,7 +113,8 @@ class ClipBridgeActivity : Activity(), Bridge.Listener {
     private lateinit var leave: Button
     private lateinit var logView: TextView
     private var shown: String? = null                // the machine rows on screen, so they are only rebuilt when they change
-    private var demo = false                         // made-up machines, for the build's pictures (debug builds only)
+    var demo = false
+        private set                              // made-up machines, for the build's pictures (debug builds only)
     private val refresh = Runnable { render() }
 
     private fun card() = LinearLayout(this).apply {
@@ -124,7 +123,7 @@ class ClipBridgeActivity : Activity(), Bridge.Listener {
     }
 
     /** A titled group of the Advanced part. */
-    private fun section(title: String, fill: LinearLayout.() -> Unit) {
+    fun section(title: String, fill: LinearLayout.() -> Unit) {
         val c = card()
         c.addView(label(title, 17f, bold = true).apply { if (Build.VERSION.SDK_INT >= 28) isAccessibilityHeading = true })
         c.fill()
@@ -146,10 +145,11 @@ class ClipBridgeActivity : Activity(), Bridge.Listener {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         BridgeService.start(this)
-        val shot = if (BuildConfig.DEBUG) intent?.getStringExtra("clipdemo") else null
+        val shot = if (Shell.host.debug) intent?.getStringExtra("clipdemo") else null
         demo = shot != null
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(20), dp(16), dp(28)) }
         col.addView(label("ClipBridge", 26f, bold = true).apply { if (Build.VERSION.SDK_INT >= 28) isAccessibilityHeading = true })
+        Shell.host.top(this, col)
         notice = label("", 14f, Color.rgb(255, 209, 102))
         col.addView(notice)
         machines = card()
@@ -164,6 +164,7 @@ class ClipBridgeActivity : Activity(), Bridge.Listener {
         advanced = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         col.addView(advanced)
 
+        Shell.host.advanced(this)
         section("Send by hand") {
             last = label("", 13f, DIM)
             addView(last)
@@ -219,7 +220,7 @@ class ClipBridgeActivity : Activity(), Bridge.Listener {
             addView(logBox, margins(MATCH, dp(260), top = dp(6)))
         }
         section("About") {
-            addView(label("ClipBridge in BoostBar for Android ${BuildConfig.VERSION_NAME}, Core level with one-key pairing and Bluetooth. " +
+            addView(label("${if (Shell.host.name.startsWith("ClipBridge")) "" else "ClipBridge in "}${Shell.host.name} ${Shell.host.version}, Core level with one-key pairing and Bluetooth. " +
                 "Copyright 2026 Mac McAlpine and macsboost incorporated. Free for noncommercial use under the PolyForm Noncommercial " +
                 "License 1.0.0; commercial use needs a licence from macsboost incorporated.", 12f, DIM))
             addView(button("macsboost.com") {
@@ -318,6 +319,7 @@ class ClipBridgeActivity : Activity(), Bridge.Listener {
             (Bridge.ble?.note?.takeIf { it != "On" && it != "Off" && it != "Starting" }?.let { " $it." } ?: "")
         leave.visibility = if (e.group != null) View.VISIBLE else View.GONE
         showMachines(rows)
+        Shell.host.refresh(this)
         val text = logLines(e, 200)
         if (logView.text.toString() != text) logView.text = text
     }
@@ -353,7 +355,7 @@ class ClipBridgeActivity : Activity(), Bridge.Listener {
     /** The whole log kept in memory (up to 600 lines, newest first) onto the clipboard, to paste into a message. */
     private fun copyLog() {
         val e = Bridge.engine ?: return
-        val text = "ClipBridge log, BoostBar for Android ${BuildConfig.VERSION_NAME} on ${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE}\n" +
+        val text = "ClipBridge log, ${Shell.host.name} ${Shell.host.version} on ${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE}\n" +
             logLines(e, 600)
         try {
             (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("ClipBridge log", text))
@@ -396,9 +398,9 @@ class ClipBridgeActivity : Activity(), Bridge.Listener {
                     val f = File(dir, "selftest.png")
                     val data = ByteArray(5000) { (it * 7).toByte() }
                     f.writeBytes(data)
-                    val got = contentResolver.openInputStream(Uri.parse("content://${ClipProvider.AUTHORITY}/selftest.png"))!!.use { it.readBytes() }
+                    val got = contentResolver.openInputStream(Uri.parse("content://${ClipProvider.authority}/selftest.png"))!!.use { it.readBytes() }
                     f.delete()
-                    val escaped = try { contentResolver.openInputStream(Uri.parse("content://${ClipProvider.AUTHORITY}/..%2F..%2Ffiles%2Fstate.bin"))?.close(); true } catch (x: Exception) { false }
+                    val escaped = try { contentResolver.openInputStream(Uri.parse("content://${ClipProvider.authority}/..%2F..%2Ffiles%2Fstate.bin"))?.close(); true } catch (x: Exception) { false }
                     got.contentEquals(data) && !escaped
                 }
             } catch (x: Throwable) {

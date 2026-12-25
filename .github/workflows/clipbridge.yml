@@ -199,7 +199,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        api: [29, 34]
+        api: [29, 34, 36]
+        include:
+          - api: 29
+            target: default
+          - api: 34
+            target: default
+          - api: 36            # Android 16, the target: Google's image (there is no plain one)
+            target: google_apis
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -216,7 +223,7 @@ jobs:
         with:
           api-level: ${{ matrix.api }}
           arch: x86_64
-          target: default
+          target: ${{ matrix.target }}
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot
           script: sh clipbridge/android/interop/device-selftest.sh apk/ClipBridge-Android-*-debug.apk
@@ -224,5 +231,7 @@ jobs:
         if: always()
         with:
           name: clipbridge-android-selftest-api${{ matrix.api }}
-          path: device-selftest.txt
+          path: |
+            device-selftest.txt
+            clipbridge-*.png
           if-no-files-found: ignore
