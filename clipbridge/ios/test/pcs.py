@@ -121,8 +121,10 @@ def two_pcs(folder):
     a, b = PC("Office PC", folder, "windows"), PC("Shop PC", folder, "linux")
     a.ui.auto = True
     code = a.engine.start_invite()
-    got = b.engine.join(code, lambda sas, peer: None)
+    pipe = b.lan.dial(("127.0.0.1", a.lan.tcp_port))        # by address: what is tested here is the phone, not finding
+    got = pipe is not None and b.engine.join_with_pipe(pipe, C.invite_key(code), lambda sas, peer: None)
     a.ui.auto = False
-    if got != "ok" or not wait(lambda: a.linked_to(b) and b.linked_to(a), 15):
-        raise SystemExit(f"the two pretend PCs did not pair with each other: {got}")
+    b.engine._dial_where(a.engine.me["id"])
+    if not got or not wait(lambda: a.linked_to(b) and b.linked_to(a), 15):
+        raise SystemExit("the two pretend PCs did not pair with each other")
     return a, b

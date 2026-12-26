@@ -20,8 +20,5 @@ This summary is a convenience; the licence text is what governs.
 
 ## Other people's work
 
-- The app uses only iPhone's own libraries and the Kotlin standard library (Apache License 2.0, JetBrains), which is
-  built into the APK. It has no other dependencies.
-- `gradlew`, `gradlew.bat` and `gradle/wrapper/gradle-wrapper.jar` are the Gradle wrapper (Apache License 2.0, Gradle
-  Inc.), included so the project builds without installing Gradle. They are not covered by the terms above.
+- The app uses only Apple's own frameworks. It has no other dependencies.
 - The 2048-bit group in key pairing is RFC 3526 group 14.
