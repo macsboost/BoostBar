@@ -57,7 +57,7 @@ enum Drive {
             guard let d = C.unb64(strv(m["data"])) else { return ["error": "no picture"] }
             DispatchQueue.main.sync { UIPasteboard.general.setData(d, forPasteboardType: "public.png") }
         case "paste":                               // the person pastes
-            switch p.read("the test pastes") {
+            switch p.read("the test pastes", quiet: true) {
             case .text(let s): return ["kind": "text", "text": s]
             case .picture(let d, _, let w, let h): return ["kind": "picture", "sha": C.hex(C.sha256(d)), "width": w, "height": h]
             default: return ["kind": "nothing"]

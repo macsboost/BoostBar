@@ -146,8 +146,8 @@ final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUser
     private func rest(_ why: String) {
         lock.lock(); let stay = inFront || busy > 0; let l = lan; lock.unlock()
         if stay { return }
-        engine.dropLinks(why)
         l?.stop()
+        engine.dropLinks(why)
     }
 
     func cameToFront() {
@@ -279,7 +279,7 @@ final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUser
     }
 
     /// Reads the clipboard straight from iOS, and logs what iOS let through.
-    func read(_ why: String) -> PhoneClip {
+    func read(_ why: String, quiet: Bool = false) -> PhoneClip {
         onMain {
             let pb = UIPasteboard.general
             let count = pb.changeCount, strings = pb.hasStrings, images = pb.hasImages
@@ -291,7 +291,7 @@ final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUser
                 }
                 if case .nothing = got, let i = pb.image { got = Phone.jpeg(i) }
             }
-            self.note("clipboard read", "\(got.words); \(Phone.stateName), change count \(count), says it has text: \(strings), picture: \(images); \(why)")
+            if !quiet { self.note("clipboard read", "\(got.words); \(Phone.stateName), change count \(count), says it has text: \(strings), picture: \(images); \(why)") }
             return got
         }
     }

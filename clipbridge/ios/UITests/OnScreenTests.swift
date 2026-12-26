@@ -123,17 +123,24 @@ final class OnScreenTests: XCTestCase {
             if e.exists && e.isHittable { e.tap(); break }
         }
         Thread.sleep(forTimeInterval: 2); shot("gate 2 our actions", tree: shortcuts)
-        let run = shortcuts.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Copy Across'")).firstMatch
-        if run.exists { run.tap() } else { print("GATE the Copy Across action is not listed in Shortcuts") }
-        allow(6); Thread.sleep(forTimeInterval: 4); shot("gate 3 after running it", tree: shortcuts)
-        print("GATE Shortcuts on screen: \(shortcuts.state == .runningForeground); the phone's clipboard: \(ask("/phone"))")
+        continueAfterFailure = true
+        let tile = shortcuts.otherElements["Copy Across"].buttons.firstMatch
+        if tile.exists { tile.tap() } else { print("GATE the Copy Across action is not listed in Shortcuts") }
+        Thread.sleep(forTimeInterval: 8); shot("gate 3 after running it")     // the app's own log says what happened: run.py prints it
+        print("GATE Shortcuts still on screen: \(shortcuts.state == .runningForeground), ClipBridge: \(app.state == .runningForeground ? "came to the front" : "stayed behind")")
+        print("GATE the phone's clipboard: \(ask("/phone"))")
+        UIPasteboard.general.string = "the gate, from the phone"
+        shortcuts.activate(); Thread.sleep(forTimeInterval: 2)
+        if tile.exists { tile.tap() }
+        Thread.sleep(forTimeInterval: 8); shot("gate 4 the other way")
+        print("GATE Office PC has: \(ask("/paste", ["pc": "Office PC"]))")
 
         let settings = XCUIApplication(bundleIdentifier: "com.apple.Preferences")
         settings.launch(); Thread.sleep(forTimeInterval: 2)
         let row = settings.descendants(matching: .any).matching(NSPredicate(format: "label == 'Action Button'")).firstMatch
-        for _ in 0..<4 where !row.exists { settings.swipeUp() }
+        for _ in 0..<4 { if row.exists { break }; settings.swipeUp() }
         print("GATE Settings has an Action Button page: \(row.exists); this model has the button: \(hasActionButton)")
-        if row.exists { row.tap(); Thread.sleep(forTimeInterval: 3); shot("gate 4 Action Button settings", tree: settings) }
+        if row.exists { row.tap(); Thread.sleep(forTimeInterval: 3); shot("gate 5 Action Button settings", tree: settings) }
     }
 
     private var hasActionButton: Bool {

@@ -138,9 +138,14 @@ def main():
                 if o.show: show(os.path.join(out, name), log)
                 found = [l.strip() for l in log.splitlines() if l.strip().startswith("GATE") or "error:" in l]
                 result(label + ("" if must else " (a report)"), r.returncode == 0, " | ".join(found)[:3000])
+    # (the app's own account of the last things it did, for the Shortcuts part)
     data = sh("xcrun", "simctl", "get_app_container", udid, APP, "data").stdout.strip()
     log = os.path.join(data, "Library/Application Support/ClipBridge/log.jsonl")
-    if data and os.path.exists(log): shutil.copy(log, os.path.join(out, "phone-log.jsonl"))
+    if data and os.path.exists(log):
+        shutil.copy(log, os.path.join(out, "phone-log.jsonl"))
+        print("The phone's log, the end of it:")
+        for l in open(log).read().splitlines()[-45:]:
+            l = json.loads(l); print("  ", l.get("time", "")[11:], l.get("what"), l.get("peer_name", ""), l.get("src", ""), l.get("note", ""), l.get("kind", ""))
     with open(os.path.join(out, "results.csv"), "w", newline="") as f:
         csv.writer(f).writerows([("test", "result", "note"), *RESULTS])
     bad = [t for t, r, _ in RESULTS if r == "FAIL"]

@@ -301,6 +301,7 @@ final class Engine {
     #else
     static let myOS = "mac"
     #endif
+    private var asleep = false                  // between dropLinks and callMembers (iPhone): no network links
     var peerOS: [String: String] = [:]          // peer id -> "mac", "windows" or "linux", from its hello
     private var bleDev: [String: BleDial] = [:] // Bluetooth device we may connect to -> dialing state
     private var bleMemberDrop = Date.distantPast // 0.4.13: when a member's Bluetooth link last ended
@@ -481,7 +482,7 @@ final class Engine {
     /// members know at once, and made again by callMembers.
     /// Network links only: iOS keeps Bluetooth links of a suspended app going.
     func dropLinks(_ why: String) {
-        lock.lock(); let all = sessions.values.flatMap { $0 }.filter { $0.kind == "network" }; lock.unlock()
+        lock.lock(); asleep = true; let all = sessions.values.flatMap { $0 }.filter { $0.kind == "network" }; lock.unlock()
         if !all.isEmpty { log(["what": "links closed", "note": why]) }
         all.forEach { $0.close() }
     }
@@ -489,6 +490,7 @@ final class Engine {
     /// Beacons now, and every member without a network link dialed at the addresses of its last `where` note.
     /// Like nudge, without its once-in-10-seconds limit: for the moment an iPhone app is started to do one thing.
     func callMembers() {
+        lock.lock(); asleep = false; lock.unlock()
         transports.compactMap { $0 as? Lan }.forEach { $0.callOut() }
         for m in members() where !hasSession(strv(m["id"]), kind: "network") { dialWhere(strv(m["id"])) }
     }
@@ -1350,6 +1352,7 @@ final class Engine {
 
     private func runSession(_ s: Session) {
         lock.lock()
+        if asleep && s.kind == "network" { lock.unlock(); s.close(); return }    // it was being made as the app went to sleep
         var lst = sessions[s.peerId] ?? []
         var loser: Session?
         if let twin = lst.first(where: { $0.kind == s.kind }) {
