@@ -42,7 +42,9 @@ extension Phone {
         let theirs = incoming()
         if let i = theirs, same(mine, i.clip) { seen(mine); handled(i); return done(.nothing, "Already on both") }
         var way = decide(phoneChanged: !isOld(mine), otherHasNew: theirs != nil)
-        if way == .ask, let i = theirs { way = try await ask(i.from) ? .get : .send }
+        if way == .ask, let i = theirs {
+            do { way = try await ask(i.from) ? .get : .send } catch { note("copy across", "asked, with no answer: \(error)"); throw error }
+        }
         switch way {
         case .get:
             let i = theirs!
@@ -54,7 +56,7 @@ extension Phone {
         case .send:
             if case .locked = mine {
                 if let i = theirs { handled(i) }
-                return done(.nothing, "iOS doesn't let ClipBridge read this phone's copy from here. Open ClipBridge to send it.")
+                return done(.nothing, "iOS didn't let ClipBridge read this phone's copy. In Settings, Apps, ClipBridge, set Paste from Other Apps to Allow.")
             }
             let n = await background { self.send(mine, 20) }
             guard n > 0 else { return done(.send, "It couldn't be sent.") }

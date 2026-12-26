@@ -81,7 +81,7 @@ enum Drive {
             var a = (p.engine.store.get("addrs") as? [String: Any]) ?? [:]
             a[strv(m["id"])] = ["lan": [strv(m["address"])], "at": Int(Date().timeIntervalSince1970)] as [String: Any]
             p.engine.store.set("addrs", a)
-            p.engine.callMembers()
+            if p.inFront { p.engine.callMembers() }
         case "age": p.age(Double(intv(m["secs"])))
         case "state":
             return ["waiting": p.incoming() != nil, "result": p.lastResult,

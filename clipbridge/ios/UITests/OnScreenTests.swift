@@ -113,6 +113,7 @@ final class OnScreenTests: XCTestCase {
         app.launchArguments = []
         app.launch(); allow()
         XCTAssertTrue(until { self.app.buttons["across"].isEnabled }, "not paired: test1 comes first")
+        UIPasteboard.general.items = []             // nothing on the phone, so the first try is computer to phone
         let shortcuts = XCUIApplication(bundleIdentifier: "com.apple.shortcuts")
         shortcuts.launch()
         for b in ["Continue", "Not Now", "Get Started"] where shortcuts.buttons[b].waitForExistence(timeout: 3) { shortcuts.buttons[b].tap() }
@@ -125,14 +126,20 @@ final class OnScreenTests: XCTestCase {
         Thread.sleep(forTimeInterval: 2); shot("gate 2 our actions", tree: shortcuts)
         continueAfterFailure = true
         let tile = shortcuts.otherElements["Copy Across"].buttons.firstMatch
+        let onTheScreen = CGVector(dx: 0.5, dy: 0.593)       // Allow Paste. By place: the app is busy waiting for it, so asking for the button hangs
         if tile.exists { tile.tap() } else { print("GATE the Copy Across action is not listed in Shortcuts") }
+        Thread.sleep(forTimeInterval: 4); shot("gate 3 its question")
+        springboard.coordinate(withNormalizedOffset: onTheScreen).tap()
         Thread.sleep(forTimeInterval: 8); shot("gate 3 after running it")     // the app's own log says what happened: run.py prints it
         print("GATE Shortcuts still on screen: \(shortcuts.state == .runningForeground), ClipBridge: \(app.state == .runningForeground ? "came to the front" : "stayed behind")")
         print("GATE the phone's clipboard: \(ask("/phone"))")
         UIPasteboard.general.string = "the gate, from the phone"
         shortcuts.activate(); Thread.sleep(forTimeInterval: 2)
         if tile.exists { tile.tap() }
+        Thread.sleep(forTimeInterval: 4); shot("gate 4 its question")
+        springboard.coordinate(withNormalizedOffset: onTheScreen).tap()
         Thread.sleep(forTimeInterval: 8); shot("gate 4 the other way")
+        _ = until(4) { self.ask("/paste", ["pc": "Office PC"]) == "the gate, from the phone" }
         print("GATE Office PC has: \(ask("/paste", ["pc": "Office PC"]))")
 
         let settings = XCUIApplication(bundleIdentifier: "com.apple.Preferences")

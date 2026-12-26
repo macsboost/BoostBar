@@ -150,7 +150,8 @@ class Stub(NullUI):
         elif d == "knows":
             a = self.e.store.get("addrs", {}) or {}
             a[m["id"]] = {"lan": [m["address"]], "at": int(time.time())}
-            self.e.store.set("addrs", a); self.call()
+            self.e.store.set("addrs", a)
+            if self.front: self.call()
         elif d == "age":
             if self.waiting: self.waiting["at"] -= m["secs"]
             if self.e.latest:

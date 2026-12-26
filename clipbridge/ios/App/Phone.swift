@@ -97,7 +97,7 @@ final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUser
         engine.clip = self
         engine.ui = self
         engine.onPeerUp = { [weak self] id in self?.lock.lock(); self?.greeted.insert(id); self?.lock.unlock() }
-        engine.onPeerDown = { [weak self] id in self?.lock.lock(); self?.greeted.remove(id); self?.lock.unlock() }
+        engine.onPeerDown = { [weak self] id in self?.lock.lock(); self?.greeted.remove(id); let front = self?.inFront ?? false; self?.lock.unlock(); if front { self?.lookAround() } }
         UNUserNotificationCenter.current().delegate = self
         note("started", "ClipBridge \(Phone.version), iOS \(UIDevice.current.systemVersion), \(Phone.model)")
         if paired && CBManager.authorization == .allowedAlways { startBluetooth() }
@@ -127,20 +127,29 @@ final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUser
         engine.callMembers()
     }
 
-    /// Looks for machines without a link at the addresses around this phone: a little after the app comes on screen, then
-    /// less and less often. `always` is the pairing page, where the machine isn't known yet.
-    func lookAround(always: @escaping () -> Bool = { false }) {
+    private var looking = false
+    /// While the app is on screen and a machine isn't linked: its last address is called every 4 s, and the addresses
+    /// around this phone are asked, first soon, then less and less often. `always` is the pairing page, where the machine
+    /// isn't known yet.
+    func lookAround(always: (() -> Bool)? = nil) {
+        lock.lock()
+        if looking && always == nil { lock.unlock(); return }
+        if always == nil { looking = true }
+        lock.unlock()
         spawn {
-            var gap: TimeInterval = 1.5
+            defer { if always == nil { self.lock.lock(); self.looking = false; self.lock.unlock() } }
+            var gap: TimeInterval = 10, next = now() + 1.5
             while true {
-                Thread.sleep(forTimeInterval: gap)
+                Thread.sleep(forTimeInterval: 1)
                 self.lock.lock(); let front = self.inFront, l = self.lan; self.lock.unlock()
-                let pairing = always()
                 guard front, let l else { return }
-                let missing = self.engine.members().contains { !self.engine.hasSession(strv($0["id"])) }
-                if !pairing && !missing { return }
-                l.askAround()
-                gap = pairing ? 10 : min(120, max(10, gap * 3))
+                if let always {
+                    if !always() { return }
+                } else {
+                    guard self.engine.members().contains(where: { !self.engine.hasSession(strv($0["id"])) }) else { return }
+                    if Int(now()) % 4 == 0 { self.engine.callMembers() }
+                }
+                if now() >= next { l.askAround(); next = now() + gap; if always == nil { gap = min(120, gap * 3) } }
             }
         }
     }
@@ -365,7 +374,11 @@ final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUser
             if n > 0 && first == nil { first = now(); note("linked", String(format: "the first machine after %.0f ms", (now() - t0) * 1000)) }
             if n == all { return n }
             if let f = first, now() - f > (lately.isSubset(of: greetedNow) ? 0.7 : 2) { return n }
-            if now() - called > 1 { called = now(); engine.callMembers() }
+            if now() - called > 1 {
+                called = now(); engine.callMembers()
+                lock.lock(); let l = lan; lock.unlock()
+                l?.askAround()                      // it may have a new address
+            }
             Thread.sleep(forTimeInterval: 0.02)
         }
         return greetedNow.count
