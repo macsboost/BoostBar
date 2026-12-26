@@ -40,6 +40,7 @@ extension Phone {
         guard linked > 0 else { return done(.nothing, "None of your machines answered.") }
         await background { self.waitForIncoming(15) }
         let theirs = incoming()
+        if let i = theirs, same(mine, i.clip) { seen(mine); handled(i); return done(.nothing, "Already on both") }
         var way = decide(phoneChanged: !isOld(mine), otherHasNew: theirs != nil)
         if way == .ask, let i = theirs { way = try await ask(i.from) ? .get : .send }
         switch way {
@@ -51,6 +52,10 @@ extension Phone {
             } else { seen(i.clip); handled(i) }
             return done(.get, "From \(i.from)", i.clip)
         case .send:
+            if case .locked = mine {
+                if let i = theirs { handled(i) }
+                return done(.nothing, "iOS doesn't let ClipBridge read this phone's copy from here. Open ClipBridge to send it.")
+            }
             let n = await background { self.send(mine, 20) }
             guard n > 0 else { return done(.send, "It couldn't be sent.") }
             seen(mine)

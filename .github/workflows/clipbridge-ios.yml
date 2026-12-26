@@ -24,7 +24,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: sudo apt-get install -y -q python3-cryptography
-      - run: cd clipbridge/ios/test && for s in 1 2 3; do /usr/bin/python3 human.py --seed $s --steps 150; done
+      - run: cd clipbridge/ios/test && for s in 1 2; do /usr/bin/python3 human.py --seed $s --steps 150; /usr/bin/python3 human.py --seed $s --steps 150 --apple; done
 
   simulator:
     runs-on: macos-26

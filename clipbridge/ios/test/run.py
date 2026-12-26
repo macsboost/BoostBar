@@ -119,11 +119,12 @@ def main():
         open(os.path.join(out, "selftest.txt"), "w").write(t)
         result("self-test on the phone", "SELFTEST PASSED" in t, " | ".join(l.strip() for l in t.splitlines() if l.startswith(("PASS", "FAIL", "timed"))) or t[-300:])
 
-        sh("xcrun", "simctl", "launch", "--terminate-running-process", udid, APP, "--fresh", "--drive", "47911")
         cmd = [sys.executable, os.path.join(HERE, "human.py"), "--drive", "47911", "--device", udid, "--steps", str(o.steps), "--story", os.path.join(out, "person.txt")]
-        r = sh(*cmd, *(["--seed", str(o.seed)] if o.seed is not None else []))
-        open(os.path.join(out, "human.log"), "w").write(r.stdout + r.stderr)
-        result("a person copying and pasting in random order", r.returncode == 0, (r.stdout.strip().splitlines() or [""])[-1] if r.returncode == 0 else (r.stdout + r.stderr)[-6000:])
+        for extra, label in (([], "a person copying and pasting in random order"), (["--apple"], "the same with a MacBook and Universal Clipboard")):
+            sh("xcrun", "simctl", "launch", "--terminate-running-process", udid, APP, "--fresh", "--drive", "47911")
+            r = sh(*cmd, *extra, *(["--seed", str(o.seed)] if o.seed is not None else []))
+            open(os.path.join(out, "human.log"), "a").write(r.stdout + r.stderr)
+            result(label, r.returncode == 0, (r.stdout.strip().splitlines() or [""])[-1] if r.returncode == 0 else (r.stdout + r.stderr)[-6000:])
         sh("xcrun", "simctl", "terminate", udid, APP)
 
         if not o.skip_screens:

@@ -29,9 +29,9 @@ FRESH = 120.0          # a copy older than this doesn't come across by itself
 WORDS = "invoice boost gauge address jet ski harness tide chart serial number quote battery recipe ticket part list".split()
 
 
-def png(rnd):
+def png(rnd, size=32):
     """A small picture of its own: a photo-sized look isn't needed, only that no two are alike."""
-    w, h = 32, 32                                   # all the same size, as one camera's photos are
+    w, h = size, 32
     rows = b"".join(b"\0" + bytes(rnd.randrange(256) if (x // 24 + y // 8) % 2 else 40 for x in range(w * 3)) for y in range(h))
     def part(t, d): return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d))
     return b"\x89PNG\r\n\x1a\n" + part(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) + part(b"IDAT", zlib.compress(rows)) + part(b"IEND", b"")
@@ -87,6 +87,21 @@ class Person:
         self.front, self.touched, self.known, self.waiting, self.handled = True, False, None, None, set()
         self.story, self.n, self.names, self.asked = [], 0, {None: "nothing"}, 0
         self.did = {}
+        self.mac, self.data = ("MacBook" if "MacBook" in self.pcs else None), {}
+
+    # ---- Apple's Universal Clipboard, between the MacBook and the phone ----
+    def apple(self, frm):
+        """What was just copied on one turns up on the other by itself, if both are on."""
+        if not self.mac or self.mac not in self.awake or frm not in ("phone", self.mac): return
+        clip = self.clip[frm]
+        time.sleep(self.rnd.choice([0.02, 0.2, 0.6]))       # before ClipBridge, about the same time, or after it
+        if frm == self.mac:
+            self.put_on("phone", self.data[clip], clip)
+            self.clip["phone"], self.touched = clip, True
+        elif self.clip[self.mac] != clip:
+            self.pcs[self.mac].apple_brings(clip, self.data[clip])
+            self.clip[self.mac] = clip
+            self.made(self.mac, clip, self.names[clip])
 
     # ---- the rules a person can rely on ----
     def link(self, a, b):
@@ -127,12 +142,14 @@ class Person:
     def something(self):
         self.n += 1
         if self.rnd.random() < 0.2:
-            d = png(self.rnd)
+            # All the same size, as one camera's photos are. Not with a MacBook: a Mac's ClipBridge takes a picture from
+            # an iPhone for one it just had if the size in pixels is the same (PROTOCOL.md section 5), and doesn't send it.
+            d = png(self.rnd, 32 + self.n if self.mac else 32)
             clip, name = ("picture", hashlib.sha256(d).hexdigest()), f"picture {self.n}"
         else:
             t = f"{self.rnd.choice(WORDS)} {self.n}" + self.rnd.choice(["", " é 😀", "\nsecond line", " https://macsboost.com/?p=" + str(self.n), " " + "x" * 40000])
             d, clip, name = t, ("text", t), f'"{t[:18].splitlines()[0]}"'
-        self.names[clip] = name
+        self.names[clip], self.data[clip] = name, d
         return d, clip, name
 
     def put_on(self, m, d, clip):
@@ -150,10 +167,11 @@ class Person:
         self.clip[m] = clip
         self.put_on(m, d, clip)
         self.made(m, clip, name)
+        self.apple(m)
 
     def copy_on_both(self):
         """Copies on one computer, turns to the other and copies there at once."""
-        if len(self.awake) < 2: return
+        if len(self.awake) < 2 or self.mac: return
         a, b = self.rnd.sample(sorted(self.awake), 2)
         for i, m in enumerate((a, b)):
             d, clip, name = self.something()
@@ -168,6 +186,7 @@ class Person:
         self.tell(f"copies {name} on the phone")
         self.put_on("phone", d, clip)
         self.clip["phone"], self.touched = clip, True
+        self.apple("phone")
 
     def hold_button(self):
         want = self.rnd.choice(["get", "send"])
@@ -177,6 +196,8 @@ class Person:
         c = self.waiting if self.waiting and self.waiting.age < FRESH and self.awake else None
         new = self.clip["phone"] is not None and self.clip["phone"] != self.known
         way = "nothing" if not self.awake else {(False, True): "get", (True, False): "send", (True, True): "ask", (False, False): "nothing"}[(new, bool(c))]
+        already = bool(c) and self.clip["phone"] == c.clip      # Apple's clipboard was there first: nothing to ask
+        if already: way = "nothing"
         ask = way == "ask"
         if ask: way = want; self.asked += 1
         r = self.phone(do="press", choice=want)
@@ -185,7 +206,10 @@ class Person:
         self.story[-1] += f": {said} ({r.get('message') or ''})"
         if said != meant: self.fail(f"the button did '{said}', a person expects '{meant}'")
         self.did[meant] = self.did.get(meant, 0) + 1
-        if way == "get": self.take(c)
+        if already:
+            self.known, self.touched, self.waiting = c.clip, False, None
+            self.handled.add(c.id)
+        elif way == "get": self.take(c)
         elif way == "send":
             self.known, self.touched = self.clip["phone"], False
             self.made("phone", self.clip["phone"], self.names[self.clip["phone"]])
@@ -308,11 +332,12 @@ def main():
     a = argparse.ArgumentParser()
     a.add_argument("--drive", type=int); a.add_argument("--device", default="booted")
     a.add_argument("--seed", type=int); a.add_argument("--steps", type=int, default=150)
+    a.add_argument("--apple", action="store_true", help="the second computer is a MacBook sharing Apple's Universal Clipboard with the phone")
     a.add_argument("--story", help="write what the person did to this file")
     o = a.parse_args()
     seed = o.seed if o.seed is not None else random.SystemRandom().randrange(100000)
     folder = tempfile.mkdtemp(prefix="cb-human-")
-    pcs = two_pcs(folder)
+    pcs = two_pcs(folder, o.apple)
     if o.drive:
         phone = Drive(o.drive, device=o.device)
     else:
@@ -326,6 +351,7 @@ def main():
     phone(do="copy", text="before everything")
     p = Person(phone, pcs, seed)
     p.clip["phone"], p.touched, p.names[("text", "before everything")] = ("text", "before everything"), True, '"before everything"'
+    p.data[("text", "before everything")] = "before everything"
     p.ctr = {m: 0 for m in p.all}
     t0 = time.time()
     try:

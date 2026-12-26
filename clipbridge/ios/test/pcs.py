@@ -68,7 +68,7 @@ class PC:
         self.clip, self.ui = Clip(), UI()
         self.engine = Engine(Store(os.path.join(folder, name + ".json"), name, platform), self.clip, self.ui)
         self.clip.engine = self.engine
-        self.lan = Lan(self.engine)
+        self.wake()
 
     # what a person does
     def copy_text(self, t):
@@ -95,7 +95,17 @@ class PC:
             for s in list(ss):
                 s.close()
 
-    def wake(self): self.lan = Lan(self.engine)
+    def wake(self):
+        self.lan = Lan(self.engine)
+        self.lan._blocked = lambda ip: False          # every machine here has the same address: one's failures aren't another's
+
+    def apple_brings(self, clip, data):
+        """Universal Clipboard puts the phone's copy on this Mac; its ClipBridge sees a copy from another Apple device."""
+        if self.clip.value == clip: return
+        self.engine.local_change_started()
+        self.clip.value = clip
+        if clip[0] == "text": self.engine.clipboard_changed(clip[1], source="apple remote")
+        else: self.engine.clipboard_image(data, "image/png", *png_size(data), source="apple remote")
 
     def age(self, secs):
         """Time passes: the copy it holds gets older."""
@@ -120,9 +130,9 @@ def wait(cond, secs=10.0, step=0.02):
     return bool(cond())
 
 
-def two_pcs(folder):
-    """Office PC and Shop PC, paired with each other."""
-    a, b = PC("Office PC", folder, "windows"), PC("Shop PC", folder, "linux")
+def two_pcs(folder, mac=False):
+    """Office PC and Shop PC (or a MacBook), paired with each other."""
+    a, b = PC("Office PC", folder, "windows"), PC("MacBook", folder, "mac") if mac else PC("Shop PC", folder, "linux")
     a.ui.auto = True
     code = a.engine.start_invite()
     pipe = b.lan.dial(("127.0.0.1", a.lan.tcp_port))        # by address: what is tested here is the phone, not finding

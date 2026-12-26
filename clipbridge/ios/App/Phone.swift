@@ -17,6 +17,7 @@ enum PhoneClip {
     case text(String)
     case picture(Data, mime: String, width: Int, height: Int)
     case other(String)              // something this test app doesn't carry: says what
+    case locked                     // something is there, and iOS doesn't let this app read it from the background
     case nothing
 
     /// Tells one content from another. The content itself is never kept.
@@ -53,13 +54,14 @@ enum PhoneClip {
         case .text(let s): return "text, \(s.count) characters"
         case .picture(let d, let m, let w, let h): return "picture, \(w) x \(h), \(m), \(d.count) bytes"
         case .other(let s): return s
-        case .nothing: return "nothing readable"
+        case .locked: return "something iOS doesn't let the app read here"
+        case .nothing: return "nothing"
         }
     }
 }
 
 /// A copy made on another machine, waiting to be used.
-struct OtherCopy { let id: String, from: String, at: TimeInterval, clip: PhoneClip }
+struct OtherCopy { let id: String, origin: String, from: String, at: TimeInterval, clip: PhoneClip }
 
 final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUserNotificationCenterDelegate {
     static let shared = Phone()
@@ -188,11 +190,24 @@ final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUser
 
     /// Whether this is what ClipBridge last saw on, or put on, the clipboard.
     func isOld(_ c: PhoneClip) -> Bool {
+        if case .locked = c { return !touched() }                   // unread, but iOS does tell that it changed
         guard let k = c.key else { return true }                    // nothing to send
         if k == kept.string(forKey: "seenKey") { return true }
         if let a = c.look, let b = kept.data(forKey: "seenLook") { return PhoneClip.alike(a, b) }
         return false
     }
+
+    /// The same content on both sides: Apple's Universal Clipboard brought a Mac's copy here, or took this phone's to a
+    /// Mac whose ClipBridge passed it on. There is nothing to ask and nothing to move.
+    func same(_ a: PhoneClip, _ b: PhoneClip) -> Bool {
+        if let x = a.key, x == b.key { return true }
+        if let x = a.look, let y = b.look { return PhoneClip.alike(x, y) }
+        return false
+    }
+
+    /// Whether the clipboard's content came from another Apple device. (Known from the Mac; whether an iPhone says so too
+    /// is one of the things this test app logs.)
+    var fromApple: Bool { onMain { UIPasteboard.general.types.contains("com.apple.is-remote-clipboard") } }
 
     func seen(_ c: PhoneClip) {
         guard let k = c.key else { return }
@@ -239,7 +254,7 @@ final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUser
         coming = nil
         // After a restart a machine sends its newest copy again: this phone's own, or one already used.
         if c.origin == engine.meId || c.id == kept.string(forKey: "handled") { return }
-        let i = OtherCopy(id: c.id, from: c.from, at: c.ts, clip: clip)
+        let i = OtherCopy(id: c.id, origin: c.origin, from: c.from, at: c.ts, clip: clip)
         lock.lock(); incomingNow = i; let front = inFront, acting = busy > 0; lock.unlock()
         note("arrived", "\(clip.words), from \(c.from), copied \(String(format: "%.1f", now() - c.ts)) s ago")
         if acting { return }                        // the running action decides
@@ -251,6 +266,10 @@ final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUser
     /// something just copied on the phone. Then it waits, and Copy Across asks which one.
     private func offer(_ i: OtherCopy, _ why: String) {
         if touched() {
+            if engine.osOf(i.origin) == "mac" {     // most likely the same copy, by way of Universal Clipboard: don't bother anyone
+                note("waiting", "the copy from \(i.from): the phone has something new too, perhaps this very copy from Apple's clipboard (it says so: \(fromApple))")
+                return
+            }
             note("waiting", "the copy from \(i.from): the phone has something newer than ClipBridge last saw")
             show("\(i.from) has a new copy, and so does this phone. Copy Across to choose.")
         } else { put(i, why) }
@@ -291,7 +310,8 @@ final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUser
                 }
                 if case .nothing = got, let i = pb.image { got = Phone.jpeg(i) }
             }
-            if !quiet { self.note("clipboard read", "\(got.words); \(Phone.stateName), change count \(count), says it has text: \(strings), picture: \(images); \(why)") }
+            if case .nothing = got, strings || images { got = .locked }
+            if !quiet { self.note("clipboard read", "\(got.words); \(Phone.stateName), change count \(count), says it has text: \(strings), picture: \(images), from another Apple device: \(self.fromApple); \(why)") }
             return got
         }
     }
@@ -379,11 +399,20 @@ final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUser
     /// Sends to every linked machine. Returns how many have it.
     func send(_ clip: PhoneClip, _ secs: TimeInterval) -> Int {
         lock.lock(); sends = [:]; lock.unlock()
-        engine.localChangeStarted()
-        switch clip {
-        case .text(let s): engine.clipboardChanged(s, source: "this machine")
-        case .picture(let d, let m, let w, let h): engine.clipboardImage(d, mime: m, width: w, height: h, source: "this machine")
-        default: engine.clipboardChanged(nil); return 0
+        func go() {
+            engine.localChangeStarted()
+            switch clip {
+            case .text(let s): engine.clipboardChanged(s, source: "this machine")
+            case .picture(let d, let m, let w, let h): engine.clipboardImage(d, mime: m, width: w, height: h, source: "this machine")
+            default: engine.clipboardChanged(nil)
+            }
+        }
+        func started() -> Bool { lock.lock(); defer { lock.unlock() }; return !sends.isEmpty }
+        go()
+        if !started() && !engine.linkInfo().allSatisfy({ $0.links.isEmpty }) {
+            // The core takes content that arrived within the last 1.5 s for its own echo. Here a person chose to send it.
+            Thread.sleep(forTimeInterval: 1.6)
+            go()
         }
         let end = now() + secs
         while now() < end {
@@ -403,7 +432,7 @@ final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUser
     func age(_ secs: TimeInterval) {
         engine.age(secs)
         lock.lock(); defer { lock.unlock() }
-        if let i = incomingNow { incomingNow = OtherCopy(id: i.id, from: i.from, at: i.at - secs, clip: i.clip) }
+        if let i = incomingNow { incomingNow = OtherCopy(id: i.id, origin: i.origin, from: i.from, at: i.at - secs, clip: i.clip) }
     }
     #endif
 

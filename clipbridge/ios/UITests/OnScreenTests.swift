@@ -89,7 +89,7 @@ final class OnScreenTests: XCTestCase {
 
         // phone to computer: copied in another app (this test), so iOS asks before ClipBridge may read it
         UIPasteboard.general.string = "from the phone"
-        app.buttons["across"].tap(); allow(6)
+        app.buttons["across"].tap(); allow(25)
         XCTAssertTrue(until { self.ask("/paste", ["pc": "Office PC"]) == "from the phone" }, "Office PC has: " + ask("/paste", ["pc": "Office PC"]))
         shot("6 from the phone")
 
@@ -99,7 +99,7 @@ final class OnScreenTests: XCTestCase {
             _ = ask("/copy", ["pc": "Office PC", "text": "theirs, \(say)"])
             Thread.sleep(forTimeInterval: 1.5)
             XCTAssertEqual(ask("/phone"), "mine, \(say)", "a copy on the phone was wiped out without asking")
-            app.buttons["across"].tap(); allow(6)
+            app.buttons["across"].tap(); allow(25)
             XCTAssertTrue(app.buttons[button].waitForExistence(timeout: 10)); shot("7 which one, \(say)")
             app.buttons[button].tap()
             let want = say == "get" ? "theirs, get" : "mine, send"

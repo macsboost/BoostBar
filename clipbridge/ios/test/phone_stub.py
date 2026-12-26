@@ -107,6 +107,10 @@ class Stub(NullUI):
             if not self.greeted:
                 return {"way": "nothing", "asked": False, "message": "None of your machines answered."}
             time.sleep(0.3)
+            t = self.incoming()
+            if t and t["clip"] == self.pb:
+                self.saw(self.pb); self.done(t)
+                return {"way": "nothing", "asked": False, "message": "Already on both"}
             theirs, new = self.incoming(), self.pb is not None and self.pb != self.seen
             way = {(0, 1): "get", (1, 0): "send", (1, 1): "ask", (0, 0): "nothing"}[(int(new), int(bool(theirs)))]
             asked = way == "ask"
@@ -116,11 +120,13 @@ class Stub(NullUI):
                 self.put(theirs)
             elif way == "send":
                 self.sends = {}
-                self.e.local_change_started()
-                if self.pb[0] == "text":
-                    self.e.clipboard_changed(self.pb[1])
-                else:
-                    self.e.clipboard_image(self.pb[1], "image/png", *png_size(self.pb[1]))
+                for again in (False, True):           # what arrived within 1.5 s looks like an echo to the core
+                    if again:
+                        if self.sends: break
+                        time.sleep(1.6)
+                    self.e.local_change_started()
+                    if self.pb[0] == "text": self.e.clipboard_changed(self.pb[1])
+                    else: self.e.clipboard_image(self.pb[1], "image/png", *png_size(self.pb[1]))
                 wait(lambda: self.sends and all(t.state != "active" for t in self.sends.values()), 10)
                 time.sleep(0.1)
                 self.saw(self.pb)
