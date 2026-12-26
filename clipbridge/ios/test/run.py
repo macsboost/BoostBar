@@ -12,6 +12,7 @@ otherwise this Mac's clipboard leaks into the phone and tests pass for the wrong
 in random order (human.py) on the real app; 4 the screens, by touch; 5 what iOS allows from Shortcuts. The results go to
 clipbridge/ios/test/results/<device>: results.csv, the person's story, screenshots and logs."""
 import argparse
+import base64
 import csv
 import http.server
 import json
@@ -78,9 +79,25 @@ def pcs_server(udid, port):
     threading.Thread(target=s.serve_forever, daemon=True).start()
 
 
+def show(folder, log):
+    """For GitHub: small pictures and the steps in the job's log, as the other workflows here do."""
+    print("\n".join(l[:300] for l in log.splitlines() if re.search(r"^\s+t = |error:|GATE", l))[-9000:])
+    try: names = {f["exportedFileName"]: f["suggestedHumanReadableName"] for t in json.load(open(os.path.join(folder, "manifest.json"))) for f in t["attachments"]}
+    except OSError: return
+    for f, name in sorted(names.items(), key=lambda x: x[1]):
+        p, name = os.path.join(folder, f), re.sub(r"_\d+_[0-9A-F-]{36}", "", name)
+        if f.endswith(".png"):
+            sh("sips", "-Z", "700", "-s", "format", "jpeg", "-s", "formatOptions", "45", p, "--out", p + ".jpg")
+            b = base64.b64encode(open(p + ".jpg", "rb").read()).decode()
+            print(f"IMG_BEGIN {name}\n" + "\n".join(b[i:i + 4000] for i in range(0, len(b), 4000)) + "\nIMG_END")
+        elif "tree" in name:
+            print(f"TREE {name}\n" + "\n".join(l[:180] for l in open(p, errors="replace").read().splitlines() if "label:" in l or "identifier:" in l)[:7000] + "\nTREE_END")
+
+
 def main():
     a = argparse.ArgumentParser()
     a.add_argument("--device", default="iPhone 17 Pro Max"); a.add_argument("--steps", type=int, default=150); a.add_argument("--seed", type=int)
+    a.add_argument("--show", action="store_true", help="print the pictures into the output, for GitHub")
     a.add_argument("--ios", help="the iOS version, for example 26.4 (Shortcuts can't run app actions in the 26.5 simulator)")
     a.add_argument("--skip-screens", action="store_true")
     o = a.parse_args()
@@ -118,6 +135,7 @@ def main():
                 log = r.stdout + r.stderr
                 open(os.path.join(out, name + ".log"), "w").write(log)
                 sh("xcrun", "xcresulttool", "export", "attachments", "--path", bundle, "--output-path", os.path.join(out, name))
+                if o.show: show(os.path.join(out, name), log)
                 found = [l.strip() for l in log.splitlines() if l.strip().startswith("GATE") or "error:" in l]
                 result(label + ("" if must else " (a report)"), r.returncode == 0, " | ".join(found)[:3000])
     data = sh("xcrun", "simctl", "get_app_container", udid, APP, "data").stdout.strip()

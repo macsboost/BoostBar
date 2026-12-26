@@ -1012,6 +1012,9 @@ class Engine:
                     loser = twin
                 else:
                     loser = s
+            elif twin is not None and twin.initiator and s.initiator:
+                pass    # both are ours: we reached it at two of its addresses. It decides (it closes the one it got
+                        # second). If both sides chose, each could close a different one, and neither link was left.
             elif twin is not None:
                 loser = s if init(twin) <= init(s) else twin
             lst.append(s)

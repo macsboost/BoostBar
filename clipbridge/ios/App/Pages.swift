@@ -124,7 +124,7 @@ struct PairPage: View {
                         .accessibilityIdentifier("address")
                     Button("Pair") { join() }.disabled(busy || code.isEmpty).accessibilityIdentifier("join")
                 } header: { Text("Type a code") } footer: {
-                    Text("On the computer: Add a Machine, Show a Code. The address is needed on Wi-Fi until Apple allows this app to search the network, for example 192.168.1.20.")
+                    Text("On the computer: Add a Machine, Show a Code. If it isn't found, type its address, for example 192.168.1.20.")
                 }
                 Section {
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 5), spacing: 8) {
@@ -137,7 +137,10 @@ struct PairPage: View {
             }
             .navigationTitle("Pair")
             .toolbar { Button("Done") { dismiss() } }
-            .onAppear { phone.startBluetooth(); phone.engine.openHold() }
+            .onAppear {
+                phone.startBluetooth(); phone.engine.openHold()
+                phone.lookAround { phone.engine.hold != nil }
+            }
             .onDisappear { phone.engine.closeHold(); number?.answer(false) }
         }
     }

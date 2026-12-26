@@ -1344,6 +1344,9 @@ final class Engine {
                 let me = prefersMeCentral(s.peerId)
                 let pref = { (x: Session) in x.initiator == me }
                 loser = Date().timeIntervalSince(twin.lastRecv) > 10 || (pref(s) && !pref(twin)) ? twin : s
+            } else if twin.initiator && s.initiator {
+                // Both are ours: we reached it at two of its addresses. It decides (it closes the one it got second). If
+                // both sides chose, each could close a different one, and then neither link was left.
             } else {
                 loser = initiatorId(twin) <= initiatorId(s) ? s : twin
             }

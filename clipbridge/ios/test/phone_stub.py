@@ -16,7 +16,7 @@ class Stub(NullUI):
         self.folder = folder
         self.pb, self.count = None, 0             # the clipboard: ("text", s) or ("picture", bytes)
         self.seen, self.seen_count, self.handled = None, None, None
-        self.lan = None
+        self.lan, self.lately = None, set()
         self.boot()
 
     def boot(self):
@@ -98,11 +98,12 @@ class Stub(NullUI):
                 up = len(self.greeted)
                 if up and first is None:
                     first = time.time()
-                if up == n or (first and time.time() - first > 0.7):
+                if up == n or (first and time.time() - first > (0.7 if self.lately <= self.greeted else 2)):
                     break
                 if time.time() - last > 1:
                     last = time.time(); self.call()
                 time.sleep(0.02)
+            self.lately = set(self.greeted)
             if not self.greeted:
                 return {"way": "nothing", "asked": False, "message": "None of your machines answered."}
             time.sleep(0.3)
@@ -140,6 +141,10 @@ class Stub(NullUI):
         elif d == "press": return self.press(m.get("choice"))
         elif d == "open": self.open()
         elif d == "leave": self.leave()
+        elif d == "knows":
+            a = self.e.store.get("addrs", {}) or {}
+            a[m["id"]] = {"lan": [m["address"]], "at": int(time.time())}
+            self.e.store.set("addrs", a); self.call()
         elif d == "age":
             if self.waiting: self.waiting["at"] -= m["secs"]
             if self.e.latest:

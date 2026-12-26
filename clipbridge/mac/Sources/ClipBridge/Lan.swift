@@ -352,6 +352,37 @@ final class Lan: Transport {
         }
     }
 
+    #if os(iOS)
+    private var askedAt: TimeInterval = 0
+    /// An iPhone app may neither send nor hear broadcasts without a permission Apple gives app by app, but it may send
+    /// to one address at a time. So the beacon goes to each address next to ours (at most the 254 that share its first
+    /// three numbers), and every ClipBridge there answers straight back (PROTOCOL.md section 3, answer straight back).
+    /// About 5 KB, spread over a second, and at most once in 10 s: used only while a machine is being looked for.
+    func askAround() {
+        let pkts = packets()
+        lock.lock()
+        let fd = udp, t = now(), ok = isOpen && fd >= 0 && !pkts.isEmpty && t - askedAt >= 10
+        if ok { askedAt = t }
+        let n = opened
+        lock.unlock()
+        guard ok else { return }
+        let mine = PortMap.localAddresses()
+        spawn {
+            for ip in mine.prefix(2) {
+                let p = ip.split(separator: ".")
+                guard p.count == 4 else { continue }
+                for h in 1...254 where String(h) != p[3] {
+                    guard self.current(n) else { return }
+                    var to = Lan.v4("\(p[0]).\(p[1]).\(p[2]).\(h)")
+                    for k in pkts { self.send(fd, k, &to) }
+                    if h % 8 == 0 { Thread.sleep(forTimeInterval: 0.03) }
+                }
+            }
+        }
+        engine.log(["what": "network", "note": "asked the addresses around \(mine.prefix(2).joined(separator: ", "))"])
+    }
+    #endif
+
     /// Our beacons sent straight back to a machine whose beacon we heard, to port 47866, at most once in 2 s per
     /// address. Reaches machines whose multicast doesn't: an Android phone's hotspot interface is hidden from its apps.
     private func answer(_ fd: Int32, _ from: sockaddr_storage, _ ip: String) {

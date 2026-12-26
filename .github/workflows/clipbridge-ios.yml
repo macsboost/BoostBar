@@ -43,7 +43,7 @@ jobs:
       - run: python3 -m venv /tmp/v && /tmp/v/bin/pip -q install cryptography
       - name: Tests
         env: { STEPS: "${{ inputs.steps || '150' }}", SEED: "${{ inputs.seed }}" }
-        run: /tmp/v/bin/python3 -u clipbridge/ios/test/run.py --device "${{ matrix.device }}" --ios "${{ matrix.ios }}" --steps "$STEPS" ${SEED:+--seed "$SEED"}
+        run: /tmp/v/bin/python3 -u clipbridge/ios/test/run.py --device "${{ matrix.device }}" --ios "${{ matrix.ios }}" --show --steps "$STEPS" ${SEED:+--seed "$SEED"}
       - uses: actions/upload-artifact@v4
         if: always()
         with:

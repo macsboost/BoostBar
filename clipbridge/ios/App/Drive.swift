@@ -77,6 +77,11 @@ enum Drive {
         case "leave":                               // the person goes to another app
             DispatchQueue.main.sync { p.leftFront() }
             Thread.sleep(forTimeInterval: 0.6)
+        case "knows":                               // where a member is: finding it is not what these tests test
+            var a = (p.engine.store.get("addrs") as? [String: Any]) ?? [:]
+            a[strv(m["id"])] = ["lan": [strv(m["address"])], "at": Int(Date().timeIntervalSince1970)] as [String: Any]
+            p.engine.store.set("addrs", a)
+            p.engine.callMembers()
         case "age": p.age(Double(intv(m["secs"])))
         case "state":
             return ["waiting": p.incoming() != nil, "result": p.lastResult,

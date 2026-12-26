@@ -125,6 +125,24 @@ final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUser
         engine.callMembers()
     }
 
+    /// Looks for machines without a link at the addresses around this phone: a little after the app comes on screen, then
+    /// less and less often. `always` is the pairing page, where the machine isn't known yet.
+    func lookAround(always: @escaping () -> Bool = { false }) {
+        spawn {
+            var gap: TimeInterval = 1.5
+            while true {
+                Thread.sleep(forTimeInterval: gap)
+                self.lock.lock(); let front = self.inFront, l = self.lan; self.lock.unlock()
+                let pairing = always()
+                guard front, let l else { return }
+                let missing = self.engine.members().contains { !self.engine.hasSession(strv($0["id"])) }
+                if !pairing && !missing { return }
+                l.askAround()
+                gap = pairing ? 10 : min(120, max(10, gap * 3))
+            }
+        }
+    }
+
     private func rest(_ why: String) {
         lock.lock(); let stay = inFront || busy > 0; let l = lan; lock.unlock()
         if stay { return }
@@ -135,6 +153,7 @@ final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUser
     func cameToFront() {
         lock.lock(); inFront = true; lock.unlock()
         wake("the app is on screen")
+        lookAround()
         if let i = incoming() { offer(i, "the app was opened") }    // arrived over Bluetooth while it was closed
     }
 
@@ -311,16 +330,18 @@ final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUser
     // MARK: links and sending, used by an action on a background thread
     private var greetedNow: Set<String> { lock.lock(); defer { lock.unlock() }; return greeted }
 
-    /// Waits until members are linked and have said hello: up to `secs` for the first, then a moment for the others.
-    /// Returns how many are linked.
+    /// Waits until members are linked and have said hello: up to `secs` for the first, then a moment for the others,
+    /// longer for those that were there the last time. Returns how many are linked.
     func waitForMembers(_ secs: TimeInterval) -> Int {
         let t0 = now(), all = engine.members().count
+        let lately = Set(kept.stringArray(forKey: "linkedLast") ?? [])
+        defer { kept.set(Array(greetedNow), forKey: "linkedLast") }
         var called = t0, first: TimeInterval?
         while now() - t0 < secs {
             let n = engine.members().filter { greetedNow.contains(strv($0["id"])) && engine.hasSession(strv($0["id"])) }.count
             if n > 0 && first == nil { first = now(); note("linked", String(format: "the first machine after %.0f ms", (now() - t0) * 1000)) }
             if n == all { return n }
-            if let f = first, now() - f > 0.7 { return n }
+            if let f = first, now() - f > (lately.isSubset(of: greetedNow) ? 0.7 : 2) { return n }
             if now() - called > 1 { called = now(); engine.callMembers() }
             Thread.sleep(forTimeInterval: 0.02)
         }

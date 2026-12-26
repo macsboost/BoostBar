@@ -170,7 +170,9 @@ After that every frame is `10 ‖ seal(k, n, payload)` with `n` counting from 1 
 `"J" ‖ JSON` (a control message) or `"C" ‖ transfer id (8) ‖ data` (a piece of a copy).
 
 If two members connect to each other at the same time on the same path, both keep the connection started by the
-member with the smaller id and close the other. On Bluetooth instead: an existing link not heard from for 10 s is
+member with the smaller id and close the other. When one member reached the other twice (at two of its addresses), only
+the member that was called closes one, the one it got second: if both chose, each could close a different one, leaving no
+link. On Bluetooth instead: an existing link not heard from for 10 s is
 replaced by the new one; otherwise the link made by the preferred central (above) stays, and between two made the
 same way the older one stays.
 

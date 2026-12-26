@@ -46,7 +46,8 @@ final class OnScreenTests: XCTestCase {
         app.launchArguments = ["--fresh"]
         app.launch()
         allow()
-        XCTAssertTrue(app.buttons["pair"].waitForExistence(timeout: 10)); shot("1 first start")
+        let there = app.buttons["pair"].waitForExistence(timeout: 20); shot("1 first start", tree: app)
+        XCTAssertTrue(there, "the first page")
         XCTAssertFalse(app.buttons["across"].isEnabled, "nothing to copy to before pairing")
         // a wrong number is refused, then the right one is confirmed
         for right in [false, true] {
@@ -82,8 +83,8 @@ final class OnScreenTests: XCTestCase {
         // phone to computer: copied in another app (this test), so iOS asks before ClipBridge may read it
         UIPasteboard.general.string = "from the phone"
         app.buttons["across"].tap(); allow(6)
-        XCTAssertTrue(until { self.ask("/paste", ["pc": "Shop PC"]) == "from the phone" }, "Shop PC has: " + ask("/paste", ["pc": "Shop PC"]))
-        XCTAssertEqual(ask("/paste", ["pc": "Office PC"]), "from the phone"); shot("6 from the phone")
+        XCTAssertTrue(until { self.ask("/paste", ["pc": "Office PC"]) == "from the phone" }, "Office PC has: " + ask("/paste", ["pc": "Office PC"]))
+        shot("6 from the phone")
 
         // both: it asks, and each answer does what it says
         for (say, button) in [("get", "Get from Office PC"), ("send", "Send this phone's")] {

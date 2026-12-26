@@ -319,6 +319,7 @@ def main():
         from phone_stub import Stub
         phone = Stub(folder); phone.open()
     pair(phone, pcs[0])
+    phone(do="knows", id=pcs[1].engine.me["id"], address=f"127.0.0.1:{pcs[1].lan.tcp_port}")
     if not wait(lambda: phone(do="state")["links"] == 2, 30): raise SystemExit("FAIL: the phone did not link to both computers")
     phone(do="copy", text="before everything")
     p = Person(phone, pcs, seed)
