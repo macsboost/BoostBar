@@ -27,6 +27,7 @@ extension Phone {
         let t0 = Date()
         begin("Copy Across, \(route)")
         defer { end() }
+        if bluetoothOn { engine.transports.forEach { $0.groupChanged() } }     // look for the members' Bluetooth now
         note("copy across", "\(route); the phone has \(mine.words); app process \(String(format: "%.1f", Date().timeIntervalSince(launched))) s old")
         func done(_ way: Way, _ message: String, _ clip: PhoneClip? = nil) -> Outcome {
             note("copy across", "\(way.rawValue): \(message) In \(Int(Date().timeIntervalSince(t0) * 1000)) ms")
@@ -34,7 +35,8 @@ extension Phone {
             return Outcome(way: way, message: message, clip: clip)
         }
         guard paired else { return done(.nothing, "Pair with a computer first, in ClipBridge.") }
-        let linked = await background { self.waitForMembers(5) }
+        // Wi-Fi answers in well under a second or not at all. Bluetooth, the helper, needs some seconds to find a machine.
+        let linked = await background { self.waitForMembers(self.bluetoothOn ? 10 : 5) }
         guard linked > 0 else { return done(.nothing, "None of your machines answered.") }
         await background { self.waitForIncoming(15) }
         let theirs = incoming()

@@ -173,6 +173,9 @@ final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUser
         rest("the action is done")
     }
 
+    /// Bluetooth helps where Wi-Fi keeps machines apart: pairing, text and pictures up to 4 MB. Nothing depends on it.
+    var bluetoothOn: Bool { lock.lock(); defer { lock.unlock() }; return ble?.canAdvertise ?? false }
+
     func startBluetooth() {
         lock.lock(); defer { lock.unlock() }
         if ble == nil { ble = Ble(engine: engine) }
