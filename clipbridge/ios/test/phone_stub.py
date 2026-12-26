@@ -1,0 +1,164 @@
+"""Stands in for the iPhone app: the same rules as Phone.swift and Across.swift on the Python core, answering the same
+commands as Drive.swift. It lets the random person be tried on any machine, without Xcode. It proves nothing about iOS."""
+import base64
+import hashlib
+import os
+import threading
+import time
+
+from pcs import C, Engine, Lan, NullUI, Store, png_size, shut, wait
+
+CATCH_UP = 120.0
+
+
+class Stub(NullUI):
+    def __init__(self, folder):
+        self.folder = folder
+        self.pb, self.count = None, 0             # the clipboard: ("text", s) or ("picture", bytes)
+        self.seen, self.seen_count, self.handled = None, None, None
+        self.lan = None
+        self.boot()
+
+    def boot(self):
+        """The app starts: only what it stored is left."""
+        self.waiting, self.coming, self.greeted, self.sends, self.busy, self.front = None, None, set(), {}, 0, False
+        self.e = Engine(Store(os.path.join(self.folder, "phone.json"), "iPhone", "ios"), self, self)
+        self.e.on_peer_up = lambda i: self.greeted.add(i)
+        self.e.on_peer_down = lambda i: self.greeted.discard(i)
+
+    def restart(self):
+        self.front = False; self.stop(); self.e.clip = None; self.boot(); self.open()
+
+    # links
+    def start(self):
+        if not self.lan:
+            self.lan = Lan(self.e)
+        self.call()
+
+    def call(self):
+        for m in self.e.members():
+            if not self.e.has_session(m["id"], "network"):
+                self.e._dial_where(m["id"])
+
+    def stop(self):
+        if self.front or self.busy or not self.lan:
+            return
+        lan, self.lan = self.lan, None
+        self.e.transports.remove(lan); shut(lan)
+        for ss in list(self.e.sessions.values()):
+            for s in list(ss):
+                s.close()
+
+    def open(self): self.front = True; self.start(); self.incoming() and self.offer(self.waiting)
+    def leave(self): self.front = False; self.stop()
+
+    # the core's clipboard
+    def will_write(self, meta, frm): self.coming = meta
+    def write_text(self, t): self.arrived(("text", t))
+    def write_rich(self, text, html, rtf): self.arrived(("text", text))
+    def write_image(self, data, mime): self.arrived(("picture", data))
+    def write_files(self, d): pass
+    def write_offer(self, m, d): pass
+
+    def arrived(self, clip):
+        meta = self.coming or self.e.latest["meta"]
+        self.coming = None
+        if meta["origin"] == self.e.me["id"] or meta["id"] == self.handled:
+            return
+        self.waiting = {"id": meta["id"], "at": meta["ts"] / 1000, "clip": clip, "from": self.e.name_of(meta["origin"])}
+        if not self.busy:
+            self.offer(self.waiting)
+
+    def incoming(self):
+        w = self.waiting
+        return w if w and w["id"] != self.handled and time.time() - w["at"] < CATCH_UP else None
+
+    def offer(self, w):
+        if self.pb is not None and self.seen_count != self.count:
+            return
+        self.put(w)
+
+    def set(self, clip): self.pb = clip; self.count += 1
+    def put(self, w): self.set(w["clip"]); self.saw(w["clip"]); self.done(w)
+    def saw(self, clip): self.seen, self.seen_count = clip, self.count
+    def done(self, w): self.handled = w["id"]; self.waiting = None
+
+    def transfer(self, t):
+        if t.direction == "send":
+            self.sends[t.id] = t
+
+    def press(self, choice):
+        self.busy += 1
+        try:
+            self.start()
+            n, t0 = len(self.e.members()), time.time()
+            first = None
+            last = t0
+            while time.time() - t0 < 5:
+                up = len(self.greeted)
+                if up and first is None:
+                    first = time.time()
+                if up == n or (first and time.time() - first > 0.7):
+                    break
+                if time.time() - last > 1:
+                    last = time.time(); self.call()
+                time.sleep(0.02)
+            if not self.greeted:
+                return {"way": "nothing", "asked": False, "message": "None of your machines answered."}
+            time.sleep(0.3)
+            theirs, new = self.incoming(), self.pb is not None and self.pb != self.seen
+            way = {(0, 1): "get", (1, 0): "send", (1, 1): "ask", (0, 0): "nothing"}[(int(new), int(bool(theirs)))]
+            asked = way == "ask"
+            if asked:
+                way = choice
+            if way == "get":
+                self.put(theirs)
+            elif way == "send":
+                self.sends = {}
+                self.e.local_change_started()
+                if self.pb[0] == "text":
+                    self.e.clipboard_changed(self.pb[1])
+                else:
+                    self.e.clipboard_image(self.pb[1], "image/png", *png_size(self.pb[1]))
+                wait(lambda: self.sends and all(t.state != "active" for t in self.sends.values()), 10)
+                time.sleep(0.1)
+                self.saw(self.pb)
+                if theirs:
+                    self.done(theirs)
+            return {"way": way, "asked": asked, "message": ""}
+        finally:
+            self.busy -= 1
+            self.stop()
+
+    def __call__(self, **m):
+        d = m["do"]
+        if d == "copy": self.set(("text", m["text"]))
+        elif d == "picture": self.set(("picture", base64.b64decode(m["data"])))
+        elif d == "paste":
+            if self.pb is None: return {"kind": "nothing"}
+            return {"kind": "text", "text": self.pb[1]} if self.pb[0] == "text" else {"kind": "picture", "sha": hashlib.sha256(self.pb[1]).hexdigest()}
+        elif d == "press": return self.press(m.get("choice"))
+        elif d == "open": self.open()
+        elif d == "leave": self.leave()
+        elif d == "age":
+            if self.waiting: self.waiting["at"] -= m["secs"]
+            if self.e.latest:
+                self.e.latest["meta"]["ts"] -= int(m["secs"] * 1000)
+                self.e.latest["at"] -= m["secs"]
+        elif d == "state":
+            return {"waiting": bool(self.incoming()), "links": len(self.greeted), "members": len(self.e.members())}
+        elif d == "pair":
+            host, port = m["address"].split(":")
+            r = {}
+            self._num, self._ev, self._pairing = "", threading.Event(), "looking"
+            def confirm(sas, peer):
+                self._num = sas; self._ev.wait(60); return self._yes
+            def go():
+                p = self.lan.dial((host, int(port)))
+                ok = self.e.join_with_pipe(p, C.invite_key(m["code"]), lambda s, x: None, confirm)
+                self._pairing, self._num = ("paired" if ok else "not paired"), ""
+            threading.Thread(target=go, daemon=True).start()
+        elif d == "pairing": return {"state": self._pairing, "number": self._num}
+        elif d == "match": self._yes = m["yes"]; self._ev.set()
+        elif d == "log": return {"lines": self.e.log_lines[-m["last"]:]}
+        return {"ok": True}

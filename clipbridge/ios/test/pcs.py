@@ -1,0 +1,128 @@
+"""Two pretend computers for the iPhone tests: the Python ClipBridge (clipbridge/linux, the reference) with a pretend
+clipboard. Real beacons, connections, pairing and encryption; nothing of this machine's own clipboard is touched."""
+import hashlib
+import os
+import sys
+import threading
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "..", "linux"))
+from clipbridge import crypto as C                # noqa: E402
+from clipbridge.engine import Engine, NullUI      # noqa: E402
+from clipbridge.lan import Lan                    # noqa: E402
+from clipbridge.store import Store                # noqa: E402
+
+
+class Clip:
+    """Like a real clipboard with ClipBridge's watcher on it: every change is reported, ClipBridge's own writes too."""
+    def __init__(self):
+        self.value, self.engine = None, None      # ("text", str) or ("picture", sha256)
+
+    def write_text(self, t):
+        self.value = ("text", t)
+        self.engine.local_change_started()
+        self.engine.clipboard_changed(t)
+
+    def write_image(self, data, mime):
+        self.value = ("picture", hashlib.sha256(data).hexdigest())
+        self.engine.local_change_started()
+        self.engine.clipboard_image(data, mime, *png_size(data))
+
+    def write_files(self, data): self.value = ("files", len(data))
+    def write_rich(self, text, html, rtf): self.value = ("text", text)
+    def write_offer(self, meta, manifest): self.value = ("files", len(manifest))
+
+
+def png_size(d):
+    return (int.from_bytes(d[16:20], "big"), int.from_bytes(d[20:24], "big")) if d[:4] == b"\x89PNG" else (1, 1)
+
+
+class UI(NullUI):
+    def __init__(self): self.sas, self.respond, self.auto = None, None, False
+
+    def join_request(self, peer, sas, respond):
+        self.sas, self.respond = sas, respond
+        if self.auto:
+            respond(True)
+
+
+def shut(lan):
+    """Closes a machine's network for good. Closing alone leaves a thread waiting in accept(), and with it the
+    listening socket, alive for one more connection."""
+    for x in lan.tcps + lan.udps:
+        try:
+            x.shutdown(2)
+        except OSError:
+            pass
+    lan.close()
+
+
+class PC:
+    def __init__(self, name, folder, platform="linux"):
+        self.name = name
+        self.clip, self.ui = Clip(), UI()
+        self.engine = Engine(Store(os.path.join(folder, name + ".json"), name, platform), self.clip, self.ui)
+        self.clip.engine = self.engine
+        self.lan = Lan(self.engine)
+
+    # what a person does
+    def copy_text(self, t):
+        self.engine.local_change_started()
+        self.clip.value = ("text", t)
+        self.engine.clipboard_changed(t)
+
+    def copy_picture(self, data):
+        self.engine.local_change_started()
+        self.clip.value = ("picture", hashlib.sha256(data).hexdigest())
+        self.engine.clipboard_image(data, "image/png", *png_size(data))
+
+    def paste(self): return self.clip.value
+
+    # what happens to a machine
+    @property
+    def awake(self): return self.lan is not None
+
+    def sleep(self):
+        lan, self.lan = self.lan, None
+        self.engine.transports.remove(lan)
+        shut(lan)
+        for ss in list(self.engine.sessions.values()):
+            for s in list(ss):
+                s.close()
+
+    def wake(self): self.lan = Lan(self.engine)
+
+    def age(self, secs):
+        """Time passes: the copy it holds gets older."""
+        lat = self.engine.latest
+        if lat:
+            lat["meta"]["ts"] -= int(secs * 1000)
+            lat["at"] -= secs
+
+    def linked_to(self, other): return self.engine.has_session(other.engine.me["id"])
+    def drop(self, name):
+        for m in self.engine.members():
+            if m["name"] == name:
+                self.engine.remove_member(m["id"])
+
+
+def wait(cond, secs=10.0, step=0.02):
+    end = time.time() + secs
+    while time.time() < end:
+        if cond():
+            return True
+        time.sleep(step)
+    return bool(cond())
+
+
+def two_pcs(folder):
+    """Office PC and Shop PC, paired with each other."""
+    a, b = PC("Office PC", folder, "windows"), PC("Shop PC", folder, "linux")
+    a.ui.auto = True
+    code = a.engine.start_invite()
+    got = b.engine.join(code, lambda sas, peer: None)
+    a.ui.auto = False
+    if got != "ok" or not wait(lambda: a.linked_to(b) and b.linked_to(a), 15):
+        raise SystemExit(f"the two pretend PCs did not pair with each other: {got}")
+    return a, b

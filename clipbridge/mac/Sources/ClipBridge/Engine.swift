@@ -296,7 +296,11 @@ final class Engine {
     private var wrote: [String: TimeInterval] = [:]
     private(set) var lastCopy: LastCopy?
     var bleRate: [String: Double] = [:]
+    #if os(iOS)
+    static let myOS = "ios"
+    #else
     static let myOS = "mac"
+    #endif
     var peerOS: [String: String] = [:]          // peer id -> "mac", "windows" or "linux", from its hello
     private var bleDev: [String: BleDial] = [:] // Bluetooth device we may connect to -> dialing state
     private var bleMemberDrop = Date.distantPast // 0.4.13: when a member's Bluetooth link last ended
@@ -473,12 +477,30 @@ final class Engine {
         transports.forEach { $0.groupChanged() }
     }
 
+    /// An iPhone app leaving the screen: iOS is about to suspend it, which leaves its links dead. Closed now, so the
+    /// members know at once, and made again by callMembers.
+    /// Network links only: iOS keeps Bluetooth links of a suspended app going.
+    func dropLinks(_ why: String) {
+        lock.lock(); let all = sessions.values.flatMap { $0 }.filter { $0.kind == "network" }; lock.unlock()
+        if !all.isEmpty { log(["what": "links closed", "note": why]) }
+        all.forEach { $0.close() }
+    }
+
+    /// Beacons now, and every member without a network link dialed at the addresses of its last `where` note.
+    /// Like nudge, without its once-in-10-seconds limit: for the moment an iPhone app is started to do one thing.
+    func callMembers() {
+        transports.compactMap { $0 as? Lan }.forEach { $0.callOut() }
+        for m in members() where !hasSession(strv(m["id"]), kind: "network") { dialWhere(strv(m["id"])) }
+    }
+
     // MARK: Bluetooth: who connects to whom
     /// Which side of a Bluetooth link to this member should do the connecting. A Mac can't ask for a faster
     /// connection and Windows can, so a Mac lets a Windows or Linux machine connect to it; otherwise the member
     /// with the smaller id connects.
     func prefersMeCentral(_ mid: String) -> Bool {
         if roleFixed(mid), let o = roleOverride[mid] { return o.central == meId }
+        // An iPhone always connects: while its app is in the background only Apple devices can see it advertise.
+        if Engine.myOS == "ios" { return true }
         let po = osOf(mid)
         if Engine.myOS != "mac" && po == "mac" { return true }
         if Engine.myOS == "mac", let po = po, po != "mac" { return false }
@@ -1253,7 +1275,9 @@ final class Engine {
     }
 
     /// Finds the inviting machine on every transport and joins. Returns "ok", "not found" or "failed".
-    func join(code: String, timeout: TimeInterval = 10, onSas: (String, [String: Any]) -> Void) -> String {
+    /// `confirm` as in joinWithPipe.
+    func join(code: String, timeout: TimeInterval = 10, onSas: (String, [String: Any]) -> Void,
+              confirm: ((String, [String: Any]) -> Bool)? = nil) -> String {
         let ikey = C.inviteKey(code)
         let found = DispatchSemaphore(value: 0)
         let l = NSLock()
@@ -1271,7 +1295,7 @@ final class Engine {
         _ = found.wait(timeout: .now() + timeout + 1)
         l.lock(); let pipe = winner; l.unlock()
         guard let p = pipe else { return "not found" }
-        return joinWithPipe(p, ikey: ikey, onSas: onSas) ? "ok" : "failed"
+        return joinWithPipe(p, ikey: ikey, onSas: onSas, confirm: confirm) ? "ok" : "failed"
     }
 
     // MARK: sessions
@@ -2816,6 +2840,17 @@ final class Engine {
     }
 
     func logSnapshot() -> [[String: Any]] { lock.lock(); defer { lock.unlock() }; return logLines }
+
+    #if targetEnvironment(simulator)
+    /// For the iPhone's tests: time passes, so the copy held here gets older.
+    func age(_ secs: TimeInterval) {
+        lock.lock(); defer { lock.unlock() }
+        guard var l = latest else { return }
+        l.meta["ts"] = intv(l.meta["ts"]) - Int(secs * 1000)
+        l.at -= secs
+        latest = l
+    }
+    #endif
 }
 
 /// How fast a Bluetooth link is running, from the round trip of a small message (about one connection interval:

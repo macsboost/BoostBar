@@ -73,6 +73,7 @@ enum PortMap {
     }
 
     static func defaultGateway() -> String? {
+        #if os(macOS)
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/sbin/route")
         p.arguments = ["-n", "get", "default"]
@@ -82,6 +83,9 @@ enum PortMap {
         p.waitUntilExit()
         let s = String(data: o.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
         return firstMatch(s, #"gateway:\s*([\d.]+)"#)
+        #else
+        return nil              // an iPhone runs no other programs, and doesn't ask the router for a port
+        #endif
     }
 
     static func firstMatch(_ s: String, _ pattern: String) -> String? {

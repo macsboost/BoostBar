@@ -1,0 +1,133 @@
+#!/usr/bin/env python3
+"""The iPhone tests, on a Mac with Xcode. From the repository's folder:
+
+    python3 -m pip install cryptography
+    python3 clipbridge/ios/test/run.py                               iPhone 17 Pro Max, everything
+    python3 clipbridge/ios/test/run.py --device "iPhone SE (3rd generation)" --steps 300 --seed 7
+
+Quit BoostBar and ClipBridge on this Mac first, and in Simulator turn off Edit, Automatically Sync Pasteboard:
+otherwise this Mac's clipboard leaks into the phone and tests pass for the wrong reason.
+
+1 builds the app; 2 its self-test (shared test messages, the core, what a press does); 3 a person copying and pasting
+in random order (human.py) on the real app; 4 the screens, by touch; 5 what iOS allows from Shortcuts. The results go to
+clipbridge/ios/test/results/<device>: results.csv, the person's story, screenshots and logs."""
+import argparse
+import csv
+import http.server
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import urllib.parse
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+IOS = os.path.dirname(HERE)
+APP = "com.macsboost.clipbridge"
+RESULTS = []
+
+
+def sh(*a, **k): return subprocess.run([str(x) for x in a], text=True, capture_output=True, **k)
+
+
+def result(test, ok, note=""):
+    RESULTS.append((test, "PASS" if ok else "FAIL", note))
+    print(f"{'PASS' if ok else 'FAIL'}  {test}" + (f": {note}" if note else ""), flush=True)
+
+
+def simulator(name):
+    """The device's id, on the newest iOS here; made if there is none."""
+    runtimes = [r for r in json.loads(sh("xcrun", "simctl", "list", "-j", "runtimes").stdout)["runtimes"] if r["isAvailable"] and "iOS" in r["name"]]
+    if not runtimes: raise SystemExit("No iOS simulator is installed: Xcode, Settings, Components.")
+    rt = max(runtimes, key=lambda r: [int(x) for x in r["version"].split(".")])
+    for d in json.loads(sh("xcrun", "simctl", "list", "-j", "devices").stdout)["devices"].get(rt["identifier"], []):
+        if d["name"] == name and d["isAvailable"]: return d["udid"], rt["version"]
+    r = sh("xcrun", "simctl", "create", name, name, rt["identifier"])
+    if r.returncode: raise SystemExit(f"No {name} on iOS {rt['version']}: {r.stderr.strip()}")
+    return r.stdout.strip(), rt["version"]
+
+
+def pcs_server(udid, port):
+    """The two pretend PCs, worked over HTTP by the on-screen tests."""
+    from pcs import two_pcs
+    pair = {p.name: p for p in two_pcs(tempfile.mkdtemp(prefix="cb-screen-"))}
+    office = pair["Office PC"]
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a): pass
+        def do_GET(self):
+            u = urllib.parse.urlparse(self.path)
+            q = {k: v[0] for k, v in urllib.parse.parse_qs(u.query).items()}
+            pc = pair.get(q.get("pc", ""), office)
+            out = "ok"
+            if u.path == "/copy": pc.copy_text(q["text"])
+            elif u.path == "/paste": out = str((pc.paste() or ("", ""))[1])
+            elif u.path == "/code":
+                office.ui.sas = None
+                out = f"{office.engine.start_invite()} 127.0.0.1:{office.lan.tcp_port}"
+            elif u.path == "/number": out = office.ui.sas or ""
+            elif u.path == "/yes": office.ui.respond(True)
+            elif u.path == "/no": office.ui.respond(False)
+            elif u.path == "/phone": out = sh("xcrun", "simctl", "pbpaste", udid).stdout
+            b = out.encode()
+            self.send_response(200); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+    s = http.server.ThreadingHTTPServer(("127.0.0.1", port), H)
+    threading.Thread(target=s.serve_forever, daemon=True).start()
+
+
+def main():
+    a = argparse.ArgumentParser()
+    a.add_argument("--device", default="iPhone 17 Pro Max"); a.add_argument("--steps", type=int, default=150); a.add_argument("--seed", type=int)
+    a.add_argument("--skip-screens", action="store_true")
+    o = a.parse_args()
+    out = os.path.join(HERE, "results", re.sub(r"[^A-Za-z0-9]+", "-", o.device).strip("-"))
+    shutil.rmtree(out, ignore_errors=True); os.makedirs(out)
+    udid, ios = simulator(o.device)
+    print(sh("xcodebuild", "-version").stdout.replace("\n", " "), f"| {o.device}, iOS {ios}, {udid}", flush=True)
+    sh("xcrun", "simctl", "boot", udid); sh("xcrun", "simctl", "bootstatus", udid, "-b")
+    build = os.path.join(IOS, "build")
+    base = ["xcodebuild", "-project", os.path.join(IOS, "ClipBridge.xcodeproj"), "-scheme", "ClipBridge", "-destination", f"id={udid}", "-derivedDataPath", build]
+    r = sh(*base, "build-for-testing")
+    open(os.path.join(out, "build.log"), "w").write(r.stdout + r.stderr)
+    errs = sorted(set(l for l in (r.stdout + r.stderr).splitlines() if "error:" in l))
+    result("builds", r.returncode == 0, " | ".join(errs[:40]))
+    if r.returncode == 0:
+        sh("xcrun", "simctl", "install", udid, os.path.join(build, "Build/Products/Debug-iphonesimulator/ClipBridge.app"))
+        try: r = sh("xcrun", "simctl", "launch", "--console-pty", "--terminate-running-process", udid, APP, "--selftest", timeout=240); t = r.stdout
+        except subprocess.TimeoutExpired as e: t = (e.stdout or b"").decode() + "\ntimed out"
+        open(os.path.join(out, "selftest.txt"), "w").write(t)
+        result("self-test on the phone", "SELFTEST PASSED" in t, " | ".join(l.strip() for l in t.splitlines() if l.startswith(("PASS", "FAIL", "timed"))) or t[-300:])
+
+        sh("xcrun", "simctl", "launch", "--terminate-running-process", udid, APP, "--fresh", "--drive", "47911")
+        cmd = [sys.executable, os.path.join(HERE, "human.py"), "--drive", "47911", "--device", udid, "--steps", str(o.steps), "--story", os.path.join(out, "person.txt")]
+        r = sh(*cmd, *(["--seed", str(o.seed)] if o.seed is not None else []))
+        open(os.path.join(out, "human.log"), "w").write(r.stdout + r.stderr)
+        result("a person copying and pasting in random order", r.returncode == 0, (r.stdout.strip().splitlines() or [""])[-1] if r.returncode == 0 else (r.stdout + r.stderr)[-6000:])
+        sh("xcrun", "simctl", "terminate", udid, APP)
+
+        if not o.skip_screens:
+            pcs_server(udid, 47912)
+            for name, label, must in (("test1_pairAndCopyBothWays", "pairing and copying by touch", True), ("test2_gate", "what iOS allows from Shortcuts", False)):
+                bundle = os.path.join(out, name + ".xcresult")
+                r = sh(*base, "test-without-building", "-resultBundlePath", bundle, f"-only-testing:UITests/OnScreenTests/{name}",
+                       env={**os.environ, "TEST_RUNNER_CB_PCS": "http://127.0.0.1:47912"})
+                log = r.stdout + r.stderr
+                open(os.path.join(out, name + ".log"), "w").write(log)
+                sh("xcrun", "xcresulttool", "export", "attachments", "--path", bundle, "--output-path", os.path.join(out, name))
+                found = [l.strip() for l in log.splitlines() if l.strip().startswith("GATE") or "error:" in l]
+                result(label + ("" if must else " (a report)"), r.returncode == 0, " | ".join(found)[:3000])
+    data = sh("xcrun", "simctl", "get_app_container", udid, APP, "data").stdout.strip()
+    log = os.path.join(data, "Library/Application Support/ClipBridge/log.jsonl")
+    if data and os.path.exists(log): shutil.copy(log, os.path.join(out, "phone-log.jsonl"))
+    with open(os.path.join(out, "results.csv"), "w", newline="") as f:
+        csv.writer(f).writerows([("test", "result", "note"), *RESULTS])
+    bad = [t for t, r, _ in RESULTS if r == "FAIL"]
+    print(f"{len(RESULTS) - len(bad)} passed, {len(bad)} failed. Results: {out}")
+    raise SystemExit(1 if bad else 0)
+
+
+if __name__ == "__main__":
+    main()

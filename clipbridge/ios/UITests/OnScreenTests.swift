@@ -1,0 +1,135 @@
+// What a person sees and touches, with the two pretend PCs of test/run.py on the other side. run.py starts these and
+// answers at CB_PCS: /copy /paste /code /number /yes /no /phone (what the phone's clipboard holds, read from outside).
+import XCTest
+
+final class OnScreenTests: XCTestCase {
+    private let app = XCUIApplication()
+    private let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+    private var pcs: String { ProcessInfo.processInfo.environment["CB_PCS"] ?? "http://127.0.0.1:47912" }
+
+    override func setUp() { continueAfterFailure = false }
+
+    private func ask(_ path: String, _ q: [String: String] = [:]) -> String {
+        var c = URLComponents(string: pcs + path)!
+        if !q.isEmpty { c.queryItems = q.map { URLQueryItem(name: $0.key, value: $0.value) } }
+        let done = expectation(description: path)
+        var out = ""
+        URLSession.shared.dataTask(with: c.url!) { d, _, e in out = d.map { String(decoding: $0, as: UTF8.self) } ?? "no answer: \(e!)"; done.fulfill() }.resume()
+        wait(for: [done], timeout: 30)
+        return out
+    }
+
+    private func until(_ secs: TimeInterval = 15, _ f: () -> Bool) -> Bool {
+        let end = Date().addingTimeInterval(secs)
+        while Date() < end { if f() { return true }; Thread.sleep(forTimeInterval: 0.2) }
+        return f()
+    }
+
+    private func shot(_ name: String, tree: XCUIApplication? = nil) {
+        let a = XCTAttachment(screenshot: XCUIScreen.main.screenshot()); a.name = name; a.lifetime = .keepAlways; add(a)
+        if let t = tree { let b = XCTAttachment(string: t.debugDescription); b.name = name + "-tree"; b.lifetime = .keepAlways; add(b) }
+    }
+
+    /// iOS's own questions: paste, local network, Bluetooth, notifications.
+    private func allow(_ secs: TimeInterval = 2) {
+        let end = Date().addingTimeInterval(secs)
+        while Date() < end {
+            for b in ["Allow Paste", "Allow", "OK"] where springboard.buttons[b].exists { springboard.buttons[b].tap(); return }
+            for b in ["Allow Paste"] where app.buttons[b].exists { app.buttons[b].tap(); return }
+            Thread.sleep(forTimeInterval: 0.2)
+        }
+    }
+
+    private func text(_ id: String) -> String { app.staticTexts[id].exists ? app.staticTexts[id].label : "" }
+
+    func test1_pairAndCopyBothWays() {
+        app.launchArguments = ["--fresh"]
+        app.launch()
+        allow()
+        XCTAssertTrue(app.buttons["pair"].waitForExistence(timeout: 10)); shot("1 first start")
+        XCTAssertFalse(app.buttons["across"].isEnabled, "nothing to copy to before pairing")
+        // a wrong number is refused, then the right one is confirmed
+        for right in [false, true] {
+            if !app.textFields["code"].exists { app.buttons["pair"].tap() }
+            allow(1)
+            let code = ask("/code").split(separator: " ").map(String.init)
+            let f = app.textFields["code"]; XCTAssertTrue(f.waitForExistence(timeout: 5)); f.tap()
+            f.typeText(code[0])
+            let a = app.textFields["address"]
+            if (a.value as? String)?.contains(":") != true { a.tap(); a.typeText(code[1]) }
+            shot("2 the code is typed")
+            app.buttons["join"].tap()
+            allow(1)
+            XCTAssertTrue(app.staticTexts["number"].waitForExistence(timeout: 15), text("pairstate"))
+            XCTAssertEqual(text("number"), ask("/number"), "the two numbers"); shot("3 the number")
+            if right { app.buttons["match"].tap(); _ = ask("/yes") } else {
+                app.buttons["nomatch"].tap(); _ = ask("/no")
+                XCTAssertTrue(until { self.text("pairstate").contains("Not paired") }, text("pairstate"))
+                f.tap(); f.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 40))
+            }
+        }
+        XCTAssertTrue(until { self.text("pairstate").hasPrefix("Paired with") }, text("pairstate"))
+        allow(); shot("4 paired")
+        app.buttons["Done"].tap()
+        XCTAssertTrue(until { self.app.buttons["across"].isEnabled })
+
+        // computer to phone: ClipBridge is on screen, so it arrives by itself (the phone's clipboard is empty or known)
+        _ = ask("/copy", ["pc": "Office PC", "text": "from the office"])
+        let came = until(6) { self.ask("/phone") == "from the office" }
+        if !came { app.buttons["across"].tap(); allow(); if app.buttons["Get from Office PC"].waitForExistence(timeout: 6) { app.buttons["Get from Office PC"].tap() } }
+        XCTAssertTrue(until { self.ask("/phone") == "from the office" }, "the phone has: " + ask("/phone")); shot("5 from the computer")
+
+        // phone to computer: copied in another app (this test), so iOS asks before ClipBridge may read it
+        UIPasteboard.general.string = "from the phone"
+        app.buttons["across"].tap(); allow(6)
+        XCTAssertTrue(until { self.ask("/paste", ["pc": "Shop PC"]) == "from the phone" }, "Shop PC has: " + ask("/paste", ["pc": "Shop PC"]))
+        XCTAssertEqual(ask("/paste", ["pc": "Office PC"]), "from the phone"); shot("6 from the phone")
+
+        // both: it asks, and each answer does what it says
+        for (say, button) in [("get", "Get from Office PC"), ("send", "Send this phone's")] {
+            UIPasteboard.general.string = "mine, \(say)"
+            _ = ask("/copy", ["pc": "Office PC", "text": "theirs, \(say)"])
+            Thread.sleep(forTimeInterval: 1.5)
+            XCTAssertEqual(ask("/phone"), "mine, \(say)", "a copy on the phone was wiped out without asking")
+            app.buttons["across"].tap(); allow(6)
+            XCTAssertTrue(app.buttons[button].waitForExistence(timeout: 10)); shot("7 which one, \(say)")
+            app.buttons[button].tap()
+            let want = say == "get" ? "theirs, get" : "mine, send"
+            XCTAssertTrue(until { self.ask("/phone") == want && self.ask("/paste", ["pc": "Office PC"]) == want },
+                          "phone: \(ask("/phone")), Office PC: \(ask("/paste", ["pc": "Office PC"]))")
+        }
+    }
+
+    /// The gate: what iOS lets the actions do while another app is on screen. Reports; it fails only if it can't look.
+    func test2_gate() {
+        app.launchArguments = []
+        app.launch(); allow()
+        XCTAssertTrue(until { self.app.buttons["across"].isEnabled }, "not paired: test1 comes first")
+        let shortcuts = XCUIApplication(bundleIdentifier: "com.apple.shortcuts")
+        shortcuts.launch()
+        for b in ["Continue", "Not Now", "Get Started"] where shortcuts.buttons[b].waitForExistence(timeout: 3) { shortcuts.buttons[b].tap() }
+        Thread.sleep(forTimeInterval: 3); shot("gate 1 Shortcuts", tree: shortcuts)
+        _ = ask("/copy", ["pc": "Office PC", "text": "for the gate"])
+        for name in ["ClipBridge Test", "ClipBridge"] {
+            let e = shortcuts.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", name)).firstMatch
+            if e.exists && e.isHittable { e.tap(); break }
+        }
+        Thread.sleep(forTimeInterval: 2); shot("gate 2 our actions", tree: shortcuts)
+        let run = shortcuts.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Copy Across'")).firstMatch
+        if run.exists { run.tap() } else { print("GATE the Copy Across action is not listed in Shortcuts") }
+        allow(6); Thread.sleep(forTimeInterval: 4); shot("gate 3 after running it", tree: shortcuts)
+        print("GATE Shortcuts on screen: \(shortcuts.state == .runningForeground); the phone's clipboard: \(ask("/phone"))")
+
+        let settings = XCUIApplication(bundleIdentifier: "com.apple.Preferences")
+        settings.launch(); Thread.sleep(forTimeInterval: 2)
+        let row = settings.descendants(matching: .any).matching(NSPredicate(format: "label == 'Action Button'")).firstMatch
+        for _ in 0..<4 where !row.exists { settings.swipeUp() }
+        print("GATE Settings has an Action Button page: \(row.exists); this model has the button: \(hasActionButton)")
+        if row.exists { row.tap(); Thread.sleep(forTimeInterval: 3); shot("gate 4 Action Button settings", tree: settings) }
+    }
+
+    private var hasActionButton: Bool {
+        if #available(iOS 16.0, *) { return XCUIDevice.shared.hasHardwareButton(.action) }
+        return false
+    }
+}

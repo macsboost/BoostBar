@@ -1,0 +1,50 @@
+name: ClipBridge for iPhone
+
+# Builds the iPhone app and runs its tests in the simulator (clipbridge/ios/test/run.py) on phones with and without the
+# Action button. Nothing is signed for a phone or released here.
+on:
+  workflow_dispatch:
+    inputs:
+      steps: { description: "How many things the random person does", default: "300" }
+      seed: { description: "Repeat a run: its seed", default: "" }
+  pull_request:
+    paths: ["clipbridge/ios/**", "clipbridge/mac/Sources/**", "clipbridge/linux/clipbridge/**", ".github/workflows/clipbridge-ios.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: clipbridge-ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  person:
+    # the random person with a stand-in phone: checks the test and the rules, without Xcode
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get install -y -q python3-cryptography
+      - run: cd clipbridge/ios/test && for s in 1 2 3; do /usr/bin/python3 human.py --seed $s --steps 150; done
+
+  simulator:
+    runs-on: macos-26
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        device: ["iPhone 17 Pro Max", "iPhone 16e", "iPhone 15"]     # the last has no Action button
+    steps:
+      - uses: actions/checkout@v4
+      - name: Xcode and simulators
+        run: xcodebuild -version && xcrun simctl list runtimes && xcrun simctl list devicetypes | grep iPhone | tail -20
+      - run: python3 -m venv /tmp/v && /tmp/v/bin/pip -q install cryptography
+      - name: Tests
+        env: { STEPS: "${{ inputs.steps || '150' }}", SEED: "${{ inputs.seed }}" }
+        run: /tmp/v/bin/python3 -u clipbridge/ios/test/run.py --device "${{ matrix.device }}" --steps "$STEPS" ${SEED:+--seed "$SEED"}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: clipbridge-ios-${{ matrix.device }}
+          path: |
+            clipbridge/ios/test/results
+            !clipbridge/ios/test/results/**/*.xcresult

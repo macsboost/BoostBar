@@ -1,0 +1,405 @@
+// The iPhone around ClipBridge's core: it starts and stops with the screen, holds what other machines send, and
+// remembers what it last saw on the clipboard. The core itself is the Mac's (clipbridge/mac/Sources/ClipBridge).
+import CoreBluetooth
+import ImageIO
+import UIKit
+import UserNotifications
+
+/// What a clipboard holds, as far as ClipBridge cares.
+enum PhoneClip {
+    case text(String)
+    case picture(Data, mime: String, width: Int, height: Int)
+    case other(String)              // something this test app doesn't carry: says what
+    case nothing
+
+    /// Tells one content from another. The content itself is never kept.
+    var key: String? {
+        switch self {
+        case .text(let s): return "t:" + C.hex(C.sha256(Data(s.utf8)))
+        case .picture(let d, _, _, _): return "p:" + C.hex(C.sha256(d))
+        default: return nil
+        }
+    }
+    /// A picture shrunk to 16 x 16 grays. The clipboard may hand a picture back as other bytes, and photos from one
+    /// camera all have the same size in pixels, so neither its bytes nor its size tells whether it is the same picture.
+    var look: Data? {
+        guard case .picture(let d, _, _, _) = self, let s = CGImageSourceCreateWithData(d as CFData, nil),
+              let i = CGImageSourceCreateThumbnailAtIndex(s, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true,
+                  kCGImageSourceThumbnailMaxPixelSize: 128, kCGImageSourceCreateThumbnailWithTransform: true] as CFDictionary) else { return nil }
+        var px = [UInt8](repeating: 0, count: 256)
+        let ok = px.withUnsafeMutableBytes { b -> Bool in
+            guard let c = CGContext(data: b.baseAddress, width: 16, height: 16, bitsPerComponent: 8, bytesPerRow: 16,
+                                    space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return false }
+            c.interpolationQuality = .medium
+            c.draw(i, in: CGRect(x: 0, y: 0, width: 16, height: 16))
+            return true
+        }
+        return ok ? Data(px) : nil
+    }
+
+    static func alike(_ a: Data, _ b: Data) -> Bool {
+        a.count == b.count && zip(a, b).reduce(0) { $0 + abs(Int($1.0) - Int($1.1)) } < 3 * a.count
+    }
+
+    var words: String {
+        switch self {
+        case .text(let s): return "text, \(s.count) characters"
+        case .picture(let d, let m, let w, let h): return "picture, \(w) x \(h), \(m), \(d.count) bytes"
+        case .other(let s): return s
+        case .nothing: return "nothing readable"
+        }
+    }
+}
+
+/// A copy made on another machine, waiting to be used.
+struct Incoming { let id: String, from: String, at: TimeInterval, clip: PhoneClip }
+
+final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUserNotificationCenterDelegate {
+    static let shared = Phone()
+
+    let engine: Engine
+    private var lan: Lan?
+    private var ble: Ble?
+    private let lock = NSRecursiveLock()
+    private var incomingNow: Incoming?
+    private var coming: (id: String, origin: String, ts: TimeInterval, from: String)?
+    private var greeted = Set<String>()             // members whose hello has been taken in on a link that is up
+    private var sends: [String: Transfer] = [:]
+    private var busy = 0                            // actions running
+    private(set) var inFront = false
+    let launched = Date()
+
+    @Published var lines: [String] = []             // the log, for the page
+    @Published var lastResult = ""
+    @Published var tick = 0                         // moves when members or links change
+
+    static let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0"
+
+    override private init() {
+        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("ClipBridge")
+        if ProcessInfo.processInfo.arguments.contains("--fresh") {      // the tests start from nothing
+            try? FileManager.default.removeItem(at: dir)
+            for k in ["seenKey", "seenLook", "seenCount", "handled"] { UserDefaults.standard.removeObject(forKey: k) }
+        }
+        engine = Engine(store: Store(dir: dir, name: UIDevice.current.name, platform: "ios"), clip: nil, ui: nil)
+        super.init()
+        engine.logURL = dir.appendingPathComponent("log.jsonl")
+        trimLog(engine.logURL!)
+        engine.clip = self
+        engine.ui = self
+        engine.onPeerUp = { [weak self] id in self?.lock.lock(); self?.greeted.insert(id); self?.lock.unlock() }
+        engine.onPeerDown = { [weak self] id in self?.lock.lock(); self?.greeted.remove(id); self?.lock.unlock() }
+        UNUserNotificationCenter.current().delegate = self
+        note("started", "ClipBridge \(Phone.version), iOS \(UIDevice.current.systemVersion), \(Phone.model)")
+        if paired && CBManager.authorization == .allowedAlways { startBluetooth() }
+    }
+
+    static var model: String {
+        if let sim = ProcessInfo.processInfo.environment["SIMULATOR_MODEL_IDENTIFIER"] { return sim + " simulator" }
+        var u = utsname(); uname(&u)
+        return withUnsafePointer(to: &u.machine) { $0.withMemoryRebound(to: CChar.self, capacity: 256) { String(cString: $0) } }
+    }
+
+    private func trimLog(_ u: URL) {
+        let n = ((try? FileManager.default.attributesOfItem(atPath: u.path))?[.size] as? Int) ?? 0
+        if n > 2_000_000 { try? FileManager.default.removeItem(at: u) }
+    }
+
+    var paired: Bool { !engine.members().isEmpty }
+    func note(_ what: String, _ text: String) { engine.log(["what": what, "note": text]) }
+
+    // MARK: with the screen
+    /// Sockets open and the members called. Safe to call again.
+    func wake(_ why: String) {
+        lock.lock()
+        if let l = lan { l.start() } else { lan = Lan(engine: engine) }
+        lock.unlock()
+        note("awake", why)
+        engine.callMembers()
+    }
+
+    private func rest(_ why: String) {
+        lock.lock(); let stay = inFront || busy > 0; let l = lan; lock.unlock()
+        if stay { return }
+        engine.dropLinks(why)
+        l?.stop()
+    }
+
+    func cameToFront() {
+        lock.lock(); inFront = true; lock.unlock()
+        wake("the app is on screen")
+        if let i = incoming() { offer(i, "the app was opened") }    // arrived over Bluetooth while it was closed
+    }
+
+    func leftFront() {
+        lock.lock(); inFront = false; lock.unlock()
+        var task = UIBackgroundTaskIdentifier.invalid
+        task = UIApplication.shared.beginBackgroundTask { UIApplication.shared.endBackgroundTask(task) }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) {
+            self.rest("the app left the screen")
+            DispatchQueue.main.async { UIApplication.shared.endBackgroundTask(task) }
+        }
+    }
+
+    func begin(_ why: String) { lock.lock(); busy += 1; lock.unlock(); wake(why) }
+    func end() {
+        lock.lock(); busy -= 1; lock.unlock()
+        rest("the action is done")
+    }
+
+    func startBluetooth() {
+        lock.lock(); defer { lock.unlock() }
+        if ble == nil { ble = Ble(engine: engine) }
+    }
+
+    func allowNotices() { UNUserNotificationCenter.current().requestAuthorization(options: [.alert]) { ok, _ in self.note("notices", ok ? "allowed" : "not allowed") } }
+
+    // MARK: what the clipboard last held
+    private let kept = UserDefaults.standard
+
+    /// Whether this is what ClipBridge last saw on, or put on, the clipboard.
+    func isOld(_ c: PhoneClip) -> Bool {
+        guard let k = c.key else { return true }                    // nothing to send
+        if k == kept.string(forKey: "seenKey") { return true }
+        if let a = c.look, let b = kept.data(forKey: "seenLook") { return PhoneClip.alike(a, b) }
+        return false
+    }
+
+    func seen(_ c: PhoneClip) {
+        guard let k = c.key else { return }
+        kept.set(k, forKey: "seenKey"); kept.set(c.look, forKey: "seenLook")
+        kept.set(onMain { UIPasteboard.general.changeCount }, forKey: "seenCount")
+    }
+
+    /// Whether something was copied on the phone since ClipBridge last looked. iOS tells this without the paste
+    /// question. An empty clipboard has nothing to lose.
+    func touched() -> Bool {
+        onMain {
+            let pb = UIPasteboard.general
+            return pb.numberOfItems > 0 && (self.kept.object(forKey: "seenCount") as? Int) != pb.changeCount
+        }
+    }
+
+    func handled(_ i: Incoming) {
+        kept.set(i.id, forKey: "handled")
+        lock.lock(); if incomingNow?.id == i.id { incomingNow = nil }; lock.unlock()
+    }
+
+    /// A copy from another machine that hasn't been used yet and is under 2 minutes old.
+    func incoming() -> Incoming? {
+        lock.lock(); defer { lock.unlock() }
+        guard let i = incomingNow, i.id != kept.string(forKey: "handled"), now() - i.at < Limits.catchUp else { return nil }
+        return i
+    }
+
+    // MARK: ClipboardWriter: a copy from another machine, on a background thread
+    func willWrite(_ meta: [String: Any], from: String) {
+        coming = (strv(meta["id"]), strv(meta["origin"]), Double(intv(meta["ts"])) / 1000, from)
+    }
+    func writeText(_ s: String) { arrived(.text(s)) }
+    func writeRich(_ r: RichText) { arrived(.text(r.text)) }
+    func writeImage(_ data: Data, mime: String) {
+        let (w, h) = Phone.pixels(data)
+        arrived(.picture(data, mime: mime, width: w, height: h))
+    }
+    func writeFiles(_ bundle: Data) { arrived(.other("files, which this test app doesn't take yet")) }
+    func writeOffer(_ meta: [String: Any], _ manifest: Data) { arrived(.other("files, which this test app doesn't take yet")) }
+
+    private func arrived(_ clip: PhoneClip) {
+        guard let c = coming else { return }
+        coming = nil
+        // After a restart a machine sends its newest copy again: this phone's own, or one already used.
+        if c.origin == engine.meId || c.id == kept.string(forKey: "handled") { return }
+        let i = Incoming(id: c.id, from: c.from, at: c.ts, clip: clip)
+        lock.lock(); incomingNow = i; let front = inFront, acting = busy > 0; lock.unlock()
+        note("arrived", "\(clip.words), from \(c.from), copied \(String(format: "%.1f", now() - c.ts)) s ago")
+        if acting { return }                        // the running action decides
+        offer(i, front ? "the app is on screen" : "the app is in the background")
+        if !front { notice(i) }
+    }
+
+    /// A copy that came by itself, with no button pressed: it goes on the clipboard, unless that would wipe out
+    /// something just copied on the phone. Then it waits, and Copy Across asks which one.
+    private func offer(_ i: Incoming, _ why: String) {
+        if touched() {
+            note("waiting", "the copy from \(i.from): the phone has something newer than ClipBridge last saw")
+            show("\(i.from) has a new copy, and so does this phone. Copy Across to choose.")
+        } else { put(i, why) }
+    }
+
+    /// Puts a copy on the clipboard and checks that it got there.
+    @discardableResult
+    func put(_ i: Incoming, _ why: String) -> Bool {
+        let ok = write(i.clip, why)
+        if ok { seen(i.clip); handled(i); show("From \(i.from)") }
+        return ok
+    }
+
+    func write(_ clip: PhoneClip, _ why: String) -> Bool {
+        onMain {
+            let pb = UIPasteboard.general, before = pb.changeCount
+            switch clip {
+            case .text(let s): pb.string = s
+            case .picture(let d, let mime, _, _): pb.setData(d, forPasteboardType: ["image/png": "public.png", "image/gif": "com.compuserve.gif"][mime] ?? "public.jpeg")
+            default: return false
+            }
+            let after = pb.changeCount, ok = after != before
+            self.note("clipboard write", "\(ok ? "worked" : "REFUSED"), \(Phone.stateName), change count \(before) to \(after); \(why)")
+            return ok
+        }
+    }
+
+    /// Reads the clipboard straight from iOS, and logs what iOS let through.
+    func read(_ why: String) -> PhoneClip {
+        onMain {
+            let pb = UIPasteboard.general
+            let count = pb.changeCount, strings = pb.hasStrings, images = pb.hasImages
+            var got = PhoneClip.nothing
+            if strings { if let s = pb.string, !s.isEmpty { got = .text(s) } }
+            if case .nothing = got, images {
+                for (t, m) in [("public.png", "image/png"), ("public.jpeg", "image/jpeg")] {
+                    if let d = pb.data(forPasteboardType: t) { let (w, h) = Phone.pixels(d); got = .picture(d, mime: m, width: w, height: h); break }
+                }
+                if case .nothing = got, let i = pb.image { got = Phone.jpeg(i) }
+            }
+            self.note("clipboard read", "\(got.words); \(Phone.stateName), change count \(count), says it has text: \(strings), picture: \(images); \(why)")
+            return got
+        }
+    }
+
+    private func onMain<T>(_ f: @escaping () -> T) -> T { Thread.isMainThread ? f() : DispatchQueue.main.sync(execute: f) }
+
+    static var stateName: String {
+        switch UIApplication.shared.applicationState {
+        case .active: return "app on screen"
+        case .inactive: return "app inactive"
+        default: return "app in the background"
+        }
+    }
+
+    // MARK: pictures
+    static func pixels(_ d: Data) -> (Int, Int) {
+        guard let s = CGImageSourceCreateWithData(d as CFData, nil),
+              let p = CGImageSourceCopyPropertiesAtIndex(s, 0, nil) as? [CFString: Any] else { return (0, 0) }
+        return (intv(p[kCGImagePropertyPixelWidth]), intv(p[kCGImagePropertyPixelHeight]))
+    }
+
+    /// Any picture as something every machine takes: PNG, JPEG and GIF as they are, the rest (HEIC) as an upright JPEG.
+    static func picture(_ d: Data) -> PhoneClip {
+        let b = [UInt8](d.prefix(4)), (w, h) = pixels(d)
+        if b.starts(with: [0x89, 0x50, 0x4E, 0x47]) { return .picture(d, mime: "image/png", width: w, height: h) }
+        if b.starts(with: [0xFF, 0xD8]) { return .picture(d, mime: "image/jpeg", width: w, height: h) }
+        if b.starts(with: [0x47, 0x49, 0x46]) { return .picture(d, mime: "image/gif", width: w, height: h) }
+        return UIImage(data: d).map { jpeg($0) } ?? .nothing
+    }
+
+    static func jpeg(_ i: UIImage) -> PhoneClip {
+        let f = UIGraphicsImageRendererFormat()
+        f.scale = i.scale; f.opaque = true
+        let d = UIGraphicsImageRenderer(size: i.size, format: f).jpegData(withCompressionQuality: 0.9) { _ in i.draw(at: .zero) }
+        let (w, h) = pixels(d)
+        return .picture(d, mime: "image/jpeg", width: w, height: h)
+    }
+
+    // MARK: links and sending, used by an action on a background thread
+    private var greetedNow: Set<String> { lock.lock(); defer { lock.unlock() }; return greeted }
+
+    /// Waits until members are linked and have said hello: up to `secs` for the first, then a moment for the others.
+    /// Returns how many are linked.
+    func waitForMembers(_ secs: TimeInterval) -> Int {
+        let t0 = now(), all = engine.members().count
+        var called = t0, first: TimeInterval?
+        while now() - t0 < secs {
+            let n = engine.members().filter { greetedNow.contains(strv($0["id"])) && engine.hasSession(strv($0["id"])) }.count
+            if n > 0 && first == nil { first = now(); note("linked", String(format: "the first machine after %.0f ms", (now() - t0) * 1000)) }
+            if n == all { return n }
+            if let f = first, now() - f > 0.7 { return n }
+            if now() - called > 1 { called = now(); engine.callMembers() }
+            Thread.sleep(forTimeInterval: 0.02)
+        }
+        return greetedNow.count
+    }
+
+    private func sessions() -> [Session] { engine.linkInfo().compactMap { $0.links.first } }
+
+    /// Every linked machine answers a ping, so what was said to it, or by it, before has been taken in.
+    @discardableResult
+    func settle(_ secs: TimeInterval = 3) -> Int {
+        let g = DispatchGroup(), l = NSLock()
+        var answered = 0
+        for s in sessions() {
+            g.enter()
+            spawn { if self.engine.ping(s, timeout: secs) != nil { l.lock(); answered += 1; l.unlock() }; g.leave() }
+        }
+        _ = g.wait(timeout: .now() + secs + 0.5)
+        l.lock(); defer { l.unlock() }
+        return answered
+    }
+
+    /// After the links are up: the other machines' newest copy, if they have one, has arrived in full.
+    func waitForIncoming(_ secs: TimeInterval) {
+        settle()
+        Thread.sleep(forTimeInterval: 0.15)         // their copy starts on a thread of its own after our hello
+        let end = now() + secs
+        while now() < end, let t = engine.activeTransfer(), t.direction == "recv" { Thread.sleep(forTimeInterval: 0.02) }
+        Thread.sleep(forTimeInterval: 0.02)
+    }
+
+    /// Sends to every linked machine. Returns how many have it.
+    func send(_ clip: PhoneClip, _ secs: TimeInterval) -> Int {
+        lock.lock(); sends = [:]; lock.unlock()
+        engine.localChangeStarted()
+        switch clip {
+        case .text(let s): engine.clipboardChanged(s, source: "this machine")
+        case .picture(let d, let m, let w, let h): engine.clipboardImage(d, mime: m, width: w, height: h, source: "this machine")
+        default: engine.clipboardChanged(nil); return 0
+        }
+        let end = now() + secs
+        while now() < end {
+            lock.lock(); let t = sends.values.first; lock.unlock()
+            guard let t else { return 0 }           // no one reachable
+            if t.state != "active" {
+                settle()                            // the last bytes are out before the links are closed
+                return t.peers.values.filter { $0.state == "done" }.count
+            }
+            Thread.sleep(forTimeInterval: 0.02)
+        }
+        return 0
+    }
+
+    #if targetEnvironment(simulator)
+    /// For the tests: time passes.
+    func age(_ secs: TimeInterval) {
+        engine.age(secs)
+        lock.lock(); defer { lock.unlock() }
+        if let i = incomingNow { incomingNow = Incoming(id: i.id, from: i.from, at: i.at - secs, clip: i.clip) }
+    }
+    #endif
+
+    // MARK: EngineUI
+    func stateChanged() { DispatchQueue.main.async { self.tick += 1 } }
+    func transfer(_ t: Transfer) { if t.direction == "send" { lock.lock(); sends[t.id] = t; lock.unlock() } }
+    func joinRequest(peer: [String: Any], sas: String, respond: @escaping (Bool) -> Void) { respond(false) }   // the phone shows no codes
+    func removedFromGroup() { show("Another machine took this phone out of the group.") }
+    func log(_ line: [String: Any]) {
+        let t = strv(line["time"]).suffix(12), who = strv(line["peer_name"])
+        var s = "\(t)  \(strv(line["what"]))"
+        if !who.isEmpty { s += " (\(who))" }
+        for k in ["src", "note"] where !strv(line[k]).isEmpty { s += ": " + strv(line[k]) }
+        if let k = line["kind"] as? String { s += " \(k), \(intv(line["size"])) bytes" }
+        DispatchQueue.main.async {
+            self.lines.append(s)
+            if self.lines.count > 400 { self.lines.removeFirst(100) }
+        }
+    }
+
+    func show(_ s: String) { DispatchQueue.main.async { self.lastResult = s } }
+
+    /// Never says what was copied.
+    private func notice(_ i: Incoming) {
+        let c = UNMutableNotificationContent()
+        c.title = "Copy from \(i.from)"
+        c.body = "Tap to use it."
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "incoming", content: c, trigger: nil))
+    }
+}

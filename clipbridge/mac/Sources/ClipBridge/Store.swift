@@ -9,7 +9,11 @@ final class Store {
     private var d: [String: Any] = [:]
     let sign: C.Key
     let agree: C.Key
+    #if os(iOS)
+    static let service = "com.macsboost.clipbridge"
+    #else
     static let service = "com.macsboost.clipbridge-beta"
+    #endif
 
     init(dir: URL, name: String, platform: String, keychain: Bool = true) {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

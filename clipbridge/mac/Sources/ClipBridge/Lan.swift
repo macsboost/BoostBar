@@ -86,6 +86,33 @@ final class Lan: Transport {
         self.engine = engine
         self.loopbackOnly = loopbackOnly
         self.ipv4 = ipv4
+        open()
+        engine.transports.append(self)
+    }
+
+    /// Counts the times the sockets were opened: a thread of an earlier opening ends when this has moved on.
+    private var opened = 0
+    private var isOpen = false
+
+    /// Closes every socket and ends their threads. An iPhone app does this when it leaves the screen, because iOS takes
+    /// the sockets of a suspended app without saying so. start() opens them again.
+    func stop() {
+        lock.lock()
+        guard isOpen else { lock.unlock(); return }
+        isOpen = false; opened += 1
+        let all = tcps + [udp, udp6].filter { $0 >= 0 }
+        tcps = []; udp = -1; udp6 = -1
+        active = [:]; ifaces6 = [:]; heard = [:]
+        lock.unlock()
+        engine.listenPort = nil
+        for fd in all { shutdown(fd, SHUT_RDWR); Darwin.close(fd) }
+    }
+
+    func start() { if !isOpen { open() } }
+
+    private func current(_ n: Int) -> Bool { lock.lock(); defer { lock.unlock() }; return opened == n && isOpen }
+
+    private func open() {
         var one: Int32 = 1
         // TCP on both families, one socket each, same port (PROTOCOL.md section 3, IPv6)
         var port = Lan.port
@@ -148,12 +175,12 @@ final class Lan: Transport {
         }
         join6()
 
-        engine.transports.append(self)
-        for t in tcps { spawn { self.acceptLoop(t) } }
-        if udp >= 0 { let u = udp; spawn { self.listenLoop(u) } }
-        if udp6 >= 0 { let u = udp6; spawn { self.listenLoop(u) } }
+        lock.lock(); isOpen = true; let n = opened; lock.unlock()
+        for t in tcps { spawn { self.acceptLoop(t, n) } }
+        if udp >= 0 { let u = udp; spawn { self.listenLoop(u, n) } }
+        if udp6 >= 0 { let u = udp6; spawn { self.listenLoop(u, n) } }
         spawn {
-            while true {
+            while self.current(n) {
                 if now() - self.ifacesAt >= 30 { self.join6() }
                 self.sendBeacons()
                 Thread.sleep(forTimeInterval: self.engine.hold != nil ? 1 : 2)
@@ -345,9 +372,9 @@ final class Lan: Transport {
         for p in packets() { send(fd, p, &to) }
     }
 
-    private func listenLoop(_ fd: Int32) {
+    private func listenLoop(_ fd: Int32, _ opening: Int) {
         var buf = [UInt8](repeating: 0, count: 64)
-        while true {
+        while current(opening) {
             var from = sockaddr_storage()
             var len = socklen_t(MemoryLayout<sockaddr_storage>.size)
             let n = withUnsafeMutablePointer(to: &from) {
@@ -419,8 +446,8 @@ final class Lan: Transport {
     /// Add by IP address, or an address from a `where` note.
     func connect(ip: String, port: UInt16 = Lan.port) { maybeConnect(ip, port) }
 
-    private func acceptLoop(_ tcp: Int32) {
-        while true {
+    private func acceptLoop(_ tcp: Int32, _ opening: Int) {
+        while current(opening) {
             var st = sockaddr_storage()
             var len = socklen_t(MemoryLayout<sockaddr_storage>.size)
             let fd = withUnsafeMutablePointer(to: &st) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { accept(tcp, $0, &len) } }
