@@ -158,7 +158,7 @@ enum Vectors {
         ca.image = photo
         a.clipboardImage(photo, mime: "image/jpeg", width: 4032, height: 3024)
         if !wait({ cb.image == photo }, 20) { bad.append("picture a to b") }
-        if b.lastCopy?.kind != "image" || b.lastCopy?.width != 4032 { bad.append("picture summary") }
+        if !wait({ b.lastCopy?.kind == "image" && b.lastCopy?.width == 4032 }) { bad.append("picture summary") }     // noted just after the write
         // December 2026: a picture over 32 MB goes as a file, sent when pasted (an offer of "Picture.png")
         cb.image = nil
         let huge = C.random(Limits.picturePush + 1024)

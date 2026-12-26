@@ -8,10 +8,14 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "..", "linux"))
-from clipbridge import crypto as C                # noqa: E402
+from clipbridge import crypto as C, portmap       # noqa: E402
 from clipbridge.engine import Engine, NullUI      # noqa: E402
 from clipbridge.lan import Lan                    # noqa: E402
 from clipbridge.store import Store                # noqa: E402
+
+# Everything here is on one machine: the pretend PCs say they are reachable at 127.0.0.1, which macOS never blocks.
+portmap.local_addresses = lambda: ["127.0.0.1"]
+portmap.local_addresses6 = lambda: []
 
 
 class Clip:
@@ -124,7 +128,10 @@ def two_pcs(folder):
     pipe = b.lan.dial(("127.0.0.1", a.lan.tcp_port))        # by address: what is tested here is the phone, not finding
     got = pipe is not None and b.engine.join_with_pipe(pipe, C.invite_key(code), lambda sas, peer: None)
     a.ui.auto = False
-    b.engine._dial_where(a.engine.me["id"])
+    b.lan.connect("127.0.0.1", a.lan.tcp_port)
     if not got or not wait(lambda: a.linked_to(b) and b.linked_to(a), 15):
-        raise SystemExit("the two pretend PCs did not pair with each other")
+        for p in (a, b):
+            for l in p.engine.log_lines[-15:]:
+                print(f"   {p.name}:", {k: v for k, v in l.items() if k != "machine"})
+        raise SystemExit(f"the two pretend PCs did not pair with each other (joined: {bool(got)})")
     return a, b
