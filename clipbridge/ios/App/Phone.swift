@@ -52,7 +52,7 @@ enum PhoneClip {
 }
 
 /// A copy made on another machine, waiting to be used.
-struct Incoming { let id: String, from: String, at: TimeInterval, clip: PhoneClip }
+struct OtherCopy { let id: String, from: String, at: TimeInterval, clip: PhoneClip }
 
 final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUserNotificationCenterDelegate {
     static let shared = Phone()
@@ -61,7 +61,7 @@ final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUser
     private var lan: Lan?
     private var ble: Ble?
     private let lock = NSRecursiveLock()
-    private var incomingNow: Incoming?
+    private var incomingNow: OtherCopy?
     private var coming: (id: String, origin: String, ts: TimeInterval, from: String)?
     private var greeted = Set<String>()             // members whose hello has been taken in on a link that is up
     private var sends: [String: Transfer] = [:]
@@ -180,13 +180,13 @@ final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUser
         }
     }
 
-    func handled(_ i: Incoming) {
+    func handled(_ i: OtherCopy) {
         kept.set(i.id, forKey: "handled")
         lock.lock(); if incomingNow?.id == i.id { incomingNow = nil }; lock.unlock()
     }
 
     /// A copy from another machine that hasn't been used yet and is under 2 minutes old.
-    func incoming() -> Incoming? {
+    func incoming() -> OtherCopy? {
         lock.lock(); defer { lock.unlock() }
         guard let i = incomingNow, i.id != kept.string(forKey: "handled"), now() - i.at < Limits.catchUp else { return nil }
         return i
@@ -210,7 +210,7 @@ final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUser
         coming = nil
         // After a restart a machine sends its newest copy again: this phone's own, or one already used.
         if c.origin == engine.meId || c.id == kept.string(forKey: "handled") { return }
-        let i = Incoming(id: c.id, from: c.from, at: c.ts, clip: clip)
+        let i = OtherCopy(id: c.id, from: c.from, at: c.ts, clip: clip)
         lock.lock(); incomingNow = i; let front = inFront, acting = busy > 0; lock.unlock()
         note("arrived", "\(clip.words), from \(c.from), copied \(String(format: "%.1f", now() - c.ts)) s ago")
         if acting { return }                        // the running action decides
@@ -220,7 +220,7 @@ final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUser
 
     /// A copy that came by itself, with no button pressed: it goes on the clipboard, unless that would wipe out
     /// something just copied on the phone. Then it waits, and Copy Across asks which one.
-    private func offer(_ i: Incoming, _ why: String) {
+    private func offer(_ i: OtherCopy, _ why: String) {
         if touched() {
             note("waiting", "the copy from \(i.from): the phone has something newer than ClipBridge last saw")
             show("\(i.from) has a new copy, and so does this phone. Copy Across to choose.")
@@ -229,7 +229,7 @@ final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUser
 
     /// Puts a copy on the clipboard and checks that it got there.
     @discardableResult
-    func put(_ i: Incoming, _ why: String) -> Bool {
+    func put(_ i: OtherCopy, _ why: String) -> Bool {
         let ok = write(i.clip, why)
         if ok { seen(i.clip); handled(i); show("From \(i.from)") }
         return ok
@@ -372,7 +372,7 @@ final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUser
     func age(_ secs: TimeInterval) {
         engine.age(secs)
         lock.lock(); defer { lock.unlock() }
-        if let i = incomingNow { incomingNow = Incoming(id: i.id, from: i.from, at: i.at - secs, clip: i.clip) }
+        if let i = incomingNow { incomingNow = OtherCopy(id: i.id, from: i.from, at: i.at - secs, clip: i.clip) }
     }
     #endif
 
@@ -396,7 +396,7 @@ final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUser
     func show(_ s: String) { DispatchQueue.main.async { self.lastResult = s } }
 
     /// Never says what was copied.
-    private func notice(_ i: Incoming) {
+    private func notice(_ i: OtherCopy) {
         let c = UNMutableNotificationContent()
         c.title = "Copy from \(i.from)"
         c.body = "Tap to use it."
