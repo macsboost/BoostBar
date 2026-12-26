@@ -320,7 +320,9 @@ def main():
         phone = Stub(folder); phone.open()
     pair(phone, pcs[0])
     phone(do="knows", id=pcs[1].engine.me["id"], address=f"127.0.0.1:{pcs[1].lan.tcp_port}")
-    if not wait(lambda: phone(do="state")["links"] == 2, 30): raise SystemExit("FAIL: the phone did not link to both computers")
+    if not wait(lambda: phone(do="state")["links"] == 2, 30):
+        for l in phone(do="log", last=40).get("lines", []) + [x for p in pcs for x in p.engine.log_lines[-15:]]: print("  ", {k: v for k, v in l.items() if k != "time"})
+        raise SystemExit("FAIL: the phone did not link to both computers")
     phone(do="copy", text="before everything")
     p = Person(phone, pcs, seed)
     p.clip["phone"], p.touched, p.names[("text", "before everything")] = ("text", "before everything"), True, '"before everything"'

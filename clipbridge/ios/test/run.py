@@ -81,7 +81,7 @@ def pcs_server(udid, port):
 
 def show(folder, log):
     """For GitHub: small pictures and the steps in the job's log, as the other workflows here do."""
-    print("\n".join(l[:300] for l in log.splitlines() if re.search(r"^\s+t = |error:|GATE", l))[-9000:])
+    print("\n".join(l[:300] for l in log.splitlines() if re.search(r"error:|GATE", l))[-9000:])
     try: names = {f["exportedFileName"]: f["suggestedHumanReadableName"] for t in json.load(open(os.path.join(folder, "manifest.json"))) for f in t["attachments"]}
     except OSError: return
     for f, name in sorted(names.items(), key=lambda x: x[1]):

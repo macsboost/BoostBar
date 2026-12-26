@@ -100,6 +100,7 @@ enum Drive {
                         return yes
                     }
                 }
+                if ok { p.engine.callMembers() }
                 lock.lock(); pairing = ok ? "paired" : "not paired"; number = nil; lock.unlock()
             }
         case "pairing": lock.lock(); defer { lock.unlock() }; return ["state": pairing, "number": number?.sas ?? ""]

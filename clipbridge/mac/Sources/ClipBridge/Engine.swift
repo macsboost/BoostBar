@@ -805,6 +805,17 @@ final class Engine {
         if !hasSession(mid, kind: "network") { dialWhere(mid) }
     }
 
+    /// The address a machine was paired at, until its first `where` note: where beacons don't get through (an iPhone, some
+    /// guest Wi-Fi) there is no other way to call it back.
+    private func remember(_ mid: String, _ pipe: Pipe) {
+        guard let p = pipe as? TcpPipe, let ip = p.peerIP else { return }
+        let a = p.remoteListen ?? Lan.key(ip, Lan.port)
+        var addrs = (store.get("addrs") as? [String: Any]) ?? [:]
+        guard NetAddr.parseHostPort(a) != nil else { return }
+        addrs[mid] = ["lan": [a], "at": Int(Date().timeIntervalSince1970)] as [String: Any]
+        store.set("addrs", addrs)
+    }
+
     /// Tries a member's addresses from its last `where` note: local IPv4, then local IPv6, then the public one.
     private func dialWhere(_ mid: String) {
         guard let lan = transports.compactMap({ $0 as? Lan }).first,
@@ -1214,6 +1225,9 @@ final class Engine {
         let got = hs.approve(b, timeout: timeout)
         if timeout > 10 && !got { return false }
         log(["what": "member added", "src": pipe.kind, "note": strv(hs.peer["name"])])
+        #if os(iOS)
+        remember(pid, pipe)         // a phone that let a computer in calls it: the computer may never hear the phone's beacon
+        #endif
         broadcastMembers()
         groupDidChange()
         return true
@@ -1266,6 +1280,7 @@ final class Engine {
             store.set("group", ["id": strv(b["group_id"]), "secret": strv(b["secret"]), "members": mem,
                                 "removed": (b["removed"] as? [String: Any]) ?? [:], "ctr": 0] as [String: Any])
             log(["what": "joined group", "src": pipe.kind, "note": strv(hs.peer["name"])])
+            remember(strv(hs.peer["id"]), pipe)
             groupDidChange()
             return true
         } catch {

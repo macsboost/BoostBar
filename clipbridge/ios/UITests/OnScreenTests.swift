@@ -40,6 +40,15 @@ final class OnScreenTests: XCTestCase {
         }
     }
 
+    /// Taps until the keyboard is there: the page may still be moving.
+    private func type(_ s: String, _ f: XCUIElement) {
+        for _ in 0..<5 {
+            f.tap()
+            if until(3, { self.app.keyboards.firstMatch.exists && (f.value(forKey: "hasKeyboardFocus") as? Bool ?? false) }) { break }
+        }
+        f.typeText(s)
+    }
+
     private func text(_ id: String) -> String { app.staticTexts[id].exists ? app.staticTexts[id].label : "" }
 
     func test1_pairAndCopyBothWays() {
@@ -54,10 +63,9 @@ final class OnScreenTests: XCTestCase {
             if !app.textFields["code"].exists { app.buttons["pair"].tap() }
             allow(1)
             let code = ask("/code").split(separator: " ").map(String.init)
-            let f = app.textFields["code"]; XCTAssertTrue(f.waitForExistence(timeout: 5)); f.tap()
-            f.typeText(code[0])
+            let f = app.textFields["code"]; XCTAssertTrue(f.waitForExistence(timeout: 5)); type(code[0], f)
             let a = app.textFields["address"]
-            if (a.value as? String)?.contains(":") != true { a.tap(); a.typeText(code[1]) }
+            if (a.value as? String)?.contains(":") != true { type(code[1], a) }
             shot("2 the code is typed")
             app.buttons["join"].tap()
             allow(1)
@@ -66,7 +74,6 @@ final class OnScreenTests: XCTestCase {
             if right { app.buttons["match"].tap(); _ = ask("/yes") } else {
                 app.buttons["nomatch"].tap(); _ = ask("/no")
                 XCTAssertTrue(until { self.text("pairstate").contains("Not paired") }, text("pairstate"))
-                f.tap(); f.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 40))
             }
         }
         XCTAssertTrue(until { self.text("pairstate").hasPrefix("Paired with") }, text("pairstate"))

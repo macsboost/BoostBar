@@ -203,7 +203,7 @@ struct PairPage: View {
                 busy = false; number = nil
                 switch result {
                 case "ok": finished(e.members().map { strv($0["name"]) }.joined(separator: ", ")); code = ""
-                case "failed": state = "Not paired. Check the code, and that both sides said the numbers match."
+                case "failed": code = ""; state = "Not paired. Check the code, and that both sides said the numbers match."
                 default: state = "The computer wasn't found. Check that it is showing its code, or type its address."
                 }
             }
