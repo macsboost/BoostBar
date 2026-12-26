@@ -38,9 +38,9 @@ def result(test, ok, note=""):
     print(f"{'PASS' if ok else 'FAIL'}  {test}" + (f": {note}" if note else ""), flush=True)
 
 
-def simulator(name):
-    """The device's id, on the newest iOS here; made if there is none."""
-    runtimes = [r for r in json.loads(sh("xcrun", "simctl", "list", "-j", "runtimes").stdout)["runtimes"] if r["isAvailable"] and "iOS" in r["name"]]
+def simulator(name, ios=None):
+    """The device's id, on the newest iOS here or the one asked for; made if there is none."""
+    runtimes = [r for r in json.loads(sh("xcrun", "simctl", "list", "-j", "runtimes").stdout)["runtimes"] if r["isAvailable"] and "iOS" in r["name"] and (not ios or r["version"].startswith(ios))]
     if not runtimes: raise SystemExit("No iOS simulator is installed: Xcode, Settings, Components.")
     rt = max(runtimes, key=lambda r: [int(x) for x in r["version"].split(".")])
     for d in json.loads(sh("xcrun", "simctl", "list", "-j", "devices").stdout)["devices"].get(rt["identifier"], []):
@@ -81,11 +81,12 @@ def pcs_server(udid, port):
 def main():
     a = argparse.ArgumentParser()
     a.add_argument("--device", default="iPhone 17 Pro Max"); a.add_argument("--steps", type=int, default=150); a.add_argument("--seed", type=int)
+    a.add_argument("--ios", help="the iOS version, for example 26.4 (Shortcuts can't run app actions in the 26.5 simulator)")
     a.add_argument("--skip-screens", action="store_true")
     o = a.parse_args()
     out = os.path.join(HERE, "results", re.sub(r"[^A-Za-z0-9]+", "-", o.device).strip("-"))
     shutil.rmtree(out, ignore_errors=True); os.makedirs(out)
-    udid, ios = simulator(o.device)
+    udid, ios = simulator(o.device, o.ios)
     print(sh("xcodebuild", "-version").stdout.replace("\n", " "), f"| {o.device}, iOS {ios}, {udid}", flush=True)
     sh("xcrun", "simctl", "boot", udid); sh("xcrun", "simctl", "bootstatus", udid, "-b")
     build = os.path.join(IOS, "build")

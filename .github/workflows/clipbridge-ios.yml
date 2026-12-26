@@ -32,7 +32,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        device: ["iPhone 17 Pro Max", "iPhone 16e", "iPhone 15"]     # the last has no Action button
+        include:
+          - { device: "iPhone 17 Pro Max", ios: "26.4" }      # app actions don't run in the 26.5 simulator's Shortcuts
+          - { device: "iPhone 17 Pro Max", ios: "26.5" }
+          - { device: "iPhone 15", ios: "26.4" }              # no Action button
     steps:
       - uses: actions/checkout@v4
       - name: Xcode and simulators
@@ -40,11 +43,11 @@ jobs:
       - run: python3 -m venv /tmp/v && /tmp/v/bin/pip -q install cryptography
       - name: Tests
         env: { STEPS: "${{ inputs.steps || '150' }}", SEED: "${{ inputs.seed }}" }
-        run: /tmp/v/bin/python3 -u clipbridge/ios/test/run.py --device "${{ matrix.device }}" --steps "$STEPS" ${SEED:+--seed "$SEED"}
+        run: /tmp/v/bin/python3 -u clipbridge/ios/test/run.py --device "${{ matrix.device }}" --ios "${{ matrix.ios }}" --steps "$STEPS" ${SEED:+--seed "$SEED"}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: clipbridge-ios-${{ matrix.device }}
+          name: clipbridge-ios-${{ matrix.device }}-${{ matrix.ios }}
           path: |
             clipbridge/ios/test/results
             !clipbridge/ios/test/results/**/*.xcresult
