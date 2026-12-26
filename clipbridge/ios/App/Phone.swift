@@ -5,6 +5,13 @@ import ImageIO
 import UIKit
 import UserNotifications
 
+/// A size in words. (The core uses it; each app around the core brings its own.)
+func human(_ n: Double) -> String {
+    if n < 1024 { return String(format: "%.0f bytes", n) }
+    if n < 1024 * 1024 { return String(format: "%.1f KB", n / 1024) }
+    return String(format: "%.1f MB", n / 1024 / 1024)
+}
+
 /// What a clipboard holds, as far as ClipBridge cares.
 enum PhoneClip {
     case text(String)
