@@ -179,7 +179,7 @@ final class OnScreenTests: XCTestCase {
         }
         func close() { XCUIDevice.shared.press(.home); Thread.sleep(forTimeInterval: 2) }
         func find(_ s: String) -> XCUIElement { springboard.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", s)).firstMatch }
-        if springboard.buttons["Done"].exists { springboard.buttons["Done"].tap(); Thread.sleep(forTimeInterval: 2) }
+        if springboard.buttons["Done"].firstMatch.exists { springboard.buttons["Done"].firstMatch.tap(); Thread.sleep(forTimeInterval: 2) }
         open(); shot("cc 1 Control Center", tree: springboard)
         let plus = find("Add Controls").exists ? find("Add Controls") : find("Edit")
         print("GATE Control Center has its + button: \(plus.exists)")
