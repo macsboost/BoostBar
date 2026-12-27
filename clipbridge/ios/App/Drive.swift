@@ -19,7 +19,12 @@ enum Drive {
             var s = sockaddr_in()
             s.sin_len = UInt8(MemoryLayout<sockaddr_in>.size); s.sin_family = sa_family_t(AF_INET)
             s.sin_port = port.bigEndian; s.sin_addr.s_addr = inet_addr("127.0.0.1")
-            let ok = withUnsafePointer(to: &s) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) } } == 0
+            // (after a restart the app before this one may not have let go of the port yet)
+            var ok = false
+            for _ in 0..<100 where !ok {
+                ok = withUnsafePointer(to: &s) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) } } == 0
+                if !ok { Thread.sleep(forTimeInterval: 0.3) }
+            }
             guard ok, listen(fd, 4) == 0 else { print("drive: port \(port) is taken"); return }
             while true {
                 let c = accept(fd, nil, nil)

@@ -23,6 +23,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import urllib.parse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -94,6 +95,26 @@ def show(folder, log):
             print(f"TREE {name}\n" + "\n".join(l[:180] for l in open(p, errors="replace").read().splitlines() if "label:" in l or "identifier:" in l)[:7000] + "\nTREE_END")
 
 
+REPORTS = os.path.expanduser("~/Library/Logs/DiagnosticReports")
+
+
+def crashes(since):
+    """What macOS wrote down about ClipBridge crashing in the simulator: a crash must not pass for a slow phone."""
+    out = []
+    for f in sorted(os.listdir(REPORTS) if os.path.isdir(REPORTS) else []):
+        p = os.path.join(REPORTS, f)
+        if not (f.startswith("ClipBridge") and f.endswith(".ips") and os.path.getmtime(p) >= since): continue
+        try:
+            d = json.loads(open(p, errors="replace").read().split("\n", 1)[1])
+            if "Simulator" not in d.get("procPath", ""): continue   # the Mac's own ClipBridge
+            t = next((t for t in d["threads"] if t.get("triggered")), {})
+            im = d.get("usedImages", [])
+            fr = [f"{x.get('symbol', hex(x.get('imageOffset', 0)))} ({im[x['imageIndex']].get('name', '?')}{', ' + x['sourceFile'] + ':' + str(x.get('sourceLine')) if x.get('sourceFile') else ''})" for x in t.get("frames", [])[:14]]
+            out.append((p, f"{d.get('captureTime', '')} {d.get('exception', {})} {d.get('termination', {})} {d.get('asi', '')} thread {t.get('name', t.get('queue', '?'))}: " + " < ".join(fr)))
+        except Exception as e: out.append((p, f"{f}: could not be read ({e!r})"))
+    return out
+
+
 def main():
     a = argparse.ArgumentParser()
     a.add_argument("--device", default="iPhone 17 Pro Max"); a.add_argument("--steps", type=int, default=150); a.add_argument("--seed", type=int)
@@ -103,6 +124,7 @@ def main():
     o = a.parse_args()
     out = os.path.join(HERE, "results", re.sub(r"[^A-Za-z0-9]+", "-", o.device).strip("-"))
     shutil.rmtree(out, ignore_errors=True); os.makedirs(out)
+    began = time.time()
     udid, ios = simulator(o.device, o.ios)
     print(sh("xcodebuild", "-version").stdout.replace("\n", " "), f"| {o.device}, iOS {ios}, {udid}", flush=True)
     sh("xcrun", "simctl", "boot", udid); sh("xcrun", "simctl", "bootstatus", udid, "-b")
@@ -131,14 +153,27 @@ def main():
             pcs_server(udid, 47912)
             for name, label, must in (("test1_pairAndCopyBothWays", "pairing and copying by touch", True), ("test2_gate", "what iOS allows from Shortcuts", False)):
                 bundle = os.path.join(out, name + ".xcresult")
-                r = sh(*base, "test-without-building", "-resultBundlePath", bundle, f"-only-testing:UITests/OnScreenTests/{name}",
-                       env={**os.environ, "TEST_RUNNER_CB_PCS": "http://127.0.0.1:47912"})
-                log = r.stdout + r.stderr
+                again = ""
+                for _ in range(2):
+                    at = time.time()
+                    r = sh(*base, "test-without-building", "-resultBundlePath", bundle, f"-only-testing:UITests/OnScreenTests/{name}",
+                           env={**os.environ, "TEST_RUNNER_CB_PCS": "http://127.0.0.1:47912"})
+                    log = r.stdout + r.stderr
+                    # Apple's test tool sometimes loses sight of the app. Once more, but never if the app crashed.
+                    if again or r.returncode == 0 or "Lost connection to the application" not in log: break
+                    time.sleep(5)
+                    if crashes(at): break
+                    again = "second try, Xcode lost the app in the first and it had not crashed"
+                    shutil.rmtree(bundle, ignore_errors=True)
                 open(os.path.join(out, name + ".log"), "w").write(log)
                 sh("xcrun", "xcresulttool", "export", "attachments", "--path", bundle, "--output-path", os.path.join(out, name))
                 if o.show: show(os.path.join(out, name), log)
                 found = [l.strip() for l in log.splitlines() if l.strip().startswith("GATE") or "error:" in l]
-                result(label + ("" if must else " (a report)"), r.returncode == 0, " | ".join(found)[:3000])
+                result(label + ("" if must else " (a report)"), r.returncode == 0, " | ".join(([again] if again else []) + found)[:3000])
+        time.sleep(5)                               # (macOS takes a moment to write them)
+        c = crashes(began)
+        for p, _ in c: shutil.copy(p, out)
+        result("ClipBridge never crashed", not c, " || ".join(t for _, t in c)[:6000])
     # (the app's own account of the last things it did, for the Shortcuts part)
     data = sh("xcrun", "simctl", "get_app_container", udid, APP, "data").stdout.strip()
     log = os.path.join(data, "Library/Application Support/ClipBridge/log.jsonl")
