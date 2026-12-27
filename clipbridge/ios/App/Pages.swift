@@ -64,6 +64,7 @@ struct MainPage: View {
                 Section("Try the Action button") {
                     Text("In Settings, Action Button, swipe to Shortcut and pick Copy Across under ClipBridge Test. Copy something on the computer, hold the button in another app, and paste.")
                     Text("The first time you send, iOS asks: Allow Paste. To stop it asking: Settings, Apps, ClipBridge Test, Paste from Other Apps, Allow.")
+                    Text("For photos too, make a shortcut and put that on the button: Get Current App. If its Name is Camera: Get Latest Photos (1), Send Photo. Otherwise: Copy Across. Then in Camera, take the photo and hold the button.")
                     Text("If that fails, make a shortcut: Get Clipboard, Copy Across Text, Copy to Clipboard. Put that one on the button.")
                 }
                 Section("Log") {

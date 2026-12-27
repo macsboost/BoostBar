@@ -68,6 +68,26 @@ extension Phone {
         }
     }
 
+    /// Sends a photo straight to the machines: the button held in the Camera app. Nothing is asked, and the phone's own
+    /// clipboard, and a computer's copy waiting for it, stay as they are.
+    func sendPhoto(_ photo: PhoneClip, route: String) async -> Outcome {
+        let t0 = Date()
+        begin("Send Photo, \(route)")
+        defer { end() }
+        if bluetoothOn { engine.transports.forEach { $0.groupChanged() } }
+        func done(_ message: String) -> Outcome {
+            note("send photo", "\(photo.words): \(message) In \(Int(Date().timeIntervalSince(t0) * 1000)) ms")
+            show(message)
+            return Outcome(way: .send, message: message)
+        }
+        guard paired else { return done("Pair with a computer first, in ClipBridge.") }
+        guard case .picture = photo else { return done("That isn't a photo.") }
+        guard await background({ self.freshLinks(self.bluetoothOn ? 10 : 5) }) > 0 else { return done("None of your machines answered.") }
+        await background { self.waitForIncoming(15) }       // so that the photo counts as the newer copy
+        let n = await background { self.send(photo, 60) }
+        return done(n > 0 ? "Photo sent to \(n) machine\(n == 1 ? "" : "s")" : "The photo couldn't be sent.")
+    }
+
     /// The core works with blocking calls: they run on a thread of their own.
     func background<T>(_ f: @escaping () -> T) async -> T {
         await withCheckedContinuation { c in spawn { c.resume(returning: f()) } }

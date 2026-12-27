@@ -216,6 +216,23 @@ class Person:
             if c: self.handled.add(c.id)
             self.waiting = None
 
+    def take_photo(self):
+        """Takes a photo and holds the button in the Camera app: it goes to the computers. What is on the phone's own
+        clipboard, and a computer's copy waiting for it, stay as they are."""
+        self.leave_app()
+        self.n += 1
+        d = png(self.rnd, 32 + self.n if self.mac else 32)
+        clip, name = ("picture", hashlib.sha256(d).hexdigest()), f"photo {self.n}"
+        self.names[clip], self.data[clip] = name, d
+        self.tell(f"takes {name} and holds the button in Camera")
+        for m in sorted(self.awake): self.link("phone", m)
+        r = self.phone(do="photo", data=base64.b64encode(d).decode())
+        self.story[-1] += f": {r.get('message')}"
+        want = f"Photo sent to {len(self.awake)}" if self.awake else "None of your machines answered."
+        if not (r.get("message") or "").startswith(want): self.fail(f"a person expects '{want}'")
+        self.did["photo"] = self.did.get("photo", 0) + 1
+        if self.awake: self.made("phone", clip, name)
+
     def paste(self):
         m = self.rnd.choice(self.all)
         if m in self.pcs and m not in self.awake: return
@@ -297,7 +314,7 @@ class Person:
         raise SystemExit(1)
 
     def live(self, steps):
-        habits = [(self.copy_on_pc, 22), (self.copy_on_both, 5), (self.copy_on_phone, 17), (self.hold_button, 4), (self.paste, 10),
+        habits = [(self.copy_on_pc, 22), (self.copy_on_both, 5), (self.copy_on_phone, 17), (self.hold_button, 4), (self.take_photo, 6), (self.paste, 10),
                   (self.open_app, 3), (self.leave_app, 12), (self.time_passes, 8), (self.laptop, 4), (self.restart_app, 1)]
         self.check()
         while len(self.story) < steps:

@@ -87,7 +87,7 @@ class Stub(NullUI):
         if t.direction == "send":
             self.sends[t.id] = t
 
-    def press(self, choice):
+    def press(self, choice, photo=None):
         self.busy += 1
         try:
             self.start()
@@ -107,6 +107,9 @@ class Stub(NullUI):
             if not self.greeted:
                 return {"way": "nothing", "asked": False, "message": "None of your machines answered."}
             time.sleep(0.3)
+            if photo:
+                self.push(("picture", photo))
+                return {"message": f"Photo sent to {len(self.greeted)}"}
             t = self.incoming()
             if t and t["clip"] == self.pb:
                 self.saw(self.pb); self.done(t)
@@ -119,16 +122,7 @@ class Stub(NullUI):
             if way == "get":
                 self.put(theirs)
             elif way == "send":
-                self.sends = {}
-                for again in (False, True):           # what arrived within 1.5 s looks like an echo to the core
-                    if again:
-                        if self.sends: break
-                        time.sleep(1.6)
-                    self.e.local_change_started()
-                    if self.pb[0] == "text": self.e.clipboard_changed(self.pb[1])
-                    else: self.e.clipboard_image(self.pb[1], "image/png", *png_size(self.pb[1]))
-                wait(lambda: self.sends and all(t.state != "active" for t in self.sends.values()), 10)
-                time.sleep(0.1)
+                self.push(self.pb)
                 self.saw(self.pb)
                 if theirs:
                     self.done(theirs)
@@ -136,6 +130,18 @@ class Stub(NullUI):
         finally:
             self.busy -= 1
             self.stop()
+
+    def push(self, clip):
+        self.sends = {}
+        for again in (False, True):           # what arrived within 1.5 s looks like an echo to the core
+            if again:
+                if self.sends: break
+                time.sleep(1.6)
+            self.e.local_change_started()
+            if clip[0] == "text": self.e.clipboard_changed(clip[1])
+            else: self.e.clipboard_image(clip[1], "image/png", *png_size(clip[1]))
+        wait(lambda: self.sends and all(t.state != "active" for t in self.sends.values()), 10)
+        time.sleep(0.1)
 
     def __call__(self, **m):
         d = m["do"]
@@ -145,6 +151,7 @@ class Stub(NullUI):
             if self.pb is None: return {"kind": "nothing"}
             return {"kind": "text", "text": self.pb[1]} if self.pb[0] == "text" else {"kind": "picture", "sha": hashlib.sha256(self.pb[1]).hexdigest()}
         elif d == "press": return self.press(m.get("choice"))
+        elif d == "photo": return self.press(None, base64.b64decode(m["data"]))
         elif d == "open": self.open()
         elif d == "leave": self.leave()
         elif d == "knows":

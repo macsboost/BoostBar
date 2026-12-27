@@ -3,6 +3,7 @@
 //   Copy Across            reads and writes the clipboard itself, in the background
 //   Copy Across Text       Shortcuts reads the clipboard, hands it over, and writes back what this returns
 //   Copy Across Picture    the same for a picture
+//   Send Photo             sends a picture handed to it: for the button held in the Camera app
 //   Open and Copy Across   opens the app and does it there: the way that is left if the others fail
 import AppIntents
 import Foundation
@@ -72,6 +73,20 @@ struct CopyAcrossPicture: AppIntent {
             return .result(value: IntentFile(data: d, filename: "Picture." + (t.preferredFilenameExtension ?? "jpg"), type: t), dialog: "\(r.message)")
         }
         return .result(value: clipboard, dialog: "\(r.message)")
+    }
+}
+
+struct SendPhoto: AppIntent {
+    static var title: LocalizedStringResource = "Send Photo"
+    static var description = IntentDescription("Sends a photo to your computers' clipboards. In a shortcut: Get Latest Photos, then this.")
+    static var openAppWhenRun = false
+    @Parameter(title: "Photo", supportedTypeIdentifiers: ["public.image"]) var photo: IntentFile
+
+    static var parameterSummary: some ParameterSummary { Summary("Send \(\.$photo) to your computers") }
+
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        let r = await Phone.shared.sendPhoto(Phone.picture(photo.data), route: "through Shortcuts")
+        return .result(dialog: "\(r.message)")
     }
 }
 

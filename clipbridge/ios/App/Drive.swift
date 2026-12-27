@@ -78,6 +78,13 @@ enum Drive {
             }
             sem.wait()
             return out
+        case "photo":                               // the person takes a photo and holds the button in the Camera app
+            guard let d = C.unb64(strv(m["data"])) else { return ["error": "no picture"] }
+            let sem = DispatchSemaphore(value: 0)
+            var said = ""
+            Task.detached { said = await p.sendPhoto(Phone.picture(d), route: "the test's button").message; sem.signal() }
+            sem.wait()
+            return ["message": said]
         case "open": p.cameToFront()                // ClipBridge on screen
         case "leave":                               // the person goes to another app
             DispatchQueue.main.sync { p.leftFront() }
