@@ -36,7 +36,7 @@ extension Phone {
         }
         guard paired else { return done(.nothing, "Pair with a computer first, in ClipBridge.") }
         // Wi-Fi answers in well under a second or not at all. Bluetooth, the helper, needs some seconds to find a machine.
-        let linked = await background { self.freshLinks(self.bluetoothOn ? 10 : 5) }
+        let linked = await background { self.freshLinks(self.patience) }
         guard linked > 0 else { return done(.nothing, "None of your machines answered.") }
         await background { self.waitForIncoming(15) }
         let theirs = incoming()
@@ -82,7 +82,7 @@ extension Phone {
         }
         guard paired else { return done("Pair with a computer first, in ClipBridge.") }
         guard case .picture = photo else { return done("That isn't a photo.") }
-        guard await background({ self.freshLinks(self.bluetoothOn ? 10 : 5) }) > 0 else { return done("None of your machines answered.") }
+        guard await background({ self.freshLinks(self.patience) }) > 0 else { return done("None of your machines answered.") }
         await background { self.waitForIncoming(15) }       // so that the photo counts as the newer copy
         let n = await background { self.send(photo, 60) }
         return done(n > 0 ? "Photo sent to \(n) machine\(n == 1 ? "" : "s")" : "The photo couldn't be sent.")

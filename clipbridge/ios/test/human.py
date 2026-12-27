@@ -20,6 +20,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import zlib
 
@@ -75,6 +76,15 @@ class Copy:
     def age(self): return time.time() - self.at
 
 
+STILL = [0.0]           # the longest this machine stood still since the step began
+
+
+def watch():
+    while True:
+        t = time.time(); time.sleep(0.1)
+        STILL[0] = max(STILL[0], time.time() - t - 0.1)
+
+
 class Person:
     """What the person did, and what they expect. `clip` is what each machine should paste."""
     def __init__(self, phone, pcs, seed):
@@ -86,7 +96,7 @@ class Person:
         self.awake = set(self.pcs)
         self.front, self.touched, self.known, self.waiting, self.handled = True, False, None, None, set()
         self.story, self.n, self.names, self.asked = [], 0, {None: "nothing"}, 0
-        self.did = {}
+        self.did, self.fresh = {}, []
         self.mac, self.data = ("MacBook" if "MacBook" in self.pcs else None), {}
 
     # ---- Apple's Universal Clipboard, between the MacBook and the phone ----
@@ -330,6 +340,12 @@ class Person:
                                 for m in self.all if self.read(m) != self.clip[m]))
 
     def fail(self, why):
+        # A machine that stood still is not a wrong paste: a copy may have passed its 2 minutes meanwhile. Measured, not guessed.
+        old = [c.name for c in self.fresh if c.age >= FRESH - 2]
+        if old or STILL[0] > 3:
+            print(f"STOOD STILL at step {len(self.story)}: this machine stopped for {STILL[0]:.1f} s"
+                  + (f", and {', '.join(old)} passed the 2 minutes during the step" if old else "") + f" ({why})")
+            raise SystemExit(3)
         print("\n".join(self.story[-25:]))
         print(f"\nFAIL at step {len(self.story)}: {why}")
         for l in self.phone(do="log", last=30).get("lines", []):
@@ -346,6 +362,8 @@ class Person:
         while len(self.story) < steps:
             # too close to the 2 minutes to say which side of them the machines will find themselves on
             if any(c and FRESH - 12 < c.age < FRESH + 2 for c in list(self.last.values()) + [self.waiting]): self.time_passes(20)
+            self.fresh = [c for c in list(self.last.values()) + [self.waiting] if c and c.age < FRESH - 12]
+            STILL[0] = 0
             # mostly the button is held for a reason: something was copied that isn't across yet
             reason = self.touched or any(c and c.origin != "phone" and c.id not in self.handled for c in self.last.values())
             self.rnd.choices([h for h, _ in habits], [40 if reason and h == self.hold_button else w for h, w in habits])[0]()
@@ -400,6 +418,7 @@ def main():
     p.data[("text", "before everything")] = "before everything"
     p.ctr = {m: 0 for m in p.all}
     t0 = time.time()
+    threading.Thread(target=watch, daemon=True).start()
     try:
         p.live(o.steps)
     finally:

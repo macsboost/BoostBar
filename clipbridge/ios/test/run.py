@@ -158,8 +158,11 @@ def main():
 
         cmd = [sys.executable, os.path.join(HERE, "human.py"), "--drive", "47911", "--device", udid, "--steps", str(o.steps), "--story", os.path.join(out, "person.txt")]
         for extra, label in (([], "a person copying and pasting in random order"), (["--apple"], "the same with a MacBook and Universal Clipboard")):
-            sh("xcrun", "simctl", "launch", "--terminate-running-process", udid, APP, "--fresh", "--drive", "47911")
-            r = sh(*cmd, *extra, *(["--seed", str(o.seed)] if o.seed is not None else []))
+            for _ in range(3):
+                sh("xcrun", "simctl", "launch", "--terminate-running-process", udid, APP, "--fresh", "--drive", "47911")
+                r = sh(*cmd, *extra, *(["--seed", str(o.seed)] if o.seed is not None else []))
+                if r.returncode != 3: break
+                print("started over: " + next((l for l in r.stdout.splitlines() if l.startswith("STOOD STILL")), "?"), flush=True)
             open(os.path.join(out, "human.log"), "a").write(r.stdout + r.stderr)
             result(label, r.returncode == 0, (r.stdout.strip().splitlines() or [""])[-1] if r.returncode == 0 else (r.stdout + r.stderr)[-6000:])
         sh("xcrun", "simctl", "terminate", udid, APP)

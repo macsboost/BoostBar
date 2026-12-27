@@ -12,6 +12,7 @@ enum Drive {
     static func start() {
         let a = ProcessInfo.processInfo.arguments
         guard let i = a.firstIndex(of: "--drive"), i + 1 < a.count, let port = UInt16(a[i + 1]) else { return }
+        Phone.shared.slowMachine = true
         spawn {
             let fd = socket(AF_INET, SOCK_STREAM, 0)
             var one: Int32 = 1

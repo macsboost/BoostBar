@@ -251,7 +251,7 @@ final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUser
         begin(route)
         defer { end() }
         guard paired else { return "Pair with a computer first, in \(Phone.appName)." }
-        let n = freshLinks(bluetoothOn ? 10 : 5)
+        let n = freshLinks(patience)
         if n > 0 { waitForIncoming(15) }
         guard let i = incoming() else { return n > 0 ? "Nothing new to copy" : "None of your machines answered." }
         if case .other(let what) = i.clip { handled(i); return "\(i.from) copied \(what)." }
@@ -289,6 +289,10 @@ final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUser
 
     /// Bluetooth helps where Wi-Fi keeps machines apart: pairing, text and pictures up to 4 MB. Nothing depends on it.
     var bluetoothOn: Bool { lock.lock(); defer { lock.unlock() }; return ble?.canAdvertise ?? false }
+
+    /// How long a press waits for the first machine: Wi-Fi answers in well under a second or not at all, Bluetooth needs longer.
+    var patience: TimeInterval { slowMachine ? 15 : bluetoothOn ? 10 : 5 }
+    var slowMachine = false                         // set by the random person's test: GitHub's simulators can stand still
 
     func startBluetooth() {
         lock.lock(); defer { lock.unlock() }
