@@ -4,6 +4,7 @@ import CoreBluetooth
 import ImageIO
 import UIKit
 import UserNotifications
+import WidgetKit
 
 /// A size in words. (The core uses it; each app around the core brings its own.)
 func human(_ n: Double) -> String {
@@ -89,6 +90,7 @@ final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUser
         if ProcessInfo.processInfo.arguments.contains("--fresh") {      // the tests start from nothing
             try? FileManager.default.removeItem(at: dir)
             for k in ["seenKey", "seenLook", "seenCount", "handled"] { UserDefaults.standard.removeObject(forKey: k) }
+            Paperclip.clear()
         }
         engine = Engine(store: Store(dir: dir, name: UIDevice.current.name, platform: "ios"), clip: nil, ui: nil)
         super.init()
@@ -100,6 +102,7 @@ final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUser
         engine.onPeerDown = { [weak self] id in self?.lock.lock(); self?.greeted.remove(id); let front = self?.inFront ?? false; self?.lock.unlock(); if front { self?.lookAround() } }
         UNUserNotificationCenter.current().delegate = self
         note("started", "ClipBridge \(Phone.version), iOS \(UIDevice.current.systemVersion), \(Phone.model)")
+        takePaperclipLog()
         if paired && CBManager.authorization == .allowedAlways { startBluetooth() }
     }
 
@@ -168,13 +171,103 @@ final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUser
         if stay { return }
         l?.stop()
         engine.dropLinks(why)
+        Paperclip.kept?.removeObject(forKey: "awake")
+        tellPaperclip()
+    }
+
+    // MARK: the paperclip in Control Center
+    private var told: Paperclip.Known?, toldGreen: Bool?
+
+    /// Leaves it what it needs while this app sleeps, and has iOS draw it again when its color changes.
+    func tellPaperclip() {
+        let me = engine.store.me, addrs = (engine.store.get("addrs") as? [String: Any]) ?? [:]
+        var k: Paperclip.Known?
+        if paired, let secret = engine.groupSecret() {
+            k = Paperclip.Known(me: strv(me["id"]), sign: engine.store.sign.raw, secret: secret, machines: engine.members().compactMap { m -> Paperclip.Known.Machine? in
+                guard let pub = C.unb64(strv(m["sign_pub"])) else { return nil }
+                let lan = ((addrs[strv(m["id"])] as? [String: Any])?["lan"] as? [String]) ?? []
+                return .init(id: strv(m["id"]), name: strv(m["name"]), signPub: pub, addresses: Array(lan.filter { !$0.hasPrefix("[") }.prefix(3) + lan.filter { $0.hasPrefix("[") }.prefix(1)))
+            })
+        }
+        let n = engine.newest
+        lock.lock(); defer { lock.unlock() }
+        if k != told {
+            if let e = Paperclip.save(k) { note("paperclip", "its copy of the pairing couldn't be kept: \(e)") } else { told = k }
+        }
+        let i = incoming()
+        Paperclip.kept?.set(n.ctr, forKey: "ctr"); Paperclip.kept?.set(n.origin, forKey: "origin")
+        Paperclip.kept?.set(kept.string(forKey: "handled"), forKey: "handled")
+        var w: WaitingCopy?
+        if let i { if case .other = i.clip {} else { w = WaitingCopy(id: i.id, origin: i.origin, from: i.from, at: i.at) } }
+        Paperclip.waiting = w
+        if busy == 0 && toldGreen != (w != nil) {
+            toldGreen = w != nil
+            if #available(iOS 18.0, *) { ControlCenter.shared.reloadControls(ofKind: Paperclip.kind) }
+        }
+    }
+
+    private func takePaperclipLog() { for l in Paperclip.takeLog() { engine.log(l) } }
+
+    private var beating = false
+    /// While this app is awake the paperclip needn't ask the machines itself.
+    private func beat() {
+        Paperclip.kept?.set(now(), forKey: "awake")
+        lock.lock(); let on = beating; beating = true; lock.unlock()
+        if on { return }
+        spawn {
+            while true {
+                Thread.sleep(forTimeInterval: 4)
+                self.lock.lock(); let go = self.inFront || self.busy > 0; if !go { self.beating = false }; self.lock.unlock()
+                if !go { return }
+                Paperclip.kept?.set(now(), forKey: "awake")
+            }
+        }
+    }
+
+    /// Green: the computer's copy, without asking and without reading the phone's clipboard, so iOS has nothing to ask
+    /// either. White: Copy Across. If a computer turns out to have a new copy too, it goes green and the person decides.
+    func paperclipTapped(green: Bool) async -> String {
+        let route = "the paperclip, \(green ? "green" : "white")"
+        var said: String
+        if green {
+            said = await background { self.fetch(route) }
+        } else {
+            var mine = PhoneClip.nothing            // unchanged since the last time: no need to read it
+            if touched() { mine = await background { self.read(route) } }
+            do {
+                said = try await across(mine, route: route, putItself: true) { throw BothNew(from: $0) }.message
+            } catch let b as BothNew {
+                said = "\(b.from) has a new copy too. Tap the paperclip again to get it, or open \(Phone.appName) to choose."
+            } catch { said = "Didn't work: \(error)" }
+        }
+        show(said)
+        if !inFront { banner(Phone.appName, said) }
+        return said
+    }
+    private struct BothNew: Error { let from: String }
+
+    private func fetch(_ route: String) -> String {
+        let t0 = Date()
+        begin(route)
+        defer { end() }
+        guard paired else { return "Pair with a computer first, in \(Phone.appName)." }
+        let n = freshLinks(bluetoothOn ? 10 : 5)
+        if n > 0 { waitForIncoming(15) }
+        guard let i = incoming() else { return n > 0 ? "Nothing new to copy" : "None of your machines answered." }
+        if case .other(let what) = i.clip { handled(i); return "\(i.from) copied \(what)." }
+        let ok = put(i, route)
+        note("paperclip", "got the copy from \(i.from): \(ok), in \(Int(Date().timeIntervalSince(t0) * 1000)) ms")
+        return ok ? "From \(i.from)" : "iOS didn't let \(Phone.appName) write the clipboard."
     }
 
     func cameToFront() {
         lock.lock(); inFront = true; lock.unlock()
+        beat()
+        takePaperclipLog()
         wake("the app is on screen")
         lookAround()
         if let i = incoming() { offer(i, "the app was opened") }    // arrived over Bluetooth while it was closed
+        tellPaperclip()
     }
 
     func leftFront() {
@@ -187,9 +280,10 @@ final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUser
         }
     }
 
-    func begin(_ why: String) { lock.lock(); busy += 1; lock.unlock(); wake(why) }
+    func begin(_ why: String) { lock.lock(); busy += 1; lock.unlock(); beat(); wake(why) }
     func end() {
         lock.lock(); busy -= 1; lock.unlock()
+        tellPaperclip()
         rest("the action is done")
     }
 
@@ -245,6 +339,7 @@ final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUser
     func handled(_ i: OtherCopy) {
         kept.set(i.id, forKey: "handled")
         lock.lock(); if incomingNow?.id == i.id { incomingNow = nil }; lock.unlock()
+        tellPaperclip()
     }
 
     /// A copy from another machine that hasn't been used yet and is under 2 minutes old.
@@ -275,6 +370,7 @@ final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUser
         let i = OtherCopy(id: c.id, origin: c.origin, from: c.from, at: c.ts, clip: clip)
         lock.lock(); incomingNow = i; let front = inFront, acting = busy > 0; lock.unlock()
         note("arrived", "\(clip.words), from \(c.from), copied \(String(format: "%.1f", now() - c.ts)) s ago")
+        tellPaperclip()
         if acting { return }                        // the running action decides
         offer(i, front ? "the app is on screen" : "the app is in the background")
         if !front { notice(i) }
@@ -470,13 +566,18 @@ final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUser
     /// For the tests: time passes.
     func age(_ secs: TimeInterval) {
         engine.age(secs)
-        lock.lock(); defer { lock.unlock() }
+        lock.lock()
         if let i = incomingNow { incomingNow = OtherCopy(id: i.id, origin: i.origin, from: i.from, at: i.at - secs, clip: i.clip) }
+        lock.unlock()
+        if let w = Paperclip.waiting, incomingNow == nil {       // one the paperclip found by itself
+            Paperclip.waiting = WaitingCopy(id: w.id, origin: w.origin, from: w.from, at: w.at - secs)
+        }
+        else { tellPaperclip() }
     }
     #endif
 
     // MARK: EngineUI
-    func stateChanged() { DispatchQueue.main.async { self.tick += 1 } }
+    func stateChanged() { spawn { self.tellPaperclip() }; DispatchQueue.main.async { self.tick += 1 } }
     func transfer(_ t: Transfer) { if t.direction == "send" { lock.lock(); sends[t.id] = t; lock.unlock() } }
     func joinRequest(peer: [String: Any], sas: String, respond: @escaping (Bool) -> Void) { respond(false) }   // the phone shows no codes
     func removedFromGroup() { show("Another machine took this phone out of the group.") }
@@ -495,10 +596,12 @@ final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUser
     func show(_ s: String) { DispatchQueue.main.async { self.lastResult = s } }
 
     /// Never says what was copied.
-    private func notice(_ i: OtherCopy) {
+    private func notice(_ i: OtherCopy) { banner("Copy from \(i.from)", "Tap to use it.") }
+
+    private func banner(_ title: String, _ body: String) {
         let c = UNMutableNotificationContent()
-        c.title = "Copy from \(i.from)"
-        c.body = "Tap to use it."
+        c.title = title
+        c.body = body
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "incoming", content: c, trigger: nil))
     }
 }

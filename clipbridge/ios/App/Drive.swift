@@ -85,6 +85,14 @@ enum Drive {
             Task.detached { said = await p.sendPhoto(Phone.picture(d), route: "the test's button").message; sem.signal() }
             sem.wait()
             return ["message": said]
+        case "look":                                // the person opens Control Center and looks at the paperclip
+            return ["green": Paperclip.look("the test looks")]
+        case "tap":
+            let sem = DispatchSemaphore(value: 0)
+            var said = ""
+            Task.detached { said = await p.paperclipTapped(green: (m["green"] as? Bool) ?? false); sem.signal() }
+            sem.wait()
+            return ["message": said]
         case "open": p.cameToFront()                // ClipBridge on screen
         case "leave":                               // the person goes to another app
             DispatchQueue.main.sync { p.leftFront() }
@@ -93,6 +101,7 @@ enum Drive {
             var a = (p.engine.store.get("addrs") as? [String: Any]) ?? [:]
             a[strv(m["id"])] = ["lan": [strv(m["address"])], "at": Int(Date().timeIntervalSince1970)] as [String: Any]
             p.engine.store.set("addrs", a)
+            p.tellPaperclip()
             if p.inFront { p.engine.callMembers() }
         case "age": p.age(Double(intv(m["secs"])))
         case "state":

@@ -233,6 +233,32 @@ class Person:
         self.did["photo"] = self.did.get("photo", 0) + 1
         if self.awake: self.made("phone", clip, name)
 
+    def control_center(self):
+        """Opens Control Center, looks at the ClipBridge paperclip, and mostly taps it. Green means a computer has a copy
+        for this phone; the tap gets it. White sends the phone's, if there is something new."""
+        self.tell("looks at the paperclip in Control Center" + ("" if self.front else ", from another app"))
+        r = self.phone(do="look")
+        before = (dict(self.last), dict(self.ctr), dict(self.clip), self.waiting)
+        if not self.front:
+            for m in sorted(self.awake): self.link("phone", m)
+        c = self.waiting if self.waiting and self.waiting.age < FRESH else None
+        self.story[-1] += f": {'green' if r['green'] else 'white'}"
+        if r["green"] != bool(c): self.fail(f"a person expects it {'green, for ' + c.name if c else 'white'}")
+        if self.rnd.random() < 0.3:
+            if not self.front and not r.get("linked"): self.last, self.ctr, self.clip, self.waiting = before      # only looked: nothing was taken
+            return
+        r = self.phone(do="tap", green=bool(c))
+        self.story[-1] += f", taps it: {r['message']}"
+        new = self.clip["phone"] is not None and self.clip["phone"] != self.known
+        want = f"From {c.origin}" if c else "None of your machines answered" if not self.awake else "Sent to " if new else "Nothing new"
+        if not r["message"].startswith(want): self.fail(f"a person expects '{want}'")
+        k = "green tap" if c else "white tap"
+        self.did[k] = self.did.get(k, 0) + 1
+        if c: self.take(c)
+        elif self.awake and new:
+            self.known, self.touched = self.clip["phone"], False
+            self.made("phone", self.clip["phone"], self.names[self.clip["phone"]])
+
     def paste(self):
         m = self.rnd.choice(self.all)
         if m in self.pcs and m not in self.awake: return
@@ -314,7 +340,7 @@ class Person:
         raise SystemExit(1)
 
     def live(self, steps):
-        habits = [(self.copy_on_pc, 22), (self.copy_on_both, 5), (self.copy_on_phone, 17), (self.hold_button, 4), (self.take_photo, 6), (self.paste, 10),
+        habits = [(self.copy_on_pc, 22), (self.copy_on_both, 5), (self.copy_on_phone, 17), (self.hold_button, 4), (self.take_photo, 6), (self.control_center, 9), (self.paste, 10),
                   (self.open_app, 3), (self.leave_app, 12), (self.time_passes, 8), (self.laptop, 4), (self.restart_app, 1)]
         self.check()
         while len(self.story) < steps:

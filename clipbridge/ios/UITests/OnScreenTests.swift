@@ -164,6 +164,59 @@ final class OnScreenTests: XCTestCase {
         if row.exists { row.tap(); Thread.sleep(forTimeInterval: 3); shot("gate 5 Action Button settings", tree: settings) }
     }
 
+    /// The paperclip in Control Center: added as a person adds it, then green for a computer's copy, and a tap each way.
+    /// Reports what iOS does; it can't fail.
+    func test3_controlCenter() {
+        continueAfterFailure = true
+        app.launchArguments = []
+        app.launch(); allow()
+        XCTAssertTrue(until { self.app.buttons["across"].isEnabled }, "not paired: test1 comes first")
+        Thread.sleep(forTimeInterval: 2)
+        XCUIDevice.shared.press(.home); Thread.sleep(forTimeInterval: 3)
+        func open() {
+            springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.005)).press(forDuration: 0.05, thenDragTo: springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.6)))
+            Thread.sleep(forTimeInterval: 3)
+        }
+        func close() { XCUIDevice.shared.press(.home); Thread.sleep(forTimeInterval: 2) }
+        func find(_ s: String) -> XCUIElement { springboard.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", s)).firstMatch }
+        open(); shot("cc 1 Control Center", tree: springboard)
+        let plus = find("Add Controls").exists ? find("Add Controls") : find("Edit")
+        print("GATE Control Center has its + button: \(plus.exists)")
+        if plus.exists { plus.tap() } else { springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.137, dy: 0.039)).tap() }
+        Thread.sleep(forTimeInterval: 2); shot("cc 2 editing", tree: springboard)
+        let add = find("Add a Control")
+        if add.exists { add.tap() }
+        Thread.sleep(forTimeInterval: 3); shot("cc 3 the gallery", tree: springboard)
+        let search = springboard.searchFields.firstMatch
+        if search.exists { search.tap(); search.typeText("ClipBridge"); Thread.sleep(forTimeInterval: 2) }
+        shot("cc 4 searched", tree: springboard)
+        let mine = springboard.buttons.matching(NSPredicate(format: "label CONTAINS 'ClipBridge'")).firstMatch
+        print("GATE ClipBridge is in the gallery: \(mine.exists)")
+        if mine.exists { mine.tap() }
+        Thread.sleep(forTimeInterval: 3); shot("cc 5 added", tree: springboard)
+        close(); close()
+
+        UIPasteboard.general.items = []
+        Thread.sleep(forTimeInterval: 1)
+        open(); shot("cc 6 before", tree: springboard); close()
+        _ = ask("/copy", ["pc": "Office PC", "text": "for the paperclip"])
+        Thread.sleep(forTimeInterval: 1)
+        open(); shot("cc 7 a computer has a copy", tree: springboard)
+        let clip = springboard.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'ClipBridge' OR label CONTAINS 'Copy waiting' OR label CONTAINS 'Copy Across'")).firstMatch
+        print("GATE the paperclip in Control Center: \(clip.exists ? "\(clip.label), value \(String(describing: clip.value))" : "not there")")
+        if clip.exists { clip.tap() }
+        Thread.sleep(forTimeInterval: 6); shot("cc 8 tapped", tree: springboard)
+        print("GATE after a tap the phone's clipboard: \(ask("/phone"))")
+        close()
+        UIPasteboard.general.string = "from the paperclip"
+        open(); shot("cc 9 the phone has a copy")
+        if clip.exists { clip.tap() }
+        Thread.sleep(forTimeInterval: 6); shot("cc 10 tapped again")
+        print("GATE after a tap Office PC has: \(ask("/paste", ["pc": "Office PC"]))")
+        close()
+        app.launch(); Thread.sleep(forTimeInterval: 4)          // takes the paperclip's log into its own, which run.py prints
+    }
+
     private var hasActionButton: Bool {
         if #available(iOS 16.0, *) { return XCUIDevice.shared.hasHardwareButton(.action) }
         return false

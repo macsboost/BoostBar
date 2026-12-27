@@ -166,7 +166,8 @@ def main():
 
         if not o.skip_screens:
             pcs_server(udid, 47912)
-            for name, label, must in (("test1_pairAndCopyBothWays", "pairing and copying by touch", True), ("test2_gate", "what iOS allows from Shortcuts", False)):
+            for name, label, must in (("test1_pairAndCopyBothWays", "pairing and copying by touch", True), ("test2_gate", "what iOS allows from Shortcuts", False),
+                                      ("test3_controlCenter", "the paperclip in Control Center", False)):
                 bundle = os.path.join(out, name + ".xcresult")
                 again = ""
                 for _ in range(2):

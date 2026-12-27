@@ -1806,6 +1806,9 @@ final class Engine {
     /// Whether a copy from another member comes after the newest one here. Order is (ctr, origin), except that between
     /// two copies with the same counter (made on two machines while they were apart) the one made later wins, so a
     /// copy just made here isn't replaced by an older one when the link comes back. Call with the lock held.
+    /// The counter and origin of the newest copy taken in here, as `hello` says them.
+    var newest: (ctr: Int, origin: String) { lock.lock(); defer { lock.unlock() }; return applied }
+
     private func beatsApplied(_ meta: [String: Any]) -> Bool {
         let key = (intv(meta["ctr"]), strv(meta["origin"]))
         if key == applied { return false }
@@ -2853,7 +2856,7 @@ final class Engine {
         return String(mid.prefix(8))
     }
 
-    private static let stamp: DateFormatter = {
+    static let stamp: DateFormatter = {
         let f = DateFormatter()
         f.dateFormat = "yyyy-MM-dd'T'HH:mm:ss.SSS"
         return f

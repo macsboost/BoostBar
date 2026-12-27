@@ -87,26 +87,50 @@ class Stub(NullUI):
         if t.direction == "send":
             self.sends[t.id] = t
 
+    def reach(self):
+        self.start()
+        n, t0 = len(self.e.members()), time.time()
+        first = None
+        last = t0
+        while time.time() - t0 < 5:
+            up = len(self.greeted)
+            if up and first is None:
+                first = time.time()
+            if up == n or (first and time.time() - first > (0.7 if self.lately <= self.greeted else 2)):
+                break
+            if time.time() - last > 1:
+                last = time.time(); self.call()
+            time.sleep(0.02)
+        self.lately = set(self.greeted)
+        if self.greeted: time.sleep(0.3)
+
+    def look(self):
+        """The paperclip's color. (The phone asks without taking the copy; this stand-in links as usual, and says so.)"""
+        asleep = not self.front
+        if asleep:
+            self.busy += 1
+            try: self.reach()
+            finally: self.busy -= 1; self.stop()
+        return {"green": bool(self.incoming()), "linked": asleep}
+
+    def tap(self, green):
+        if not green: return self.press(None)
+        self.busy += 1
+        try:
+            self.reach()
+            w = self.incoming()
+            if w: self.put(w)
+            return {"message": f"From {w['from']}" if w else "Nothing new to copy"}
+        finally:
+            self.busy -= 1
+            self.stop()
+
     def press(self, choice, photo=None):
         self.busy += 1
         try:
-            self.start()
-            n, t0 = len(self.e.members()), time.time()
-            first = None
-            last = t0
-            while time.time() - t0 < 5:
-                up = len(self.greeted)
-                if up and first is None:
-                    first = time.time()
-                if up == n or (first and time.time() - first > (0.7 if self.lately <= self.greeted else 2)):
-                    break
-                if time.time() - last > 1:
-                    last = time.time(); self.call()
-                time.sleep(0.02)
-            self.lately = set(self.greeted)
+            self.reach()
             if not self.greeted:
                 return {"way": "nothing", "asked": False, "message": "None of your machines answered."}
-            time.sleep(0.3)
             if photo:
                 self.push(("picture", photo))
                 return {"message": f"Photo sent to {len(self.greeted)}"}
@@ -126,7 +150,7 @@ class Stub(NullUI):
                 self.saw(self.pb)
                 if theirs:
                     self.done(theirs)
-            return {"way": way, "asked": asked, "message": ""}
+            return {"way": way, "asked": asked, "message": {"send": f"Sent to {len(self.greeted)}", "nothing": "Nothing new to copy"}.get(way, "")}
         finally:
             self.busy -= 1
             self.stop()
@@ -152,6 +176,8 @@ class Stub(NullUI):
             return {"kind": "text", "text": self.pb[1]} if self.pb[0] == "text" else {"kind": "picture", "sha": hashlib.sha256(self.pb[1]).hexdigest()}
         elif d == "press": return self.press(m.get("choice"))
         elif d == "photo": return self.press(None, base64.b64decode(m["data"]))
+        elif d == "look": return self.look()
+        elif d == "tap": return self.tap(m["green"])
         elif d == "open": self.open()
         elif d == "leave": self.leave()
         elif d == "knows":

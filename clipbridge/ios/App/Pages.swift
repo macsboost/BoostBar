@@ -74,6 +74,11 @@ struct MainPage: View {
                     if Phone.hasActionButton { Text("For photos too, make a shortcut and put that on the button: Get Current App. If its Name is Camera: Get Latest Photos (1), Send Photo. Otherwise: Copy Across. Then in Camera, take the photo and hold the button.") }
                     Text("If that fails, make a shortcut: Get Clipboard, Copy Across Text, Copy to Clipboard. Use that one instead.")
                 }
+                if #available(iOS 18.0, *) {
+                    Section("The paperclip in Control Center") {
+                        Text("Open Control Center, press + at the top left, Add a Control, and pick ClipBridge. White: tap it to copy across. Green: a computer has a copy for this phone, and a tap gets it.")
+                    }
+                }
                 Section("Log") {
                     ShareLink("Send the Log", item: phone.engine.logURL!)
                     ForEach(Array(phone.lines.suffix(60).reversed().enumerated()), id: \.offset) { _, l in

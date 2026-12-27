@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Writes ClipBridge.xcodeproj. Files put in App/ or UITests/ are picked up by Xcode by themselves; run this again only
+"""Writes ClipBridge.xcodeproj. Files put in App/, Shared/, Control/ or UITests/ are picked up by Xcode by themselves; run this again only
 when a shared core file (../mac/Sources/ClipBridge) is added or a build setting changes."""
 import hashlib
 import os
@@ -14,6 +14,8 @@ def i(name): return hashlib.md5(name.encode()).hexdigest()[:24].upper()
 
 core_refs = "\n".join(f'\t\t{i("ref" + c)} = {{isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = {c}.swift; sourceTree = "<group>"; }};' for c in CORE)
 core_builds = "\n".join(f'\t\t{i("build" + c)} = {{isa = PBXBuildFile; fileRef = {i("ref" + c)}; }};' for c in CORE)
+control_builds = "\n".join(f'\t\t{i("control" + c)} = {{isa = PBXBuildFile; fileRef = {i("ref" + c)}; }};' for c in CORE if c != "Vectors")
+control_srcs = " ".join(i("control" + c) + "," for c in CORE if c != "Vectors")
 core_kids = " ".join(i("ref" + c) + "," for c in CORE)
 core_srcs = " ".join(i("build" + c) + "," for c in CORE)
 
@@ -36,11 +38,17 @@ p1, p2 = configs("project", {"SDKROOT": "iphoneos", "IPHONEOS_DEPLOYMENT_TARGET"
                  {"ONLY_ACTIVE_ARCH": "YES", "SWIFT_OPTIMIZATION_LEVEL": '"-O"', "SWIFT_ACTIVE_COMPILATION_CONDITIONS": "DEBUG", "ENABLE_TESTABILITY": "YES", "DEBUG_INFORMATION_FORMAT": "dwarf"},
                  {"SWIFT_COMPILATION_MODE": "wholemodule", "DEBUG_INFORMATION_FORMAT": '"dwarf-with-dsym"', "VALIDATE_PRODUCT": "YES"})
 a1, a2 = configs("app", {"PRODUCT_BUNDLE_IDENTIFIER": "com.macsboost.clipbridge", "PRODUCT_NAME": "ClipBridge", "INFOPLIST_FILE": "Info.plist",
+                         "CODE_SIGN_ENTITLEMENTS": "ClipBridge.entitlements",
                          "ASSETCATALOG_COMPILER_APPICON_NAME": "AppIcon", "INFOPLIST_KEY_UILaunchScreen_Generation": "YES",
                          "INFOPLIST_KEY_UIApplicationSceneManifest_Generation": "YES", "INFOPLIST_KEY_LSApplicationCategoryType": '"public.app-category.utilities"',
                          "INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad": '"UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"',
                          "INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone": "UIInterfaceOrientationPortrait",
                          "LD_RUNPATH_SEARCH_PATHS": '"$(inherited) @executable_path/Frameworks"'})
+# the paperclip in Control Center: a program of its own, with the same core
+k1, k2 = configs("control", {"PRODUCT_BUNDLE_IDENTIFIER": "com.macsboost.clipbridge.control", "PRODUCT_NAME": "ClipBridgeControl", "INFOPLIST_FILE": '"Control-Info.plist"',
+                             "CODE_SIGN_ENTITLEMENTS": "ClipBridge.entitlements", "IPHONEOS_DEPLOYMENT_TARGET": "18.0", "SKIP_INSTALL": "YES",
+                             "SWIFT_ACTIVE_COMPILATION_CONDITIONS": '"$(inherited) CONTROL"',
+                             "LD_RUNPATH_SEARCH_PATHS": '"$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks"'})
 t1, t2 = configs("tests", {"PRODUCT_BUNDLE_IDENTIFIER": "com.macsboost.clipbridge.uitests", "PRODUCT_NAME": '"$(TARGET_NAME)"', "TEST_TARGET_NAME": "ClipBridge"})
 
 out = f"""// !$*UTF8*$!
@@ -50,33 +58,46 @@ out = f"""// !$*UTF8*$!
 	objectVersion = 77;
 	objects = {{
 {core_builds}
+{control_builds}
+		{i("embedded")} = {{isa = PBXBuildFile; fileRef = {i("controlproduct")}; settings = {{ATTRIBUTES = (RemoveHeadersOnCopy,); }}; }};
 		{i("buildvectors")} = {{isa = PBXBuildFile; fileRef = {i("refvectors")}; }};
 {core_refs}
 		{i("refvectors")} = {{isa = PBXFileReference; lastKnownFileType = text.json; name = v1.json; path = ../vectors/v1.json; sourceTree = "<group>"; }};
 		{i("appproduct")} = {{isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = ClipBridge.app; sourceTree = BUILT_PRODUCTS_DIR; }};
+		{i("controlproduct")} = {{isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = ClipBridgeControl.appex; sourceTree = BUILT_PRODUCTS_DIR; }};
+		{i("sharedfolder")} = {{isa = PBXFileSystemSynchronizedRootGroup; path = Shared; sourceTree = "<group>"; }};
+		{i("controlfolder")} = {{isa = PBXFileSystemSynchronizedRootGroup; path = Control; sourceTree = "<group>"; }};
 		{i("testproduct")} = {{isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = UITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; }};
 		{i("appfolder")} = {{isa = PBXFileSystemSynchronizedRootGroup; path = App; sourceTree = "<group>"; }};
 		{i("testfolder")} = {{isa = PBXFileSystemSynchronizedRootGroup; path = UITests; sourceTree = "<group>"; }};
 		{i("coregroup")} = {{isa = PBXGroup; children = ({core_kids}); name = "Core (shared with the Mac)"; path = ../mac/Sources/ClipBridge; sourceTree = "<group>"; }};
-		{i("products")} = {{isa = PBXGroup; children = ({i("appproduct")}, {i("testproduct")},); name = Products; sourceTree = "<group>"; }};
-		{i("main")} = {{isa = PBXGroup; children = ({i("appfolder")}, {i("coregroup")}, {i("testfolder")}, {i("refvectors")}, {i("products")},); sourceTree = "<group>"; }};
+		{i("products")} = {{isa = PBXGroup; children = ({i("appproduct")}, {i("controlproduct")}, {i("testproduct")},); name = Products; sourceTree = "<group>"; }};
+		{i("main")} = {{isa = PBXGroup; children = ({i("appfolder")}, {i("sharedfolder")}, {i("controlfolder")}, {i("coregroup")}, {i("testfolder")}, {i("refvectors")}, {i("products")},); sourceTree = "<group>"; }};
 		{i("appsources")} = {{isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = ({core_srcs}); runOnlyForDeploymentPostprocessing = 0; }};
 		{i("appframeworks")} = {{isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; }};
 		{i("appresources")} = {{isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = ({i("buildvectors")},); runOnlyForDeploymentPostprocessing = 0; }};
+		{i("embed")} = {{isa = PBXCopyFilesBuildPhase; buildActionMask = 2147483647; dstPath = ""; dstSubfolderSpec = 13; files = ({i("embedded")},); name = "Embed Foundation Extensions"; runOnlyForDeploymentPostprocessing = 0; }};
+		{i("controlsources")} = {{isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = ({control_srcs}); runOnlyForDeploymentPostprocessing = 0; }};
+		{i("controlframeworks")} = {{isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; }};
+		{i("control")} = {{isa = PBXNativeTarget; buildConfigurationList = {i("listcontrol")}; buildPhases = ({i("controlsources")}, {i("controlframeworks")},); buildRules = (); dependencies = (); fileSystemSynchronizedGroups = ({i("sharedfolder")}, {i("controlfolder")},); name = ClipBridgeControl; productName = ClipBridgeControl; productReference = {i("controlproduct")}; productType = "com.apple.product-type.app-extension"; }};
+		{i("controlproxy")} = {{isa = PBXContainerItemProxy; containerPortal = {i("root")}; proxyType = 1; remoteGlobalIDString = {i("control")}; remoteInfo = ClipBridgeControl; }};
+		{i("controldep")} = {{isa = PBXTargetDependency; target = {i("control")}; targetProxy = {i("controlproxy")}; }};
 		{i("testsources")} = {{isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; }};
 		{i("testframeworks")} = {{isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; }};
 		{i("testresources")} = {{isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; }};
-		{i("app")} = {{isa = PBXNativeTarget; buildConfigurationList = {i("listapp")}; buildPhases = ({i("appsources")}, {i("appframeworks")}, {i("appresources")},); buildRules = (); dependencies = (); fileSystemSynchronizedGroups = ({i("appfolder")},); name = ClipBridge; productName = ClipBridge; productReference = {i("appproduct")}; productType = "com.apple.product-type.application"; }};
+		{i("app")} = {{isa = PBXNativeTarget; buildConfigurationList = {i("listapp")}; buildPhases = ({i("appsources")}, {i("appframeworks")}, {i("appresources")}, {i("embed")},); buildRules = (); dependencies = ({i("controldep")},); fileSystemSynchronizedGroups = ({i("appfolder")}, {i("sharedfolder")},); name = ClipBridge; productName = ClipBridge; productReference = {i("appproduct")}; productType = "com.apple.product-type.application"; }};
 		{i("tests")} = {{isa = PBXNativeTarget; buildConfigurationList = {i("listtests")}; buildPhases = ({i("testsources")}, {i("testframeworks")}, {i("testresources")},); buildRules = (); dependencies = ({i("dep")},); fileSystemSynchronizedGroups = ({i("testfolder")},); name = UITests; productName = UITests; productReference = {i("testproduct")}; productType = "com.apple.product-type.bundle.ui-testing"; }};
 		{i("proxy")} = {{isa = PBXContainerItemProxy; containerPortal = {i("root")}; proxyType = 1; remoteGlobalIDString = {i("app")}; remoteInfo = ClipBridge; }};
 		{i("dep")} = {{isa = PBXTargetDependency; target = {i("app")}; targetProxy = {i("proxy")}; }};
 {p1}
 {a1}
+{k1}
 {t1}
 {p2}
 {a2}
+{k2}
 {t2}
-		{i("root")} = {{isa = PBXProject; attributes = {{BuildIndependentTargetsInParallel = 1; LastSwiftUpdateCheck = 2600; LastUpgradeCheck = 2600; TargetAttributes = {{{i("tests")} = {{TestTargetID = {i("app")}; }}; }}; }}; buildConfigurationList = {i("listproject")}; developmentRegion = en; hasScannedForEncodings = 0; knownRegions = (en, Base,); mainGroup = {i("main")}; preferredProjectObjectVersion = 77; productRefGroup = {i("products")}; projectDirPath = ""; projectRoot = ""; targets = ({i("app")}, {i("tests")},); }};
+		{i("root")} = {{isa = PBXProject; attributes = {{BuildIndependentTargetsInParallel = 1; LastSwiftUpdateCheck = 2600; LastUpgradeCheck = 2600; TargetAttributes = {{{i("tests")} = {{TestTargetID = {i("app")}; }}; }}; }}; buildConfigurationList = {i("listproject")}; developmentRegion = en; hasScannedForEncodings = 0; knownRegions = (en, Base,); mainGroup = {i("main")}; preferredProjectObjectVersion = 77; productRefGroup = {i("products")}; projectDirPath = ""; projectRoot = ""; targets = ({i("app")}, {i("control")}, {i("tests")},); }};
 	}};
 	rootObject = {i("root")};
 }}
