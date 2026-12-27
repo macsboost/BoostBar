@@ -88,7 +88,7 @@ final class OnScreenTests: XCTestCase {
         // computer to phone: ClipBridge is on screen, so it arrives by itself (the phone's clipboard is empty or known)
         _ = ask("/copy", ["pc": "Office PC", "text": "from the office"])
         let came = until(6) { self.ask("/phone") == "from the office" }
-        if !came { app.buttons["across"].tap(); allow(); if app.buttons["Get from Office PC"].waitForExistence(timeout: 6) { app.buttons["Get from Office PC"].tap() } }
+        if !came { app.buttons["across"].tap(); allow(25); if app.buttons["Get from Office PC"].waitForExistence(timeout: 6) { app.buttons["Get from Office PC"].tap() } }
         XCTAssertTrue(until { self.ask("/phone") == "from the office" }, "the phone has: " + ask("/phone")); shot("5 from the computer")
 
         // phone to computer: copied in another app (this test), so iOS asks before ClipBridge may read it
