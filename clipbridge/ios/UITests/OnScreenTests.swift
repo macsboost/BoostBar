@@ -213,6 +213,10 @@ final class OnScreenTests: XCTestCase {
         UIPasteboard.general.string = "from the paperclip"
         open(); shot("cc 9 the phone has a copy")
         if clip.exists { clip.tap() }
+        if ProcessInfo.processInfo.environment["CB_ALLOWED"] != "1" {        // iOS asks over Control Center; by place, as in the gate
+            Thread.sleep(forTimeInterval: 4); shot("cc 9b its question")
+            springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.593)).tap()
+        }
         _ = until(25) { self.ask("/paste", ["pc": "Office PC"]) == "from the paperclip" }
         shot("cc 10 tapped again")
         print("GATE after a tap Office PC has: \(ask("/paste", ["pc": "Office PC"]))")

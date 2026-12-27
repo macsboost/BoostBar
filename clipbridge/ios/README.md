@@ -39,6 +39,16 @@ A shortcut for the Action button, made by hand once (iOS 18.2 or later). Not tri
 
 Take the photo with Camera Control or a volume button, then hold the Action button.
 
+## The paperclip in Control Center
+Needs iOS 18. Open Control Center, press + at the top left, Add a Control, ClipBridge. White: a tap copies across. Green on
+white: a computer has a copy for this phone, and a tap gets it, without reading the phone's clipboard. It is lit while a tap
+is being done, too.
+
+`Control/` is the small program iOS draws it from; `Shared/Paperclip.swift` is what it and the app share. While the app
+sleeps, each drawing asks the machines (at most 2.5 s) and hangs up at the first word of a copy. In the simulator iOS draws
+it when it is added, after a tap and when the app says so, but not each time Control Center opens: so green can come late.
+A tap always asks again. The log lines called "paperclip" say when it was drawn and how long the asking took.
+
 ## On a phone
 Open `ClipBridge.xcodeproj` in Xcode 26 or later, connect the iPhone, pick it at the top, press Run. Xcode makes the
 signing profile itself. The tests' remote control (`App/Drive.swift`) is only built for the simulator.
