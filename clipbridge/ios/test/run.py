@@ -44,6 +44,8 @@ def simulator(name, ios=None):
     """The device's id, on the newest iOS here or the one asked for; made if there is none."""
     runtimes = [r for r in json.loads(sh("xcrun", "simctl", "list", "-j", "runtimes").stdout)["runtimes"] if r["isAvailable"] and "iOS" in r["name"] and (not ios or r["version"].startswith(ios))]
     if not runtimes: raise SystemExit("No iOS simulator is installed: Xcode, Settings, Components.")
+    # (a version can be there twice, once for a single newer model only)
+    runtimes = [r for r in runtimes if not r.get("supportedDeviceTypes") or any(t["name"] == name for t in r["supportedDeviceTypes"])] or runtimes
     rt = max(runtimes, key=lambda r: [int(x) for x in r["version"].split(".")])
     for d in json.loads(sh("xcrun", "simctl", "list", "-j", "devices").stdout)["devices"].get(rt["identifier"], []):
         if d["name"] == name and d["isAvailable"]: return d["udid"], rt["version"]
