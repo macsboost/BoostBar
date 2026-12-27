@@ -484,7 +484,23 @@ final class Engine {
     func dropLinks(_ why: String) {
         lock.lock(); asleep = true; let all = sessions.values.flatMap { $0 }.filter { $0.kind == "network" }; lock.unlock()
         if !all.isEmpty { log(["what": "links closed", "note": why]) }
-        all.forEach { $0.close() }
+        forget(all)
+    }
+
+    /// Closes these links and takes them off the list at once. Left to their own threads they stayed listed until those
+    /// noticed, seconds later on a busy phone, and the next press of the button trusted a link that was gone.
+    func forget(_ gone: [Session]) {
+        gone.forEach { $0.close() }
+        var down: [String] = []
+        lock.lock()
+        for s in gone {
+            guard var l = sessions[s.peerId], l.contains(where: { $0 === s }) else { continue }
+            l.removeAll { $0 === s }
+            sessions[s.peerId] = l.isEmpty ? nil : l
+            if l.isEmpty { down.append(s.peerId) }
+        }
+        lock.unlock()
+        down.forEach { onPeerDown?($0) }
     }
 
     /// Beacons now, and every member without a network link dialed at the addresses of its last `where` note.
@@ -1411,11 +1427,12 @@ final class Engine {
             reason = "\(error)"
         }
         lock.lock()
+        let listed = (sessions[s.peerId] ?? []).contains { $0 === s }      // not after forget(), which has said so already
         if var l = sessions[s.peerId] {
             l.removeAll { $0 === s }
             sessions[s.peerId] = l.isEmpty ? nil : l
         }
-        let down = sessions[s.peerId] == nil
+        let down = listed && sessions[s.peerId] == nil
         if s.kind == "bluetooth" { bleMemberDrop = Date() }
         let dead = recvs.filter { $0.value.session === s }.map { $0.key }
         lock.unlock()

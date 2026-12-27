@@ -418,6 +418,8 @@ final class Lan: Transport {
             let port = UInt16(buf[13]) << 8 | UInt16(buf[14])
             answer(fd, from, ip)
             if typ == 3 {
+                // The self-test's machines listen on ::1 only, but their beacons come from this device's other addresses too.
+                if loopbackOnly && !["127.0.0.1", "::1"].contains(NetAddr.bare(ip)) { continue }
                 engine.holdSeen(flag: tag[tag.startIndex], sid: Data(tag.dropFirst()), ip: ip, port: port)
             } else if typ == 2 {
                 engine.codeSeen(inst)

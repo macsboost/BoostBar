@@ -381,7 +381,7 @@ final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUser
             }
             Thread.sleep(forTimeInterval: 0.02)
         }
-        return greetedNow.count
+        return greetedNow.filter { engine.hasSession($0) }.count
     }
 
     private func sessions() -> [Session] { engine.linkInfo().compactMap { $0.links.first } }
@@ -390,14 +390,31 @@ final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUser
     @discardableResult
     func settle(_ secs: TimeInterval = 3) -> Int {
         let g = DispatchGroup(), l = NSLock()
-        var answered = 0
-        for s in sessions() {
+        var answered: [Session] = []
+        let all = sessions()
+        for s in all {
             g.enter()
-            spawn { if self.engine.ping(s, timeout: secs) != nil { l.lock(); answered += 1; l.unlock() }; g.leave() }
+            spawn { if self.engine.ping(s, timeout: secs) != nil { l.lock(); answered.append(s); l.unlock() }; g.leave() }
         }
         _ = g.wait(timeout: .now() + secs + 0.5)
         l.lock(); defer { l.unlock() }
-        return answered
+        silent = all.filter { s in !answered.contains { $0 === s } }
+        return answered.count
+    }
+    private var silent: [Session] = []              // links that didn't answer the last settle()
+
+    /// Links left from before may be dead without anyone having said so: the phone slept, or the machine did. A copy
+    /// made meanwhile never came over them, and what is waiting here is then older than what the person wants. So each
+    /// must answer; one that doesn't is dropped and its machine called again.
+    func freshLinks(_ secs: TimeInterval) -> Int {
+        let n = waitForMembers(secs)
+        if n == 0 { return 0 }
+        settle(1.5)
+        if silent.isEmpty { return n }
+        note("dead links", "\(silent.count) didn't answer, calling again")
+        engine.forget(silent)
+        engine.callMembers()
+        return waitForMembers(secs)
     }
 
     /// After the links are up: the other machines' newest copy, if they have one, has arrived in full.

@@ -36,7 +36,7 @@ extension Phone {
         }
         guard paired else { return done(.nothing, "Pair with a computer first, in ClipBridge.") }
         // Wi-Fi answers in well under a second or not at all. Bluetooth, the helper, needs some seconds to find a machine.
-        let linked = await background { self.waitForMembers(self.bluetoothOn ? 10 : 5) }
+        let linked = await background { self.freshLinks(self.bluetoothOn ? 10 : 5) }
         guard linked > 0 else { return done(.nothing, "None of your machines answered.") }
         await background { self.waitForIncoming(15) }
         let theirs = incoming()
