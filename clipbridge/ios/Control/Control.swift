@@ -29,3 +29,6 @@ struct PaperclipControl: ControlWidget {
 
 /// A size in words. (The core uses it; each app around the core brings its own.)
 func human(_ n: Double) -> String { String(format: "%.0f bytes", n) }
+
+/// The core's Bluetooth part calls this function by the app's name, and this program has another one.
+enum ClipBridge { static func frame(_ d: Data) -> Data { ClipBridgeControl.frame(d) } }
