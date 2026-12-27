@@ -109,6 +109,15 @@ final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUser
         return withUnsafePointer(to: &u.machine) { $0.withMemoryRebound(to: CChar.self, capacity: 256) { String(cString: $0) } }
     }
 
+    /// The name under the icon, which is also the one in Settings.
+    static let appName = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "ClipBridge"
+
+    /// iOS has no question for this. 15 Pro (iPhone16,1 and 16,2), and every iPhone from the 16 on (iPhone17, and up).
+    static let hasActionButton: Bool = {
+        let n = model.replacingOccurrences(of: "iPhone", with: "").split(separator: " ")[0].split(separator: ",").compactMap { Int($0) }
+        return model.hasPrefix("iPhone") && n.count == 2 && (n[0] >= 17 || (n[0] == 16 && n[1] <= 2))
+    }()
+
     private func trimLog(_ u: URL) {
         let n = ((try? FileManager.default.attributesOfItem(atPath: u.path))?[.size] as? Int) ?? 0
         if n > 2_000_000 { try? FileManager.default.removeItem(at: u) }

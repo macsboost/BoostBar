@@ -2868,10 +2868,11 @@ final class Engine {
         if logLines.count > 5000 { logLines.removeFirst(1000) }
         lock.unlock()
         if let url = logURL, let d = try? JSONSerialization.data(withJSONObject: line) {
-            if let h = try? FileHandle(forWritingTo: url) {
-                h.seekToEndOfFile(); h.write(d + Data("\n".utf8)); try? h.close()
-            } else {
-                try? (d + Data("\n".utf8)).write(to: url)
+            // In one piece and always at the end: two threads logging at once used to write over each other's lines.
+            let fd = Darwin.open(url.path, O_WRONLY | O_APPEND | O_CREAT, 0o644)
+            if fd >= 0 {
+                (d + Data("\n".utf8)).withUnsafeBytes { _ = Darwin.write(fd, $0.baseAddress, $0.count) }
+                Darwin.close(fd)
             }
         }
         ui?.log(line)

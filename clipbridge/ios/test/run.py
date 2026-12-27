@@ -52,6 +52,18 @@ def simulator(name, ios=None):
     return r.stdout.strip(), rt["version"]
 
 
+def let_paste(udid, ios):
+    """The iOS 27 simulators can't show "Allow Paste": every read is refused without a question (Apple's bug, not on phones).
+    So there the answer is written where iOS keeps it, as if the person had set Paste from Other Apps to Allow."""
+    if int(ios.split(".")[0]) < 27: return False
+    data = next((d.get("dataPath") for ds in json.loads(sh("xcrun", "simctl", "list", "-j", "devices").stdout)["devices"].values() for d in ds if d["udid"] == udid), None)
+    r = sh("sqlite3", "-cmd", ".timeout 5000", os.path.join(data, "Library/TCC/TCC.db"),
+           "INSERT OR REPLACE INTO access (service, client, client_type, auth_value, auth_reason, auth_version, flags) "
+           f"VALUES ('kTCCServicePasteboard', '{APP}', 0, 2, 4, 2, 0);")
+    print("This simulator can't ask \"Allow Paste\", so pasting was allowed for ClipBridge beforehand." if not r.returncode else f"Pasting could not be allowed: {r.stderr.strip()}", flush=True)
+    return not r.returncode
+
+
 def pcs_server(udid, port):
     """The two pretend PCs, worked over HTTP by the on-screen tests."""
     from pcs import two_pcs
@@ -136,6 +148,7 @@ def main():
     result("builds", r.returncode == 0, " | ".join(errs[:40]))
     if r.returncode == 0:
         sh("xcrun", "simctl", "install", udid, os.path.join(build, "Build/Products/Debug-iphonesimulator/ClipBridge.app"))
+        allowed = let_paste(udid, ios)
         try: r = sh("xcrun", "simctl", "launch", "--console-pty", "--terminate-running-process", udid, APP, "--selftest", timeout=240); t = r.stdout
         except subprocess.TimeoutExpired as e: t = (e.stdout or b"").decode() + "\ntimed out"
         open(os.path.join(out, "selftest.txt"), "w").write(t)
@@ -157,7 +170,7 @@ def main():
                 for _ in range(2):
                     at = time.time()
                     r = sh(*base, "test-without-building", "-resultBundlePath", bundle, f"-only-testing:UITests/OnScreenTests/{name}",
-                           env={**os.environ, "TEST_RUNNER_CB_PCS": "http://127.0.0.1:47912"})
+                           env={**os.environ, "TEST_RUNNER_CB_PCS": "http://127.0.0.1:47912", "TEST_RUNNER_CB_ALLOWED": "1" if allowed else "0"})
                     log = r.stdout + r.stderr
                     # Apple's test tool sometimes loses sight of the app. Once more, but never if the app crashed.
                     if again or r.returncode == 0 or "Lost connection to the application" not in log: break
@@ -180,8 +193,10 @@ def main():
     if data and os.path.exists(log):
         shutil.copy(log, os.path.join(out, "phone-log.jsonl"))
         print("The phone's log, the end of it:")
-        for l in open(log).read().splitlines()[-45:]:
-            l = json.loads(l); print("  ", l.get("time", "")[11:], l.get("what"), l.get("peer_name", ""), l.get("src", ""), l.get("note", ""), l.get("kind", ""))
+        for l in open(log, errors="replace").read().splitlines()[-45:]:
+            try: l = json.loads(l)
+            except ValueError: print("   (a broken line)", l[:120]); continue
+            print("  ", l.get("time", "")[11:], l.get("what"), l.get("peer_name", ""), l.get("src", ""), l.get("note", ""), l.get("kind", ""))
     with open(os.path.join(out, "results.csv"), "w", newline="") as f:
         csv.writer(f).writerows([("test", "result", "note"), *RESULTS])
     bad = [t for t, r, _ in RESULTS if r == "FAIL"]

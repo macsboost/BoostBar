@@ -3,8 +3,9 @@
 For a person, or for a computer-use tool such as ChatGPT's Skydive. `run.py` has already tested the rules; this is about
 whether the app makes sense to someone using it.
 
-**Before:** quit BoostBar and ClipBridge on this Mac. In Simulator, turn off Edit, Automatically Sync Pasteboard. Close
-mail, banking and password windows. In Terminal, from the repository's folder:
+**Before:** quit BoostBar and ClipBridge on this Mac. In Simulator, turn off Edit, Automatically Sync Pasteboard. Do that again whenever
+another phone is opened: otherwise what you copy on the Mac lands on the phone. Run `run.py` for the same phone first: on
+iOS 27 it also allows pasting, because those simulators can't show "Allow Paste". Close mail, banking and password windows. In Terminal, from the repository's folder:
 
     python3 clipbridge/ios/test/pcs_window.py
 
@@ -21,8 +22,8 @@ more, note both, and go on. Don't sign in to anything or change code. Only ever 
 | 3 | In Terminal: `lie`, which changes the number shown there. Compare digit by digit | The numbers differ: press They Don't. "Not paired" |
 | 4 | `code` again, type the new code | The same number on both: press They Match, and type `yes` in Terminal. "Paired with" |
 | 5 | In Terminal: `copy hello from the office` | "From Office PC" in the app |
-| 6 | Go to the Home Screen, open Notes, New Note, paste | hello from the office |
-| 7 | In Notes, type `hello from the phone`, select it, Copy. Go back to ClipBridge, press Copy Across, Allow Paste | "Sent to" and a number. In Terminal, `paste` prints it |
+| 6 | Go to the Home Screen, open Notes, New Note, paste. No Notes on this simulator: use the title of a new Reminder, and for steps 7 and 8 too | hello from the office |
+| 7 | In Notes, type `hello from the phone`, select it, Copy. Go back to ClipBridge, press Copy Across, and Allow Paste if it asks | "Sent to" and a number. In Terminal, `paste` prints it |
 | 8 | In Notes, copy other words. In Terminal, `copy both of us`. In ClipBridge, press Copy Across | It asks which one. Each answer does what it says |
 | 9 | Do what you like for five minutes: copy on the PCs and the phone in any order, and paste when you want something | Every paste is what you expect. Write down each one that surprised you, and why |
 | 10 | Settings, Accessibility, Larger Text, the largest. Open ClipBridge | Everything can be read and pressed |

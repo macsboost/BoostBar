@@ -32,7 +32,9 @@ final class OnScreenTests: XCTestCase {
 
     /// iOS's own questions: paste, local network, Bluetooth, notifications.
     private func allow(_ secs: TimeInterval = 2) {
-        let end = Date().addingTimeInterval(secs)
+        // On iOS 27 run.py has allowed it beforehand, as that simulator can't ask: nothing to wait for.
+        let allowed = ProcessInfo.processInfo.environment["CB_ALLOWED"] == "1"
+        let end = Date().addingTimeInterval(allowed ? min(secs, 3) : secs)
         while Date() < end {
             for b in ["Allow Paste", "Allow", "OK"] where springboard.buttons[b].exists { springboard.buttons[b].tap(); return }
             for b in ["Allow Paste"] where app.buttons[b].exists { app.buttons[b].tap(); return }

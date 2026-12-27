@@ -33,6 +33,7 @@ struct MainPage: View {
     @ObservedObject private var phone = Phone.shared
     @ObservedObject private var pages = Pages.shared
     @State private var pairing = false
+    @Environment(\.dynamicTypeSize) private var textSize
 
     var body: some View {
         NavigationStack {
@@ -40,6 +41,7 @@ struct MainPage: View {
                 Section {
                     Button { Task { await pages.copyAcross(route: "the button in the app") } } label: {
                         Label(pages.working ? "Copying across…" : "Copy Across", systemImage: "paperclip").font(.title3.bold())
+                            .foregroundStyle(pages.working || !phone.paired ? Color.gray : Color.green)
                     }
                     .disabled(pages.working || !phone.paired).accessibilityIdentifier("across")
                     if !phone.lastResult.isEmpty { Text(phone.lastResult).accessibilityIdentifier("result") }
@@ -61,11 +63,15 @@ struct MainPage: View {
                     }
                     Button("Pair with a Computer") { pairing = true }.accessibilityIdentifier("pair")
                 }
-                Section("Try the Action button") {
-                    Text("In Settings, Action Button, swipe to Shortcut and pick Copy Across under ClipBridge Test. Copy something on the computer, hold the button in another app, and paste.")
-                    Text("The first time you send, iOS asks: Allow Paste. To stop it asking: Settings, Apps, ClipBridge Test, Paste from Other Apps, Allow.")
-                    Text("For photos too, make a shortcut and put that on the button: Get Current App. If its Name is Camera: Get Latest Photos (1), Send Photo. Otherwise: Copy Across. Then in Camera, take the photo and hold the button.")
-                    Text("If that fails, make a shortcut: Get Clipboard, Copy Across Text, Copy to Clipboard. Put that one on the button.")
+                Section(Phone.hasActionButton ? "Try the Action button" : "Copy across from any app") {
+                    if Phone.hasActionButton {
+                        Text("In Settings, Action Button, swipe to Shortcut and pick Copy Across under \(Phone.appName). Copy something on the computer, hold the button in another app, and paste.")
+                    } else {
+                        Text("In Settings, Accessibility, Touch, Back Tap, Double Tap, pick Copy Across. Copy something on the computer, tap the back of the phone twice in another app, and paste. A Copy Across shortcut on the Home Screen works too.")
+                    }
+                    Text("The first time you send, iOS asks: Allow Paste. To stop it asking: Settings, Apps, \(Phone.appName), Paste from Other Apps, Allow.")
+                    if Phone.hasActionButton { Text("For photos too, make a shortcut and put that on the button: Get Current App. If its Name is Camera: Get Latest Photos (1), Send Photo. Otherwise: Copy Across. Then in Camera, take the photo and hold the button.") }
+                    Text("If that fails, make a shortcut: Get Clipboard, Copy Across Text, Copy to Clipboard. Use that one instead.")
                 }
                 Section("Log") {
                     ShareLink("Send the Log", item: phone.engine.logURL!)
@@ -77,7 +83,8 @@ struct MainPage: View {
                     Text("ClipBridge \(Phone.version) by BoostBar, test app. Copyright 2026 Mac McAlpine and macsboost incorporated. Free for noncommercial use.")
                 }
             }
-            .navigationTitle("ClipBridge Test")
+            .navigationTitle(Phone.appName)
+            .navigationBarTitleDisplayMode(textSize.isAccessibilitySize ? .inline : .large)     // the large title is cut off at the largest sizes
             .sheet(isPresented: $pairing) { PairPage() }
             .confirmationDialog("\(pages.asking ?? "") and this phone both have a new copy. Which one?",
                                 isPresented: Binding(get: { pages.asking != nil }, set: { _ in }), titleVisibility: .visible) {
@@ -110,6 +117,7 @@ struct PairPage: View {
     @State private var tracker = Hold.Tracker()
     @State private var pressed: Int?
     @State private var busy = false
+    @State private var refused = false              // They Don't was pressed here
 
     var body: some View {
         NavigationStack {
@@ -118,17 +126,17 @@ struct PairPage: View {
                     Section("Does \(n.peer) show the same number?") {
                         Text(n.sas).font(.system(size: 44, weight: .bold, design: .monospaced)).frame(maxWidth: .infinity).accessibilityIdentifier("number")
                         Button("They Match") { n.answer(true); number = nil }.accessibilityIdentifier("match")
-                        Button("They Don't", role: .destructive) { n.answer(false); number = nil }.accessibilityIdentifier("nomatch")
+                        Button("They Don't", role: .destructive) { refused = true; n.answer(false); number = nil }.accessibilityIdentifier("nomatch")
                     }
                 }
                 Section {
                     TextField("Code", text: $code).textInputAutocapitalization(.characters).autocorrectionDisabled().font(.title3.monospaced())
                         .accessibilityIdentifier("code")
-                    TextField("Computer's address (if it isn't found)", text: $address).keyboardType(.numbersAndPunctuation).autocorrectionDisabled()
+                    TextField("Address", text: $address).keyboardType(.numbersAndPunctuation).autocorrectionDisabled()
                         .accessibilityIdentifier("address")
                     Button("Pair") { join() }.disabled(busy || code.isEmpty).accessibilityIdentifier("join")
                 } header: { Text("Type a code") } footer: {
-                    Text("On the computer: Add a Machine, Show a Code. If it isn't found, type its address, for example 192.168.1.20.")
+                    Text("On the computer: Add a Machine, Show a Code. The address is only needed if the computer isn't found, for example 192.168.1.20.")
                 }
                 Section {
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 5), spacing: 8) {
@@ -163,12 +171,14 @@ struct PairPage: View {
             })
     }
 
+    private static let refusal = "Not paired, because the numbers were different. That is what the check is for. Start again on both, and pair only if they are the same."
+
     private func held(_ keys: [Int], _ ms: Int) {
-        state = "Looking for the other machine…"
+        state = "Looking for the other machine…"; refused = false
         phone.engine.holdRelease(keys: keys, ms: ms, ask: { peer, sas, respond in show(peer, sas, respond) }) { result, why in
             DispatchQueue.main.async {
                 number = nil
-                if result == "paired" { finished(why) } else { state = why; if result == "closed" { phone.engine.openHold() } }
+                if result == "paired" { finished(why) } else { state = refused ? Self.refusal : why; if result == "closed" { phone.engine.openHold() } }
             }
         }
     }
@@ -184,7 +194,7 @@ struct PairPage: View {
     }
 
     private func join() {
-        busy = true; state = "Looking for the computer…"
+        busy = true; state = "Looking for the computer…"; refused = false
         let c = code, a = address.trimmingCharacters(in: .whitespaces), e = phone.engine
         let confirm: (String, [String: Any]) -> Bool = { sas, peer in
             let sem = DispatchSemaphore(value: 0)
@@ -207,7 +217,7 @@ struct PairPage: View {
                 busy = false; number = nil
                 switch result {
                 case "ok": finished(e.members().map { strv($0["name"]) }.joined(separator: ", ")); code = ""
-                case "failed": code = ""; state = "Not paired. Check the code, and that both sides said the numbers match."
+                case "failed": code = ""; state = refused ? Self.refusal : "Not paired. Check the code, and that both sides said the numbers match."
                 default: state = "The computer wasn't found. Check that it is showing its code, or type its address."
                 }
             }
