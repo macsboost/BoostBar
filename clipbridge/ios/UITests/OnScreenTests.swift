@@ -213,8 +213,22 @@ final class OnScreenTests: XCTestCase {
         UIPasteboard.general.string = "from the paperclip"
         open(); shot("cc 9 the phone has a copy")
         if clip.exists { clip.tap() }
-        Thread.sleep(forTimeInterval: 6); shot("cc 10 tapped again")
+        _ = until(25) { self.ask("/paste", ["pc": "Office PC"]) == "from the paperclip" }
+        shot("cc 10 tapped again")
         print("GATE after a tap Office PC has: \(ask("/paste", ["pc": "Office PC"]))")
+        close()
+        // green: both have a new copy while the app is open, so the computer's waits, and the paperclip is told
+        app.launch(); allow()
+        _ = until { self.app.staticTexts["Office PC, Wi-Fi"].exists }
+        UIPasteboard.general.string = "the phone has its own"
+        _ = ask("/copy", ["pc": "Office PC", "text": "for the green paperclip"])
+        Thread.sleep(forTimeInterval: 3)
+        close()
+        open(); shot("cc 11 green")
+        if clip.exists { clip.tap() }
+        _ = until(15) { self.ask("/phone") == "for the green paperclip" }
+        shot("cc 12 the green one tapped")
+        print("GATE after a green tap the phone's clipboard: \(ask("/phone"))")
         close()
         app.launch(); Thread.sleep(forTimeInterval: 4)          // takes the paperclip's log into its own, which run.py prints
     }

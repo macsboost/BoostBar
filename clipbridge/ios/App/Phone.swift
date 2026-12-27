@@ -414,7 +414,7 @@ final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUser
     /// Reads the clipboard straight from iOS, and logs what iOS let through. Not on the main thread: it waits for the
     /// answer to "Allow Paste", and for Apple's clipboard to bring a copy from a Mac, and the page would freeze meanwhile.
     func read(_ why: String, quiet: Bool = false) -> PhoneClip {
-        let state = onMain { Phone.stateName }
+        let t0 = now(), state = onMain { Phone.stateName }
         let pb = UIPasteboard.general
         let count = pb.changeCount, strings = pb.hasStrings, images = pb.hasImages
         var got = PhoneClip.nothing
@@ -426,7 +426,7 @@ final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUser
             if case .nothing = got, let i = pb.image { got = Phone.jpeg(i) }
         }
         if case .nothing = got, strings || images { got = .locked }
-        if !quiet { note("clipboard read", "\(got.words); \(state), change count \(count), says it has text: \(strings), picture: \(images), from another Apple device: \(fromApple); \(why)") }
+        if !quiet { note("clipboard read", "\(got.words); \(state), change count \(count), says it has text: \(strings), picture: \(images), from another Apple device: \(fromApple); took \(Int((now() - t0) * 1000)) ms; \(why)") }
         return got
     }
 
