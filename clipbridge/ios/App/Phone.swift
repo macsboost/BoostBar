@@ -306,23 +306,23 @@ final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUser
         }
     }
 
-    /// Reads the clipboard straight from iOS, and logs what iOS let through.
+    /// Reads the clipboard straight from iOS, and logs what iOS let through. Not on the main thread: it waits for the
+    /// answer to "Allow Paste", and for Apple's clipboard to bring a copy from a Mac, and the page would freeze meanwhile.
     func read(_ why: String, quiet: Bool = false) -> PhoneClip {
-        onMain {
-            let pb = UIPasteboard.general
-            let count = pb.changeCount, strings = pb.hasStrings, images = pb.hasImages
-            var got = PhoneClip.nothing
-            if strings { if let s = pb.string, !s.isEmpty { got = .text(s) } }
-            if case .nothing = got, images {
-                for (t, m) in [("public.png", "image/png"), ("public.jpeg", "image/jpeg")] {
-                    if let d = pb.data(forPasteboardType: t) { let (w, h) = Phone.pixels(d); got = .picture(d, mime: m, width: w, height: h); break }
-                }
-                if case .nothing = got, let i = pb.image { got = Phone.jpeg(i) }
+        let state = onMain { Phone.stateName }
+        let pb = UIPasteboard.general
+        let count = pb.changeCount, strings = pb.hasStrings, images = pb.hasImages
+        var got = PhoneClip.nothing
+        if strings { if let s = pb.string, !s.isEmpty { got = .text(s) } }
+        if case .nothing = got, images {
+            for (t, m) in [("public.png", "image/png"), ("public.jpeg", "image/jpeg")] {
+                if let d = pb.data(forPasteboardType: t) { let (w, h) = Phone.pixels(d); got = .picture(d, mime: m, width: w, height: h); break }
             }
-            if case .nothing = got, strings || images { got = .locked }
-            if !quiet { self.note("clipboard read", "\(got.words); \(Phone.stateName), change count \(count), says it has text: \(strings), picture: \(images), from another Apple device: \(self.fromApple); \(why)") }
-            return got
+            if case .nothing = got, let i = pb.image { got = Phone.jpeg(i) }
         }
+        if case .nothing = got, strings || images { got = .locked }
+        if !quiet { note("clipboard read", "\(got.words); \(state), change count \(count), says it has text: \(strings), picture: \(images), from another Apple device: \(fromApple); \(why)") }
+        return got
     }
 
     private func onMain<T>(_ f: @escaping () -> T) -> T { Thread.isMainThread ? f() : DispatchQueue.main.sync(execute: f) }

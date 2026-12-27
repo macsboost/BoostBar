@@ -27,7 +27,7 @@ struct CopyAcross: AppIntent {
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
         let p = Phone.shared
-        let mine = p.read("Copy Across, straight from iOS")
+        let mine = await p.background { p.read("Copy Across, straight from iOS") }
         let r = try await p.across(mine, route: "in the background, by itself", putItself: true) { from in
             try await $side.requestDisambiguation(among: [.get, .send], dialog: question(from)) == .get
         }

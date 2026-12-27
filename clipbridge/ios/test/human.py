@@ -255,6 +255,7 @@ class Person:
             self.pcs[m].wake(); self.awake.add(m)
             # It may have another address now. On real Wi-Fi the phone finds it by asking around; here it is told.
             self.phone(do="knows", id=self.pcs[m].engine.me["id"], address=f"127.0.0.1:{self.pcs[m].lan.tcp_port}")
+            for x in self.awake - {m}: self.pcs[m].lan.connect("127.0.0.1", self.pcs[x].lan.tcp_port)      # GitHub's Macs carry no broadcasts
             for x in self.reachable(m): self.link(m, x)
         else:
             m = self.rnd.choice(sorted(self.awake))

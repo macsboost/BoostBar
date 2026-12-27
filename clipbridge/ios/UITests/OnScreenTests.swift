@@ -60,8 +60,12 @@ final class OnScreenTests: XCTestCase {
         XCTAssertFalse(app.buttons["across"].isEnabled, "nothing to copy to before pairing")
         // a wrong number is refused, then the right one is confirmed
         for right in [false, true] {
-            if !app.textFields["code"].exists { app.buttons["pair"].tap() }
-            allow(1)
+            for _ in 0..<3 {
+                if app.textFields["code"].waitForExistence(timeout: right ? 1 : 0.1) { break }
+                app.buttons["pair"].tap(); allow(1)
+                if app.textFields["code"].waitForExistence(timeout: 10) { break }
+            }
+            shot("1b the pairing page")
             let code = ask("/code").split(separator: " ").map(String.init)
             let f = app.textFields["code"]; XCTAssertTrue(f.waitForExistence(timeout: 5)); type(code[0], f)
             let a = app.textFields["address"]

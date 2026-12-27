@@ -16,7 +16,9 @@ final class Pages: ObservableObject {
     func answered(_ get: Bool) { asking = nil; answer?.resume(returning: get); answer = nil }
 
     func copyAcross(route: String) async {
-        await run(Phone.shared.read(route), route)
+        if working { return }
+        let p = Phone.shared
+        await run(await p.background { p.read(route) }, route)
     }
 
     func run(_ clip: PhoneClip, _ route: String) async {
