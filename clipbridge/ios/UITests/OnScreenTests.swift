@@ -179,6 +179,7 @@ final class OnScreenTests: XCTestCase {
         }
         func close() { XCUIDevice.shared.press(.home); Thread.sleep(forTimeInterval: 2) }
         func find(_ s: String) -> XCUIElement { springboard.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", s)).firstMatch }
+        if springboard.buttons["Done"].exists { springboard.buttons["Done"].tap(); Thread.sleep(forTimeInterval: 2) }
         open(); shot("cc 1 Control Center", tree: springboard)
         let plus = find("Add Controls").exists ? find("Add Controls") : find("Edit")
         print("GATE Control Center has its + button: \(plus.exists)")
@@ -188,9 +189,16 @@ final class OnScreenTests: XCTestCase {
         if add.exists { add.tap() }
         Thread.sleep(forTimeInterval: 3); shot("cc 3 the gallery", tree: springboard)
         let search = springboard.searchFields.firstMatch
-        if search.exists { search.tap(); search.typeText("ClipBridge"); Thread.sleep(forTimeInterval: 2) }
+        if search.exists {
+            for _ in 0..<3 where !springboard.keyboards.firstMatch.exists { search.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap(); Thread.sleep(forTimeInterval: 2) }
+            if springboard.keyboards.firstMatch.exists { for k in "clipbridge" { let b = springboard.keyboards.keys[String(k)]; if b.exists { b.tap() } } }
+            Thread.sleep(forTimeInterval: 2)
+        }
         shot("cc 4 searched", tree: springboard)
-        let mine = springboard.buttons.matching(NSPredicate(format: "label CONTAINS 'ClipBridge'")).firstMatch
+        // (a banner of Shortcuts may say ClipBridge too)
+        let named = NSPredicate(format: "label == 'ClipBridge' OR identifier == 'ClipBridge' OR label BEGINSWITH 'ClipBridge,' OR label == 'Copy Across' OR label == 'Copy waiting'")
+        let mine = springboard.icons.matching(named).firstMatch
+        for _ in 0..<12 { if mine.exists && mine.isHittable { break }; springboard.swipeUp() }
         print("GATE ClipBridge is in the gallery: \(mine.exists)")
         if mine.exists { mine.tap() }
         Thread.sleep(forTimeInterval: 3); shot("cc 5 added", tree: springboard)
@@ -202,7 +210,7 @@ final class OnScreenTests: XCTestCase {
         _ = ask("/copy", ["pc": "Office PC", "text": "for the paperclip"])
         Thread.sleep(forTimeInterval: 1)
         open(); shot("cc 7 a computer has a copy", tree: springboard)
-        let clip = springboard.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'ClipBridge' OR label CONTAINS 'Copy waiting' OR label CONTAINS 'Copy Across'")).firstMatch
+        let clip = springboard.descendants(matching: .any).matching(named).firstMatch
         print("GATE the paperclip in Control Center: \(clip.exists ? "\(clip.label), value \(String(describing: clip.value))" : "not there")")
         if clip.exists { clip.tap() }
         Thread.sleep(forTimeInterval: 6); shot("cc 8 tapped", tree: springboard)
