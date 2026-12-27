@@ -125,6 +125,14 @@ final class OnScreenTests: XCTestCase {
         for b in ["Continue", "Not Now", "Get Started"] where shortcuts.buttons[b].waitForExistence(timeout: 3) { shortcuts.buttons[b].tap() }
         Thread.sleep(forTimeInterval: 3); shot("gate 1 Shortcuts", tree: shortcuts)
         _ = ask("/copy", ["pc": "Office PC", "text": "for the gate"])
+        // iOS 27 opens on All Shortcuts, and the apps' own actions are a step back, in the Library.
+        let library = shortcuts.navigationBars.buttons["BackButton"]
+        if library.exists && library.label == "Library" { library.tap(); Thread.sleep(forTimeInterval: 2); shot("gate 1b the library", tree: shortcuts) }
+        for _ in 0..<4 {
+            let e = shortcuts.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'ClipBridge'")).firstMatch
+            if e.exists && e.isHittable { break }
+            shortcuts.swipeUp()
+        }
         for name in ["ClipBridge Test", "ClipBridge"] {
             let e = shortcuts.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", name)).firstMatch
             if e.exists && e.isHittable { e.tap(); break }
