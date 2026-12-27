@@ -188,17 +188,11 @@ final class OnScreenTests: XCTestCase {
         let add = find("Add a Control")
         if add.exists { add.tap() }
         Thread.sleep(forTimeInterval: 3); shot("cc 3 the gallery", tree: springboard)
-        let search = springboard.searchFields.firstMatch
-        if search.exists {
-            for _ in 0..<3 where !springboard.keyboards.firstMatch.exists { search.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap(); Thread.sleep(forTimeInterval: 2) }
-            if springboard.keyboards.firstMatch.exists { for k in "clipbridge" { let b = springboard.keyboards.keys[String(k)]; if b.exists { b.tap() } } }
-            Thread.sleep(forTimeInterval: 2)
-        }
-        shot("cc 4 searched", tree: springboard)
         // (a banner of Shortcuts may say ClipBridge too)
         let named = NSPredicate(format: "label == 'ClipBridge' OR identifier == 'ClipBridge' OR label BEGINSWITH 'ClipBridge,' OR label == 'Copy Across' OR label == 'Copy waiting'")
         let mine = springboard.icons.matching(named).firstMatch
-        for _ in 0..<12 { if mine.exists && mine.isHittable { break }; springboard.swipeUp() }
+        for _ in 0..<12 { if mine.exists && mine.isHittable { break }; springboard.swipeUp(velocity: .slow) }
+        shot("cc 4 ClipBridge in the gallery")
         print("GATE ClipBridge is in the gallery: \(mine.exists)")
         if mine.exists { mine.tap() }
         Thread.sleep(forTimeInterval: 3); shot("cc 5 added", tree: springboard)
