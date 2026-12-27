@@ -139,7 +139,7 @@ def main():
         try: r = sh("xcrun", "simctl", "launch", "--console-pty", "--terminate-running-process", udid, APP, "--selftest", timeout=240); t = r.stdout
         except subprocess.TimeoutExpired as e: t = (e.stdout or b"").decode() + "\ntimed out"
         open(os.path.join(out, "selftest.txt"), "w").write(t)
-        result("self-test on the phone", "SELFTEST PASSED" in t, " | ".join(l.strip() for l in t.splitlines() if l.startswith(("PASS", "FAIL", "timed"))) or t[-300:])
+        result("self-test on the phone", "SELFTEST PASSED" in t, " | ".join(l.strip() for l in t.splitlines() if l.startswith(("PASS", "FAIL", "timed", "one key"))) or t[-300:])
 
         cmd = [sys.executable, os.path.join(HERE, "human.py"), "--drive", "47911", "--device", udid, "--steps", str(o.steps), "--story", os.path.join(out, "person.txt")]
         for extra, label in (([], "a person copying and pasting in random order"), (["--apple"], "the same with a MacBook and Universal Clipboard")):

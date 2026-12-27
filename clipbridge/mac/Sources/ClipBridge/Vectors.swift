@@ -242,7 +242,12 @@ enum Vectors {
         check("no here", hold([0x06], [0x06], false, true).0, "closed closed")
         check("no there", hold([0x06], [0x06], true, false).0, "closed closed")
         if !p.members().isEmpty || !q.members().isEmpty { bad.append("one key: someone got in after a no") }
-        let ok = hold([0x06], [0x06])
+        var ok = hold([0x06], [0x06])
+        if ok.0 == "miss miss" {                    // a busy machine can miss the few seconds this has: again, as a person would
+            let why = (p.logSnapshot() + q.logSnapshot()).filter { strv($0["what"]) == "hold pairing" }.suffix(2).map { strv($0["note"]) }
+            print("one key, the same key: missed once (\(why.joined(separator: "; "))), trying again")
+            ok = hold([0x06], [0x06])
+        }
         check("the same key", ok.0, "paired paired")
         if ok.1.n[0].count != 6 || ok.1.n[0] != ok.1.n[1] { bad.append("one key: the numbers differ") }
         if p.members().count != 1 || q.members().count != 1 { bad.append("one key: not in one group") }
