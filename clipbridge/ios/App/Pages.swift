@@ -46,6 +46,7 @@ struct MainPage: View {
                     .disabled(pages.working || !phone.paired).accessibilityIdentifier("across")
                     if !phone.lastResult.isEmpty { Text(phone.lastResult).accessibilityIdentifier("result") }
                     PasteButton(supportedContentTypes: [.png, .jpeg, .image, .utf8PlainText]) { items in take(items) }
+                        .disabled(!phone.paired)
                 } footer: {
                     Text("Copy Across asks to paste, because it reads the clipboard itself. Paste is Apple's own button: it sends without asking.")
                 }

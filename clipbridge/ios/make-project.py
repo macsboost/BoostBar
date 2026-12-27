@@ -32,7 +32,8 @@ def configs(kind, common, debug=None, release=None):
 p1, p2 = configs("project", {"SDKROOT": "iphoneos", "IPHONEOS_DEPLOYMENT_TARGET": "16.4", "SWIFT_VERSION": "5.0", "TARGETED_DEVICE_FAMILY": '"1,2"',
                              "CLANG_ENABLE_MODULES": "YES", "CODE_SIGN_STYLE": "Automatic", "DEVELOPMENT_TEAM": "S6K8YB57AB",
                              "MARKETING_VERSION": VERSION, "CURRENT_PROJECT_VERSION": "1", "GENERATE_INFOPLIST_FILE": "YES", "ENABLE_USER_SCRIPT_SANDBOXING": "YES"},
-                 {"ONLY_ACTIVE_ARCH": "YES", "SWIFT_OPTIMIZATION_LEVEL": '"-Onone"', "SWIFT_ACTIVE_COMPILATION_CONDITIONS": "DEBUG", "ENABLE_TESTABILITY": "YES", "DEBUG_INFORMATION_FORMAT": "dwarf"},
+                 # (-O here too: pairing by one key does its arithmetic in Swift, and takes seconds without it)
+                 {"ONLY_ACTIVE_ARCH": "YES", "SWIFT_OPTIMIZATION_LEVEL": '"-O"', "SWIFT_ACTIVE_COMPILATION_CONDITIONS": "DEBUG", "ENABLE_TESTABILITY": "YES", "DEBUG_INFORMATION_FORMAT": "dwarf"},
                  {"SWIFT_COMPILATION_MODE": "wholemodule", "DEBUG_INFORMATION_FORMAT": '"dwarf-with-dsym"', "VALIDATE_PRODUCT": "YES"})
 a1, a2 = configs("app", {"PRODUCT_BUNDLE_IDENTIFIER": "com.macsboost.clipbridge", "PRODUCT_NAME": "ClipBridge", "INFOPLIST_FILE": "Info.plist",
                          "ASSETCATALOG_COMPILER_APPICON_NAME": "AppIcon", "INFOPLIST_KEY_UILaunchScreen_Generation": "YES",
