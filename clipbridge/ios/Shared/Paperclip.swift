@@ -87,23 +87,31 @@ enum Paperclip {
     /// Asks every machine at the same time. Done at the first copy, when all have answered, or when time is up.
     private static func ask(_ k: Known, _ secs: TimeInterval) -> (found: WaitingCopy?, answered: Int, why: String) {
         let c = NSCondition()
-        var found: WaitingCopy?, answered = Set<String>(), left = 0, why = ""
+        var found: WaitingCopy?, answered = Set<String>(), left = 0, why = "", over = false
         for m in k.machines { for a in m.addresses {
             guard let hp = NetAddr.parseHostPort(a) else { continue }
             c.lock(); left += 1; c.unlock()
             spawn {
                 var w: WaitingCopy?, ok = false, err = ""
-                do { w = try askOne(k, hp.0, hp.1, secs); ok = true } catch { err = "\(m.name): \(error)" }
+                do { w = try askOne(k, hp.0, hp.1, secs + 3); ok = true } catch { err = "\(m.name): \(error)" }
                 c.lock()
                 if let w, found == nil { found = w }
                 if ok { answered.insert(m.id) } else { why = err }
                 left -= 1
+                let late = over && w != nil
                 c.broadcast(); c.unlock()
+                // Too late for this drawing, on slow Wi-Fi: remembered, and drawn again.
+                if late, waiting == nil {
+                    waiting = w
+                    log("green after all: \(w!.from) has a copy, and answered late")
+                    if #available(iOS 18.0, *) { ControlCenter.shared.reloadControls(ofKind: kind) }
+                }
             }
         } }
         let end = Date().addingTimeInterval(secs)
         c.lock(); defer { c.unlock() }
         while found == nil && left > 0 && answered.count < k.machines.count { if !c.wait(until: end) { break } }
+        over = found == nil
         return (found, answered.count, answered.count < k.machines.count ? why : "")
     }
 

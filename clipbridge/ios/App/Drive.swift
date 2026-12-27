@@ -86,7 +86,7 @@ enum Drive {
             sem.wait()
             return ["message": said]
         case "look":                                // the person opens Control Center and looks at the paperclip
-            return ["green": Paperclip.look("the test looks")]
+            return ["green": Paperclip.look("the test looks", 12)]         // (the simulators on GitHub can stand still for seconds)
         case "tap":
             let sem = DispatchSemaphore(value: 0)
             var said = ""
