@@ -135,43 +135,88 @@ namespace ClipBridge
         {
             var bad = new List<string>();
             var b = new Bonjour(Lan.Port, s => { lock (report) report.Add("  " + s); });
-            var end = T.Now() + 20;
-            while (T.Now() < end && !b.Announced) { b.Want(true); Thread.Sleep(250); }
-            if (!b.Announced) { bad.Add("not announced, status " + b.LastStatus); return bad; }
-            var name = b.Name;
-            bool heard = Heard(name, 10);
-            report.Add("  " + (heard ? "found by asking the network" : "NOTE: announced, but no answer to a question on this network"));
-            end = T.Now() + 10;
-            while (T.Now() < end && b.Announced) { b.Want(false); Thread.Sleep(250); }
-            for (int i = 0; i < 40; i++) { lock (b.gate) if (b.at == At.Off) return bad; Thread.Sleep(250); }
-            bad.Add("not taken back");
-            return bad;
+            using (var ear = new Ear())
+            {
+                var end = T.Now() + 20;
+                while (T.Now() < end && !b.Announced) { b.Want(true); Thread.Sleep(250); }
+                if (!b.Announced) { bad.Add("not announced, status " + b.LastStatus); return bad; }
+                string host = Dns.GetHostName(), full = b.Name + "." + Type + ".local";
+                var mine = Dns.GetHostAddresses(host).Where(a => a.AddressFamily == AddressFamily.InterNetwork).ToList();
+                bool ptr = false, srv = false, addr = false;
+                for (end = T.Now() + 15; T.Now() < end && !(ptr && srv && addr); Thread.Sleep(500))
+                {
+                    ear.Ask(Type + ".local", 12); ear.Ask(full, 33); ear.Ask(host + ".local", 1);
+                    foreach (var p in ear.Answers())
+                    {
+                        var text = Encoding.ASCII.GetString(p);
+                        ptr |= Has(p, new byte[] { 0, 12 }) && text.Contains(b.Name);
+                        srv |= Has(p, new byte[] { 0, 33 }) && Has(p, C.U16((ushort)Lan.Port)) && text.Contains(b.Name);
+                        addr |= mine.Any(m => Has(p, C.Cat(new byte[] { 0, 4 }, m.GetAddressBytes())));
+                    }
+                }
+                report.Add($"  heard on the network: name {(ptr ? "yes" : "no")}, port {(srv ? "yes" : "no")}, address {(addr ? "yes" : "no")} ({ear.Count} packets)");
+                if (ear.Count > 0 && !(ptr && srv && addr)) bad.Add("announced, but an iPhone could not use it");
+                for (end = T.Now() + 10; T.Now() < end && b.Announced;) { b.Want(false); Thread.Sleep(250); }
+                for (int i = 0; i < 40; i++) { lock (b.gate) if (b.at == At.Off) return bad; Thread.Sleep(250); }
+                bad.Add("not taken back");
+                return bad;
+            }
         }
 
-        /// An mDNS question for our type, answered straight to us (RFC 6762 section 6.7): does an answer name this machine?
-        static bool Heard(string name, double secs)
+        static bool Has(byte[] p, byte[] what)
         {
-            var q = new List<byte> { 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0 };
-            foreach (var part in (Type + ".local").Split('.')) { q.Add((byte)part.Length); q.AddRange(Encoding.ASCII.GetBytes(part)); }
-            q.AddRange(new byte[] { 0, 0, 12, 0, 1 });          // PTR, IN
-            using (var u = new UdpClient(AddressFamily.InterNetwork))
+            for (int i = 12; i + what.Length <= p.Length; i++) { int k = 0; while (k < what.Length && p[i + k] == what[k]) k++; if (k == what.Length) return true; }
+            return false;
+        }
+
+        /// Listens to and asks questions of mDNS on every interface, beside Windows' own service (the check only).
+        sealed class Ear : IDisposable
+        {
+            readonly Socket s = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+            readonly List<IPAddress> on = new List<IPAddress>();
+            readonly List<byte[]> got = new List<byte[]>();
+            static readonly IPAddress Group = IPAddress.Parse("224.0.0.251");
+            public int Count { get; private set; }
+
+            public Ear()
             {
-                u.Client.Bind(new IPEndPoint(IPAddress.Any, 0));
-                u.Client.ReceiveTimeout = 1000;
-                var end = T.Now() + secs;
-                while (T.Now() < end)
+                s.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
+                s.Bind(new IPEndPoint(IPAddress.Any, 5353));
+                foreach (var n in NetworkInterface.GetAllNetworkInterfaces().Where(n => n.OperationalStatus == OperationalStatus.Up && n.SupportsMulticast))
+                    foreach (var a in n.GetIPProperties().UnicastAddresses.Select(u => u.Address).Where(a => a.AddressFamily == AddressFamily.InterNetwork))
+                        try { s.SetSocketOption(SocketOptionLevel.IP, SocketOptionName.AddMembership, new MulticastOption(Group, a)); on.Add(a); } catch (SocketException) { }
+                T.Spawn(() =>
+                {
+                    var buf = new byte[9000];
                     try
                     {
-                        u.Send(q.ToArray(), q.Count, new IPEndPoint(IPAddress.Parse("224.0.0.251"), 5353));
                         while (true)
                         {
-                            IPEndPoint from = null;
-                            if (Encoding.ASCII.GetString(u.Receive(ref from)).Contains(name)) return true;
+                            EndPoint from = new IPEndPoint(IPAddress.Any, 0);
+                            int n = s.ReceiveFrom(buf, ref from);
+                            if (n > 12 && (buf[2] & 0x80) != 0) lock (got) { got.Add(C.Sub(buf, 0, n)); Count++; }      // answers, not questions
                         }
+                    }
+                    catch (Exception) { }                   // closed
+                });
+            }
+
+            public void Ask(string name, byte type)
+            {
+                var q = new List<byte> { 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0 };
+                foreach (var part in name.Split('.')) { q.Add((byte)part.Length); q.AddRange(Encoding.ASCII.GetBytes(part)); }
+                q.AddRange(new byte[] { 0, 0, type, 0, 1 });
+                foreach (var a in on)
+                    try
+                    {
+                        s.SetSocketOption(SocketOptionLevel.IP, SocketOptionName.MulticastInterface, a.GetAddressBytes());
+                        s.SendTo(q.ToArray(), new IPEndPoint(Group, 5353));
                     }
                     catch (SocketException) { }
             }
-            return false;
+
+            public List<byte[]> Answers() { lock (got) { var r = got.ToList(); got.Clear(); return r; } }
+            public void Dispose() => s.Close();
         }
     }
 }
