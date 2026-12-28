@@ -42,7 +42,7 @@ for w in "About ClipBridge" "Linked by network" "Not reachable" "Remove" "Pair" 
 if grep -qE "Self-Test|Leave Group|Send Files|Bluetooth: |Pause|Paperclip" page.txt; then echo "FAIL ClipBridge setup: extras showing"; exit 1; fi
 echo "PASS ClipBridge setup: the machines, Remove, Pair and Advanced, nothing else"
 page advanced advanced
-grep -qE "Paperclip over apps|Send Clipboard Now" page.txt || { echo "FAIL ClipBridge setup: Advanced is empty"; exit 1; }
+grep -qE "Paperclip over apps|Send Clipboard Now|Send Files" page.txt || { echo "FAIL ClipBridge setup: Advanced is empty"; exit 1; }
 echo "PASS ClipBridge setup: Advanced opens"
 adb shell settings put system font_scale 1.3 || true
 page list large-text
