@@ -165,6 +165,17 @@ object SelfTest {
         lines.add(v.toString())
         if (!v.ok) ok = false
 
+        step("copy preview: facts about files, a link, and the time a paste takes") {
+            val f = Preview.Files(listOf(FileEntry("a/1.jpg", 10, 0), FileEntry("a/2.jpg", 10, 0), FileEntry("b.pdf", 3000000, 0)), listOf("a"))
+            val r = Preview.Files((0 until 142).map { FileEntry("Race day/p$it.jpg", 1, 0) } + FileEntry("Race day/v.mov", 5, 0) + FileEntry("Race day/x", 1, 0), listOf("Race day"))
+            val t = Preview.Text("https://www.macsboost.com/a?b=1\n")
+            f.title == "3 files, 1 folder, 2.9 MB" && f.pictures == 2 && f.rows[0].name == "b.pdf" && f.pictureTag == "1 of 2 images, 1 other file" &&
+                r.title == "Race day" && r.line == "144 files, 148 bytes\n142 photos, 1 video, 1 other" &&
+                t.site == "macsboost.com" && t.rest == "/a?b=1" && Preview.Text("a\r\nb").count == "3 characters, 2 lines" &&
+                Preview.status(false, 40L shl 20, "Office PC", true, 1048576.0, null) == "Sent when you paste, about 40 s" &&
+                Preview.status(false, 1, "Office PC", false, 0.0, null) == "Office PC isn't connected"
+        }
+
         // The hold tracker (spec/PAIRING.md 1.4)
         step("hold tracker: two keys down to the first one up") {
             val t = Hold.Tracker()

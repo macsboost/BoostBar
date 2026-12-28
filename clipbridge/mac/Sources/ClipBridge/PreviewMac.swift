@@ -19,11 +19,11 @@ enum PreviewDrawing {
         case .files(let f):
             if let img = p.image {
                 picture(img, img.width, img.height, in: r)
-                if let s = p.pictureTag { tag(s, in: r, right: false) }
             } else { files(f, in: r, status: engine.flatMap { p.status($0) } ?? (p.here ? "Ready to paste" : "Sent when you paste")) }
         case .note(let s): put(s, NSRect(x: r.minX + 24, y: r.midY - 20, width: r.width - 48, height: 40), font(13), 0.8, .center, wrap: true)
         }
-        tag(p.tag, in: r, right: true)
+        let taken = tag(p.tag, in: r, max: 200, right: true)
+        if let s = p.pictureTag { tag(s, in: r, max: r.width - taken - 32, right: false) }
     }
 
     /// Whole and centred: shrunk to fit, never enlarged; one smaller than the box gets a thin border.
@@ -100,14 +100,16 @@ enum PreviewDrawing {
     }
 
     /// A small label in the bottom corner.
-    private static func tag(_ s: String, in r: NSRect, right: Bool) {
+    @discardableResult
+    private static func tag(_ s: String, in r: NSRect, max most: CGFloat, right: Bool) -> CGFloat {
         let p = NSMutableParagraphStyle(); p.lineBreakMode = .byTruncatingMiddle
         let a = NSAttributedString(string: s, attributes: [.font: font(10.5, .medium), .foregroundColor: NSColor.white.withAlphaComponent(0.92), .paragraphStyle: p])
-        let w = min(ceil(a.size().width), right ? 200 : r.width - 230) + 14
+        let w = min(ceil(a.size().width), most) + 14
         let b = NSRect(x: right ? r.maxX - 6 - w : r.minX + 6, y: r.maxY - 24, width: w, height: 18)
         NSColor(srgbRed: 14 / 255, green: 14 / 255, blue: 18 / 255, alpha: 0.82).setFill()
         NSBezierPath(roundedRect: b, xRadius: 5, yRadius: 5).fill()
         a.draw(with: NSRect(x: b.minX + 7, y: b.minY + 2.5, width: b.width - 14, height: 14), options: [.usesLineFragmentOrigin])
+        return w
     }
 
     // MARK: checks in the build

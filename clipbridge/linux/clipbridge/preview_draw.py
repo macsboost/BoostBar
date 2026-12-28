@@ -132,9 +132,9 @@ def draw(cr, p, x, y, w, h, engine=None):
         _text(cr, p.text, x, y, w, h)
     elif p.files is not None:
         _files(cr, p.files, x, y, w, h, p.status(engine))
+    taken = _tag(cr, p.tag, x, y, w, h, 200, True)
     if p.picture_tag:
-        _tag(cr, p.picture_tag, x, y, w, h, False)
-    _tag(cr, p.tag, x, y, w, h, True)
+        _tag(cr, p.picture_tag, x, y, w, h, w - taken - 32, False)
     cr.restore()
 
 
@@ -189,14 +189,15 @@ def _files(cr, f, x, y, w, h, status):
     _put(cr, status, tx, y + h - 45, tw, 17, 11, 0.8, bold=True)
 
 
-def _tag(cr, s, x, y, w, h, right):
+def _tag(cr, s, x, y, w, h, most, right):
     """A small label in the bottom corner."""
-    tw = min(_width(cr, s, 10.5) + 1, 200 if right else w - 230)
+    tw = min(_width(cr, s, 10.5) + 1, most)
     bx, by = (x + w - 6 - tw - 14) if right else x + 6, y + h - 24
     cr.set_source_rgba(14 / 255, 14 / 255, 18 / 255, 0.82)
     _round(cr, bx, by, tw + 14, 18, 5)
     cr.fill()
     _put(cr, s, bx + 7, by + 2, tw, 15, 10.5, 0.92, middle=True)
+    return tw + 14
 
 
 # ---- checks in the build --------------------------------------------------------------------------------------

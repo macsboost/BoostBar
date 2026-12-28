@@ -105,6 +105,8 @@ open class ClipBridgeActivity : Activity(), Bridge.Listener {
     private class Row(val id: String, val name: String, val status: String, val on: Boolean)
     private lateinit var page: ScrollView
     private lateinit var notice: TextView
+    private lateinit var radar: RadarView
+    private lateinit var copy: PreviewView
     private lateinit var machines: LinearLayout
     private lateinit var advancedButton: Button
     private lateinit var advanced: LinearLayout
@@ -156,6 +158,11 @@ open class ClipBridgeActivity : Activity(), Bridge.Listener {
         Shell.host.top(this, col)
         notice = label("", 14f, Color.rgb(255, 209, 102))
         col.addView(notice)
+        // the radar, and for 2 minutes after a copy arrives, the copy
+        radar = RadarView(this).apply { pairing = false }
+        copy = PreviewView(this)
+        col.addView(radar, margins(MATCH, dp(190), top = dp(10)))
+        col.addView(copy, margins(MATCH, dp(190), top = dp(10)))
         machines = card()
         col.addView(machines, margins(MATCH, WRAP, top = dp(10)))
         col.addView(button("Pair", primary = true) { startActivity(Intent(this, PairActivity::class.java)) }, margins(MATCH, WRAP, top = dp(16)))
@@ -247,8 +254,18 @@ open class ClipBridgeActivity : Activity(), Bridge.Listener {
         if (intent?.getBooleanExtra("selftest", false) == true) selfTest(false)
     }
 
-    override fun onStart() { super.onStart(); Bridge.add(this); render(); Bridge.io { it.nudge("ClipBridge was opened") } }
-    override fun onStop() { Bridge.remove(this); Bridge.main.removeCallbacks(refresh); super.onStop() }
+    private val look = object : Runnable { override fun run() { showCopy(); Bridge.main.postDelayed(this, 1000) } }
+
+    private fun showCopy() {
+        val p = if (demo) DEMO_COPY else Bridge.preview?.takeIf { it.fresh }
+        if (copy.preview !== p) copy.preview = p else if (p?.files != null) copy.invalidate()     // its status line may have changed
+        copy.visibility = if (p != null) View.VISIBLE else View.GONE
+        radar.visibility = if (p != null) View.GONE else View.VISIBLE
+        if (p == null) radar.items = Bridge.engine?.radar(false) ?: emptyList()
+    }
+
+    override fun onStart() { super.onStart(); Bridge.add(this); render(); Bridge.main.removeCallbacks(look); Bridge.main.post(look); Bridge.io { it.nudge("ClipBridge was opened") } }
+    override fun onStop() { Bridge.remove(this); Bridge.main.removeCallbacks(refresh); Bridge.main.removeCallbacks(look); super.onStop() }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
@@ -325,6 +342,7 @@ open class ClipBridgeActivity : Activity(), Bridge.Listener {
             (Bridge.ble?.note?.takeIf { it != "On" && it != "Off" && it != "Starting" }?.let { " $it." } ?: "")
         leave.visibility = if (e.group != null) View.VISIBLE else View.GONE
         showMachines(rows)
+        showCopy()
         Shell.host.refresh(this)
         val text = logLines(e, 200)
         if (logView.text.toString() != text) logView.text = text
@@ -424,6 +442,10 @@ open class ClipBridgeActivity : Activity(), Bridge.Listener {
     }
 
     companion object {
+        private val DEMO_COPY by lazy {
+            CopyPreview("Mac's MacBook Air", files = com.macsboost.clipbridge.core.Preview.Files(
+                (1..17).map { com.macsboost.clipbridge.core.FileEntry("Part $it.step", it * 9_000_000L, 0) } + com.macsboost.clipbridge.core.FileEntry("Photos/a.jpg", 4_000_000, 0), listOf("Photos")))
+        }
         private val DEMO = listOf(Row("a", "Mac's MacBook Air", "Linked by network", true), Row("b", "SHOP-PC", "Linked by Bluetooth", true),
             Row("c", "Linux workstation in the shop", "Not reachable", false))
         const val NOTIFY = "android.permission.POST_NOTIFICATIONS"
@@ -451,6 +473,9 @@ class PairActivity : Activity(), Bridge.Listener {
     private var unlocked = false
     private var open = false
     private var askedBluetooth = false
+    private var ended = false                        // the success page is showing
+    private var before = 0
+    private var works: TextView? = null
     private var asking: AlertDialog? = null
     private val tick = object : Runnable {
         override fun run() { render(); Bridge.main.postDelayed(this, 500) }
@@ -493,7 +518,40 @@ class PairActivity : Activity(), Bridge.Listener {
         if (resultCode == RESULT_OK) { unlocked = true; openScreen() } else finish()
     }
 
-    override fun onConfigurationChanged(newConfig: Configuration) { super.onConfigurationChanged(newConfig); arrange() }
+    override fun onConfigurationChanged(newConfig: Configuration) { super.onConfigurationChanged(newConfig); if (!ended) arrange() }
+
+    /** Paired, or not: a page of its own, as on the iPhone, that stays until the person leaves it. */
+    private fun ending(good: Boolean, title: String, more: String) {
+        if (isFinishing || isDestroyed) return
+        asking?.dismiss()
+        ended = true
+        before = Bridge.arrivals
+        closeScreen()
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(dp(24), dp(24), dp(24), dp(24)) }
+        fun line(s: String, sp: Float, color: Int = Color.WHITE, bold: Boolean = false) = label(s, sp, color, bold).apply { gravity = Gravity.CENTER }.also { col.addView(it, margins(MATCH, WRAP, top = dp(8))) }
+        line(if (good) "\u2713" else "!", 72f, if (good) Color.rgb(91, 224, 140) else Color.rgb(255, 179, 0), true)
+        line(title, 26f, bold = true)
+        if (more.isNotEmpty()) line(more, 15f, DIM)
+        works = if (good) line("Try it: copy something on the other machine.", 16f) else null
+        col.addView(button(if (good) "Done" else "Try Again", primary = true) { if (good) finish() else again() }, margins(MATCH, WRAP, top = dp(28)))
+        if (good) col.addView(button("Pair Another") { again() }, margins(MATCH, WRAP, top = dp(10)))
+        setContentView(col.clearOfBars())
+        if (good) Bridge.main.post(watch)
+    }
+    private val watch = object : Runnable {
+        override fun run() {
+            if (!ended || isFinishing || isDestroyed) return
+            if (Bridge.arrivals > before) {
+                works?.text = "It works. Got a copy from ${Bridge.preview?.from ?: "it"}."
+                works?.setTextColor(Color.rgb(91, 224, 140))
+            } else Bridge.main.postDelayed(this, 500)
+        }
+    }
+    private fun again() { ended = false; result.text = ""; arrange(); openScreen() }
+    private fun others(but: String): String {
+        val o = Bridge.engine?.members()?.map { it.str("name") }?.filter { it != but } ?: emptyList()
+        return if (o.isEmpty()) "" else "Also in the group: " + o.joinToString(", ")
+    }
 
     /** Upright: the radar above the number keys. Sideways: the radar beside them. */
     private fun arrange() {
@@ -526,7 +584,7 @@ class PairActivity : Activity(), Bridge.Listener {
     override fun onStart() {
         super.onStart()
         Bridge.add(this)
-        if (unlocked) openScreen()
+        if (unlocked && !ended) openScreen()
     }
 
     override fun onStop() {
@@ -584,8 +642,8 @@ class PairActivity : Activity(), Bridge.Listener {
                 runOnUiThread {
                     asking?.dismiss()
                     when (r) {
-                        "paired" -> { result.text = "Paired with $note"; Bridge.main.postDelayed({ finish() }, 1500) }
-                        "closed" -> { result.text = note; Bridge.main.postDelayed({ finish() }, 2500) }
+                        "paired" -> ending(true, "Paired with $note", others(note))
+                        "closed" -> ending(false, "Not paired", note)
                         else -> result.text = note
                     }
                 }
@@ -691,7 +749,7 @@ class PairActivity : Activity(), Bridge.Listener {
             runOnUiThread {
                 try { number?.dismiss() } catch (x: Exception) { }
                 when (r) {
-                    "ok" -> { result.text = "Joined. This phone now shares a clipboard with ${e.members().joinToString(", ") { it.str("name") }}."; Bridge.main.postDelayed({ finish() }, 1800) }
+                    "ok" -> ending(true, "Paired", "This phone now shares a clipboard with ${e.members().joinToString(", ") { it.str("name") }}.")
                     "not found" -> result.text = "No machine is showing that code here. Check the code, and that the two are on the same network or within Bluetooth range; some networks block machines from talking to each other."
                     else -> result.text = "Not joined: the other machine declined, or the code was wrong."
                 }

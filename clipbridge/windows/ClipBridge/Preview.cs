@@ -334,8 +334,8 @@ namespace ClipBridge
             if (p.Image != null) Picture(g, p, r);
             else if (p.Text != null) Words(g, p.Text, r);
             else if (p.Files != null) Rows(g, p.Files, r, p.Status(e));
-            if (p.PictureTag != null) Corner(g, p.PictureTag, r, false);
-            Corner(g, p.Tag, r, true);
+            float taken = Corner(g, p.Tag, r, 200, true);
+            if (p.PictureTag != null) Corner(g, p.PictureTag, r, r.Width - taken - 28, false);
             g.Restore(st);
         }
 
@@ -400,14 +400,15 @@ namespace ClipBridge
         }
 
         /// A small label in the bottom corner.
-        static void Corner(Graphics g, string s, RectangleF r, bool right)
+        static float Corner(Graphics g, string s, RectangleF r, float most, bool right)
         {
             using (var f = F(11.5f))
             {
-                float w = Math.Min(g.MeasureString(s, f).Width + 2, right ? 200 : r.Width - 230) + 10;
+                float w = Math.Min(g.MeasureString(s, f).Width + 2, most) + 10;
                 var b = new RectangleF(right ? r.Right - 6 - w : r.X + 6, r.Bottom - 25, w, 19);
                 using (var p = Round(b, 5)) using (var br = new SolidBrush(Color.FromArgb(209, 14, 14, 18))) g.FillPath(br, p);
                 Put(g, s, new RectangleF(b.X + 5, b.Y + 1.5f, b.Width - 8, 17), 11.5f, 235, middle: true);
+                return w;
             }
         }
 

@@ -51,6 +51,11 @@ object Bridge {
     @Volatile var notice: String? = null
     @Volatile var noticeAt = 0L
     @Volatile var networkNote: String? = null
+    /** Dec 28, 2026: the last copy that arrived, shown on the ClipBridge page for 2 minutes in the radar's place. */
+    @Volatile var preview: CopyPreview? = null
+    @Volatile var arrivals = 0
+
+    fun show(p: CopyPreview?) { preview = p; arrivals++ }
 
     interface Listener {
         fun onState() {}
@@ -147,6 +152,7 @@ class AndroidClip(private val app: Context) : Clip {
 
     override fun writeText(text: String, html: String?, from: String) {
         set(if (html != null) ClipData.newHtmlText("ClipBridge", text, html) else ClipData.newPlainText("ClipBridge", text))
+        Bridge.show(CopyPreview(from, text = com.macsboost.clipbridge.core.Preview.Text(text)))
         Bridge.arrived("Text", from)
     }
 
@@ -159,6 +165,7 @@ class AndroidClip(private val app: Context) : Clip {
         f.writeBytes(data)
         val uri = Uri.parse("content://${ClipProvider.authority}/${f.name}")
         set(ClipData("ClipBridge", arrayOf(mime), ClipData.Item(uri)))
+        Bridge.show(CopyPreview.picture(f, from))
         Bridge.arrived("A picture", from)
     }
 
@@ -171,6 +178,7 @@ class AndroidClip(private val app: Context) : Clip {
         val f = File(dir, "clip-${System.currentTimeMillis()}.$ext")
         if (!file.renameTo(f)) { file.copyTo(f, overwrite = true); file.delete() }
         set(ClipData("ClipBridge", arrayOf(mime), ClipData.Item(Uri.parse("content://${ClipProvider.authority}/${f.name}"))))
+        Bridge.show(CopyPreview.picture(f, from))
         Bridge.arrived("A picture", from)
     }
 
@@ -182,6 +190,10 @@ class AndroidClip(private val app: Context) : Clip {
         val uris = files.map { ClipProvider.received(id, it.relativeTo(dir).path.replace(File.separatorChar, '/')) }
         FileWork.newest = Pair(id, System.currentTimeMillis())
         if (uris.isNotEmpty()) set(clipOf(uris, files.map { ClipProvider.typeOf(it.name) }))
+        val all = files.map { com.macsboost.clipbridge.core.FileEntry(it.relativeTo(dir).path.replace(File.separatorChar, '/'), it.length(), it.lastModified()) }
+        val facts = com.macsboost.clipbridge.core.Preview.Files(all, tops.filter { it.isDirectory }.map { it.name })
+        val first = if (facts.firstPicture >= 0) CopyPreview.load(files[facts.firstPicture]) else null
+        Bridge.show(CopyPreview(from, files = facts, picture = first?.first, w = first?.second ?: 0, h = first?.third ?: 0))
         val n = tops.sumOf { t -> if (t.isDirectory) t.walkTopDown().count { it.isFile } else 1 }
         Bridge.arrived("$n ${if (n == 1) "file" else "files"}", from)
     }
@@ -196,12 +208,14 @@ class AndroidClip(private val app: Context) : Clip {
         val shown = files.withIndex().take(MAX_ITEMS)
         if (shown.isNotEmpty()) set(clipOf(shown.map { ClipProvider.offered(id, it.index, it.value.rel.substringAfterLast('/')) },
             shown.map { ClipProvider.typeOf(it.value.rel) }))
+        Bridge.show(CopyPreview(from, files = com.macsboost.clipbridge.core.Preview.Files(files, dirs), offer = meta))
         val total = files.sumOf { it.size }
         notice("${files.size} ${if (files.size == 1) "file" else "files"} (${Engine.human(total)}) from $from: paste, or Save to Downloads")
     }
 
     override fun filesGone(dir: File) {
         FileWork.offers.remove(dir.name)
+        if (Bridge.preview?.offer?.str("id") == dir.name) Bridge.preview = null
         Bridge.main.post {
             try {
                 val c = cm.primaryClip
@@ -280,6 +294,8 @@ object Sender {
     private const val MAX_TEXT = 8 * 1024 * 1024
 
     fun clip(c: Context, clip: ClipData?): String {
+        val mine = clip?.takeIf { it.itemCount > 0 }?.description?.label != "ClipBridge"
+        if (mine) Bridge.preview = null                 // something copied here is on the clipboard now
         val e = Bridge.engine ?: return "ClipBridge is not running."
         if (clip == null || clip.itemCount == 0) return "The clipboard is empty."
         // Password managers mark what they copy; ClipBridge never sends it (as on the other systems).
