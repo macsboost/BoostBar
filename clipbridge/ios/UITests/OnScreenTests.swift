@@ -100,7 +100,7 @@ final class OnScreenTests: XCTestCase {
         shot("6 from the phone")
 
         // pressed again with nothing new it says why; the same text copied once more goes again
-        let said = { app.staticTexts["result"].label }
+        let said = { self.app.staticTexts["result"].label }
         app.buttons["across"].tap(); allow(25)
         XCTAssertTrue(until { said().contains("already went across") }, "said: \(said())")
         UIPasteboard.general.string = "from the phone"
