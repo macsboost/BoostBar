@@ -7,6 +7,7 @@ import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from clipbridge import crypto as C
+import clipbridge.engine as engine_mod  # noqa: E402
 from clipbridge.engine import Engine, NullUI
 from clipbridge.lan import Lan
 from clipbridge.store import Store
@@ -769,118 +770,158 @@ def test_offers_survive_a_restart():
         assert list(e2._offers) == ["abc"]
 
 
-def test_pairing_by_holding_keys():
-    tmp = tempfile.mkdtemp()
-    a, ca, ua, la = make("hold-a", tmp)
-    b, cb, ub, lb = make("hold-b", tmp)
-    c, cc, uc, lc = make("hold-c", tmp)
-    try:
-        out = {}
-
-        def release(e, name, keys, ms):
-            e.hold_release(keys, ms, lambda r, n: out.__setitem__(name, (r, n)))
-
-        # nothing happens unless the pairing screen is open on both
-        release(a, "a", [0x21, 0x24], 2000)
-        assert out["a"][0] == "refused"
-        a.open_hold(); b.open_hold()
-        assert wait(lambda: len(a.hold_ready()) == 1 and len(b.hold_ready()) == 1)
-        # a third machine on its pairing screen: refused, so nobody can wait there to slip in
-        c.open_hold()
-        assert wait(lambda: len(a.hold_ready()) == 2)
-        out.clear(); release(a, "a", [0x21, 0x24], 2000)
-        assert out["a"][0] == "refused" and "2 other machines" in out["a"][1]
-        c.close_hold()
-        assert wait(lambda: len(a.hold_ready()) == 1, 8)
-        # Shift and friends don't count
-        out.clear(); release(a, "a", [0x2A, 0x21], 2000)
-        assert out["a"][0] == "refused"
-        # different keys: a miss on both, and a try used
-        out.clear()
-        release(a, "a", [0x21, 0x24], 2000); release(b, "b", [0x21, 0x25], 2010)
-        assert wait(lambda: "a" in out and "b" in out, 12), out
-        assert out["a"][0] == "miss" and out["b"][0] == "miss" and "2 tries left" in out["a"][1], out
-        # same keys, hold times 250 ms apart and across a step boundary: paired
-        out.clear()
-        release(a, "a", [0x24, 0x21], 2380); release(b, "b", [0x21, 0x24], 2130)
-        assert wait(lambda: "a" in out and "b" in out, 12), out
-        assert out["a"][0] == "paired" and out["b"][0] == "paired", out
-        assert a.group and b.group and a.group["id"] == b.group["id"]
-        assert a.hold is None and b.hold is None, "the pairing screen closes once paired"
-        assert wait(lambda: a.has_session(b.me["id"]) and b.has_session(a.me["id"]))
-        # three misses close the pairing screen
-        c.open_hold(); a.open_hold()
-        assert wait(lambda: len(c.hold_ready()) == 1 and len(a.hold_ready()) == 1)
-        for n in range(3):
-            out.clear()
-            release(a, "a", [0x10, 0x11], 1500); release(c, "c", [0x10, 0x12], 1500)
-            assert wait(lambda: "a" in out and "c" in out, 12), out
-        assert out["c"][0] == "closed" and c.hold is None
-    finally:
-        for l in (la, lb, lc):
-            l.close()
+def _press(e, out, name, key, ms=1500, say=True, after=0.0, seen=None):
+    """This machine's person lets go of a key held for ms, and later answers the number (say: yes, no, or None for nothing)."""
+    def ask(peer, sas, respond):
+        if seen is not None:
+            seen[name] = (peer["name"], sas, e.hold_note())
+        if say is not None:
+            threading.Timer(after, lambda: respond(say)).start()
+    e.hold_release([key] if isinstance(key, int) else key, ms, lambda r, n: out.__setitem__(name, (r, n)), ask)
 
 
 def test_pairing_with_one_key():
-    """One key on each machine: a match shows the same number on both, and neither pairs before its own person confirms."""
+    """The same key held on both: a match shows the same number on both, and neither pairs before its own person confirms."""
     tmp = tempfile.mkdtemp()
     a, ca, ua, la = make("one-a", tmp)
     b, cb, ub, lb = make("one-b", tmp)
     try:
         out, seen = {}, {}
+        _press(a, out, "a", 0x06)
+        assert out["a"][0] == "refused"                      # the pairing screen isn't open
 
-        def release(e, name, keys, ms, say=True, after=0.0):
-            def ask(peer, sas, respond):
-                seen[name] = (peer["name"], sas)
-                if say is None:
-                    return
-                if after:
-                    threading.Timer(after, lambda: respond(say)).start()
-                else:
-                    respond(say)
-            e.hold_release(keys, ms, lambda r, n: out.__setitem__(name, (r, n)), ask)
-
-        def both(ka, kb, ms_a=1500, ms_b=1600, **kw):
+        def both(ka, kb, ms_a=1500, ms_b=1600, late=0.0, **kw):
             out.clear(); seen.clear()
             for e in (a, b):
                 if e.hold is None:
                     e.open_hold()
             assert wait(lambda: len(a.hold_ready()) == 1 and len(b.hold_ready()) == 1)
-            release(a, "a", ka, ms_a, kw.get("a", True), kw.get("a_after", 0.0))
-            release(b, "b", kb, ms_b, kw.get("b", True), kw.get("b_after", 0.0))
+            _press(a, out, "a", ka, ms_a, kw.get("a", True), kw.get("a_after", 0.0), seen)
+            time.sleep(late)
+            _press(b, out, "b", kb, ms_b, kw.get("b", True), kw.get("b_after", 0.0), seen)
             assert wait(lambda: "a" in out and "b" in out, 25), out
-        # another key, or two keys against one: a miss, and no number is shown
-        both([0x06], [0x07])
+        # two keys, or Shift: nothing is tried, and no try is lost
+        both([0x06, 0x07], [0x2A])
+        assert out["a"][0] == "refused" and "one key" in out["a"][1] and out["b"][0] == "refused", out
+        # another key: a miss, and no number is shown
+        both(0x06, 0x07)
         assert out["a"][0] == "miss" and out["b"][0] == "miss" and not seen, (out, seen)
-        both([0x06], [0x06, 0x07])
+        # the same key held as long, but pressed 0.9 s later: not together
+        both(0x06, 0x06, 1500, 1500, late=0.9)
         assert out["a"][0] == "miss" and out["b"][0] == "miss" and not seen, (out, seen)
+        assert a.hold["wrong"][b.hold["sid"]] == 2 and b.hold["wrong"][a.hold["sid"]] == 2
+        # only one person presses: nobody's try
+        out.clear(); _press(a, out, "a", 0x06)
+        assert wait(lambda: "a" in out, 10) and out["a"][0] == "miss" and "same time" in out["a"][1], out
+        out.clear(); _press(b, out, "b", 0x06)
+        assert wait(lambda: "b" in out, 10) and out["b"][0] == "miss" and "same time" in out["b"][1], out
+        assert a.hold["tries"] == b.hold["tries"] == 18
         # the same key, but one person says the numbers differ: nobody is let in, whichever side it is
         for no in ("a", "b", "a", "b"):
             # the other person answers a moment later, so their yes can land on a connection already closed
-            both([0x06], [0x06], **{no: False, ("b" if no == "a" else "a") + "_after": 0.3})
+            both(0x06, 0x06, **{no: False, ("b" if no == "a" else "a") + "_after": 0.3})
             assert out["a"][0] == "closed" and out["b"][0] == "closed", out
             assert len(a.members(include_me=True)) <= 1 and len(b.members(include_me=True)) <= 1
             assert a.hold is None and b.hold is None
         # the same key and both confirm, one of them slower than the other: paired, and both saw the same number
         for slow in ("a_after", "b_after"):
-            both([0x06], [0x06], **{slow: 12.0 if slow == "a_after" else 1.0})
+            both(0x06, 0x06, late=0.1, **{slow: 12.0 if slow == "a_after" else 1.0})
             assert out["a"][0] == "paired" and out["b"][0] == "paired", out
             assert seen["a"][1] == seen["b"][1] and len(seen["a"][1]) == 6
             assert seen["a"][0] == "one-b" and seen["b"][0] == "one-a"
             assert a.group["id"] == b.group["id"]
+            assert a.hold is None and b.hold is None, "the pairing screen closes once paired"
             assert wait(lambda: a.has_session(b.me["id"]) and b.has_session(a.me["id"]))
             la.close(); lb.close()
             a, ca, ua, la = make("one-a", tempfile.mkdtemp())          # two fresh machines for the next one
             b, cb, ub, lb = make("one-b", tempfile.mkdtemp())
-        # a shell that can't show the number never pairs with one key
-        a.open_hold(); b.open_hold(); out.clear()
-        assert wait(lambda: len(a.hold_ready()) == 1 and len(b.hold_ready()) == 1)
+        # five misses with the only machine about: over
+        for n in range(5):
+            both(0x06, 0x07)
+            assert out["a"][0] == "miss", out
+        out.clear(); _press(a, out, "a", 0x06)
+        assert wait(lambda: "a" in out) and out["a"][0] == "closed" and a.hold is None, out
+        # a shell that can't show the number never pairs
+        a.open_hold(); b.close_hold(); b.open_hold(); out.clear()
+        assert wait(lambda: len(a.hold_ready()) >= 1 and len(b.hold_ready()) == 1)
         a.hold_release([0x06], 1500, lambda r, n: out.__setitem__("a", (r, n)))
-        release(b, "b", [0x06], 1500)
+        _press(b, out, "b", 0x06)
         assert wait(lambda: "a" in out and "b" in out, 25), out
         assert out["a"][0] == "closed" and out["b"][0] == "closed"
     finally:
         la.close(); lb.close()
+
+
+def test_pairing_in_a_crowd():
+    """Several pairs at once, for different groups, with a machine left on its pairing screen: each finds its own."""
+    tmp = tempfile.mkdtemp()
+    ms = {n: make("crowd-" + n, tmp) for n in ("a", "b", "c", "d", "idle", "old")}
+    e = {n: m[0] for n, m in ms.items()}
+    try:
+        def ready(*names):
+            for n in names:
+                if e[n].hold is None:
+                    e[n].open_hold()
+            assert wait(lambda: all(e[n].hold_ready() for n in names))
+        # c is already in a group with "old"; "old" keeps Pair open too, and can't pair with c
+        out, seen = {}, {}
+        ready("c", "old")
+        _press(e["c"], out, "c", 0x03); _press(e["old"], out, "old", 0x03)
+        assert wait(lambda: len(out) == 2, 15) and out["c"][0] == "paired", out
+        ready("a", "b", "c", "d", "idle", "old")
+        assert wait(lambda: len(e["a"].hold_ready()) == 5 and len(e["c"].hold_ready()) == 4, 10)
+        # both pairs press at the very same moment, different keys: two groups, nobody's try lost to a stranger
+        out.clear()
+        for n, k in (("a", 0x06), ("b", 0x06), ("c", 0x08), ("d", 0x08)):
+            _press(e[n], out, n, k, 1500, seen=seen)
+        assert wait(lambda: len(out) == 4, 20), out
+        assert all(r == "paired" for r, _ in out.values()), out
+        assert e["a"].group["id"] == e["b"].group["id"] != e["c"].group["id"] == e["d"].group["id"]
+        assert seen["a"][1] == seen["b"][1] != seen["c"][1] == seen["d"][1]
+        assert "joins your group: crowd-old" in seen["c"][2] and "joins the other one's group" in seen["d"][2], seen
+        assert e["idle"].hold["tries"] == 20 and not e["idle"].group
+    finally:
+        for m in ms.values():
+            m[3].close()
+
+
+def test_pairing_two_fit():
+    """A stranger pressing the same key along with the two: three fit, so nobody is paired and no number is shown."""
+    tmp = tempfile.mkdtemp()
+    ms = [make("fit-" + n, tmp) for n in "abc"]
+    es = [m[0] for m in ms]
+    try:
+        for x in es: x.open_hold()
+        assert wait(lambda: all(len(x.hold_ready()) == 2 for x in es))
+        out, seen = {}, {}
+        for n, x in zip("abc", es): _press(x, out, n, 0x06, seen=seen)
+        assert wait(lambda: len(out) == 3, 20), out
+        assert all(r == "miss" for r, _ in out.values()) and not seen and not any(x.group for x in es), (out, seen)
+        assert any("same key" in n for _, n in out.values()) and all(x.hold["tries"] == 20 for x in es), out
+    finally:
+        for m in ms: m[3].close()
+
+
+def test_pairing_with_an_older_version():
+    """0.4.23 to 0.5.2 know only the older exchange: still paired, with the number, when nobody else is about."""
+    from clipbridge import hold as H
+    tmp = tempfile.mkdtemp()
+    for older_calls in (True, False):
+        a, ca, ua, la = make("new", tempfile.mkdtemp(dir=tmp))
+        b, cb, ub, lb = make("older", tempfile.mkdtemp(dir=tmp))
+        try:
+            while True:                                      # the larger screen id lets the other one in
+                a.open_hold(); b.open_hold()
+                if (a.hold["sid"] > b.hold["sid"]) == older_calls: break
+            assert wait(lambda: len(a.hold_ready()) == 1 and len(b.hold_ready()) == 1)
+            b._hold_ask = lambda h, att, pipe, peer: (_ for _ in ()).throw(engine_mod._OldHold())
+            b.handle_hold_call = lambda pipe, first: pipe.close()
+            out, seen = {}, {}
+            _press(a, out, "a", 0x06, 1500, seen=seen); _press(b, out, "b", 0x06, 1600, seen=seen)
+            assert wait(lambda: len(out) == 2, 25), out
+            assert out["a"][0] == out["b"][0] == "paired" and seen["a"][1] == seen["b"][1], out
+        finally:
+            la.close(); lb.close()
 
 
 def test_hold_tracker():
