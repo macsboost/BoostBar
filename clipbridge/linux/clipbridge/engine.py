@@ -1078,7 +1078,8 @@ class Engine:
         try:
             if answer.get("ok"):
                 self._admit(hs, pipe)
-                self.cancel_invite()
+                if (self.invite or {}).get("key") == key:       # not a newer invitation opened meanwhile
+                    self.cancel_invite()
             else:
                 hs.decline()
         finally:
