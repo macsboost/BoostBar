@@ -59,6 +59,17 @@ enum Paperclip {
     /// The app is linked itself, and hears of copies as they are made. It says so every few seconds.
     static var appAwake: Bool { now() - (kept?.double(forKey: "awake") ?? 0) < 12 }
 
+    /// Send to ClipBridge links as this phone, and a machine keeps one link per phone. It asks the app to let go of its
+    /// own, says every few seconds that it is still at it, and says when it is done.
+    static let sharingCall = "com.macsboost.clipbridge.sharing" as CFString
+    static var sharing: Bool {
+        get { now() - (kept?.double(forKey: "sharing") ?? 0) < 12 }
+        set { if newValue { kept?.set(now(), forKey: "sharing") } else { kept?.removeObject(forKey: "sharing") } }
+    }
+    /// The app is awake and in the middle of a transfer, which it doesn't let go of.
+    static var moving: Bool { appAwake && now() - (kept?.double(forKey: "moving") ?? 0) < 12 }
+    static func callApp() { CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(), CFNotificationName(sharingCall), nil, nil, true) }
+
     static func clear() {
         _ = save(nil)
         for k in ["waiting", "handled", "awake", "ctr", "origin", "justTapped"] { kept?.removeObject(forKey: k) }

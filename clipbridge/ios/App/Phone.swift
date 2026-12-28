@@ -120,6 +120,27 @@ final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUser
         let boot = Phone.bootTime, last = kept.double(forKey: "boot")
         if abs(boot - last) > 60 { kept.set(boot, forKey: "boot"); countAsSeen() }
         if paired && CBManager.authorization == .allowedAlways { startBluetooth() }
+        CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), nil, { _, _, _, _, _ in spawn { Phone.shared.lend() } }, Paperclip.sharingCall, nil, .deliverImmediately)
+    }
+
+    private var lent = false
+    /// Send to ClipBridge, from the share sheet, is about to link as this phone. The app's own links rest until it is done.
+    /// A transfer that is running is not let go of.
+    private func lend() {
+        guard Paperclip.sharing else { return }             // iOS tells a sleeping app late
+        lock.lock()
+        if lent { lock.unlock(); return }
+        if engine.activeTransfer() != nil { lock.unlock(); Paperclip.kept?.set(now(), forKey: "moving"); return }
+        lent = true
+        let l = lan
+        lock.unlock()
+        note("lent", "the links rest while Send to ClipBridge sends")
+        l?.stop()
+        engine.dropLinks("Send to ClipBridge is sending")
+        Paperclip.kept?.removeObject(forKey: "awake")
+        while Paperclip.sharing { Thread.sleep(forTimeInterval: 0.3) }
+        lock.lock(); lent = false; let on = inFront || busy > 0; lock.unlock()
+        if on { wake("Send to ClipBridge is done"); Paperclip.kept?.set(now(), forKey: "awake"); lookAround() }
     }
 
     static var model: String {
@@ -154,6 +175,7 @@ final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUser
     /// Sockets open and the members called. Safe to call again.
     func wake(_ why: String) {
         lock.lock()
+        if lent { lock.unlock(); return }               // it wakes when the share sheet is done
         if let l = lan { l.start() } else { lan = Lan(engine: engine) }
         lock.unlock()
         note("awake", why)
@@ -174,8 +196,9 @@ final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUser
             var gap: TimeInterval = 10, next = now() + 1.5
             while true {
                 Thread.sleep(forTimeInterval: 1)
-                self.lock.lock(); let front = self.inFront, l = self.lan; self.lock.unlock()
+                self.lock.lock(); let front = self.inFront, l = self.lan, lent = self.lent; self.lock.unlock()
                 guard front, let l else { return }
+                if lent { continue }
                 if let always {
                     if !always() { return }
                 } else {
@@ -244,9 +267,9 @@ final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUser
         spawn {
             while true {
                 Thread.sleep(forTimeInterval: 4)
-                self.lock.lock(); let go = self.inFront || self.busy > 0; if !go { self.beating = false }; self.lock.unlock()
+                self.lock.lock(); let go = self.inFront || self.busy > 0; if !go { self.beating = false }; let lent = self.lent; self.lock.unlock()
                 if !go { return }
-                Paperclip.kept?.set(now(), forKey: "awake")
+                if !lent { Paperclip.kept?.set(now(), forKey: "awake") }
             }
         }
     }

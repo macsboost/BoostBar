@@ -59,6 +59,7 @@ final class SendModel: NSObject, ObservableObject, EngineUI {
     private var what: What?
     private var engine: Engine?, lan: Lan?
     private let lock = NSLock()
+    private var atIt = false
     private var up = Set<String>(), sends: [String: Transfer] = [:]
     private let dir = FileManager.default.temporaryDirectory.appendingPathComponent("send-\(UUID().uuidString)", isDirectory: true)
 
@@ -164,8 +165,21 @@ final class SendModel: NSObject, ObservableObject, EngineUI {
             }
         }
         guard let k = Paperclip.known(), !k.state.isEmpty, !k.machines.isEmpty else { return say(.failed("Pair with a computer first, in the ClipBridge app.")) }
-        // If the app has just left the screen, it lets go of its links in a moment: one connection per phone.
-        for _ in 0..<20 where Paperclip.appAwake { Thread.sleep(forTimeInterval: 0.2) }
+        // One connection per phone: the app, if it is awake, lets go of its own until this is done.
+        Paperclip.sharing = true
+        lock.lock(); atIt = true; lock.unlock()
+        spawn { [weak self] in
+            while true {
+                Thread.sleep(forTimeInterval: 3)
+                guard let self else { return }
+                self.lock.lock(); let on = self.atIt; if on { Paperclip.sharing = true }; self.lock.unlock()
+                if !on { return }
+            }
+        }
+        defer { lock.lock(); atIt = false; Paperclip.sharing = false; lock.unlock() }
+        Paperclip.callApp()
+        for _ in 0..<25 where Paperclip.appAwake { Thread.sleep(forTimeInterval: 0.2) }
+        if Paperclip.moving { return say(.failed("The ClipBridge app is moving a file. Try again when it is done.")) }
         guard let e = open(k) else { return say(.failed("The pairing couldn't be read. Open the ClipBridge app once, then try again.")) }
         let n = send(e, what)
         close()
