@@ -306,9 +306,15 @@ final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUser
 
     /// Whether this is what ClipBridge last saw on, or put on, the clipboard.
     func isOld(_ c: PhoneClip) -> Bool {
-        if case .locked = c { return !touched() }                   // unread, but iOS does tell that it changed
+        switch c {
+        case .locked, .other: return !touched()                     // unread, but iOS does tell that it changed
+        default: break
+        }
         guard let k = c.key else { return true }                    // nothing to send
-        if k == kept.string(forKey: "seenKey") { return true }
+        // The same text copied once more is a new copy: the person wants it on the computers again. That is only sure
+        // when this phone sent it last: a copy from a computer can be put here a second time by Apple's own clipboard,
+        // or by a shortcut's Copy to Clipboard.
+        if k == kept.string(forKey: "seenKey") { return !(kept.bool(forKey: "seenSent") && touched()) }
         if let a = c.look, let b = kept.data(forKey: "seenLook") { return PhoneClip.alike(a, b) }
         return false
     }
@@ -325,10 +331,20 @@ final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUser
     /// is one of the things this test app logs.)
     var fromApple: Bool { onMain { UIPasteboard.general.types.contains("com.apple.is-remote-clipboard") } }
 
-    func seen(_ c: PhoneClip) {
+    /// `sent`: this phone sent it, and nothing but the person writes the clipboard next.
+    func seen(_ c: PhoneClip, sent: Bool = false) {
         guard let k = c.key else { return }
+        kept.set(sent, forKey: "seenSent")
         kept.set(k, forKey: "seenKey"); kept.set(c.look, forKey: "seenLook")
         kept.set(onMain { UIPasteboard.general.changeCount }, forKey: "seenCount")
+    }
+
+    /// Why nothing was done, in words that help: "Nothing new to copy" alone looked like a fault when there was a copy.
+    func whyNothing(_ mine: PhoneClip) -> String {
+        if mine.key != nil { return "Nothing new to copy: this phone's copy already went across. Copy it again to send it again." }
+        let hidden = onMain { UIApplication.shared.applicationState != .active && (self.kept.object(forKey: "seenCount") as? Int) != UIPasteboard.general.changeCount }
+        return hidden ? "Nothing new to copy that iOS shows \(Phone.appName) from here. If you copied something, open \(Phone.appName) and press Copy Across."
+                      : "Nothing new to copy"
     }
 
     /// Whether something was copied on the phone since ClipBridge last looked. iOS tells this without the paste
@@ -430,6 +446,12 @@ final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUser
             if case .nothing = got, let i = pb.image { got = Phone.jpeg(i) }
         }
         if case .nothing = got, strings || images { got = .locked }
+        // A copied link may come as a link only, with no text beside it.
+        if case .nothing = got, pb.hasURLs { got = pb.url.map { .text($0.absoluteString) } ?? .locked }
+        if case .nothing = got, pb.numberOfItems > 0 {
+            note("clipboard read", "neither text nor a picture; the kinds are \(pb.types.prefix(8).joined(separator: ", "))")
+            got = .other("something this test app doesn't carry yet")
+        }
         if !quiet { note("clipboard read", "\(got.words); \(state), change count \(count), says it has text: \(strings), picture: \(images), from another Apple device: \(fromApple); took \(Int((now() - t0) * 1000)) ms; \(why)") }
         return got
     }

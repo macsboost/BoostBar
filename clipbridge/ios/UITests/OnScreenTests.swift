@@ -99,6 +99,18 @@ final class OnScreenTests: XCTestCase {
         XCTAssertTrue(until { self.ask("/paste", ["pc": "Office PC"]) == "from the phone" }, "Office PC has: " + ask("/paste", ["pc": "Office PC"]))
         shot("6 from the phone")
 
+        // pressed again with nothing new it says why; the same text copied once more goes again
+        let said = { app.staticTexts["result"].label }
+        app.buttons["across"].tap(); allow(25)
+        XCTAssertTrue(until { said().contains("already went across") }, "said: \(said())")
+        UIPasteboard.general.string = "from the phone"
+        app.buttons["across"].tap(); allow(25)
+        XCTAssertTrue(until { said().hasPrefix("Sent to") }, "said: \(said())")
+        // a link alone, with no text beside it, is something to send too
+        UIPasteboard.general.url = URL(string: "https://macsboost.com/link-only")!
+        app.buttons["across"].tap(); allow(25)
+        XCTAssertTrue(until { self.ask("/paste", ["pc": "Office PC"]) == "https://macsboost.com/link-only" }, "Office PC has: " + ask("/paste", ["pc": "Office PC"]))
+
         // both: it asks, and each answer does what it says
         for (say, button) in [("get", "Get from Office PC"), ("send", "Send this phone's")] {
             UIPasteboard.general.string = "mine, \(say)"

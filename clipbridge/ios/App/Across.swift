@@ -58,13 +58,14 @@ extension Phone {
                 // The other machine's copy stays on offer: nothing was sent, so the next press may still choose it.
                 return done(.nothing, "iOS didn't let \(Phone.appName) read this phone's copy. In the app, tap Paste to send it. To allow it always: Settings, Apps, \(Phone.appName), Paste from Other Apps, Allow.")
             }
+            if case .other(let what) = mine { return done(.nothing, "This phone has \(what). Only text, links and one picture go across.") }
             let n = await background { self.send(mine, 20) }
             guard n > 0 else { return done(.send, "It couldn't be sent.") }
-            seen(mine)
+            seen(mine, sent: putItself)             // a shortcut puts the clipboard back itself, which looks like copying again
             if let i = theirs { handled(i) }        // the person chose the phone's
             return done(.send, "Sent to \(n) machine\(n == 1 ? "" : "s")")
         default:
-            return done(.nothing, "Nothing new to copy")
+            return done(.nothing, whyNothing(mine))
         }
     }
 
