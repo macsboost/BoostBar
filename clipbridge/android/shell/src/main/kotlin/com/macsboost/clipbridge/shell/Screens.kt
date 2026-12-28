@@ -243,6 +243,7 @@ open class ClipBridgeActivity : Activity(), Bridge.Listener {
         fold(savedInstanceState?.getBoolean("advanced") == true || shot == "advanced")
         page = ScrollView(this).apply { addView(col); clipToPadding = false }
         setContentView(page.clearOfBars())
+        if (shot == "advanced") page.post { page.scrollTo(0, Math.max(0, advancedButton.top - dp(8))) }
         // One request for everything still needed: Android shows only one at a time.
         val ask = ArrayList<String>()
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(NOTIFY) != PackageManager.PERMISSION_GRANTED) ask.add(NOTIFY)
