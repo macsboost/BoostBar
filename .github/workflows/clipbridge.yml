@@ -28,11 +28,19 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q python3-gi python3-gi-cairo python3-cairo gir1.2-gtk-3.0 \
-            gir1.2-ayatanaappindicator3-0.1 python3-cryptography python3-pytest xvfb
+            gir1.2-ayatanaappindicator3-0.1 python3-cryptography python3-pytest xvfb avahi-daemon avahi-utils dbus
       - name: The one-file standard (llms-full.txt) is current
         run: clipbridge/spec/build-llms-full.sh && git diff --exit-code clipbridge/llms-full.txt
       - name: Core tests
         run: cd clipbridge/linux && python3 -m pytest -q tests
+      - name: Announced on Bonjour through the real Avahi, and taken back
+        run: |
+          sudo systemctl start avahi-daemon
+          cd clipbridge/linux && (/usr/bin/python3 -m clipbridge.bonjour 12 > /tmp/announcer.txt 2>&1 &)
+          for i in $(seq 10); do sleep 1; avahi-browse -rpt _clipbridge._udp > /tmp/found.txt; grep -q '^=.*;47866;' /tmp/found.txt && break; done
+          cat /tmp/announcer.txt /tmp/found.txt
+          grep -q '^=.*;cb-[0-9a-f]*;.*;47866;' /tmp/found.txt
+          sleep 13; avahi-browse -pt _clipbridge._udp | tee /tmp/after.txt; ! grep -q 'cb-' /tmp/after.txt
       - name: Build the .deb
         run: clipbridge/linux/packaging/build-deb.sh
       - name: Install it and run the self-test
@@ -87,6 +95,9 @@ jobs:
         run: UNIVERSAL=1 clipbridge/mac/build-app.sh
       - name: Self-test (shared test messages and a loopback sync)
         run: '"clipbridge/mac/dist/ClipBridge.app/Contents/MacOS/ClipBridge" --selftest'
+      # A build machine may not have leave to use the local network, and nobody is there to press Allow: a report.
+      - name: Announced on Bonjour and found again (a report)
+        run: '"clipbridge/mac/dist/ClipBridge.app/Contents/MacOS/ClipBridge" --bonjour-check || echo "::warning::the Bonjour check did not pass on this build machine"'
       - name: Draw the menu bar states
         run: '"clipbridge/mac/dist/ClipBridge.app/Contents/MacOS/ClipBridge" --render clipbridge/mac/dist/render'
       - name: Notarize
@@ -151,6 +162,13 @@ jobs:
           if (-not $p.WaitForExit(120000)) { $p.Kill(); throw "self-test timed out" }
           Get-Content selftest.txt
           if ($p.ExitCode -ne 0) { throw "self-test failed" }
+      - name: Announced on Windows' Bonjour service and taken back
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath build/clipbridge-win/ClipBridge.exe -ArgumentList "--bonjour-check", "$PWD\bonjour.txt" -PassThru
+          if (-not $p.WaitForExit(90000)) { $p.Kill(); throw "the Bonjour check timed out" }
+          Get-Content bonjour.txt
+          if ($p.ExitCode -ne 0) { throw "not announced" }
       - name: Draw the tray icon states
         shell: pwsh
         run: |

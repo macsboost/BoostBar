@@ -15,6 +15,7 @@ import cairo  # noqa: E402
 
 from . import about  # noqa: E402
 from . import crypto as C  # noqa: E402
+from . import lazyfiles, preview, preview_draw  # noqa: E402
 from .engine import (OFFER_WINDOW, Engine, describe, human, parse_manifest,  # noqa: E402
                      top_level, unpack_bundle)
 from .transfer import place_bundle  # noqa: E402
@@ -112,6 +113,8 @@ class Radar(Gtk.DrawingArea):
         self.e, self.angle, self.lit, self.last = engine, 0.0, {}, time.monotonic()
         self._trail = None                           # (radius, surface): the beam's wake, worked out once per size
         self.pairing = pairing                       # the pairing screen: machines in range bright, members dim
+        self.clip = None                             # Dec 28, 2026: set by the shell: a copy that arrived in the last
+                                                     # 2 minutes is shown in the radar's place
         self.set_size_request(480 if pairing else 380, 260 if pairing else 300)
         self.connect("draw", self._draw)
         GLib.timeout_add(33, self._step)
@@ -212,7 +215,9 @@ class Radar(Gtk.DrawingArea):
             rows = [("Size", f"{human(t.done_bytes)} of {human(t.total_bytes)}")]
             if t.state == "active":
                 left = t.seconds_left()
+                waits = next((p.get("note") for p in t.peers.values() if str(p.get("note") or "").startswith("waiting")), None)
                 rows += [("Speed", f"{human(t.rate())}/s"),
+                         ("Paused", waits) if waits else
                          ("Left", "working it out" if left is None else "almost done" if left < 1 else f"{round(left)} s")]
             else:
                 rows += [("Speed", f"avg {human(t.avg_rate())}/s"), ("Took", f"{max(0.1, (t.finished or time.time()) - t.started):.1f} s")]
@@ -225,6 +230,8 @@ class Radar(Gtk.DrawingArea):
         ago = "just now" if d < 60 else f"{int(d // 60)} min ago" if d < 3600 else f"{int(d // 3600)} h ago"
         rows = [("Last transfer", f"{'from' if lc['direction'] == 'received' else 'to'} {who}, {ago}"),
                 ("What", describe(lc["kind"], lc["size"], lc))]
+        if lc.get("note"):
+            rows.append(("Clipboard", lc["note"]))
         if lc.get("secs"):
             rows += [("Took", f"{lc['secs']:.2f} s by " + " + ".join("Bluetooth" if p == "bluetooth" else "network" for p in lc["paths"])),
                      ("Speed", f"{human(lc['rate'])}/s")]
@@ -313,6 +320,16 @@ class Radar(Gtk.DrawingArea):
                 self._text(cr, 0, y, v, 11, 0.85, right=W - 12)
                 y += 17
             return
+        shown = self.clip.shown_preview() if self.clip is not None and not self.pairing else None
+        if shown is not None:
+            self.clip.want_first_picture(shown)
+            preview_draw.draw(cr, shown, 6, 14, W - 12, 192, self.e)
+            y = 110 + min(96, Ht / 2 - 8) + 22           # the lines under it stay where they are under the radar
+            for k_, v in self._stats(None):
+                self._text(cr, 16, y, k_, 11, 0.45)
+                self._text(cr, 0, y, v, 11, 0.85, right=W - 16)
+                y += 17
+            return
         cx, cy = W / 2, (Ht / 2 if self.pairing else 110)
         R = Ht / 2 - 10 if self.pairing else min(96, Ht / 2 - 8)
         cr.set_source_rgba(1, 1, 1, 0.13)
@@ -399,8 +416,8 @@ class HoldWindow:
         # December 2026: one line and the radar; the number keys are drawn on the phone only.
         steps.set_max_width_chars(52)
         steps.set_markup("<span size='large' weight='bold'>Open Pair on both machines and put them side by side.</span>\n\n"
-                         "<span size='large'>Hold the same number key on both, one finger on each. After a second or two, "
-                         "let go of both together. Then check that both show the same number.</span>")
+                         "<span size='large'>Press the same number key on both at the same moment, one finger on each. Hold a second "
+                         "or two, then let go of both together. Then check that both show the same number.</span>")
         box.pack_start(steps, False, False, 0)
         self.radar = Radar(self.e, pairing=True)        # 0.4.21: what's in range: pairing screens and codes bright
         box.pack_start(self.radar, False, False, 0)
@@ -438,9 +455,12 @@ class HoldWindow:
     def _tick(self):
         if self.win.get_window() is None:
             return False
+        if self.e.hold_idle():                          # left open with nothing pressed
+            self.win.destroy()
+            return False
         n = len(self.e.hold_ready())
         t = ("Waiting for the other machine to open its pairing screen..." if n == 0 else
-             "1 other machine is ready." if n == 1 else f"{n} other machines are ready: close all but one.")
+             "1 other machine is ready." if n == 1 else f"{n} other machines are ready. Only the one you press together with counts.")
         inv = self.e.invite_open()
         if inv:
             code = f"{inv['code'][:4]} {inv['code'][4:]}"
@@ -471,10 +491,15 @@ class HoldWindow:
             return False
         self.respond = respond
         name = GLib.markup_escape_text(peer.get("name") or "the other machine")
-        self.result.set_markup(f"<span size='large'>Does <b>{name}</b> show this number too?</span>\n"
+        note = self.e.hold_note()
+        self.result.set_markup(f"<span size='large'><b>{name}</b> must show this same number now. If it doesn't, press They don't."
+                               f"{' ' + GLib.markup_escape_text(note) if note else ''}</span>\n"
                                f"<span size='xx-large' weight='bold'>{sas[:3]} {sas[3:]}</span>")
         for b in self.asking.get_children():
             b.show()
+        yes = self.asking.get_children()[0]
+        yes.set_sensitive(False)                        # not pressed by habit
+        GLib.timeout_add(2000, lambda: yes.set_sensitive(True) or False)
         self.asking.show()
         return False
 
@@ -506,13 +531,18 @@ class HoldWindow:
 RECEIVE_ROOT = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "clipbridge", "received")
 
 
+_in_use = set()                  # receive folders whose files are still on offer: each is removed by its own timer
+
+
 def clean_received(older_than):
     """Removes received files kept longer than `older_than` seconds (0 at start: everything from before)."""
     import shutil
     try:
         for e in os.listdir(RECEIVE_ROOT):
             p = os.path.join(RECEIVE_ROOT, e)
-            if e.startswith("20") and time.time() - os.path.getmtime(p) >= older_than:
+            if e.startswith("20") and time.time() - os.path.getmtime(p) >= older_than and p not in _in_use:
+                if os.path.lexists(os.path.join(p, "files")):      # a folder of files to be fetched, left by a crash
+                    lazyfiles.unmount(os.path.join(p, "files"))
                 shutil.rmtree(p, ignore_errors=True)
     except OSError:
         pass
@@ -544,15 +574,22 @@ class Notice:
             box.pack_start(l, False, False, 0)
         self.bar = Gtk.ProgressBar()
         box.pack_start(self.bar, False, False, 2)
+        self.get = Gtk.Button(label="Get Files")          # only where files can't be fetched by the paste itself
+        self.get.connect("clicked", lambda b: self.action and self.action())
+        self.get.set_no_show_all(True)
+        box.pack_start(self.get, False, False, 2)
+        self.action = None
         self.w.add(box)
         self.tr, self.shown, self.ended = None, 0.0, None
 
-    def show(self, frm, title, detail=None, transfer=None):
-        mode = self.e.paste_notice()
+    def show(self, frm, title, detail=None, transfer=None, action=None):
+        self.action = action
+        self.get.set_visible(action is not None)
+        mode = "every" if action else self.e.paste_notice()
         if mode == "off" or (mode == "slow" and transfer is None):
             return
         self.frm, self.tr, self.shown, self.ended = frm, transfer, time.time(), None
-        self.head.set_markup(f"<b>{GLib.markup_escape_text(('Getting files from ' if transfer else 'Ready to paste from ') + frm)}</b>")
+        self.head.set_markup(f"<b>{GLib.markup_escape_text(('Getting files from ' if transfer else 'Files from ' if action else 'Ready to paste from ') + frm)}</b>")
         self.title.set_text(title)
         self.detail.set_text(detail or "")
         self.detail.set_visible(bool(detail))
@@ -567,7 +604,7 @@ class Notice:
                 return False
         elif t is None and self.ended is None:
             self.ended = self.shown
-        hold = 1.5 if t is None else (2 if t.state == "done" else 5)
+        hold = 20 if self.action else 1.5 if t is None else (2 if t.state == "done" else 5)
         if self.ended and time.time() - self.ended > hold:
             self.w.hide()
             return False
@@ -602,19 +639,80 @@ class Clipboard:
         self.count = 0
         self.ignore_until = 0.0
         self.holds_remote = False           # 0.4.20: a copy from another machine is on the clipboard (green paperclip)
+        self.look = preview.CopyLook(lambda **k: self.engine and self.engine._log(**k))
+        self.lazy = None                    # the offer on the clipboard whose files are fetched by the paste
+        self.pending = None                 # an offer waiting for Get Files: (meta, manifest)
         self.cb.connect("owner-change", self._changed)
         clean_received(0)                   # 0.4.14: received files from before a restart are gone
         self.from_name = "another machine"
         self.notice = None                  # 0.4.18: set by the shell; GTK from Python can't see a paste, so the notice
                                             # says when a copy is ready to paste, and shows fetches as they run
 
+    # Dec 28, 2026: what the green copy is, and its preview in the hover
+    def shown_preview(self):
+        return self.look.shown(self.holds_remote)
+
+    def _landed(self):
+        self.holds_remote = True
+        self.look.landed()
+
+    def _kept(self, mark, was):
+        """What is on the clipboard after a change here: the same copy, put back by a clipboard manager, stays green."""
+        self.holds_remote = self.look.kept(mark, was)
+
+    def _theirs(self, n):
+        """Something was copied here while a copy was on its way to the clipboard: theirs wins."""
+        if n == self.count:
+            return False
+        lc = self.engine.last_copy if self.engine else None
+        if lc and lc["direction"] == "received":
+            lc["note"] = "not kept: something was copied here"
+        if self.engine:
+            self.engine._log(what="note", note="not put on the clipboard: something newer was copied on this machine")
+        return True
+
+    def want_first_picture(self, p):
+        """The hover is open on files that are sent when pasted: the first picture among them, if it is small, is
+        fetched so it can be shown. A paste afterwards uses it again rather than fetching it twice."""
+        f = p.files
+        if p.here or p.asked or p.image is not None or f is None or f.first_picture is None:
+            return
+        man = parse_manifest(p.manifest)
+        if not man or man[0][f.first_picture][1] >= preview.FIRST_MAX or self.engine.session_for(p.origin, "network") is None:
+            return
+        p.asked = True
+
+        def go():
+            d, _ = self._receive_dir()
+            paths, _ = self.engine.fetch_offer(p.meta, p.manifest, d, only=f.first_picture)
+            if paths:
+                try:
+                    with open(os.path.join(d, *man[0][f.first_picture][0].split("/")), "rb") as fh:
+                        got = preview_draw.load(fh.read())
+                    if got:
+                        p.image, p.width, p.height = got
+                except OSError:
+                    pass
+            self._later(d, OFFER_WINDOW)
+        threading.Thread(target=go, daemon=True).start()
+
+    def _later(self, d, secs):
+        """Removes a receive folder after a while."""
+        def go():
+            _in_use.discard(d)
+            __import__("shutil").rmtree(d, ignore_errors=True)
+        _in_use.add(d)
+        t = threading.Timer(secs, go)
+        t.daemon = True
+        t.start()
+
     def will_write(self, meta, name):
         self.from_name = name or "another machine"
 
-    def _tell(self, title, detail=None, transfer=None):
+    def _tell(self, title, detail=None, transfer=None, action=None):
         # 0.4.20: the notice says what arrived as it lands, and shows a fetch while it runs
         if self.notice:
-            GLib.idle_add(lambda: (self.notice.show(self.from_name, title, detail, transfer), False)[1])
+            GLib.idle_add(lambda: (self.notice.show(self.from_name, title, detail, transfer, **({"action": action} if action else {})), False)[1])
 
     def _text_title(self, kind, text):
         detail = None
@@ -624,14 +722,24 @@ class Clipboard:
         return f"{kind}, {len(text):,} {'character' if len(text) == 1 else 'characters'}", detail
 
     def _changed(self, *a):
-        self.count += 1
-        n = self.count
         if time.time() < self.ignore_until:
             return                      # our own write
-        self.holds_remote = False       # 0.4.20: something else is on the clipboard now: the paperclip isn't green
+        self.count += 1
+        n = self.count
+        was, self.pending = self.holds_remote, None
+        look = self.look.wants(was)     # compare it with the copy that was green (below); green meanwhile
+        if not look:
+            self._kept(None, False)
         secret = self.cb.wait_is_target_available(Gdk.Atom.intern("x-kde-passwordManagerHint", False))
 
+        if secret:
+            self._kept(None, False)
+
         def got_text(cb, text):
+            if look and not secret and text is not None and not (only_placeholders(text) and self.cb.wait_is_image_available()):
+                self._kept(preview.text_mark(text), was)
+            elif look and text is None and not self.cb.wait_is_image_available():
+                self._kept(None, False)
             # 0.4.13: text that is only object placeholders (U+FFFC) or white space, copied with a picture, means
             # the picture was copied: send the picture
             if text is not None and not secret and only_placeholders(text) and self.cb.wait_is_image_available():
@@ -663,6 +771,9 @@ class Clipboard:
                 self.cb.request_image(got_image)
 
         def got_image(cb, pixbuf):
+            if look:
+                small = preview_draw.shrink(pixbuf) if pixbuf is not None else None
+                self._kept(preview_draw.mark(*small) if small else None, was)
             if pixbuf is None:
                 return
             ok, data = pixbuf.save_to_bufferv("png", [], [])
@@ -674,6 +785,10 @@ class Clipboard:
             paths = [GLib.filename_from_uri(u)[0] for u in (uris or []) if u.startswith("file://")]
             if not paths:
                 return self.cb.request_text(got_text)
+            if look:
+                self._kept(preview.names_mark(os.path.basename(p) for p in paths), was)
+            if self.holds_remote and self.lazy and any(p.startswith(self.lazy.mount + "/") for p in paths):
+                return                  # the files another machine offers, put back by a clipboard manager: not a new copy
             threading.Thread(target=self.engine.clipboard_paths, args=(paths, "this machine", n), daemon=True).start()
 
         if self.engine:
@@ -682,12 +797,19 @@ class Clipboard:
             else:
                 self.cb.request_text(got_text)
 
-    def write_text(self, text, kind="Text"):
+    def write_text(self, text, kind="Text", keep=False):
+        """`keep`: the paths of received files, when nothing here can put files on the clipboard: the preview stays theirs."""
         self._tell(*self._text_title(kind, text))
+        n, who = self.count, self.from_name
 
         def go():
+            if not keep:
+                self.look.coming(preview.text_mark(text), preview.CopyPreview(who, text=preview.TextFacts(text)))
+            if self._theirs(n):
+                return False
             self.ignore_until = time.time() + 0.5
-            self.holds_remote = True
+            self._drop_lazy()
+            self._landed()
             self.cb.set_text(text, -1)
             self.cb.store()
             return False
@@ -707,19 +829,43 @@ class Clipboard:
         os.makedirs(d, exist_ok=True)
         return d, keep
 
+    def _drop_lazy(self):
+        """Something else goes on the clipboard: files offered for pasting are given up, unless they are being fetched
+        (a new copy doesn't stop a transfer that has started)."""
+        self.pending = None
+        z, self.lazy = self.lazy, None
+        if z and z.state == "waiting":
+            threading.Thread(target=self._end_lazy, args=(z,), daemon=True).start()
+
+    def _end_lazy(self, z):
+        z.close()
+        _in_use.discard(z.folder)
+        __import__("shutil").rmtree(z.folder, ignore_errors=True)
+
     def _put_files(self, paths, d, keep):
         """Puts received files on the clipboard as files (text/uri-list through wl-copy or xclip, which the file
         manager pastes), or as their paths when neither is installed. They are removed when the keep time runs out."""
-        threading.Timer(keep, lambda: (__import__("shutil").rmtree(d, ignore_errors=True),
+        _in_use.add(d)
+        threading.Timer(keep, lambda: (_in_use.discard(d), __import__("shutil").rmtree(d, ignore_errors=True),
                                        self.engine and self.engine._log(what="files removed",
                                                                          note=f"received files no longer kept (after {keep:.0f} s)"))).start()
         if not paths:
             return
+        self._drop_lazy()
+        self._uris(paths, keep)
+
+    def _uris(self, paths, keep):
+        """Files on the clipboard, for `keep` seconds."""
         uris = "\r\n".join(GLib.filename_to_uri(p, None) for p in paths) + "\r\n"
         self.ignore_until = time.time() + 1.0
-        self.holds_remote = True
+        self._landed()
         self.wgen = gen = getattr(self, "wgen", 0) + 1
-        threading.Timer(keep, lambda: self.wgen == gen and setattr(self, "holds_remote", False)).start()
+
+        def over():
+            if self.wgen == gen and self.holds_remote:
+                self.holds_remote = False
+                self.look.gone("the received files are no longer kept")
+        threading.Timer(keep, over).start()
         for cmd in (["wl-copy", "--type", "text/uri-list"], ["xclip", "-selection", "clipboard", "-t", "text/uri-list"]):
             try:
                 subprocess.run(cmd, input=uris.encode(), timeout=3, check=True,
@@ -727,7 +873,7 @@ class Clipboard:
                 return
             except Exception:
                 continue
-        self.write_text("\n".join(paths))
+        self.write_text("\n".join(paths), keep=True)
 
     def write_files(self, bundle):
         """Received files and folders: kept ready under their exact names (a .zip for any the disk refuses) and put
@@ -741,17 +887,87 @@ class Clipboard:
         if zipped and self.engine:
             self.engine._log(what="note", note="kept in a .zip (the disk refused the name): " +
                              "; ".join(f"{o} -> {os.path.basename(z)}" for o, z in zipped))
+        p = preview.CopyPreview(self.from_name, files=preview.FileFacts([(n, len(x), m) for n, x, m in u[0]], u[1]))
+        if p.files.first_picture is not None:
+            got = preview_draw.load(u[0][p.files.first_picture][1])
+            if got:
+                p.image, p.width, p.height = got
+        self.look.coming(preview.names_mark(os.path.basename(t) for t in tops), p)
         self._put_files(tops, d, keep)
 
     def write_offer(self, meta, manifest):
-        """0.4.15: files another machine sends when pasted. This Linux app can't wait for the paste, so it fetches
-        them at once and then puts them on the clipboard."""
+        """Files another machine sends when pasted. Dec 28, 2026: they go on the clipboard as files that exist in name
+        only (lazyfiles.py), and the paste fetches them. Where that isn't possible, nothing is fetched by itself: the
+        notice and ClipBridge's window offer Get Files."""
+        man = parse_manifest(manifest)
+        if not man:
+            return
+        who, n = self.from_name, self.count
+        tops = top_level(*man)
+        title = files_title(tops, len(man[0]), sum(z for _, z, _ in man[0]))
+        p = preview.CopyPreview(who, files=preview.FileFacts(*man))
+        p.here, p.origin, p.meta, p.manifest = False, str(meta.get("origin")), meta, manifest
+        self.look.coming(preview.names_mark(tops), p)
+
+        def go():
+            if self._theirs(n):
+                return
+            z = None
+            if lazyfiles.available() and lazyfiles.fits(*man):
+                d, _ = self._receive_dir()
+                _in_use.add(d)
+                try:
+                    z = lazyfiles.LazyOffer(self.engine, meta, manifest, man[0], man[1], d,
+                                            started=lambda tr: self._tell(title, None, tr), ended=lambda ok, why: self._lazy_ended(z, p, ok, why))
+                except Exception as ex:
+                    self.engine._log(what="note", note=f"files can't be fetched by the paste here ({ex}): Get Files instead")
+                    self._later(d, 0)
+            self._drop_lazy()
+            if z is None:
+                self.pending = (meta, manifest, title, p)
+                p.on_paste = False
+                self.holds_remote = False
+                self.look.landed()
+                self._tell(title, None, None, self.get_files)
+                return
+            self.lazy = z
+            self._uris(z.paths(tops), OFFER_WINDOW)
+            self._tell(title)
+            self._watch_lazy(z)
+        threading.Thread(target=go, daemon=True).start()
+
+    def _lazy_ended(self, z, p, ok, why):
+        if ok:
+            p.here = True
+
+    def _watch_lazy(self, z):
+        """Ends an offer 15 minutes after nobody pasted it, or 15 minutes after its fetch ended."""
+        def look():
+            while z.state == "fetching" or time.time() - z.last < OFFER_WINDOW:
+                time.sleep(5)
+                if not z.fs.alive:
+                    break
+            if self.lazy is z:
+                self.lazy = None
+                if self.holds_remote:
+                    self.holds_remote = False
+                    self.look.gone("the offered files are over")
+            self._end_lazy(z)
+        threading.Thread(target=look, daemon=True).start()
+
+    def get_files(self):
+        """Get Files was pressed: fetches the offered files, then puts them on the clipboard."""
+        if not self.pending:
+            return
+        (meta, manifest, title, p), self.pending = self.pending, None
+
         def go():
             d, _ = self._receive_dir()
-            man = parse_manifest(manifest)
-            title = files_title(top_level(*man), len(man[0]), sum(z for _, z, _ in man[0])) if man else "files"
-            self._tell(title)
+            _in_use.add(d)
             paths, why = self.engine.fetch_offer(meta, manifest, d, started=lambda tr: self._tell(title, None, tr))
+            if paths:
+                p.here = p.on_paste = True
+                self.look.coming(preview.names_mark(os.path.basename(x) for x in paths), p)
             # kept 15 minutes either way: a part that arrived is used again if the same files are copied again
             self._put_files(paths or [], d, OFFER_WINDOW)
         threading.Thread(target=go, daemon=True).start()
@@ -759,14 +975,20 @@ class Clipboard:
     def write_image(self, data, mime):
         fmt = {"image/png": "PNG", "image/jpeg": "JPEG", "image/gif": "GIF"}.get(mime, "Picture")
         self._tell(f"{fmt}, {human(len(data))}")
+        n, who = self.count, self.from_name
 
         def go():
             try:
+                p, m = preview_draw.picture(data, who)
+                self.look.coming(m, p)
+                if self._theirs(n):
+                    return False
                 loader = GdkPixbuf.PixbufLoader()
                 loader.write(data)
                 loader.close()
                 self.ignore_until = time.time() + 0.5
-                self.holds_remote = True
+                self._drop_lazy()
+                self._landed()
                 self.cb.set_image(loader.get_pixbuf())
                 self.cb.store()
             except Exception as ex:
@@ -827,7 +1049,12 @@ class Shell:
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin=16)
         sw.add(box)
         self.radar = Radar(self.e)
+        self.radar.clip = self.clip
         box.pack_start(self.radar, False, False, 0)
+        self.get = Gtk.Button(label="Get Files")          # shown while files wait that a paste can't fetch here
+        self.get.set_no_show_all(True)
+        self.get.connect("clicked", lambda b: self.clip.get_files())
+        box.pack_start(self.get, False, False, 0)
 
         def card(title, *items):
             f = Gtk.Frame()
@@ -895,12 +1122,14 @@ class Shell:
         notice, _ = pick("Notice", (("every", "Every copy and paste"), ("slow", "Only transfers over 1 second"), ("off", "Off")),
                          e.paste_notice(), lambda v: e.store.set("paste_notice", v))
         card("Copying", check("Send formatting with text", not e.plain_only(), lambda on: e.store.set("plain_only", not on)),
-             keep, notice, note("A copy from another machine turns the paperclip green while it's ready to paste."))
+             keep, notice, note("A copy from another machine turns the paperclip green while it's ready to paste, "
+                                "and for 2 minutes the panel above shows it."))
         card("Big files", check("No size limit for files sent when pasted", e.unlimited_files(),
                                      lambda on: e.store.set("unlimited_files", on)),
              note("Small copies travel as soon as you copy: text, a picture up to 32 MB, files up to 8 MB. Bigger "
-                  "pictures and files wait until they're pasted on another machine. This Linux machine fetches them as "
-                  "soon as they're offered, since it can't wait for the paste."))
+                  "pictures and files wait until they're pasted on another machine."
+                  + ("" if lazyfiles.available() else " To fetch such files by pasting them here, install fuse3; without it, "
+                     "ClipBridge offers Get Files.")))
         route, _ = pick("Send by", (("auto", "Fastest connection"), ("network", "Network only"), ("bluetooth", "Bluetooth only")),
                         e.route_mode(), lambda v: (e.store.set("route_mode", v), self.state_changed()))
         self.reach = check("Reachable from other networks", e.reachable_enabled(),
@@ -1046,6 +1275,7 @@ class Shell:
         if self.ble is not None and not getattr(self.ble, "ok", False):
             head += f"\n{self.ble.note}"
         self.status.set_text(head)
+        self.get.set_visible(bool(self.clip and self.clip.pending))
         self._refresh_machines()
 
     def _draw_chart(self, area, ctx):

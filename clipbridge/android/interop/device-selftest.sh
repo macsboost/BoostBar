@@ -25,6 +25,10 @@ page() {
   adb exec-out screencap -p > "clipbridge-$2.png" || true
   adb shell uiautomator dump /sdcard/page.xml > /dev/null 2>&1 || true
   adb shell cat /sdcard/page.xml | tr '>' '\n' | sed -n 's/.* text="\([^"]\{1,\}\)".* bounds="\([^"]*\)".*/\2  \1/p' > page.txt
+  # the rest of the page, on a small screen
+  adb shell input swipe 160 520 160 140 400; sleep 2
+  adb shell uiautomator dump /sdcard/page.xml > /dev/null 2>&1 || true
+  adb shell cat /sdcard/page.xml | tr '>' '\n' | sed -n 's/.* text="\([^"]\{1,\}\)".* bounds="\([^"]*\)".*/\2  \1/p' >> page.txt
   echo "---- ClipBridge setup, $2"; cut -c1-110 page.txt
 }
 # the self-test above left Android's permission question on screen: answer it, and put it away
@@ -38,7 +42,7 @@ for w in "About ClipBridge" "Linked by network" "Not reachable" "Remove" "Pair" 
 if grep -qE "Self-Test|Leave Group|Send Files|Bluetooth: |Pause|Paperclip" page.txt; then echo "FAIL ClipBridge setup: extras showing"; exit 1; fi
 echo "PASS ClipBridge setup: the machines, Remove, Pair and Advanced, nothing else"
 page advanced advanced
-grep -qE "Paperclip over apps|Send Clipboard Now" page.txt || { echo "FAIL ClipBridge setup: Advanced is empty"; exit 1; }
+grep -qE "Paperclip over apps|Send Clipboard Now|Send Files" page.txt || { echo "FAIL ClipBridge setup: Advanced is empty"; exit 1; }
 echo "PASS ClipBridge setup: Advanced opens"
 adb shell settings put system font_scale 1.3 || true
 page list large-text

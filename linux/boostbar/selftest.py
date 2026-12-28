@@ -510,6 +510,12 @@ def snapshot_ui(out):
         def hold_ready(self):
             return [1]
 
+        def hold_idle(self):
+            return False
+
+        def hold_note(self):
+            return 'It joins your group: SHOP-PC.'
+
         def invite_open(self):
             return {'code': '48217730', 'until': _t.time() + 118}
 
@@ -531,6 +537,8 @@ def snapshot_ui(out):
     while Gtk.events_pending():
         Gtk.main_iteration()
     off.get_pixbuf().savev(os.path.join(out, 'pair.png'), 'png', [], [])
+    from clipbridge import preview_draw
+    preview_draw.snapshot(out)                    # every kind of copy preview, as the paperclip's hover shows it
     off.destroy()
 
     # the update window's contents, with the apt instructions

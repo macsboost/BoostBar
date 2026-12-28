@@ -380,7 +380,7 @@ namespace BoostBar
             var notices = new[] { "every", "slow", "off" };
             p.Popup("Notice", new[] { "Every copy and paste", "Only transfers over 1 second", "Off" },
                     () => Math.Max(0, Array.IndexOf(notices, e.PasteNotice)), i => e.Store.Set("paste_notice", notices[i]));
-            p.Note("The paperclip rests white while another machine is linked by the network, and blue when the only links are Bluetooth. A copy from another machine turns it green while it's ready to paste.");
+            p.Note("The paperclip rests white while another machine is linked by the network, and blue when the only links are Bluetooth. A copy from another machine turns it green while it's ready to paste, and for 2 minutes its hover shows the copy in the radar's place.");
 
             p.Header("Transfers");
             p.Check("Pop up a transfer's progress", () => ClipBridgeHost.PopUpTransfers, on => ClipBridgeHost.PopUpTransfers = on);

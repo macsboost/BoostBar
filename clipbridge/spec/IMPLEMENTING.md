@@ -63,9 +63,9 @@ BoostBar.
 
 ## 7. Key pairing (section 6a, PAIRING.md section 1)
 
-The key table, the hold tracker, the candidate secrets, SPEKE in the 2048-bit MODP group, messages 0x41 to 0x44, then
-section 6 with the derived key. After a one-key match, ask the person on **both** machines whether the 6-digit numbers
-are the same, and pair only on two yeses; a two-key match (older versions) pairs without it. Vectors: `hold`,
+The key table, the hold tracker, the candidate secrets, SPEKE in the 2048-bit MODP group, messages 0x45 to 0x49 with every
+ready machine at once (and 0x41 to 0x44 with an older one), then section 6 with the derived key. After a match, ask the
+person on **both** machines whether the 6-digit numbers are the same, and pair only on two yeses. Vectors: `hold`,
 `hold_one`. Platforms without a big-integer library need modular exponentiation
 on 2048-bit numbers; the Swift core (`Hold.swift`, class `Mod`) is a compact Montgomery implementation to follow.
 
@@ -87,9 +87,9 @@ keepalive. Test each platform pair by hand; it is the part most affected by oper
 - [ ] Two copies made on two machines within a second end the same on all members
 - [ ] A copy made while the link was down arrives when it comes back (within 2 minutes)
 - [ ] A non-member is refused before any copy moves; a removed member is refused by everyone
-- [ ] (Paired by hand) Pairs with a reference app with one key and the number, and with two keys;
-      a no on either machine lets nobody in; refuses when a third machine is on a pairing screen; three misses close
-      the screen
+- [ ] (Paired by hand) Pairs with a reference app with one key and the number; a no on either machine lets nobody in; a
+      third machine left on its pairing screen changes nothing; when it presses the same key along, nobody pairs; the same
+      key pressed a second apart misses
 - [ ] (Files) A folder with an empty subfolder, a file named `Report.txt` next to `report.txt` on Windows, and a
       20 GB file pasted after a dropped link
 - [ ] (Bluetooth) Text both ways with the network off

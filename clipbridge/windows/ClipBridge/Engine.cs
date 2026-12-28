@@ -164,12 +164,23 @@ namespace ClipBridge
     sealed class HoldState
     {
         public sealed class Peer { public string Ip; public int Port; public byte Flag; public byte[] Sid; public double At; public bool Ble; public double? Rssi; }
-        public sealed class Attempt { public byte[][] Cands; public bool Used, One; public Action<bool, string, bool> Finish; public Action<D, string, Action<bool>> Ask; }
+        /// A machine that pressed with us and whose key and hold match ours: its connection, ready for the numbers.
+        public sealed class Fit { public Pipe Pipe; public byte[] IKey, Send, Recv; public string Role; public byte Flag; public bool Old; }
+        public sealed class Attempt      // Out, Fits and Open are read and changed under a lock on the attempt itself
+        {
+            public byte[][] Cands; public double Down, Up, Wait = Hold.LaterSecs; public byte[] Near; public Action<D, string, Action<bool>> Ask;
+            public volatile bool Open = true; public readonly Dictionary<string, string> Out = new Dictionary<string, string>();
+            public readonly List<Fit> Fits = new List<Fit>(); public volatile Fit Chosen;
+        }
+        static readonly System.Diagnostics.Stopwatch watch = System.Diagnostics.Stopwatch.StartNew();
+        public static double Clock() => watch.Elapsed.TotalSeconds;
         public readonly byte[] Sid = C.Random(7);
         public int Tries = Hold.Tries;
+        public readonly Dictionary<string, int> Wrong = new Dictionary<string, int>();      // under a lock on Peers
+        public double Used = Clock();
         public readonly Dictionary<string, Peer> Peers = new Dictionary<string, Peer>();
-        public Attempt Current;
-        public bool Busy;
+        public volatile Attempt Current;
+        public volatile bool Busy;
         public string Pair, Role;
         public readonly Dictionary<string, double> Codes = new Dictionary<string, double>();   // machines showing an invite code
     }
@@ -185,7 +196,7 @@ namespace ClipBridge
 
     sealed class LastCopy
     {
-        public double At, Secs, Rate; public string Direction, Kind, Mime; public List<string> Peers, Paths; public long Size, Total; public int Chars, Words, Lines, Width, Height;
+        public double At, Secs, Rate; public string Direction, Kind, Mime; public List<string> Peers, Paths; public long Size, Total; public int Chars, Words, Lines, Width, Height; public string Note = "";
         public string Describe() => Kinds.Describe(Kind, Size, Mime, Chars, Words, Lines, Width, Height, Total);
     }
 
@@ -1007,6 +1018,18 @@ namespace ClipBridge
         }
 
         // ---- pairing by holding keys (0.4.21); hold.py is the reference ----
+        /// Shown with the 6-digit number: whose group it will be.
+        public string HoldNote()
+        {
+            var f = HoldOpen?.Current?.Chosen; if (f == null) return "";
+            if (f.Role == "J") return f.Flag == 1 ? "This PC joins the other machine's group." : "";
+            var names = Members().Select(m => m.Str("name")).Where(n => n != "").ToList();
+            return names.Count == 0 ? "" : "It joins your group: " + string.Join(", ", names) + ".";
+        }
+
+        /// The pairing screen has been open with nothing pressed for too long: the shell closes it.
+        public bool HoldIdle { get { var h = HoldOpen; return h != null && !h.Busy && HoldState.Clock() - h.Used > Hold.IdleSecs; } }
+
         public void OpenHold() { HoldOpen = new HoldState(); InviteDidChange(); }
         public void CloseHold() { HoldOpen = null; InviteDidChange(); }
 
@@ -1064,86 +1087,279 @@ namespace ClipBridge
         /// The id this machine answers as the inviter while a try runs (so it waits for the joiner to speak).
         public string HoldInviterUuid() { var h = HoldOpen; return h != null && h.Role == "V" ? h.Pair : null; }
 
+        /// The other machines on their pairing screen right now that this one could pair with: two machines that are both in
+        /// a group with others can't.
         public List<HoldState.Peer> HoldReady()
         {
             var h = HoldOpen; if (h == null) return new List<HoldState.Peer>();
-            lock (h.Peers) return h.Peers.Values.Where(p => T.Now() - p.At < Hold.ReadySecs).ToList();
+            var mine = HoldFlag();
+            lock (h.Peers) return h.Peers.Values.Where(p => T.Now() - p.At < Hold.ReadySecs && !(mine == 1 && p.Flag == 1)).ToList();
         }
 
-        /// The key (or two keys) was let go. `done(result, note)` is called once, from another thread, with result "paired",
-        /// "miss" (note says how many tries are left), "closed" (no tries left, or the numbers were not confirmed) or
-        /// "refused" (nothing tried). One key is easy to guess, so after a one-key match `ask(peer, number, respond)` is
-        /// called on BOTH machines, from another thread, and neither pairs before its own person has said the numbers
-        /// match. Two keys pair without it.
+        /// V (lets the other one in) or J, towards one other machine; null when the two can't pair.
+        string HoldRole(HoldState h, byte flag, byte[] sid)
+        {
+            var mine = HoldFlag();
+            if (mine == 1 && flag == 1) return null;
+            return (mine != flag ? mine == 1 : Compare(h.Sid, sid) > 0) ? "V" : "J";
+        }
+
+        static int WrongBy(HoldState h, byte[] sid) { lock (h.Peers) return h.Wrong.TryGetValue(C.Hex(sid), out var n) ? n : 0; }
+
+        /// The key was just let go. `done(result, note)` is called once, from another thread, with result "paired", "miss" (try
+        /// again: note says why), "closed" (the pairing screen is over) or "refused" (nothing tried). A key is easy to guess, so
+        /// after a match `ask(peer, number, respond)` is called on BOTH machines, from another thread, and neither pairs before
+        /// its own person has said the numbers match.
         public void HoldRelease(int[] keysIn, int ms, Action<string, string> done, Action<D, string, Action<bool>> ask = null)
         {
             var h = HoldOpen;
             if (h == null) { done("refused", "The pairing screen is closed."); return; }
             if (h.Busy) return;
+            h.Used = HoldState.Clock();
             var keys = keysIn.Distinct().OrderBy(x => x).ToArray();
-            if (keys.Length < 1 || keys.Length > 2 || !keys.All(Hold.Keys.Contains)) { done("refused", "Use a number key on the top row."); return; }
+            if (keys.Length == 2 && keys.All(Hold.Keys.Contains)) { done("refused", "Use one key: the same one on both machines."); return; }
+            if (keys.Length != 1 || !keys.All(Hold.Keys.Contains)) { done("refused", "Use a number key on the top row."); return; }
             if (ms < Hold.MinMs) { done("refused", "Hold the key a little longer, then let go of both together."); return; }
             var ready = HoldReady();
-            if (ready.Count == 0) { done("refused", "No other machine is on its pairing screen."); return; }
-            if (ready.Count > 1) { done("refused", $"{ready.Count} other machines are on their pairing screen: close all but one."); return; }
-            var peer = ready[0]; var mine = HoldFlag();
-            if (peer.Flag == 1 && mine == 1) { done("refused", "Both machines are already in a group with other machines."); return; }
-            bool inviter = mine != peer.Flag ? mine == 1 : Compare(h.Sid, peer.Sid) > 0;
-            var cands = Hold.Candidates(keys, ms);
-            bool one = keys.Length == 1;
-            var att = new HoldState.Attempt { Cands = cands, One = one, Ask = ask };
+            if (ready.Count == 0)
+            {
+                bool both; lock (h.Peers) both = h.Peers.Values.Any(p => T.Now() - p.At < Hold.ReadySecs);
+                done("refused", both ? "Both machines are already in a group with other machines." : "No other machine is on its pairing screen."); return;
+            }
+            var up = HoldState.Clock();
+            var att = new HoldState.Attempt { Cands = Hold.Candidates(keys, ms), Up = up, Down = up - ms / 1000.0, Ask = ask };
+            var near = ready.Where(p => p.Ble).OrderByDescending(p => p.Rssi ?? -999).FirstOrDefault();
+            if (near != null)                                   // Bluetooth: one pair at a time, the machine heard loudest
+            {
+                h.Pair = Hold.PairUuid(h.Sid, near.Sid); h.Role = HoldRole(h, near.Flag, near.Sid);
+                if (near.Ip == null) att.Wait = Hold.WaitSecs + Hold.BleExtra;
+                att.Near = near.Sid;
+            }
             h.Current = att; h.Busy = true;
-            h.Pair = Hold.PairUuid(h.Sid, peer.Sid); h.Role = inviter ? "V" : "J";
             InviteDidChange();                                  // Bluetooth: advertise and scan for the pair's id
-            double wait = Hold.WaitSecs + (peer.Ble ? Hold.BleExtra : 0);
-            var pairId = h.Pair;
-            Action<bool, string, bool> finish = (ok, why, over) =>
+            T.Spawn(() => HoldRound(h, att, ready, done));
+        }
+
+        /// One press: finds which machine pressed with us, checks the number with the person, and pairs.
+        void HoldRound(HoldState h, HoldState.Attempt att, List<HoldState.Peer> ready, Action<string, string> done)
+        {
+            Action<string, string, string> finish = (result, why, note) =>
             {
                 h.Busy = false; h.Current = null;
                 h.Pair = null; h.Role = null;
+                h.Used = HoldState.Clock();
                 InviteDidChange();
-                if (ok) { CloseHold(); done("paired", why); return; }
-                Log(new D { ["what"] = "hold pairing", ["note"] = "no match: " + why });
-                if (over)                                           // the key matched but the numbers were not confirmed: stop here
-                {
-                    if (HoldOpen == h) CloseHold();
-                    done("closed", "Not paired: the numbers were not confirmed on both machines. Open the pairing screen again to start over."); return;
-                }
-                h.Tries--;
-                if (h.Tries <= 0) { CloseHold(); done("closed", "Didn't pair. Open the pairing screen again to start over."); return; }
-                done("miss", $"Didn't match: hold the same key on both and let go together. {h.Tries} {(h.Tries == 1 ? "try" : "tries")} left.");
+                if (result != "paired") Log(new D { ["what"] = "hold pairing", ["note"] = why });
+                if ((result == "paired" || result == "closed") && HoldOpen == h) CloseHold();
+                done(result, note ?? why);
             };
-            if (inviter)
+            var calls = ready.Where(p => WrongBy(h, p.Sid) < Hold.PeerTries).ToList();
+            if (calls.Count == 0) { lock (att) att.Open = false; finish("closed", "too many misses", "Didn't pair. Open Pair again on both machines, or use a code."); return; }
+            foreach (var c in calls.Where(q => HoldRole(h, q.Flag, q.Sid) == "J").Take(Hold.Crowd)) { var peer = c; T.Spawn(() => HoldCall(h, att, peer, calls.Count == 1)); }
+            var end = att.Up + Math.Max(Hold.GatherSecs, att.Wait > Hold.LaterSecs ? att.Wait + 1 : 0);
+            List<HoldState.Fit> fits; bool missed;
+            lock (att)
             {
-                if (Group == null) CreateGroup();
-                att.Finish = finish;
-                T.Spawn(() => { Thread.Sleep(TimeSpan.FromSeconds(wait + 1)); if (h.Current == att && !att.Used) finish(false, "the other machine didn't connect", false); });
+                while (HoldState.Clock() < end && !calls.All(p => att.Out.ContainsKey(C.Hex(p.Sid))))
+                    Monitor.Wait(att, (int)Math.Max(10, Math.Min(250, (end - HoldState.Clock()) * 1000)));
+                att.Open = false;
+                fits = att.Fits.ToList(); missed = att.Out.Values.Contains("miss");
+            }
+            bool only = fits.Count == 1;
+            var agreed = fits.Select(f => HoldVerdict(f, only, att.Wait)).ToList();
+            if (!only || agreed[0] != true)
+            {
+                foreach (var f in fits) f.Pipe.Close();
+                if (h.Tries <= 0) finish("closed", "too many wrong attempts", "Too many wrong tries here. Use a code instead.");
+                else if (fits.Count > 1 || (only && agreed[0] == false)) finish("miss", "more than one machine fits", "Someone nearby pressed the same key. Try another number.");
+                else if (only || missed) finish("miss", "no match", "Didn't match. Press the same key on both at the same moment, and let go together.");
+                else finish("miss", "nobody pressed with us", "The other machine didn't press at the same time. Press both together.");
                 return;
             }
-            T.Spawn(() =>
+            var fit = fits[0]; att.Chosen = fit;
+            string name;
+            try { name = fit.Role == "J" ? HoldJoined(fit, att) : HoldAdmitted(fit, att); }
+            catch (Exception e)
             {
-                var found = new ManualResetEventSlim(); Pipe pipe = null; var l = new object();
-                Action<Pipe> take = p => { bool first; lock (l) { first = pipe == null; if (first) pipe = p; } if (first) found.Set(); else p.Close(); };
+                fit.Pipe.Close();
+                finish("closed", e.Message, "Not paired: the numbers were not confirmed on both machines. Open the pairing screen again to start over."); return;
+            }
+            finish("paired", name, null);
+        }
+
+        /// Notes how one machine turned out, once for each press. False when it came too late.
+        static bool HoldOut(HoldState h, HoldState.Attempt att, byte[] sid, string what, HoldState.Fit fit)
+        {
+            var k = C.Hex(sid);
+            lock (att)
+            {
+                if (!att.Open || att.Out.ContainsKey(k)) return false;
+                att.Out[k] = what;
+                if (fit != null) att.Fits.Add(fit);
+                if (what == "miss") lock (h.Peers) { h.Wrong.TryGetValue(k, out var n); h.Wrong[k] = n + 1; h.Tries--; }
+                Monitor.PulseAll(att);
+                return true;
+            }
+        }
+
+        /// The machine called while pairing closed the connection without a word: a version up to 0.5.2.
+        sealed class OldHold : Exception { }
+
+        /// J's side towards one machine: connects over every transport at once and keeps whichever comes first.
+        void HoldCall(HoldState h, HoldState.Attempt att, HoldState.Peer peer, bool alone)
+        {
+            var end = att.Up + att.Wait;
+            Func<Pipe> connect = () =>
+            {
+                var found = new ManualResetEventSlim(); Pipe got = null; bool over = false; var l = new object();
+                Action<Pipe> take = p => { bool first; lock (l) { first = got == null && !over; if (first) got = p; } if (first) found.Set(); else p.Close(); };
                 if (peer.Ip != null)
                     foreach (var t in Transports.OfType<Lan>())
                         T.Spawn(() =>
                         {
-                            var end = T.Now() + wait;
-                            while (!found.IsSet && T.Now() < end) { var p = t.Dial(peer.Ip, peer.Port); if (p != null) { take(p); return; } Thread.Sleep(300); }
+                            while (!found.IsSet && HoldState.Clock() < end && att.Open) { var p = t.Dial(peer.Ip, peer.Port); if (p != null) { take(p); return; } Thread.Sleep(300); }
                         });
-                foreach (var b in Transports.OfType<Ble>()) T.Spawn(() => { var p = b.FindHold(pairId, wait); if (p != null) take(p); });
-                found.Wait(TimeSpan.FromSeconds(wait + 1));
-                lock (l) { }
-                if (pipe == null) { finish(false, "the other machine didn't answer", false); return; }
-                byte[] ikey;
-                try { ikey = HoldJoin(pipe, cands); } catch (Exception e) { pipe.Close(); finish(false, e.Message, false); return; }
-                if (JoinWithPipe(pipe, ikey, (a, b) => { }, one ? (sas, who) => AskNumber(ask, who, sas) : (Func<string, D, bool>)null))
+                if (att.Near != null && C.Eq(att.Near, peer.Sid))
                 {
-                    var names = Members().Select(m => m.Str("name")).Where(n => n != "").ToList();
-                    finish(true, names.Count == 0 ? "the other machine" : string.Join(", ", names), false);
+                    var id = Hold.PairUuid(h.Sid, peer.Sid);
+                    foreach (var b in Transports.OfType<Ble>()) T.Spawn(() => { var p = b.FindHold(id, Math.Max(0.5, end - HoldState.Clock())); if (p != null) take(p); });
                 }
-                else finish(false, "joining failed", one);
-            });
+                found.Wait(TimeSpan.FromSeconds(Math.Max(0.5, end - HoldState.Clock() + 0.5)));
+                lock (l) { over = true; return got; }
+            };
+            var pipe = connect(); if (pipe == null) return;
+            string what = "gone"; HoldState.Fit fit = null;
+            try { what = HoldAsk(att, h, pipe, peer, out fit); }
+            catch (OldHold)
+            {
+                // up to 0.5.2: it knows only the older exchange, and only with one machine about
+                pipe.Close();
+                pipe = alone ? connect() : null; if (pipe == null) return;
+                try { fit = new HoldState.Fit { Pipe = pipe, IKey = HoldJoin(pipe, att.Cands), Role = "J", Flag = peer.Flag, Old = true }; what = "fit"; }
+                catch { what = "miss"; }
+            }
+            catch { what = "gone"; fit = null; }
+            if (!HoldOut(h, att, peer.Sid, what, fit) || fit == null) pipe.Close();
+        }
+
+        static byte[] HoldAge(HoldState.Attempt att)
+        {
+            var ms = (uint)Math.Max(0, Math.Min(4e9, (HoldState.Clock() - att.Down) * 1000));
+            return new[] { (byte)(ms >> 24), (byte)(ms >> 16), (byte)(ms >> 8), (byte)ms };
+        }
+
+        /// Whether the other key went down at about the same moment as ours: it says how long ago it was.
+        static bool HoldTogether(HoldState.Attempt att, byte[] age)
+        {
+            if (age.Length != 4) return false;
+            double ms = ((uint)age[0] << 24) | ((uint)age[1] << 16) | ((uint)age[2] << 8) | age[3];
+            return Math.Abs(HoldState.Clock() - ms / 1000 - att.Down) * 1000 <= Hold.TogetherMs;
+        }
+
+        string HoldAsk(HoldState.Attempt att, HoldState h, Pipe pipe, HoldState.Peer peer, out HoldState.Fit fit)
+        {
+            fit = null;
+            var mine = att.Cands.Select(c => new Hold.Speke(c)).ToArray();
+            var body = C.Cat(new[] { HoldFlag() }, h.Sid, peer.Sid, mine[0].Pub, mine[1].Pub);
+            pipe.Send(C.Cat(new byte[] { 0x45 }, body));
+            byte[] r;
+            try { r = pipe.Recv(att.Wait + 3); } catch { throw new OldHold(); }
+            if (r.Length == 1 && r[0] == 0x44) return "gone";
+            if (r.Length != 1 + 2 * Hold.Size + 64 || r[0] != 0x46) throw new ProtoError("unexpected answer");
+            var their = new[] { C.Sub(r, 1, Hold.Size), C.Sub(r, 1 + Hold.Size, Hold.Size) };
+            var tr = C.Cat(body, their[0], their[1]);
+            for (int i = 0; i < 2; i++)
+                for (int j = 0; j < 2; j++)
+                {
+                    var k = Hold.Key(tr, i, j, mine[i].Shared(their[j]));
+                    if (!C.Eq(Hold.Tag(k, "V"), C.Sub(r, 1 + 2 * Hold.Size + (2 * i + j) * 16, 16))) continue;
+                    var ks = Hold.TogetherKeys(k);
+                    pipe.Send(C.Cat(new byte[] { 0x47, (byte)i, (byte)j }, Hold.Tag(k, "J"), C.Seal(ks[0], 0, HoldAge(att))));
+                    var b = pipe.Recv(5);
+                    if (b.Length < 1 || b[0] != 0x48 || !HoldTogether(att, C.Open(ks[1], 0, C.Sub(b, 1)))) { try { pipe.Send(new byte[] { 0x44 }); } catch { } return "miss"; }
+                    fit = new HoldState.Fit { Pipe = pipe, IKey = Hold.InviteKey(k), Role = "J", Flag = peer.Flag, Send = ks[0], Recv = ks[1] };
+                    return "fit";
+                }
+            try { pipe.Send(new byte[] { 0x44 }); } catch { }
+            return "miss";
+        }
+
+        /// V's side: a pipe whose first frame is 0x45, from a machine that let go of its key just now.
+        public void HandleHoldCall(Pipe pipe, byte[] first)
+        {
+            Action no = () => { try { pipe.Send(new byte[] { 0x44 }); } catch { } pipe.Close(); };
+            var h = HoldOpen; var end = HoldState.Clock() + Hold.LaterSecs;
+            if (h == null || first.Length != 16 + 2 * Hold.Size) { no(); return; }
+            var flag = first[1]; var sid = C.Sub(first, 2, 7);
+            if (!C.Eq(C.Sub(first, 9, 7), h.Sid) || HoldRole(h, flag, sid) != "V" || WrongBy(h, sid) >= Hold.PeerTries) { no(); return; }
+            while (h.Current == null && HoldState.Clock() < end && HoldOpen == h) Thread.Sleep(20);      // our own key may come up a moment after theirs
+            var att = h.Current;
+            if (att == null || !att.Open) { no(); return; }
+            string what = "gone"; HoldState.Fit fit = null;
+            try
+            {
+                var their = new[] { C.Sub(first, 16, Hold.Size), C.Sub(first, 16 + Hold.Size, Hold.Size) };
+                var mine = att.Cands.Select(c => new Hold.Speke(c)).ToArray();
+                var tr = C.Cat(C.Sub(first, 1), mine[0].Pub, mine[1].Pub);
+                var ks = new byte[2, 2][]; var tags = new List<byte[]>();
+                for (int i = 0; i < 2; i++) for (int j = 0; j < 2; j++) { ks[i, j] = Hold.Key(tr, i, j, mine[j].Shared(their[i])); tags.Add(Hold.Tag(ks[i, j], "V")); }
+                pipe.Send(C.Cat(new[] { new byte[] { 0x46 }, mine[0].Pub, mine[1].Pub }.Concat(tags).ToArray()));
+                var r = pipe.Recv(5);
+                what = "miss";
+                if (r.Length == 39 && r[0] == 0x47 && r[1] < 2 && r[2] < 2 && C.Eq(C.Sub(r, 3, 16), Hold.Tag(ks[r[1], r[2]], "J")))
+                {
+                    var k = ks[r[1], r[2]]; var two = Hold.TogetherKeys(k);
+                    if (HoldTogether(att, C.Open(two[0], 0, C.Sub(r, 19))))
+                    {
+                        pipe.Send(C.Cat(new byte[] { 0x48 }, C.Seal(two[1], 0, HoldAge(att))));
+                        fit = new HoldState.Fit { Pipe = pipe, IKey = Hold.InviteKey(k), Role = "V", Flag = flag, Send = two[1], Recv = two[0] };
+                        what = "fit";
+                    }
+                    else pipe.Send(new byte[] { 0x44 });
+                }
+            }
+            catch { }
+            if (!HoldOut(h, att, sid, what, fit) || fit == null) pipe.Close();
+        }
+
+        /// Tells the other side whether it is the only one that fits here, and hears the same. True when both say so, false
+        /// when either has more than one, null when it is gone (or found the moment didn't match).
+        static bool? HoldVerdict(HoldState.Fit f, bool only, double wait)
+        {
+            if (f.Old) return only ? true : (bool?)null;
+            try
+            {
+                f.Pipe.Send(C.Cat(new byte[] { 0x49 }, C.Seal(f.Send, 1, new[] { (byte)(only ? 1 : 2) })));
+                var r = f.Pipe.Recv(wait + Hold.GatherSecs + 2);
+                if (r.Length < 1 || r[0] != 0x49) return null;
+                var said = C.Open(f.Recv, 1, C.Sub(r, 1));
+                return only && said.Length == 1 && said[0] == 1;
+            }
+            catch { return null; }
+        }
+
+        string HoldJoined(HoldState.Fit f, HoldState.Attempt att)
+        {
+            if (!JoinWithPipe(f.Pipe, f.IKey, (a, b) => { }, (sas, who) => AskNumber(att.Ask, who, sas))) throw new ProtoError("joining failed");
+            var names = Members().Select(m => m.Str("name")).Where(n => n != "").ToList();
+            return names.Count == 0 ? "the other machine" : string.Join(", ", names);
+        }
+
+        string HoldAdmitted(HoldState.Fit f, HoldState.Attempt att)
+        {
+            if (Group == null) CreateGroup();
+            var hs = new PairingInviter(f.Pipe, f.IKey, Me, Store.Sign);
+            hs.Start();
+            if (!AskNumber(att.Ask, hs.Peer, hs.Sas)) { hs.Decline(); throw new ProtoError("the numbers were not confirmed here"); }
+            bool joined;
+            try { joined = Admit(hs, f.Pipe, Hold.ConfirmSecs + 10); } catch { joined = false; }        // the joiner answers once its person confirms
+            if (!joined)
+            {
+                RemoveMember(hs.Peer.Str("id"));
+                throw new ProtoError("the numbers were not confirmed on the other machine");
+            }
+            f.Pipe.Close();
+            return hs.Peer.Str("name") == "" ? "the other machine" : hs.Peer.Str("name");
         }
 
         static int Compare(byte[] a, byte[] b)
@@ -1162,6 +1378,7 @@ namespace ClipBridge
             lock (l) return answer ?? false;
         }
 
+        /// The exchange of 0.4.23 to 0.5.2, with one machine about: no check of when the key went down.
         byte[] HoldJoin(Pipe pipe, byte[][] cands)
         {
             var mine = cands.Select(c => new Hold.Speke(c)).ToArray();
@@ -1183,46 +1400,31 @@ namespace ClipBridge
             throw new ProtoError("the keys or the timing didn't match");
         }
 
-        /// Inviter side of pairing by holding keys: a pipe whose first frame is 0x41.
+        /// The same older exchange, called by a machine up to 0.5.2: a pipe whose first frame is 0x41. It doesn't say who it is,
+        /// so it is answered only while one other machine is about.
         public void HandleHoldPipe(Pipe pipe)
         {
-            var end = T.Now() + Hold.WaitSecs + Hold.BleExtra;
-            var att = HoldOpen?.Current;
-            while (HoldOpen != null && (att == null || att.Finish == null) && T.Now() < end) { Thread.Sleep(50); att = HoldOpen?.Current; }   // our own keys may go up a moment after theirs
-            if (att == null || att.Finish == null || att.Used) { pipe.Close(); return; }
-            att.Used = true;
-            string name = "the other machine"; bool matched = false;
+            var end = HoldState.Clock() + Hold.WaitSecs + Hold.BleExtra;
+            var h = HoldOpen; if (h == null) { pipe.Close(); return; }
+            while (h.Current == null && HoldState.Clock() < end && HoldOpen == h) Thread.Sleep(50);      // our own key may come up a moment after theirs
+            var att = h.Current; var ready = HoldReady();
+            if (att == null || !att.Open || ready.Count != 1 || HoldRole(h, ready[0].Flag, ready[0].Sid) != "V") { pipe.Close(); return; }
+            HoldState.Fit fit = null;
             try
             {
                 var r = Handshake.Expect(pipe, 0x41, 2 * Hold.Size);
                 var their = new[] { C.Sub(r, 0, Hold.Size), C.Sub(r, Hold.Size, Hold.Size) };
                 var mine = att.Cands.Select(c => new Hold.Speke(c)).ToArray();
                 var tr = C.Cat(their[0], their[1], mine[0].Pub, mine[1].Pub);
-                var ks = new byte[2, 2][];
-                var tags = new List<byte[]>();
+                var ks = new byte[2, 2][]; var tags = new List<byte[]>();
                 for (int i = 0; i < 2; i++) for (int j = 0; j < 2; j++) { ks[i, j] = Hold.Key(tr, i, j, mine[j].Shared(their[i])); tags.Add(Hold.Tag(ks[i, j], "V")); }
                 pipe.Send(C.Cat(new[] { new byte[] { 0x42 }, mine[0].Pub, mine[1].Pub }.Concat(tags).ToArray()));
-                var c = pipe.Recv(Pipe.HsTimeout);
-                if (c.Length != 19 || c[0] != 0x43 || c[1] > 1 || c[2] > 1 || !C.Eq(C.Sub(c, 3), Hold.Tag(ks[c[1], c[2]], "J")))
-                    throw new ProtoError("the keys or the timing didn't match");
-                matched = true;
-                var hs = new PairingInviter(pipe, Hold.InviteKey(ks[c[1], c[2]]), Me, Store.Sign);
-                hs.Start();
-                if (!att.One) Admit(hs, pipe);
-                else
-                {
-                    if (!AskNumber(att.Ask, hs.Peer, hs.Sas)) { hs.Decline(); throw new ProtoError("the numbers were not confirmed here"); }
-                    if (!Admit(hs, pipe, Hold.ConfirmSecs + 10))           // the joiner answers once its person confirms
-                    {
-                        RemoveMember(hs.Peer.Str("id"));
-                        throw new ProtoError("the numbers were not confirmed on the other machine");
-                    }
-                }
-                if (hs.Peer.Str("name") != "") name = hs.Peer.Str("name");
+                var a = pipe.Recv(Pipe.HsTimeout);
+                if (a.Length == 19 && a[0] == 0x43 && a[1] < 2 && a[2] < 2 && C.Eq(C.Sub(a, 3), Hold.Tag(ks[a[1], a[2]], "J")))
+                    fit = new HoldState.Fit { Pipe = pipe, IKey = Hold.InviteKey(ks[a[1], a[2]]), Role = "V", Flag = ready[0].Flag, Old = true };
             }
-            catch (Exception e) { pipe.Close(); att.Finish(false, e.Message, matched && att.One); return; }
-            pipe.Close();
-            att.Finish(true, name, false);
+            catch { }
+            if (!HoldOut(h, att, ready[0].Sid, fit == null ? "miss" : "fit", fit) || fit == null) pipe.Close();
         }
 
         bool Admit(PairingInviter hs, Pipe pipe, double timeout = 10)
@@ -1299,7 +1501,8 @@ namespace ClipBridge
                 try { first = pipe.Recv(Pipe.HsTimeout); } catch { pipe.Close(); return false; }
                 var replay = new ReplayPipe(pipe, first);
                 if (first.Length > 0 && first[0] == 0x21) { HandlePairingPipe(replay); return true; }
-                if (first.Length > 0 && first[0] == 0x41) { HandleHoldPipe(replay); return true; }     // 0.4.21: pairing by holding keys
+                if (first.Length > 0 && first[0] == 0x41) { HandleHoldPipe(replay); return true; }     // pairing by holding a key, up to 0.5.2
+                if (first.Length > 0 && first[0] == 0x45) { HandleHoldCall(pipe, first); return true; }      // and since
                 pipe = replay;
             }
             var secret = GroupSecret();
@@ -2330,8 +2533,9 @@ namespace ClipBridge
         /// are put under their exact names, and anything Windows refuses goes into a .zip in its place; without, they
         /// stay as numbered parts for the clipboard's file streams (see VirtualFiles). Interruptions are retried,
         /// resuming where they stopped, for up to 15 minutes without progress. Blocks until done. Returns the top-level
-        /// files and folders (with `place`), or null with why not in `note`.
-        public List<string> FetchOffer(D meta, byte[] manifest, string dest, out string note, bool place = true, Action<FetchJob> started = null)
+        /// files and folders (with `place`), or null with why not in `note`. `only`: just that file, for the preview; it
+        /// shows no transfer.
+        public List<string> FetchOffer(D meta, byte[] manifest, string dest, out string note, bool place = true, Action<FetchJob> started = null, int only = -1)
         {
             note = null;
             var man = FileBundle.ParseManifest(manifest);
@@ -2350,7 +2554,7 @@ namespace ClipBridge
             };
             try
             {
-                if (place) { job.Pl = new Placer(dest); foreach (var d in man.Dirs) job.Pl.AddDir(d); }
+                if (place) { job.Pl = new Placer(dest); if (only < 0) foreach (var d in man.Dirs) job.Pl.AddDir(d); }
                 else Directory.CreateDirectory(FileBundle.Long(job.StagingDir));
             }
             catch (Exception ex) { note = "could not write the files: " + ex.Message; return null; }
@@ -2362,7 +2566,8 @@ namespace ClipBridge
                 try { File.Copy(FileBundle.Long(got.Item1), job.Staging(i), true); job.Have[i] = got.Item2; reused += got.Item2; } catch { }
             }
             peer.Done = job.Have.Sum();
-            lock (gate) { jobs[xid] = job; transfers[xid] = tr; }
+            if (only >= 0) for (int i = 0; i < nf; i++) if (i != only) job.State[i] = "left";
+            lock (gate) { jobs[xid] = job; if (only < 0) transfers[xid] = tr; }
             UI?.TransferChanged(tr);
             started?.Invoke(job);
             SetThreadExecutionState(EsContinuous | EsSystemRequired);
@@ -2372,7 +2577,7 @@ namespace ClipBridge
                 if (tr.Cancelled) { note = "cancelled here"; break; }
                 if (T.Now() - job.Last > Limits.OfferWindow) { note = $"nothing arrived for {Limits.OfferWindow / 60:0} minutes"; break; }
                 var s = SessionFor(origin, "network");
-                if (s == null) { peer.Note = "waiting for a network link to " + NameOf(origin); UI?.TransferChanged(tr); Thread.Sleep(1000); continue; }
+                if (s == null) { peer.Note = $"waiting for {NameOf(origin)}, canceled in {Math.Max(1, (int)((Limits.OfferWindow - (T.Now() - job.Last)) / 60) + 1)} min"; UI?.TransferChanged(tr); Thread.Sleep(1000); continue; }
                 long needed; lock (job.Lock) needed = Enumerable.Range(0, nf).Where(i => job.State[i] == "todo").Sum(i => job.Files[i].Size - job.Have[i]);
                 try
                 {
@@ -2438,7 +2643,7 @@ namespace ClipBridge
             tr.Sample(); UI?.TransferChanged(tr);
             long gotBytes = done.Sum(i => job.Files[i].Size);
             double dur = tr.Finished.Value - tr.Started;
-            var line = new D { ["what"] = ok ? "files fetched" : "fetch failed", ["src"] = "network", ["peer"] = origin, ["size"] = gotBytes, ["files"] = done.Count, ["secs"] = Math.Round(dur, 3), ["rate"] = dur > 0 ? (long)(gotBytes / dur) : 0 };
+            var line = new D { ["what"] = only >= 0 ? "picture fetched to show" : ok ? "files fetched" : "fetch failed", ["src"] = "network", ["peer"] = origin, ["size"] = gotBytes, ["files"] = done.Count, ["secs"] = Math.Round(dur, 3), ["rate"] = dur > 0 ? (long)(gotBytes / dur) : 0 };
             if (note != null) line["note"] = note;
             if (reused > 0) line["reused"] = reused;
             if (tries > 1) line["attempts"] = tries;
@@ -2446,6 +2651,7 @@ namespace ClipBridge
             if (job.Pl != null && job.Pl.Zipped.Count > 0) line["zipped"] = string.Join("; ", job.Pl.Zipped.Select(z => z.Item1 + " -> " + Path.GetFileName(z.Item2)));
             Log(line);
             if (!ok) { if (note == null) note = "nothing arrived"; return null; }
+            if (only >= 0) return tops ?? new List<string>();
             SetLastCopy(new D { ["kind"] = "files", ["size"] = gotBytes, ["lines"] = done.Count }, "received", new List<string> { origin }, new List<string> { "network" }, tr);
             return tops ?? new List<string>();
         }

@@ -244,6 +244,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             settingsWindow.snapshot(to: CommandLine.arguments[i + 1])   // layout check: render every Settings tab, then quit
             SupportWindow.shared.snapshot(to: CommandLine.arguments[i + 1])
             ClipHoldWindow.snapshot(to: CommandLine.arguments[i + 1])
+            PreviewDrawing.snapshot(to: CommandLine.arguments[i + 1])
             #if APPSTORE
             EditionNotice.shared.snapshot(to: CommandLine.arguments[i + 1])
             #endif

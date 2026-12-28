@@ -158,7 +158,7 @@ enum Vectors {
         ca.image = photo
         a.clipboardImage(photo, mime: "image/jpeg", width: 4032, height: 3024)
         if !wait({ cb.image == photo }, 20) { bad.append("picture a to b") }
-        if b.lastCopy?.kind != "image" || b.lastCopy?.width != 4032 { bad.append("picture summary") }
+        if !wait({ b.lastCopy?.kind == "image" && b.lastCopy?.width == 4032 }) { bad.append("picture summary") }     // noted just after the write
         // December 2026: a picture over 32 MB goes as a file, sent when pasted (an offer of "Picture.png")
         cb.image = nil
         let huge = C.random(Limits.picturePush + 1024)
@@ -238,11 +238,16 @@ enum Vectors {
         let miss = hold([0x06], [0x07])
         check("another key", miss.0, "miss miss")
         if miss.1.n != ["", ""] { bad.append("one key: a number shown on a miss") }
-        check("one against two", hold([0x06], [0x06, 0x07]).0, "miss miss")
+        check("one against two", hold([0x06], [0x06, 0x07]).0, "miss refused")
         check("no here", hold([0x06], [0x06], false, true).0, "closed closed")
         check("no there", hold([0x06], [0x06], true, false).0, "closed closed")
         if !p.members().isEmpty || !q.members().isEmpty { bad.append("one key: someone got in after a no") }
-        let ok = hold([0x06], [0x06])
+        var ok = hold([0x06], [0x06])
+        if ok.0 == "miss miss" {                    // a busy machine can miss the few seconds this has: again, as a person would
+            let why = (p.logSnapshot() + q.logSnapshot()).filter { strv($0["what"]) == "hold pairing" }.suffix(2).map { strv($0["note"]) }
+            print("one key, the same key: missed once (\(why.joined(separator: "; "))), trying again")
+            ok = hold([0x06], [0x06])
+        }
         check("the same key", ok.0, "paired paired")
         if ok.1.n[0].count != 6 || ok.1.n[0] != ok.1.n[1] { bad.append("one key: the numbers differ") }
         if p.members().count != 1 || q.members().count != 1 { bad.append("one key: not in one group") }

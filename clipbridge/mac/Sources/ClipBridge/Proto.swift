@@ -72,7 +72,9 @@ final class TcpPipe: Pipe {
         if Darwin.connect(fd, ai.pointee.ai_addr, ai.pointee.ai_addrlen) != 0 { Darwin.close(fd); return nil }
         var none = timeval(tv_sec: 0, tv_usec: 0)
         setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &none, socklen_t(MemoryLayout<timeval>.size))
-        return TcpPipe(fd: fd)
+        let p = TcpPipe(fd: fd)
+        p.remoteListen = Lan.key(ip, port)
+        return p
     }
 
     func send(_ b: Data) throws {

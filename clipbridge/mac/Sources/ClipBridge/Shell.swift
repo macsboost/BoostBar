@@ -372,6 +372,7 @@ final class HoverView: NSView {
             let up = info.filter { !$0.links.isEmpty }.count
             s = "On \u{00B7} \(up) of \(info.count) \(info.count == 1 ? "machine" : "machines") linked"
         }
+        if e.networkOff { s = "Local Network is off for ClipBridge" }
         if let inv = e.inviteOpen() { s += " \u{00B7} code \(inv.code.prefix(4)) \(inv.code.suffix(4))" }
         return s
     }
@@ -383,7 +384,8 @@ final class HoverView: NSView {
             var out = [("Size", "\(human(Double(t.doneBytes))) of \(human(Double(t.totalBytes)))")]
             if t.state == "active" {
                 out.append(("Speed", "\(human(t.rate()))/s"))
-                out.append(("Left", t.secondsLeft().map { $0 < 1 ? "almost done" : "\(Int($0.rounded())) s" } ?? "working it out"))
+                if let n = t.peers.values.compactMap({ $0.note }).first(where: { $0.hasPrefix("waiting") }) { out.append(("Paused", n)) }
+            else { out.append(("Left", t.secondsLeft().map { $0 < 1 ? "almost done" : "\(Int($0.rounded())) s" } ?? "working it out")) }
             } else {
                 out.append(("Speed", "avg \(human(t.avgRate()))/s"))
                 out.append(("Took", String(format: "%.1f s", max(0.1, (t.finished ?? now()) - t.started))))
@@ -395,6 +397,7 @@ final class HoverView: NSView {
         let who = lc.peers.map { e.nameOf($0) }.joined(separator: ", ")
         var out = [("Last transfer", "\(lc.direction == "received" ? "from" : "to") \(who.isEmpty ? "nobody" : who), \(shortAgo(lc.at))"),
                    ("What", describe(kind: lc.kind, size: lc.size, mime: lc.mime, s: lc.summary))]
+        if !lc.note.isEmpty { out.append(("Clipboard", lc.note)) }
         if lc.secs > 0 {
             out.append(("Took", String(format: "%.2f s by %@", lc.secs, lc.paths.map { $0 == "bluetooth" ? "Bluetooth" : "network" }.joined(separator: " + "))))
             out.append(("Speed", "\(human(lc.rate))/s"))
@@ -435,7 +438,11 @@ final class HoverView: NSView {
         let r = radarRect
         radar.engine = shell?.engine
         if radar.frame != r { radar.frame = r }
-        radar.isHidden = false
+        if let p = shell?.clip.shownPreview {            // Dec 28, 2026: a copy that arrived in the last 2 minutes
+            radar.isHidden = true
+            shell?.clip.wantFirstPicture()
+            PreviewDrawing.draw(p, in: r, engine: shell?.engine)
+        } else { radar.isHidden = false }
         var y = r.maxY + 10
         drawStats(stats(), x: 16, y: &y, width: bounds.width - 32)
         if pinned {
@@ -779,6 +786,7 @@ final class Shell: NSObject, EngineUI, NSMenuDelegate {
             out.append(mi("Last: \(lc.direction == "received" ? "from" : "to") \(who.isEmpty ? "nobody" : who), \(ago(lc.at))", nil, indent: 1))
         }
         // 0.4.21: four things here; every setting is in the Settings window (a tab of its own in BoostBar)
+        if e.networkOff { out.append(mi("Local Network Is Off: Open Settings…", #selector(openLocalNetwork))) }
         out.append(mi("Pause ClipBridge", #selector(togglePause), on: e.store.bool("paused")))
         out.append(mi("Add a Machine…", #selector(pairByHolding)))
         out.append(mi("ClipBridge Settings…", #selector(openSettings)))
@@ -798,6 +806,7 @@ final class Shell: NSObject, EngineUI, NSMenuDelegate {
         menu.addItem(mi("Quit ClipBridge", #selector(quit)))
     }
 
+    @objc private func openLocalNetwork() { LocalNetwork.open() }
     @objc private func setPasteNotice(_ s: NSMenuItem) { engine.store.set("paste_notice", (s.representedObject as? String) ?? "every") }
     @objc private func toggleFormatting() { engine.store.set("plain_only", !engine.plainOnly) }
     @objc private func toggleUnlimited() { engine.store.set("unlimited_files", !engine.unlimitedFiles) }
@@ -1223,6 +1232,7 @@ final class HoldWindow: NSObject, NSWindowDelegate {
     /// One-key pairing: the 6-digit number and this person's yes or no, shown only while it is asked.
     private let number = NSTextField(labelWithString: "")
     private var asking = NSStackView()
+    private let yes = NSButton()
     private var respond: ((Bool) -> Void)?
     @objc private func numberYes() { answer(true) }
     @objc private func numberNo() { answer(false) }
@@ -1250,7 +1260,7 @@ final class HoldWindow: NSObject, NSWindowDelegate {
         let head = NSTextField(wrappingLabelWithString: "Open Add a Machine on both machines and put them side by side.")
         head.font = .boldSystemFont(ofSize: 16)
         // December 2026: one line and the radar; the number keys are drawn on the phone only.
-        let steps = NSTextField(wrappingLabelWithString: "Hold the same number key on both, one finger on each. After a second or two, let go of both together. Then check that both show the same number.")
+        let steps = NSTextField(wrappingLabelWithString: "Press the same number key on both at the same moment, one finger on each. Hold a second or two, then let go of both together. Then check that both show the same number.")
         steps.font = .systemFont(ofSize: 14)
         ready.font = .systemFont(ofSize: 14, weight: .medium)
         code.font = .systemFont(ofSize: 20, weight: .semibold)
@@ -1258,7 +1268,7 @@ final class HoldWindow: NSObject, NSWindowDelegate {
         result.font = .boldSystemFont(ofSize: 14)
         number.font = .monospacedDigitSystemFont(ofSize: 32, weight: .bold)
         number.isHidden = true
-        let yes = NSButton(title: "They Match", target: self, action: #selector(numberYes))
+        yes.title = "They Match"; yes.bezelStyle = .rounded; yes.target = self; yes.action = #selector(numberYes)
         let no = NSButton(title: "They Don't", target: self, action: #selector(numberNo))
         for b in [yes, no] { b.refusesFirstResponder = true }       // a key still held must not press one
         asking = NSStackView(views: [yes, no])
@@ -1317,9 +1327,10 @@ final class HoldWindow: NSObject, NSWindowDelegate {
     }
 
     private func tick() {
+        if engine.holdIdle { win.close(); return }          // left open with nothing pressed
         let n = engine.holdReady().count
         var t = n == 0 ? "Waiting for the other machine to open its pairing screen…"
-            : n == 1 ? "1 other machine is ready." : "\(n) other machines are ready: close all but one."
+            : n == 1 ? "1 other machine is ready." : "\(n) other machines are ready. Only the one you press together with counts."
         if let inv = engine.inviteOpen() {
             t = "Type this code on the other machine."
             code.stringValue = "Your code: \(inv.code.prefix(4)) \(inv.code.suffix(4))   (\(Int(inv.until - now())) s left)"
@@ -1354,11 +1365,16 @@ final class HoldWindow: NSObject, NSWindowDelegate {
     /// Both people compare the number, and neither machine pairs before its own person says yes.
     private func showNumber(_ sas: String, from name: String, _ respond: @escaping (Bool) -> Void) {
         self.respond = respond
-        result.stringValue = "Does \(name.isEmpty ? "the other machine" : name) show this number too?"
+        let note = engineNote
+        result.stringValue = "\(name.isEmpty ? "The other machine" : name) must show this same number now. If it doesn't, press They Don't." + (note.isEmpty ? "" : " " + note)
+        yes.isEnabled = false                       // not pressed by habit
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in self?.yes.isEnabled = true }
         number.stringValue = "\(sas.prefix(3)) \(sas.suffix(3))"
         number.isHidden = false
         asking.isHidden = false
     }
+
+    private var engineNote: String { engine.holdNote() }
 
     private func answer(_ yes: Bool) {
         guard let r = respond else { return }
@@ -1468,6 +1484,17 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
         return row
     }
 
+    private func nameField(_ label: String, placeholder: String, _ store: Store) -> NSView {
+        let t = NSTextField(string: strv(store.get("univ_name")))
+        t.placeholderString = placeholder
+        t.widthAnchor.constraint(equalToConstant: 170).isActive = true
+        t.cell?.sendsActionOnEndEditing = true
+        wire(t) { store.set("univ_name", ($0 as! NSTextField).stringValue.trimmingCharacters(in: .whitespaces)) }
+        let row = NSStackView(views: [NSTextField(labelWithString: label), t])
+        row.spacing = 8
+        return row
+    }
+
     private func button(_ title: String, _ f: @escaping () -> Void) -> NSButton {
         let b = NSButton(title: title, target: nil, action: nil)
         b.bezelStyle = .rounded
@@ -1510,7 +1537,9 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
                       selected: { ($0 as! Int) == Int(e.keepSeconds) }) { [weak self] v in self?.e.store.set("keep_time", v as! Int) },
                 popup("Notice", [("Every copy and paste", "every"), ("Only transfers over 1 second", "slow"), ("Off", "off")],
                       selected: { ($0 as! String) == e.pasteNotice }) { [weak self] v in self?.e.store.set("paste_notice", v as! String) },
-                note("A copy from another machine turns the paperclip green while it's ready to paste.")]),
+                note("A copy from another machine turns the paperclip green while it's ready to paste, and for 2 minutes the paperclip's panel shows it."),
+                nameField("Name for Universal Clipboard copies", placeholder: "Mac's iPhone", e.store),
+                note("Apple's clipboard doesn't say which device a copy came from. With one other Apple device, type its name here.")]),
             card("Big files", [
                 check("No size limit for files sent when pasted", e.unlimitedFiles) { [weak self] on in self?.e.store.set("unlimited_files", on) },
                 note("Small copies travel as soon as you copy: text, a picture up to 32 MB, files up to 8 MB. Bigger pictures and files wait on this machine until you paste them elsewhere.")]),
@@ -1579,6 +1608,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             let who = lc.peers.map { e.nameOf($0) }.joined(separator: ", ")
             lines.append("Last transfer: \(lc.direction == "received" ? "from" : "to") \(who.isEmpty ? "nobody" : who), \(ago(lc.at)).")
         }
+        if e.networkOff { lines.append(LocalNetwork.off) }
         lines.append("Reachable from other networks: \(e.reachText). Bluetooth: \(sh.ble.note).")
         status.stringValue = lines.joined(separator: "\n")
         let key = info.map { "\($0.id)|\($0.name)|\($0.links.map { $0.kind }.sorted())" }.joined(separator: ",") + "|\(e.group != nil)"

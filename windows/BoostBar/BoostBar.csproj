@@ -43,6 +43,7 @@
     <!-- ClipBridge's cores, unchanged from clipbridge/windows (see clipbridge/PROTOCOL.md); the beta's Program.cs and
          Shell.cs stay out: BoostBar is ClipBridge's shell here (ClipBridgeShell.cs, ClipBridgeHost.cs) -->
     <Compile Include="..\..\clipbridge\windows\ClipBridge\Ble.cs" Link="ClipBridge\Ble.cs" />
+    <Compile Include="..\..\clipbridge\windows\ClipBridge\Bonjour.cs" Link="ClipBridge\Bonjour.cs" />
     <Compile Include="..\..\clipbridge\windows\ClipBridge\Crypto.cs" Link="ClipBridge\Crypto.cs" />
     <Compile Include="..\..\clipbridge\windows\ClipBridge\Engine.cs" Link="ClipBridge\Engine.cs" />
     <Compile Include="..\..\clipbridge\windows\ClipBridge\Files.cs" Link="ClipBridge\Files.cs" />
@@ -50,6 +51,7 @@
     <Compile Include="..\..\clipbridge\windows\ClipBridge\Lan.cs" Link="ClipBridge\Lan.cs" />
     <Compile Include="..\..\clipbridge\windows\ClipBridge\Notice.cs" Link="ClipBridge\Notice.cs" />
     <Compile Include="..\..\clipbridge\windows\ClipBridge\PortMap.cs" Link="ClipBridge\PortMap.cs" />
+    <Compile Include="..\..\clipbridge\windows\ClipBridge\Preview.cs" Link="ClipBridge\Preview.cs" />
     <Compile Include="..\..\clipbridge\windows\ClipBridge\Proto.cs" Link="ClipBridge\Proto.cs" />
     <Compile Include="..\..\clipbridge\windows\ClipBridge\Store.cs" Link="ClipBridge\Store.cs" />
     <Compile Include="..\..\clipbridge\windows\ClipBridge\Vectors.cs" Link="ClipBridge\Vectors.cs" />

@@ -54,6 +54,7 @@ else
   PL="$APP/Contents/Info.plist"
   /usr/libexec/PlistBuddy -c "Delete :NSAppleEventsUsageDescription" "$PL"
   /usr/libexec/PlistBuddy -c "Delete :NSBluetoothAlwaysUsageDescription" "$PL"
+  /usr/libexec/PlistBuddy -c "Delete :NSBonjourServices" "$PL"
   /usr/libexec/PlistBuddy -c "Set :NSLocalNetworkUsageDescription Reads a weather station you pick in Settings (Tempest, Ecowitt or Davis). Lets holiday lights receive a light stream or DMX (Art-Net, sACN) from your network when you turn that on." "$PL"
   plutil -lint "$PL"
   # docs/appstore/differences.md must say what the app's notice says

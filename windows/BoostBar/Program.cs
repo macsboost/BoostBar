@@ -283,6 +283,7 @@ namespace BoostBar
                 }
             }
             catch (Exception e) { File.WriteAllText(Path.Combine(dir, "radar_sweep_error.txt"), e.ToString()); }
+            try { global::ClipBridge.PreviewPainter.Snapshot(dir); } catch (Exception e) { File.WriteAllText(Path.Combine(dir, "preview_error.txt"), e.ToString()); }
             foreach (var zoom in new[] { 1f, 1.5f })       // the pairing screen, at 100% and 150%
                 try
                 {

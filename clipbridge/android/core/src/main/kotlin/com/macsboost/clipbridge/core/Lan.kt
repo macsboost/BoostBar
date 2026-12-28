@@ -24,9 +24,9 @@ interface Transport {
     fun inviteChanged()
     /** Looks for the one machine advertising this invitation. A connected pipe, or null. */
     fun findInvite(ikey: ByteArray, timeout: Double): Pipe?
-    /** Two-finger key pairing: a connection to a machine whose pairing screen is open, or null. */
+    /** Key pairing: a connection to a machine whose pairing screen is open, or null. */
     fun dial(ip: String, port: Int): Pipe?
-    /** Two-finger key pairing over Bluetooth: joins on this service id (the pair's), or null. The network has none. */
+    /** Key pairing over Bluetooth: joins on this service id (the pair's), or null. The network has none. */
     fun findHold(uuid: String, timeout: Double): Pipe? = null
     /** A nudge (Engine.nudge): the network sends its beacons now and lifts its pause before redialing. */
     fun callOut() {}
@@ -50,6 +50,8 @@ class Lan(private val e: Engine, private val port: Int = PORT, private val loopb
     private val heard = ConcurrentHashMap<String, ConcurrentHashMap<String, Double>>()  // instance -> "ip:port" -> when
     private val waiters = CopyOnWriteArrayList<Pair<ByteArray, (String, Int) -> Unit>>()
     @Volatile private var stop = false
+    /** Told at every beacon whether this machine has any to send: the app then announces it on Bonjour, for iPhones. */
+    @Volatile var announce: ((Boolean) -> Unit)? = null
     private val tcps = ArrayList<ServerSocket>()
     val tcpPort: Int
     private val udp: MulticastSocket
@@ -123,6 +125,7 @@ class Lan(private val e: Engine, private val port: Int = PORT, private val loopb
     override fun close() {
         stop = true
         kick()
+        announce?.invoke(false)
         for (t in tcps) try { t.close() } catch (x: Exception) { }
         try { udp.close() } catch (x: Exception) { }
     }
@@ -218,6 +221,7 @@ class Lan(private val e: Engine, private val port: Int = PORT, private val loopb
     private fun sendBeacons() {
         if (stop) return
         val pkts = packets()
+        announce?.invoke(pkts.isNotEmpty())
         if (pkts.isEmpty()) return
         refreshInterfaces()
         for (n in ifaces) {

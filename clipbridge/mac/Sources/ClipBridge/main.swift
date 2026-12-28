@@ -1,6 +1,7 @@
 // ClipBridge for macOS, the standalone app. ("beta" stays in its id, Keychain name and folder: changing them would
 // lose the group of everyone who has it, and BoostBar looks for them.)
 //   ClipBridge --selftest [vectors.json]   check the shared test messages and a loopback sync, then exit
+//   ClipBridge --bonjour-check             announce on this machine's Bonjour service and find it again, then exit
 //   ClipBridge --render DIR                draw the menu bar states to PNGs in DIR, then exit
 import AppKit
 
@@ -26,6 +27,12 @@ if args.contains("--selftest") {
     let bad = upd + Vectors.loopback()
     print(bad.isEmpty ? "PASS loopback" : "FAIL loopback: " + bad.joined(separator: ", "))
     exit(failed || !bad.isEmpty ? 1 : 0)
+}
+
+if args.contains("--bonjour-check") {
+    let r = Bonjour.check()
+    print(r.bad.isEmpty ? "PASS bonjour: \(r.addresses.joined(separator: ", "))" : "FAIL bonjour: " + r.bad.joined(separator: ", "))
+    exit(r.bad.isEmpty ? 0 : 1)
 }
 
 if let i = args.firstIndex(of: "--render"), i + 1 < args.count {

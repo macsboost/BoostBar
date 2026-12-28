@@ -7,6 +7,7 @@ import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from clipbridge import crypto as C
+import clipbridge.engine as engine_mod  # noqa: E402
 from clipbridge.engine import Engine, NullUI
 from clipbridge.lan import Lan
 from clipbridge.store import Store
@@ -769,118 +770,158 @@ def test_offers_survive_a_restart():
         assert list(e2._offers) == ["abc"]
 
 
-def test_pairing_by_holding_keys():
-    tmp = tempfile.mkdtemp()
-    a, ca, ua, la = make("hold-a", tmp)
-    b, cb, ub, lb = make("hold-b", tmp)
-    c, cc, uc, lc = make("hold-c", tmp)
-    try:
-        out = {}
-
-        def release(e, name, keys, ms):
-            e.hold_release(keys, ms, lambda r, n: out.__setitem__(name, (r, n)))
-
-        # nothing happens unless the pairing screen is open on both
-        release(a, "a", [0x21, 0x24], 2000)
-        assert out["a"][0] == "refused"
-        a.open_hold(); b.open_hold()
-        assert wait(lambda: len(a.hold_ready()) == 1 and len(b.hold_ready()) == 1)
-        # a third machine on its pairing screen: refused, so nobody can wait there to slip in
-        c.open_hold()
-        assert wait(lambda: len(a.hold_ready()) == 2)
-        out.clear(); release(a, "a", [0x21, 0x24], 2000)
-        assert out["a"][0] == "refused" and "2 other machines" in out["a"][1]
-        c.close_hold()
-        assert wait(lambda: len(a.hold_ready()) == 1, 8)
-        # Shift and friends don't count
-        out.clear(); release(a, "a", [0x2A, 0x21], 2000)
-        assert out["a"][0] == "refused"
-        # different keys: a miss on both, and a try used
-        out.clear()
-        release(a, "a", [0x21, 0x24], 2000); release(b, "b", [0x21, 0x25], 2010)
-        assert wait(lambda: "a" in out and "b" in out, 12), out
-        assert out["a"][0] == "miss" and out["b"][0] == "miss" and "2 tries left" in out["a"][1], out
-        # same keys, hold times 250 ms apart and across a step boundary: paired
-        out.clear()
-        release(a, "a", [0x24, 0x21], 2380); release(b, "b", [0x21, 0x24], 2130)
-        assert wait(lambda: "a" in out and "b" in out, 12), out
-        assert out["a"][0] == "paired" and out["b"][0] == "paired", out
-        assert a.group and b.group and a.group["id"] == b.group["id"]
-        assert a.hold is None and b.hold is None, "the pairing screen closes once paired"
-        assert wait(lambda: a.has_session(b.me["id"]) and b.has_session(a.me["id"]))
-        # three misses close the pairing screen
-        c.open_hold(); a.open_hold()
-        assert wait(lambda: len(c.hold_ready()) == 1 and len(a.hold_ready()) == 1)
-        for n in range(3):
-            out.clear()
-            release(a, "a", [0x10, 0x11], 1500); release(c, "c", [0x10, 0x12], 1500)
-            assert wait(lambda: "a" in out and "c" in out, 12), out
-        assert out["c"][0] == "closed" and c.hold is None
-    finally:
-        for l in (la, lb, lc):
-            l.close()
+def _press(e, out, name, key, ms=1500, say=True, after=0.0, seen=None):
+    """This machine's person lets go of a key held for ms, and later answers the number (say: yes, no, or None for nothing)."""
+    def ask(peer, sas, respond):
+        if seen is not None:
+            seen[name] = (peer["name"], sas, e.hold_note())
+        if say is not None:
+            threading.Timer(after, lambda: respond(say)).start()
+    e.hold_release([key] if isinstance(key, int) else key, ms, lambda r, n: out.__setitem__(name, (r, n)), ask)
 
 
 def test_pairing_with_one_key():
-    """One key on each machine: a match shows the same number on both, and neither pairs before its own person confirms."""
+    """The same key held on both: a match shows the same number on both, and neither pairs before its own person confirms."""
     tmp = tempfile.mkdtemp()
     a, ca, ua, la = make("one-a", tmp)
     b, cb, ub, lb = make("one-b", tmp)
     try:
         out, seen = {}, {}
+        _press(a, out, "a", 0x06)
+        assert out["a"][0] == "refused"                      # the pairing screen isn't open
 
-        def release(e, name, keys, ms, say=True, after=0.0):
-            def ask(peer, sas, respond):
-                seen[name] = (peer["name"], sas)
-                if say is None:
-                    return
-                if after:
-                    threading.Timer(after, lambda: respond(say)).start()
-                else:
-                    respond(say)
-            e.hold_release(keys, ms, lambda r, n: out.__setitem__(name, (r, n)), ask)
-
-        def both(ka, kb, ms_a=1500, ms_b=1600, **kw):
+        def both(ka, kb, ms_a=1500, ms_b=1600, late=0.0, **kw):
             out.clear(); seen.clear()
             for e in (a, b):
                 if e.hold is None:
                     e.open_hold()
             assert wait(lambda: len(a.hold_ready()) == 1 and len(b.hold_ready()) == 1)
-            release(a, "a", ka, ms_a, kw.get("a", True), kw.get("a_after", 0.0))
-            release(b, "b", kb, ms_b, kw.get("b", True), kw.get("b_after", 0.0))
+            _press(a, out, "a", ka, ms_a, kw.get("a", True), kw.get("a_after", 0.0), seen)
+            time.sleep(late)
+            _press(b, out, "b", kb, ms_b, kw.get("b", True), kw.get("b_after", 0.0), seen)
             assert wait(lambda: "a" in out and "b" in out, 25), out
-        # another key, or two keys against one: a miss, and no number is shown
-        both([0x06], [0x07])
+        # two keys, or Shift: nothing is tried, and no try is lost
+        both([0x06, 0x07], [0x2A])
+        assert out["a"][0] == "refused" and "one key" in out["a"][1] and out["b"][0] == "refused", out
+        # another key: a miss, and no number is shown
+        both(0x06, 0x07)
         assert out["a"][0] == "miss" and out["b"][0] == "miss" and not seen, (out, seen)
-        both([0x06], [0x06, 0x07])
+        # the same key held as long, but pressed 0.9 s later: not together
+        both(0x06, 0x06, 1500, 1500, late=0.9)
         assert out["a"][0] == "miss" and out["b"][0] == "miss" and not seen, (out, seen)
+        assert a.hold["wrong"][b.hold["sid"]] == 2 and b.hold["wrong"][a.hold["sid"]] == 2
+        # only one person presses: nobody's try
+        out.clear(); _press(a, out, "a", 0x06)
+        assert wait(lambda: "a" in out, 10) and out["a"][0] == "miss" and "same time" in out["a"][1], out
+        out.clear(); _press(b, out, "b", 0x06)
+        assert wait(lambda: "b" in out, 10) and out["b"][0] == "miss" and "same time" in out["b"][1], out
+        assert a.hold["tries"] == b.hold["tries"] == 18
         # the same key, but one person says the numbers differ: nobody is let in, whichever side it is
         for no in ("a", "b", "a", "b"):
             # the other person answers a moment later, so their yes can land on a connection already closed
-            both([0x06], [0x06], **{no: False, ("b" if no == "a" else "a") + "_after": 0.3})
+            both(0x06, 0x06, **{no: False, ("b" if no == "a" else "a") + "_after": 0.3})
             assert out["a"][0] == "closed" and out["b"][0] == "closed", out
             assert len(a.members(include_me=True)) <= 1 and len(b.members(include_me=True)) <= 1
             assert a.hold is None and b.hold is None
         # the same key and both confirm, one of them slower than the other: paired, and both saw the same number
         for slow in ("a_after", "b_after"):
-            both([0x06], [0x06], **{slow: 12.0 if slow == "a_after" else 1.0})
+            both(0x06, 0x06, late=0.1, **{slow: 12.0 if slow == "a_after" else 1.0})
             assert out["a"][0] == "paired" and out["b"][0] == "paired", out
             assert seen["a"][1] == seen["b"][1] and len(seen["a"][1]) == 6
             assert seen["a"][0] == "one-b" and seen["b"][0] == "one-a"
             assert a.group["id"] == b.group["id"]
+            assert a.hold is None and b.hold is None, "the pairing screen closes once paired"
             assert wait(lambda: a.has_session(b.me["id"]) and b.has_session(a.me["id"]))
             la.close(); lb.close()
             a, ca, ua, la = make("one-a", tempfile.mkdtemp())          # two fresh machines for the next one
             b, cb, ub, lb = make("one-b", tempfile.mkdtemp())
-        # a shell that can't show the number never pairs with one key
-        a.open_hold(); b.open_hold(); out.clear()
-        assert wait(lambda: len(a.hold_ready()) == 1 and len(b.hold_ready()) == 1)
+        # five misses with the only machine about: over
+        for n in range(5):
+            both(0x06, 0x07)
+            assert out["a"][0] == "miss", out
+        out.clear(); _press(a, out, "a", 0x06)
+        assert wait(lambda: "a" in out) and out["a"][0] == "closed" and a.hold is None, out
+        # a shell that can't show the number never pairs
+        a.open_hold(); b.close_hold(); b.open_hold(); out.clear()
+        assert wait(lambda: len(a.hold_ready()) >= 1 and len(b.hold_ready()) == 1)
         a.hold_release([0x06], 1500, lambda r, n: out.__setitem__("a", (r, n)))
-        release(b, "b", [0x06], 1500)
+        _press(b, out, "b", 0x06)
         assert wait(lambda: "a" in out and "b" in out, 25), out
         assert out["a"][0] == "closed" and out["b"][0] == "closed"
     finally:
         la.close(); lb.close()
+
+
+def test_pairing_in_a_crowd():
+    """Several pairs at once, for different groups, with a machine left on its pairing screen: each finds its own."""
+    tmp = tempfile.mkdtemp()
+    ms = {n: make("crowd-" + n, tmp) for n in ("a", "b", "c", "d", "idle", "old")}
+    e = {n: m[0] for n, m in ms.items()}
+    try:
+        def ready(*names):
+            for n in names:
+                if e[n].hold is None:
+                    e[n].open_hold()
+            assert wait(lambda: all(e[n].hold_ready() for n in names))
+        # c is already in a group with "old"; "old" keeps Pair open too, and can't pair with c
+        out, seen = {}, {}
+        ready("c", "old")
+        _press(e["c"], out, "c", 0x03); _press(e["old"], out, "old", 0x03)
+        assert wait(lambda: len(out) == 2, 15) and out["c"][0] == "paired", out
+        ready("a", "b", "c", "d", "idle", "old")
+        assert wait(lambda: len(e["a"].hold_ready()) == 5 and len(e["c"].hold_ready()) == 4, 10)
+        # both pairs press at the very same moment, different keys: two groups, nobody's try lost to a stranger
+        out.clear()
+        for n, k in (("a", 0x06), ("b", 0x06), ("c", 0x08), ("d", 0x08)):
+            _press(e[n], out, n, k, 1500, seen=seen)
+        assert wait(lambda: len(out) == 4, 20), out
+        assert all(r == "paired" for r, _ in out.values()), out
+        assert e["a"].group["id"] == e["b"].group["id"] != e["c"].group["id"] == e["d"].group["id"]
+        assert seen["a"][1] == seen["b"][1] != seen["c"][1] == seen["d"][1]
+        assert "joins your group: crowd-old" in seen["c"][2] and "joins the other one's group" in seen["d"][2], seen
+        assert e["idle"].hold["tries"] == 20 and not e["idle"].group
+    finally:
+        for m in ms.values():
+            m[3].close()
+
+
+def test_pairing_two_fit():
+    """A stranger pressing the same key along with the two: three fit, so nobody is paired and no number is shown."""
+    tmp = tempfile.mkdtemp()
+    ms = [make("fit-" + n, tmp) for n in "abc"]
+    es = [m[0] for m in ms]
+    try:
+        for x in es: x.open_hold()
+        assert wait(lambda: all(len(x.hold_ready()) == 2 for x in es))
+        out, seen = {}, {}
+        for n, x in zip("abc", es): _press(x, out, n, 0x06, seen=seen)
+        assert wait(lambda: len(out) == 3, 20), out
+        assert all(r == "miss" for r, _ in out.values()) and not seen and not any(x.group for x in es), (out, seen)
+        assert any("same key" in n for _, n in out.values()) and all(x.hold["tries"] == 20 for x in es), out
+    finally:
+        for m in ms: m[3].close()
+
+
+def test_pairing_with_an_older_version():
+    """0.4.23 to 0.5.2 know only the older exchange: still paired, with the number, when nobody else is about."""
+    from clipbridge import hold as H
+    tmp = tempfile.mkdtemp()
+    for older_calls in (True, False):
+        a, ca, ua, la = make("new", tempfile.mkdtemp(dir=tmp))
+        b, cb, ub, lb = make("older", tempfile.mkdtemp(dir=tmp))
+        try:
+            while True:                                      # the larger screen id lets the other one in
+                a.open_hold(); b.open_hold()
+                if (a.hold["sid"] > b.hold["sid"]) == older_calls: break
+            assert wait(lambda: len(a.hold_ready()) == 1 and len(b.hold_ready()) == 1)
+            b._hold_ask = lambda h, att, pipe, peer: (_ for _ in ()).throw(engine_mod._OldHold())
+            b.handle_hold_call = lambda pipe, first: pipe.close()
+            out, seen = {}, {}
+            _press(a, out, "a", 0x06, 1500, seen=seen); _press(b, out, "b", 0x06, 1600, seen=seen)
+            assert wait(lambda: len(out) == 2, 25), out
+            assert out["a"][0] == out["b"][0] == "paired" and seen["a"][1] == seen["b"][1], out
+        finally:
+            la.close(); lb.close()
 
 
 def test_hold_tracker():
@@ -942,3 +983,113 @@ def test_hold_bluetooth_ids():
     r = e.hold_ready()
     assert len(r) == 1 and r[0]["addr"] == ("10.0.0.5", 47866) and r[0]["ble"]
     assert H.parse_presence(e.hold_ble_uuid()) == (0, e.hold["sid"])
+
+
+def test_preview_facts():
+    """What the paperclip's hover says about a copy (the same on the Mac and Windows)."""
+    from clipbridge import preview as V
+    f = V.FileFacts([("a/1.jpg", 10, 0), ("a/2.jpg", 10, 0), ("b.pdf", 3000000, 0)], ["a"])
+    assert f.title == "3 files, 1 folder, 2.9 MB" and f.pictures == 2 and f.first_picture == 0 and f.rows[0][0] == "b.pdf"
+    f = V.FileFacts([(f"Race day/p{i}.jpg", 1, 0) for i in range(142)] + [("Race day/v.mov", 5, 0), ("Race day/x", 1, 0)], ["Race day"])
+    assert f.title == "Race day" and f.line == "144 files, 148 bytes\n142 photos, 1 video, 1 other", f.line
+    assert V.kind_name("a/B.HEIC") == "HEIC photo" and V.kind_name("x") == "file" and V.kind_name("r.pdf") == "PDF"
+    t = V.TextFacts("https://www.macsboost.com/a?b=1\n")
+    assert (t.site, t.rest) == ("macsboost.com", "/a?b=1")
+    assert V.TextFacts("a\r\nb").count == "3 characters, 2 lines" and V.TextFacts("see https://x.com now").site is None
+    assert V.status(False, 40 << 20, "Office PC", True, 1 << 20, None) == "Sent when you paste, about 40 s"
+    assert V.status(False, 1, "Office PC", False, 0, None) == "Office PC isn't connected"
+    assert V.status(False, 3 << 30, "Office PC", True, 0, 1 << 30) == "Not enough room on this disk: needs 3.0 GB"
+    said = []
+    look = V.CopyLook(lambda **k: said.append(k["what"]))
+    look.coming(V.text_mark("hello\nthere"), V.CopyPreview("Office PC", text=V.TextFacts("hello\nthere")))
+    look.landed()
+    assert look.shown(True).tag == "ClipBridge \u00b7 Office PC"
+    assert look.kept(V.text_mark("hello\r\nthere"), True), "put back by a clipboard manager: still green"
+    look.preview.at -= 121
+    assert look.shown(True) is None, "the radar again after 2 minutes"
+    assert not look.kept(V.text_mark("other"), True) and said == ["green on", "green off"]
+
+
+def test_large_files_only_when_pasted():
+    """Offered files are listed with nothing fetched; the paste (cp, from the private folder) fetches them, through a
+    lost link too; an indexer's read, a listing and a canceled paste don't."""
+    import pytest
+    import shutil
+    import subprocess
+    from clipbridge import lazyfiles
+    if not lazyfiles.available():
+        pytest.skip("no FUSE here")
+    tmp = tempfile.mkdtemp()
+    a, ca, ua, la = make("lazy-a", tmp)
+    b, cb, ub, lb = make("lazy-b", tmp)
+    z = None
+    try:
+        assert b.join(a.start_invite(), lambda *x: None) == "ok"
+        assert wait(lambda: b.session_for(a.me["id"], "network") and a.session_for(b.me["id"], "network"))
+        tree = os.path.join(tmp, "Big one")
+        os.makedirs(os.path.join(tree, "empty"))
+        blob = os.urandom(24 * 1024 * 1024)
+        for n, d in (("film.mov", blob), ("h\u00e9llo.txt", b"hello"), ("nothing", b"")):
+            with open(os.path.join(tree, n), "wb") as f:
+                f.write(d)
+        a.clipboard_paths([tree], eager_max=0)
+        assert wait(lambda: isinstance(cb.text, tuple) and cb.text[0] == "offer")
+        _, meta, man = cb.text
+        from clipbridge.engine import parse_manifest, top_level
+        m = parse_manifest(man)
+        began = []
+        try:
+            z = lazyfiles.LazyOffer(b, meta, man, m[0], m[1], os.path.join(tmp, "2026-12-28 10.00.00"), started=began.append)
+        except OSError as ex:
+            pytest.skip(f"FUSE can't mount here: {ex}")
+        src = z.paths(top_level(*m))[0]
+        assert sorted(os.listdir(src)) == ["empty", "film.mov", "h\u00e9llo.txt", "nothing"]
+        assert os.path.getsize(os.path.join(src, "film.mov")) == len(blob)
+        # an indexer reading them (by its name) is refused, and starts nothing
+        ix = os.path.join(tmp, "tracker-extract")
+        shutil.copy(shutil.which("cat"), ix)
+        assert subprocess.run([ix, os.path.join(src, "film.mov")], capture_output=True).returncode != 0
+        time.sleep(0.5)
+        assert not began and not [t for t in b.transfers.values() if t.kind == "files"], "listing and indexing fetch nothing"
+        # the paste, with the link lost half-way
+        real, cut = b._fetch_chunk, {"n": 0}
+
+        def chunk(sess, at, d):
+            cut["n"] += 1
+            real(sess, at, d)
+            if cut["n"] == 5:
+                sess.close()
+            if cut["n"] == 9:                        # a new copy on either machine doesn't stop a transfer that is running
+                threading.Thread(target=lambda: (ca.user_copies("copied on the sender meanwhile"), cb.user_copies("and here"))).start()
+        b._fetch_chunk = chunk
+        out = os.path.join(tmp, "Desktop")
+        os.makedirs(out)
+        r = subprocess.run(["cp", "-r", src, out], capture_output=True, timeout=60)
+        assert r.returncode == 0, r.stderr
+        with open(os.path.join(out, "Big one", "film.mov"), "rb") as f:
+            assert f.read() == blob
+        with open(os.path.join(out, "Big one", "h\u00e9llo.txt"), "rb") as f:
+            assert f.read() == b"hello"
+        assert os.path.isdir(os.path.join(out, "Big one", "empty")) and len(began) == 1 and cut["n"] > 5
+        assert subprocess.run(["cp", "-r", src, os.path.join(tmp, "again")], capture_output=True, timeout=30).returncode == 0
+        assert len(began) == 1, "a second paste fetches nothing again"
+        z.close()
+        assert not os.path.exists(z.mount)
+        # canceled in ClipBridge: the paste stops with an error rather than a broken file; pasting again goes on
+        b._recent = []
+        b._fetch_chunk = lambda sess, at, d: (time.sleep(0.05), real(sess, at, d))[1]
+        z = lazyfiles.LazyOffer(b, meta, man, m[0], m[1], os.path.join(tmp, "2026-12-28 11.00.00"), started=began.append)
+        src = z.paths(top_level(*m))[0]
+        p = subprocess.Popen(["cp", "-r", src, os.path.join(tmp, "third")], stderr=subprocess.PIPE)
+        assert wait(lambda: len(began) == 2 and began[1].done_bytes > 0)
+        began[1].cancelled = True
+        assert p.wait(20) != 0 and len(began) == 2
+        b._fetch_chunk = real
+        time.sleep(2.2)
+        assert subprocess.run(["cp", "-r", src, os.path.join(tmp, "fourth")], capture_output=True, timeout=60).returncode == 0
+        with open(os.path.join(tmp, "fourth", "film.mov"), "rb") as f:
+            assert f.read() == blob
+    finally:
+        if z:
+            z.close()
+        a.stop() if hasattr(a, "stop") else None

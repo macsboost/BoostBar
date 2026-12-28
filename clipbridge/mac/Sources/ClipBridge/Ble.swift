@@ -73,8 +73,12 @@ final class Ble: NSObject, Transport, CBCentralManagerDelegate, CBPeripheralDele
     init(engine: Engine) {
         self.engine = engine
         super.init()
-        central = CBCentralManager(delegate: self, queue: q)
-        periph = CBPeripheralManager(delegate: self, queue: q)
+        // Both on their own queue, so neither can report its state before the other exists: the first report calls
+        // sync(), which uses both, and the app crashed at launch when that ran before the second was made.
+        q.sync {
+            central = CBCentralManager(delegate: self, queue: q)
+            periph = CBPeripheralManager(delegate: self, queue: q)
+        }
         engine.transports.append(self)
         spawn {
             var n = 0

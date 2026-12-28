@@ -1,6 +1,7 @@
 // ClipBridge for Windows, the standalone app. ("Beta" stays in its lock and folder names: BoostBar shares them, and
 // changing them would lose the group of everyone who has it.)
 //   ClipBridge.exe --selftest FILE     check the shared test messages and a loopback sync, write PASS/FAIL lines to FILE
+//   ClipBridge.exe --bonjour-check FILE  announce on Windows' Bonjour service, ask for it, take it back; the result in FILE
 //   ClipBridge.exe --render DIR        draw the tray icon states to PNGs in DIR
 using System;
 using System.Collections.Generic;
@@ -33,11 +34,22 @@ namespace ClipBridge
                     var lb = Vectors.Loopback();
                     var up = Updates.SelfTest();
                     o.Add(up.Count == 0 ? "PASS updates" : "FAIL updates: " + string.Join(", ", up)); failed |= up.Count > 0;
+                    var pv = PreviewPainter.SelfTest();
+                    o.Add(pv.Count == 0 ? "PASS previews" : "FAIL previews: " + string.Join(", ", pv)); failed |= pv.Count > 0;
                     o.Add(lb.Count == 0 ? "PASS loopback" : "FAIL loopback: " + string.Join(", ", lb)); failed |= lb.Count > 0;
                 }
                 catch (Exception e) { o.Add("FAIL exception: " + e); failed = true; }
                 if (i + 1 < args.Length) File.WriteAllLines(args[i + 1], o);
                 return failed ? 1 : 0;
+            }
+            i = Array.IndexOf(args, "--bonjour-check");
+            if (i >= 0)
+            {
+                var o = new List<string>(); List<string> bad;
+                try { bad = Bonjour.Check(o); } catch (Exception e) { bad = new List<string> { e.ToString() }; }
+                o.Add(bad.Count == 0 ? "PASS bonjour" : "FAIL bonjour: " + string.Join(", ", bad));
+                if (i + 1 < args.Length) lock (o) File.WriteAllLines(args[i + 1], o);
+                return bad.Count == 0 ? 0 : 1;
             }
             i = Array.IndexOf(args, "--render");
             if (i >= 0 && i + 1 < args.Length)

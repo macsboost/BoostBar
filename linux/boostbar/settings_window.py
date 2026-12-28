@@ -525,7 +525,8 @@ class SettingsWindow(Gtk.Window):
         self.check(b, 'Show transfer progress in the bar', 'clipbridge_progress_in_bar')
         self.note(b, 'A small bar beside the paperclip, filling left to right, with the speed under it. The paperclip '
                      'rests white while another machine is linked by the network, and blue when the only links are '
-                     'Bluetooth; a copy from another machine turns it green while it\'s ready to paste.')
+                     'Bluetooth; a copy from another machine turns it green while it\'s ready to paste, and for 2 minutes its hover '
+                     'shows the copy in the radar\'s place.')
         self.note(b, 'Pairing, the machines in your group, what gets sent and how are all in ClipBridge\'s own window. '
                      'Click the paperclip in the bar to open it. A copy from another machine turns the paperclip green '
                      'while it\'s ready to paste. While the ClipBridge app is running, ClipBridge here stays off; '

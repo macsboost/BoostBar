@@ -1,6 +1,7 @@
-"""Pairing by holding keys (0.4.21): both machines on their pairing screen, the same key (or two keys) pressed and let go
-together on both. Which keys and how long they were held make a short secret, checked with SPEKE (a password
-key exchange) so it never travels and can't be tested offline. See PROTOCOL.md section 6a."""
+"""Pairing by holding a key (0.4.21): both machines on their pairing screen, the same key pressed and let go together on
+both. Which key and how long it was held make a short secret, checked with SPEKE (a password key exchange) so it never
+travels and can't be tested offline. Any number of machines may be on their pairing screens (0.5.3): only those that
+press at the same moment are considered, and exactly one must fit. See PROTOCOL.md section 6a."""
 import hashlib
 import hmac
 import os
@@ -23,7 +24,13 @@ KEYS = frozenset(list(range(0x02, 0x0E)) + list(range(0x10, 0x1C)) + list(range(
                  + list(range(0x2B, 0x36)) + [0x39])
 BIN_MS = 300                  # hold time is compared in steps of this size
 MIN_MS = 500                  # shorter holds don't count
-TRIES = 3                     # tries each time the pairing screen opens
+PEER_TRIES = 5                # wrong attempts one other machine gets, then this pairing screen ignores it
+TRIES = 20                    # wrong attempts in all, whoever made them (a machine can pretend to be new ones)
+TOGETHER_MS = 500             # the two keys must have gone down this close together
+GATHER_SECS = 2.5             # after letting go: how long machines that let go too are listened for
+LATER_SECS = 1.5              # how long a caller is kept waiting for our own key to come up
+CROWD = 32                    # most machines called for one press
+IDLE_SECS = 300.0             # a pairing screen with nothing pressed closes after this
 READY_SECS = 5.0              # another machine counts as on its pairing screen this long after its last beacon
 WAIT_SECS = 4.0               # how long each side waits for the other after letting go
 CONFIRM_SECS = 120.0          # how long each person has to say the two 6-digit numbers match (one-key pairing)
@@ -87,14 +94,20 @@ def tag(k: bytes, who: bytes) -> bytes:
     return hmac.new(k, b"CB1 hold " + who, hashlib.sha256).digest()[:16]
 
 
+def together_keys(k: bytes):
+    """What the two sides of a match say the rest with: (the joiner's key, the inviter's)."""
+    b = C.hkdf(k, b"", b"CB1 hold together", 64)
+    return b[:32], b[32:]
+
+
 def invite_key(k: bytes) -> bytes:
     return C.hkdf(k, b"", b"CB1 hold invite", 32)
 
 
 class Tracker:
-    """Watches key presses on the pairing screen. A key down starts a one-key hold; a second key makes it a two-key
-    hold from that moment. The first of them to go up ends it. A third key spoils it until every key is up again.
-    key_up returns (keys, ms) when a hold ends."""
+    """Watches key presses on the pairing screen. A key down starts a hold. A second key makes it a two-key hold (no longer
+    accepted since 0.5.3: the engine says to use one key). The first of them to go up ends it. A third key spoils it until
+    every key is up again. key_up returns (keys, ms) when a hold ends."""
 
     def __init__(self):
         self.down, self.keys, self.start, self.spoiled = set(), None, None, False

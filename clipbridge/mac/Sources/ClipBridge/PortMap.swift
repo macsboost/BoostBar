@@ -27,6 +27,9 @@ enum PortMap {
             let f = Int32(bitPattern: p.pointee.ifa_flags)
             guard let a = p.pointee.ifa_addr, a.pointee.sa_family == UInt8(AF_INET),
                   f & IFF_UP != 0, f & IFF_LOOPBACK == 0 else { continue }
+            #if os(iOS)
+            if Lan.notLocal(String(cString: p.pointee.ifa_name)) { continue }       // cellular data and VPNs: never searched or told
+            #endif
             var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
             if getnameinfo(a, socklen_t(a.pointee.sa_len), &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST) == 0 {
                 let ip = String(cString: host)
@@ -48,6 +51,9 @@ enum PortMap {
             let f = Int32(bitPattern: p.pointee.ifa_flags)
             guard let a = p.pointee.ifa_addr, a.pointee.sa_family == UInt8(AF_INET6),
                   f & IFF_UP != 0, f & IFF_LOOPBACK == 0 else { continue }
+            #if os(iOS)
+            if Lan.notLocal(String(cString: p.pointee.ifa_name)) { continue }       // cellular data and VPNs: never searched or told
+            #endif
             let b: [UInt8] = a.withMemoryRebound(to: sockaddr_in6.self, capacity: 1) { s in
                 var ad = s.pointee.sin6_addr
                 return withUnsafeBytes(of: &ad) { Array($0) }
@@ -73,6 +79,7 @@ enum PortMap {
     }
 
     static func defaultGateway() -> String? {
+        #if os(macOS)
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/sbin/route")
         p.arguments = ["-n", "get", "default"]
@@ -82,6 +89,9 @@ enum PortMap {
         p.waitUntilExit()
         let s = String(data: o.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
         return firstMatch(s, #"gateway:\s*([\d.]+)"#)
+        #else
+        return nil              // an iPhone runs no other programs, and doesn't ask the router for a port
+        #endif
     }
 
     static func firstMatch(_ s: String, _ pattern: String) -> String? {

@@ -165,6 +165,17 @@ object SelfTest {
         lines.add(v.toString())
         if (!v.ok) ok = false
 
+        step("copy preview: facts about files, a link, and the time a paste takes") {
+            val f = Preview.Files(listOf(FileEntry("a/1.jpg", 10, 0), FileEntry("a/2.jpg", 10, 0), FileEntry("b.pdf", 3000000, 0)), listOf("a"))
+            val r = Preview.Files((0 until 142).map { FileEntry("Race day/p$it.jpg", 1, 0) } + FileEntry("Race day/v.mov", 5, 0) + FileEntry("Race day/x", 1, 0), listOf("Race day"))
+            val t = Preview.Text("https://www.macsboost.com/a?b=1\n")
+            f.title == "3 files, 1 folder, 2.9 MB" && f.pictures == 2 && f.rows[0].name == "b.pdf" && f.pictureTag == "1 of 2 images, 1 other file" &&
+                r.title == "Race day" && r.line == "144 files, 148 bytes\n142 photos, 1 video, 1 other" &&
+                t.site == "macsboost.com" && t.rest == "/a?b=1" && Preview.Text("a\r\nb").count == "3 characters, 2 lines" &&
+                Preview.status(false, 40L shl 20, "Office PC", true, 1048576.0, null) == "Sent when you paste, about 40 s" &&
+                Preview.status(false, 1, "Office PC", false, 0.0, null) == "Office PC isn't connected"
+        }
+
         // The hold tracker (spec/PAIRING.md 1.4)
         step("hold tracker: two keys down to the first one up") {
             val t = Hold.Tracker()
@@ -432,7 +443,7 @@ object SelfTest {
                 wait { c.removed && c.engine.group == null && b.engine.members().size == 1 && !b.engine.hasSession(c.engine.myId) }
             }
 
-            // Two-finger key pairing between two fresh machines, over the same in-memory pipes
+            // Key pairing between two fresh machines, over the same in-memory pipes
             val d = Node("delta"); val e = Node("echo")
             try {
                 d.reach(e); e.reach(d)
@@ -448,23 +459,22 @@ object SelfTest {
                     wait(15.0) { rd != null && re != null }
                     return Pair(rd ?: "nothing", re ?: "nothing")
                 }
-                step("two-finger key pairing: different keys miss, and a try is used on both") {
+                step("key pairing: another key misses, and it counts against the machine that made it") {
                     d.engine.openHold(); e.engine.openHold()
-                    val r = press(listOf(0x21, 0x24), 2140, listOf(0x21, 0x25), 2140)
-                    r == Pair("miss", "miss") && d.engine.hold?.tries == 2 && e.engine.hold?.tries == 2 && d.engine.members().isEmpty()
-                }
-                step("two-finger key pairing: a hold too different in length misses") {
-                    press(listOf(0x21, 0x24), 1000, listOf(0x21, 0x24), 2000) == Pair("miss", "miss") && d.engine.hold?.tries == 1
-                }
-                step("two-finger key pairing: the third miss closes the screen") {
-                    press(listOf(0x02, 0x03), 900, listOf(0x04, 0x05), 900) == Pair("closed", "closed") && d.engine.hold == null && e.engine.hold == null
-                }
-                step("one-key pairing: another key misses, and so does one key against two; no number is shown") {
-                    d.engine.openHold(); e.engine.openHold()
+                    val sid = C.hex(e.engine.hold!!.sid)
                     val r = press(listOf(0x06), 1500, listOf(0x07), 1500)
-                    val r2 = press(listOf(0x06), 1500, listOf(0x06, 0x07), 1500)
+                    r == Pair("miss", "miss") && d.engine.hold?.tries == Hold.TRIES - 1 && d.engine.hold?.wrong?.get(sid) == 1 &&
+                        numD == null && numE == null && d.engine.members().isEmpty()
+                }
+                step("key pairing: a hold too different in length misses") {
+                    press(listOf(0x06), 1000, listOf(0x06), 2000) == Pair("miss", "miss")
+                }
+                step("key pairing: two keys on one machine are refused, and the other's press costs nothing") {
+                    val before = e.engine.hold!!.tries
+                    val r = press(listOf(0x06, 0x07), 1500, listOf(0x06), 1500)
+                    val same = e.engine.hold?.tries == before
                     d.engine.closeHold(); e.engine.closeHold()
-                    r == Pair("miss", "miss") && r2 == Pair("miss", "miss") && numD == null && numE == null
+                    r == Pair("refused", "miss") && same && numD == null && numE == null
                 }
                 step("one-key pairing: nobody is let in when either person says the numbers differ") {
                     var fine = true
@@ -478,7 +488,7 @@ object SelfTest {
                     yesD = true; yesE = true
                     fine
                 }
-                // two more fresh machines for the match itself (delta and echo go on to the two-key checks below)
+                // two more fresh machines for the match itself (delta and echo go on to the checks below)
                 val h = Node("hotel"); val i = Node("india")
                 try {
                     h.reach(i); i.reach(h)
@@ -494,32 +504,33 @@ object SelfTest {
                             h.engine.members().map { it.str("name") } == listOf("india")
                     }
                 } finally { h.engine.close(); i.engine.close() }
-                step("two-finger key pairing: the same keys let go together pair the machines") {
+                step("key pairing: strangers left on their pairing screens change nothing, and nobody is paired with them") {
                     d.engine.openHold(); e.engine.openHold()
-                    val r = press(listOf(0x24, 0x21), 2140, listOf(0x21, 0x24), 1905)
+                    for (n in listOf(d, e)) for (x in 0..2) n.engine.holdSeen(0, C.randomBytes(7), null, null)
+                    val r = press(listOf(0x06), 2140, listOf(0x06), 1905)
                     r == Pair("paired", "paired") && d.engine.members().map { it.str("name") } == listOf("echo") &&
                         e.engine.members().map { it.str("name") } == listOf("delta") && d.engine.hold == null &&
                         d.engine.group?.str("id") == e.engine.group?.str("id")
                 }
-                step("two-finger key pairing: refused with two other machines on their pairing screen") {
+                step("key pairing: nobody pressing along costs no try") {
                     d.engine.openHold()
-                    d.engine.holdSeen(0, C.randomBytes(7), Pair("mem", 1), null)
-                    d.engine.holdSeen(0, C.randomBytes(7), Pair("mem", 1), null)
+                    d.engine.holdSeen(0, C.randomBytes(7), null, null)
                     var res: String? = null; var note = ""
-                    d.engine.holdRelease(listOf(0x21, 0x24), 1500) { r, n -> res = r; note = n }
+                    d.engine.holdRelease(listOf(0x06), 1500) { r, n -> res = r; note = n }
+                    wait(20.0) { res != null }
                     val tries = d.engine.hold?.tries
                     d.engine.closeHold()
-                    res == "refused" && note.startsWith("2 other machines") && tries == 3
+                    res == "miss" && note.contains("same time") && tries == Hold.TRIES
                 }
-                step("two-finger key pairing: keys outside the 48 and short holds are not tried") {
+                step("key pairing: keys outside the 48 and short holds are not tried") {
                     d.engine.openHold()
                     d.engine.holdSeen(0, C.randomBytes(7), Pair("mem", 1), null)
                     var r1: String? = null; var r2: String? = null
-                    d.engine.holdRelease(listOf(0x2A, 0x21), 1500) { r, _ -> r1 = r }       // 0x2A is left Shift
-                    d.engine.holdRelease(listOf(0x21, 0x24), 499) { r, _ -> r2 = r }
+                    d.engine.holdRelease(listOf(0x2A), 1500) { r, _ -> r1 = r }       // 0x2A is left Shift
+                    d.engine.holdRelease(listOf(0x06), 499) { r, _ -> r2 = r }
                     val tries = d.engine.hold?.tries
                     d.engine.closeHold()
-                    r1 == "refused" && r2 == "refused" && tries == 3
+                    r1 == "refused" && r2 == "refused" && tries == Hold.TRIES
                 }
             } finally { d.engine.close(); e.engine.close() }
 
@@ -529,13 +540,13 @@ object SelfTest {
                 val fb = FakeBle(f); val gb = FakeBle(g)
                 fb.other = gb; gb.other = fb
                 f.engine.transports.add(fb); g.engine.transports.add(gb)
-                step("Bluetooth: two-finger key pairing between machines that see each other only over Bluetooth") {
+                step("Bluetooth: key pairing between machines that see each other only over Bluetooth") {
                     f.engine.openHold(); g.engine.openHold()
                     f.engine.holdSeen(g.engine.holdFlag(), g.engine.hold!!.sid, null, -60.0)
                     g.engine.holdSeen(f.engine.holdFlag(), f.engine.hold!!.sid, null, -55.0)
                     var rf: String? = null; var rg: String? = null
-                    f.engine.holdRelease(listOf(0x02, 0x03), 1500) { r, _ -> rf = r }
-                    g.engine.holdRelease(listOf(0x03, 0x02), 1400) { r, _ -> rg = r }
+                    f.engine.holdRelease(listOf(0x02), 1500, { _, _, answer -> answer(true) }) { r, _ -> rf = r }
+                    g.engine.holdRelease(listOf(0x02), 1400, { _, _, answer -> answer(true) }) { r, _ -> rg = r }
                     wait(20.0) { rf != null && rg != null }
                     if (!(rf == "paired" && rg == "paired")) lines.add("  results: $rf, $rg; logs: ${f.whats()} / ${g.whats()}")
                     rf == "paired" && rg == "paired" && f.engine.group?.str("id") == g.engine.group?.str("id") &&

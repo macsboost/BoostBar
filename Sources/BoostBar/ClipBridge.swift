@@ -418,7 +418,11 @@ final class ClipBridgeHost: NSObject, EngineUI {
         let radarH: CGFloat = 190
         c.custom = .init(height: radarH + 10 + CGFloat(rows.count) * 17) { [weak self] r in
             guard let self else { return }
-            self.radar.draw(in: NSRect(x: r.minX, y: r.minY, width: r.width, height: radarH), engine: e, pairing: false, center: "this Mac")
+            let box = NSRect(x: r.minX, y: r.minY, width: r.width, height: radarH)
+            if let p = self.clip?.shownPreview {        // Dec 28, 2026: a copy that arrived in the last 2 minutes
+                self.clip?.wantFirstPicture()
+                PreviewDrawing.draw(p, in: box, engine: e)
+            } else { self.radar.draw(in: box, engine: e, pairing: false, center: "this Mac") }
             var y = r.minY + radarH + 10
             Self.drawStats(rows, x: r.minX, y: &y, width: r.width)
         }
@@ -453,6 +457,7 @@ final class ClipBridgeHost: NSObject, EngineUI {
             let up = info.filter { !$0.links.isEmpty }.count
             s = "On \u{00B7} \(up) of \(info.count) \(info.count == 1 ? "machine" : "machines") linked"
         }
+        if e.networkOff { s = "Local Network is off: Privacy & Security in System Settings" }
         if let inv = e.inviteOpen() { s += " \u{00B7} code \(inv.code.prefix(4)) \(inv.code.suffix(4))" }
         return s
     }
@@ -462,7 +467,8 @@ final class ClipBridgeHost: NSObject, EngineUI {
         var out = [("What", transferWhat(t)), ("Size", "\(human(Double(t.doneBytes))) of \(human(Double(t.totalBytes)))")]
         if t.state == "active" {
             out.append(("Speed", "\(human(t.rate()))/s"))
-            out.append(("Left", t.secondsLeft().map { $0 < 1 ? "almost done" : "\(Int($0.rounded())) s" } ?? "working it out"))
+            if let n = t.peers.values.compactMap({ $0.note }).first(where: { $0.hasPrefix("waiting") }) { out.append(("Paused", n)) }
+            else { out.append(("Left", t.secondsLeft().map { $0 < 1 ? "almost done" : "\(Int($0.rounded())) s" } ?? "working it out")) }
         } else {
             out.append(("Speed", "avg \(human(t.avgRate()))/s"))
             out.append(("Took", String(format: "%.1f s", max(0.1, (t.finished ?? now()) - t.started))))
@@ -476,6 +482,7 @@ final class ClipBridgeHost: NSObject, EngineUI {
         let who = lc.peers.map { e.nameOf($0) }.joined(separator: ", ")
         var out = [("Last transfer", "\(lc.direction == "received" ? "from" : "to") \(who.isEmpty ? "nobody" : who), \(shortAgo(lc.at))"),
                    ("What", describe(kind: lc.kind, size: lc.size, mime: lc.mime, s: lc.summary))]
+        if !lc.note.isEmpty { out.append(("Clipboard", lc.note)) }
         if lc.secs > 0 {
             out.append(("Took", String(format: "%.2f s by %@", lc.secs, lc.paths.map { $0 == "bluetooth" ? "Bluetooth" : "network" }.joined(separator: " + "))))
             out.append(("Speed", "\(human(lc.rate))/s"))
@@ -540,6 +547,7 @@ final class ClipBridgeHost: NSObject, EngineUI {
             let who = lc.peers.map { e.nameOf($0) }.joined(separator: ", ")
             lines.append("Last transfer: \(lc.direction == "received" ? "from" : "to") \(who.isEmpty ? "nobody" : who), \(clipAgo(lc.at)).")
         }
+        if e.networkOff { lines.append(LocalNetwork.off) }
         lines.append("Reachable from other networks: \(e.reachText). Bluetooth: \(ble?.note ?? "off").")
         return lines.joined(separator: "\n")
     }
@@ -1149,6 +1157,7 @@ final class ClipHoldWindow: NSObject, NSWindowDelegate {
     /// One-key pairing: the 6-digit number and this person's yes or no, shown only while it is asked.
     private let number = NSTextField(labelWithString: "")
     private var asking = NSStackView()
+    private let yes = NSButton()
     private var respond: ((Bool) -> Void)?
     @objc private func numberYes() { answer(true) }
     @objc private func numberNo() { answer(false) }
@@ -1176,7 +1185,7 @@ final class ClipHoldWindow: NSObject, NSWindowDelegate {
         let head = NSTextField(wrappingLabelWithString: "Open Pair on both machines and put them side by side.")
         head.font = .boldSystemFont(ofSize: 16)
         // December 2026: one line and the radar; the number keys are drawn on the phone only.
-        let steps = NSTextField(wrappingLabelWithString: "Hold the same number key on both, one finger on each. After a second or two, let go of both together. Then check that both show the same number.")
+        let steps = NSTextField(wrappingLabelWithString: "Press the same number key on both at the same moment, one finger on each. Hold a second or two, then let go of both together. Then check that both show the same number.")
         steps.font = .systemFont(ofSize: 14)
         ready.font = .systemFont(ofSize: 14, weight: .medium)
         code.font = .systemFont(ofSize: 20, weight: .semibold)
@@ -1184,7 +1193,7 @@ final class ClipHoldWindow: NSObject, NSWindowDelegate {
         result.font = .boldSystemFont(ofSize: 14)
         number.font = .monospacedDigitSystemFont(ofSize: 32, weight: .bold)
         number.isHidden = true
-        let yes = NSButton(title: "They Match", target: self, action: #selector(numberYes))
+        yes.title = "They Match"; yes.bezelStyle = .rounded; yes.target = self; yes.action = #selector(numberYes)
         let no = NSButton(title: "They Don't", target: self, action: #selector(numberNo))
         for b in [yes, no] { b.refusesFirstResponder = true }       // a key still held must not press one
         asking = NSStackView(views: [yes, no])
@@ -1277,9 +1286,10 @@ final class ClipHoldWindow: NSObject, NSWindowDelegate {
 
     private func tick() {
         guard let engine else { return }
+        if engine.holdIdle { win.close(); return }          // left open with nothing pressed
         let n = engine.holdReady().count
         var t = n == 0 ? "Waiting for the other machine to open its pairing screen…"
-            : n == 1 ? "1 other machine is ready." : "\(n) other machines are ready: close all but one."
+            : n == 1 ? "1 other machine is ready." : "\(n) other machines are ready. Only the one you press together with counts."
         if let inv = engine.inviteOpen() {
             t = "Type this code on the other machine."
             code.stringValue = "Your code: \(inv.code.prefix(4)) \(inv.code.suffix(4))   (\(Int(inv.until - now())) s left)"
@@ -1314,11 +1324,16 @@ final class ClipHoldWindow: NSObject, NSWindowDelegate {
     /// Both people compare the number, and neither machine pairs before its own person says yes.
     private func showNumber(_ sas: String, from name: String, _ respond: @escaping (Bool) -> Void) {
         self.respond = respond
-        result.stringValue = "Does \(name.isEmpty ? "the other machine" : name) show this number too?"
+        let note = engineNote
+        result.stringValue = "\(name.isEmpty ? "The other machine" : name) must show this same number now. If it doesn't, press They Don't." + (note.isEmpty ? "" : " " + note)
+        yes.isEnabled = false                       // not pressed by habit
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in self?.yes.isEnabled = true }
         number.stringValue = "\(sas.prefix(3)) \(sas.suffix(3))"
         number.isHidden = false
         asking.isHidden = false
     }
+
+    private var engineNote: String { engine?.holdNote() ?? "" }
 
     private func answer(_ yes: Bool) {
         guard let r = respond else { return }

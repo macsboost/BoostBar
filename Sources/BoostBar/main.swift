@@ -45,7 +45,7 @@ if let i = CommandLine.arguments.firstIndex(of: "--clipboard-stall-provider"), i
     ClipboardWatcher.serveSlowCopy(on: CommandLine.arguments[i + 1])
 }
 if CommandLine.arguments.contains("--clipboard-stall-test") {
-    let bad = ClipboardWatcher.stallTest(program: Bundle.main.executablePath ?? CommandLine.arguments[0])
+    let bad = ClipboardWatcher.glowTest() + ClipboardWatcher.stallTest(program: Bundle.main.executablePath ?? CommandLine.arguments[0])
     print(bad.isEmpty ? "PASS clipboard stall" : "FAIL clipboard stall: " + bad.joined(separator: "; "))
     exit(bad.isEmpty ? 0 : 1)
 }

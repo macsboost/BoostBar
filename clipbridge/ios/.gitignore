@@ -1,0 +1,5 @@
+build/
+test/results/
+__pycache__/
+xcuserdata/
+!ClipBridge.xcodeproj/

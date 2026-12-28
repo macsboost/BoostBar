@@ -5,8 +5,9 @@ package com.macsboost.clipbridge.core
 import java.math.BigInteger
 import java.security.MessageDigest
 
-/** Two-finger key pairing (PROTOCOL.md section 6a, spec/PAIRING.md section 1): the same two keys pressed and let go
- *  together on both machines. Which keys and how long make a short secret, checked with SPEKE so it never travels.
+/** Pairing by holding a key (PROTOCOL.md section 6a, spec/PAIRING.md section 1): the same key pressed and let go together
+ *  on both machines. Which key and how long make a short secret, checked with SPEKE so it never travels. Any number of
+ *  machines may be on their pairing screens (0.5.3): only those that press together count, and exactly one must fit.
  *  Mirrors clipbridge/linux/clipbridge/hold.py. */
 object Hold {
     // RFC 3526 group 14: the 2048-bit MODP prime (a safe prime).
@@ -24,7 +25,13 @@ object Hold {
     val KEYS: Set<Int> = ((0x02..0x0D) + (0x10..0x1B) + (0x1E..0x29) + (0x2B..0x35) + listOf(0x39)).toSet()
     const val BIN_MS = 300                // hold time is compared in steps of this size
     const val MIN_MS = 500                // shorter holds don't count
-    const val TRIES = 3                   // tries each time the pairing screen opens
+    const val PEER_TRIES = 5              // wrong attempts one other machine gets, then this pairing screen ignores it
+    const val TRIES = 20                  // wrong attempts in all, whoever made them (a machine can pretend to be new ones)
+    const val TOGETHER_MS = 500.0         // the two keys must have gone down this close together
+    const val GATHER_SECS = 2.5           // after letting go: how long machines that let go too are listened for
+    const val LATER_SECS = 1.5            // how long a caller is kept waiting for our own key to come up
+    const val CROWD = 32                  // most machines called for one press
+    const val IDLE_SECS = 300.0           // a pairing screen with nothing pressed closes after this
     const val READY_SECS = 5.0            // a machine counts as on its pairing screen this long after its last beacon
     const val WAIT_SECS = 4.0             // how long each side waits for the other after letting go
     const val CONFIRM_SECS = 120.0        // how long each person has to say the two numbers match (one-key pairing)
@@ -38,7 +45,7 @@ object Hold {
         "ZXCVBNM,./".map { it.toString() }.zip((0x2C..0x35).toList()),
         listOf("space" to 0x39))
 
-    /** What a phone draws instead: the ten number keys, big enough for two fingers. They are ten of the 48 (the top
+    /** What a phone draws instead: the ten number keys, big enough for a finger. They are ten of the 48 (the top
      *  row of a computer keyboard, not its numeric keypad), so nothing changes for the other machine. */
     val NUMBERS: List<List<Pair<String, Int>>> = listOf(
         "12345".map { it.toString() }.zip((0x02..0x06).toList()),
@@ -98,8 +105,14 @@ object Hold {
 
     fun inviteKey(k: ByteArray) = C.hkdf(k, ByteArray(0), C.ascii("CB1 hold invite"), 32)
 
-    /** Watches key presses on the pairing screen. A key down starts a one-key hold; a second key makes it a two-key
-     *  hold from that moment. The first of them to go up ends it. A third key spoils it until every key is up again. Times are in milliseconds, from a monotonic clock. */
+    /** What the two sides of a match say the rest with: the joiner's key, then the inviter's. */
+    fun togetherKeys(k: ByteArray): Pair<ByteArray, ByteArray> {
+        val b = C.hkdf(k, ByteArray(0), C.ascii("CB1 hold together"), 64)
+        return Pair(b.copyOf(32), b.copyOfRange(32, 64))
+    }
+
+    /** Watches key presses on the pairing screen. A key down starts a hold; a second key makes it a two-key hold, which the
+     *  engine refuses (0.5.3). The first of them to go up ends it. A third key spoils it until every key is up again. Times are in milliseconds, from a monotonic clock. */
     class Tracker {
         private val down = HashSet<Int>()
         private var keys: Set<Int>? = null

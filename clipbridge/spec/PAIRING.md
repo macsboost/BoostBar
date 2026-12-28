@@ -21,21 +21,24 @@ Both end the same way: the new machine receives the group (id, secret, members) 
 ### 1.1 What the person does
 
 1. Open **Pair** on both machines (BoostBar; the standalone ClipBridge apps for Mac and Windows call it **Add a Machine**). (On a Mac this first asks for Touch ID or the login password.)
-2. Each screen says **"1 other machine is ready"** once it sees the other.
-3. Hold the same number key (say **5**) on **both** machines, one finger on each, for a second or two, then let go of
-   both together. On a computer use the top row of numbers. A phone shows the ten number keys on its screen. Between
-   two computers any of the 48 keys in 1.3 works, letters too.
+2. Each screen says **"1 other machine is ready"** once it sees the other. More may be ready, for other groups; that
+   doesn't matter.
+3. Press the same number key (say **5**) on **both** machines **at the same moment**, one finger on each. Hold it for a
+   second or two, then let go of both together. On a computer use the top row of numbers. A phone shows the ten number
+   keys on its screen. Between two computers any of the 48 keys in 1.3 works, letters too.
 4. Both screens show the other machine's name and a **6-digit number**. If they are the same, press **They match** on
    **both** machines.
 5. Both screens say **"Paired with <name>"** and close.
 
-A miss says **"Didn't match: hold the same key on both and let go together. 2 tries left."** After the third miss the
-screen closes and must be opened again for three fresh tries. If either person presses **They don't**, or doesn't
-answer within 120 seconds, nobody is paired and both screens close.
+| What went wrong | What the screen says |
+|---|---|
+| Nobody else pressed at that moment | "The other machine didn't press at the same time. Press both together." |
+| Another key, hold or moment | "Didn't match. Press the same key on both at the same moment, and let go together." |
+| More than one machine fits | "Someone nearby pressed the same key. Try another number." |
+| Two keys | "Use one key: the same one on both machines." |
 
-**Two keys (0.4.21 to 0.4.22).** Before December 24, 2026 the person pressed two keys on each machine and there was no
-number. That form is still accepted, so a new version pairs with an older one: hold the same two keys on both. See
-1.8 for how the two compare.
+The person can try again after each. If either person presses **They don't**, or doesn't answer within 120 seconds, nobody
+is paired and both screens close.
 
 ### 1.2 Requirements on the pairing screen
 
@@ -47,20 +50,25 @@ An implementation MUST:
   id (PROTOCOL.md 6a). Closing the screen stops both.
 - Count another machine as **ready** for 5 seconds after its last beacon or advertisement, counting a machine seen
   over both the network and Bluetooth once (by its screen id).
-- Try nothing unless **exactly one** other machine is ready. With two or more it MUST refuse and say so ("2 other
-  machines are on their pairing screen: close all but one"). This stops a stranger from sitting on a pairing screen
-  waiting for someone else's attempt.
-- Allow **three tries** per opening of the screen. A miss uses a try on both sides.
+- Work with **any number** of ready machines. Leave out those that can't pair with this one (both in a group with others).
+  A press considers only machines that let a key go at the same moment, and pairs only if **exactly one fits on both
+  sides**: same key, about the same hold, and both keys down within **500 ms** of each other. With more than one it MUST
+  pair nobody and show no number. This stops a stranger from sitting on a pairing screen waiting for someone else's
+  attempt, and one who copies the person's press.
+- Count wrong attempts **against the machine that made them**: after 5 it is ignored, and after 20 in all the screen
+  closes and offers a code. A press that nobody else made MUST NOT count.
+- Close a screen with nothing pressed for 5 minutes.
 - Never reveal which part of a miss was wrong (keys or timing); it cannot know, and it must not try to find out.
-- After a one-key match, show the 6-digit number and the other machine's name on **both** machines and ask **each**
+- After a match, show the 6-digit number and the other machine's name on **both** machines and ask **each**
   machine's person whether the numbers match. The inviter MUST NOT send the group, and the joiner MUST NOT accept it,
   before its own person has said yes. An answer that doesn't come within **120 seconds**, a closed screen or a lost
   connection is a no.
 - After a no on either machine, pair nobody and close the screen (no further tries). The inviter MUST take the joiner
   back out of its member list if the joiner's `0x27` never comes.
 - Keep a key that is still held from pressing the yes button (the reference apps give the buttons no keyboard focus).
-- Accept a two-key hold too, without a number, for older versions. A one-key hold MUST NOT pair without the number,
-  and an implementation SHOULD suggest one key in its instructions.
+- Say with the number that the other machine must show it **now**, and SHOULD keep the yes button off for 2 seconds, so it
+  isn't pressed by habit. SHOULD say whose group is being joined.
+- Refuse a hold of two keys (up to 0.5.2 it paired without a number).
 - Show what is in range. The reference apps draw a radar: machines on a pairing screen or showing a code in amber,
   machines already in the group very dim, distance from the last ping or the Bluetooth signal strength.
 - Suggest **number keys** (top row) in its instructions, since a phone offers only those.
@@ -134,12 +142,10 @@ never one of these keys. Any key outside the table MUST still be tracked (it spo
 
 ### 1.4 Measuring the hold
 
-With one key, the hold runs from the moment it goes down to the moment it goes up. If a second key goes down
-meanwhile, it becomes a two-key hold, which runs from the moment **both** are down to the moment the **first** of
-them goes up.
+The hold runs from the moment the key goes down to the moment it goes up. A second key going down meanwhile spoils it.
 
 - Auto-repeat key-down events are ignored.
-- A third key going down spoils the hold until every key is up again.
+- A spoiled hold counts for nothing, and neither does anything else until every key is up again.
 - Each press gives at most one hold: after it, nothing counts until every key is up again.
 - Holds under 500 ms don't count.
 - Timestamps SHOULD come from a monotonic clock (the event's own timestamp where the platform gives one).
@@ -160,20 +166,17 @@ its random 7-byte screen id.
 
 ### 1.6 The secret and the check
 
-Each side turns its key `a`, or its two keys `a < b` (scan codes), and its hold time `ms` into two candidate secrets:
+Each side turns its key `a` (its scan code) and its hold time `ms` into two candidate secrets:
 
 ```
 step = ms div 300
 near = step - 1 if (ms mod 300) < 150 else step + 1
 
-one key:   pw_0 = "CB1 hold one|" + hex2(a) + "|" + decimal(step)
-           pw_1 = "CB1 hold one|" + hex2(a) + "|" + decimal(near)
-
-two keys:  pw_0 = "CB1 hold 1|" + hex2(a) + "+" + hex2(b) + "|" + decimal(step)
-           pw_1 = "CB1 hold 1|" + hex2(a) + "+" + hex2(b) + "|" + decimal(near)
+pw_0 = "CB1 hold one|" + hex2(a) + "|" + decimal(step)
+pw_1 = "CB1 hold one|" + hex2(a) + "|" + decimal(near)
 ```
 
-`hex2` is two lower-case hex digits. The two forms differ, so a one-key hold never matches a two-key hold. Two holds less than 300 ms apart always share a candidate, and may match up to
+`hex2` is two lower-case hex digits. Two holds less than 300 ms apart always share a candidate, and may match up to
 600 ms apart.
 
 The candidates are checked with **SPEKE** in the RFC 3526 2048-bit MODP group (a safe prime `p`):
@@ -184,29 +187,36 @@ private exponent: 32 random bytes with the lowest bit set
 public value A = g(pw)^a mod p, 256 bytes big-endian; a received value MUST lie in [2, p-2]
 ```
 
-Messages (on a TCP or Bluetooth pipe, PROTOCOL.md section 4):
+Messages (on a TCP or Bluetooth pipe, PROTOCOL.md section 4), between J and each ready machine that is V to it:
 
 ```
-J -> V   41 || AJ0 || AJ1
-V -> J   42 || AV0 || AV1 || tagV(0,0) || tagV(0,1) || tagV(1,0) || tagV(1,1)
-J -> V   43 || i || j || tagJ(i,j)      the first (i, j) whose tagV is right; otherwise 44, and both report a miss
+J -> V   45 || J in a group || screen id of J || screen id of V || AJ0 || AJ1
+V -> J   46 || AV0 || AV1 || tagV(0,0) || tagV(0,1) || tagV(1,0) || tagV(1,1)        or 44: not now
+J -> V   47 || i || j || tagJ(i,j) || seal(kJ, 0, age)                               or 44: a wrong attempt
+V -> J   48 || seal(kV, 0, age)                                                      or 44: not together
+both     49 || seal(kJ or kV, 1, 01 or 02)      01: only you fit here; 02: more than one does
 
-T       = AJ0 || AJ1 || AV0 || AV1
+T       = everything in 45 after its type || AV0 || AV1
 Z(i,j)  = AVj ^ aJi = AJi ^ aVj          (the same on both sides only when pwJi = pwVj)
 K(i,j)  = SHA-256("CB1 hold" || T || i || j || Z(i,j))
 tagV    = first 16 bytes of HMAC-SHA-256(K, "CB1 hold V")
 tagJ    = first 16 bytes of HMAC-SHA-256(K, "CB1 hold J")
+kJ, kV  = HKDF-SHA-256(ikm = K(i,j), salt = "", info = "CB1 hold together", 64 bytes), split in two
 invite_key = HKDF-SHA-256(ikm = K(i,j), salt = "", info = "CB1 hold invite", 32 bytes)
+age     = ms since the sender's key went down, u32 big-endian
 ```
 
-V MUST compare tags in constant time and MUST check that `i` and `j` are 0 or 1. Then the ordinary pairing of
-section 2 below runs **on the same connection** with that `invite_key`.
+V MUST compare tags in constant time and MUST check that `i` and `j` are 0 or 1. `age` stands in for clocks, which needn't
+agree: the receiver subtracts it from its own and compares with its own key. It goes sealed, so nobody listening learns when
+a key was pressed or for how long.
 
-- **One key:** both machines show the 6-digit number of section 2. V sends the group (`0x25`) only after its own
-  person says the numbers match. J opens it and answers `0x27` only after its own person has said so too; otherwise J
-  closes the connection. Because each side may wait for a person, each waits at least
-  130 s for the other (V for `0x27`, J for `0x25`).
-- **Two keys:** V approves at once and there is no number to compare.
+When both have said 01, the ordinary pairing of section 2 below runs **on the same connection** with that `invite_key`, and
+both machines show its 6-digit number. V sends the group (`0x25`) only after its own person says the numbers match. J opens
+it and answers `0x27` only after its own person has said so too; otherwise J closes the connection. Because each side may
+wait for a person, each waits at least 130 s for the other (V for `0x27`, J for `0x25`).
+
+Versions 0.4.23 to 0.5.2 know only `0x41` to `0x43` with exactly one other machine ready, and no check of the moment; how to
+pair with them is in PROTOCOL.md 6a.
 
 Why both sides ask: with only V asking, a machine that guessed J's key could answer in V's place and bring J into the
 wrong group without J's person ever being asked.
@@ -221,39 +231,39 @@ wrong group without J's person ever being asked.
   the advertisement) and scans every advertisement to see the others. After the keys go up both switch to the pair
   id, the first 16 bytes of `SHA-256("CB1 hold pair" || lower screen id || higher screen id)`, and treat it like an
   invitation id: both advertise and scan for it, and the joiner speaks first whichever end connected.
-- J tries the network and Bluetooth at once and keeps the first connection. V waits 4 s for it, or 12 s when the
-  other machine was seen only over Bluetooth. V also waits up to that long for its own keys to go up, since the
-  other person's fingers may leave the keys a moment earlier.
+- J tries the network and Bluetooth at once and keeps the first connection. A round lasts 2.5 s after the key goes up, or
+  13 s when the machine heard loudest was seen only over Bluetooth. V keeps a caller waiting up to 1.5 s for its own key to
+  go up, since the other finger may leave its key a moment earlier.
+- Bluetooth carries one pair at a time: the ready machine with the strongest signal.
 
 ### 1.8 Why it is safe enough
 
 - **Nothing secret travels.** The keys and the hold time never leave either machine. SPEKE lets the two sides learn
   only whether their secrets matched; a recording of the exchange cannot be tested offline.
-- **An attacker gets one guess per try, and then has to beat the number.** A machine in the middle must commit to a
+- **An attacker gets one guess per press, and then has to beat the number.** A machine in the middle must commit to a
   guess of the key and the hold before either side answers. One key is easy to guess, so on its own it would not be
   enough; it finds the right machine. What proves it is the 6-digit number: the joiner commits to its key before
   either side can steer the number, so the numbers agree by luck once in a million.
-- **The odds**, for an attacker who has to guess the key and knows that people hold for about 1 to 2.5 seconds
-  (simulated; earlier versions of this document said once in ten thousand for two keys, which was too optimistic):
+- **The odds of guessing**, for an attacker who knows that people hold for about 1 to 2.5 seconds: 1 in 11 for one of
+  the ten number keys, 1 in 54 for one of the 48. That is why the number is always shown, on both machines, and never
+  answered for the person. It protects only people who look at it.
+- **A stranger who fits alone** (the person's other machine missed) makes the number appear on only one of the person's two
+  machines. A stranger who copies the press makes two fit, so nobody pairs.
+- **Many pairs at once** find their own. Simulated with ten number keys, how often a stranger's press fits as well, so that
+  the person has to try again:
 
-  | What is held | One try | Any of three tries |
+  | Other pairs about | Each in its own time | All told "now" |
   |---|---|---|
-  | One key, then the number confirmed on both | 1 in 1,000,000 | 1 in 333,000 |
-  | Two of the 48 keys, no number | 1 in 1,265 | 1 in 422 |
-  | Two of the ten number keys, no number (a phone, before one-key pairing) | 1 in 50 | 1 in 17 |
-  | One of the 48 keys, if there were no number | 1 in 54 | 1 in 18 |
-  | One of the ten number keys, if there were no number | 1 in 11 | 1 in 4 |
+  | 5 | 0.5% | 12% |
+  | 15 | 1.1% | 31% |
 
-  The number protects only people who look at it. That is why the question is asked on both machines and never
-  answered for the person.
-- **No lurking.** A third machine on a pairing screen stops pairing altogether, and nothing is announced unless a
-  person has the screen open.
 - **Limits.** This method is for machines side by side, where the person can see both screens. For anything else use
   code pairing.
 
 ### 1.9 Test vectors
 
-`vectors/v1.json` key `hold` holds a complete worked example: keys `0x24` and `0x21` (J and F) held 2140 ms give
+`vectors/v1.json` key `hold` holds a complete worked example of the arithmetic, from before 0.5.3 and so with a two-key
+secret, which is only a string here: keys `0x24` and `0x21` (J and F) held 2140 ms give
 `pw0 = "CB1 hold 1|21+24|7"` and `pw1 = "CB1 hold 1|21+24|6"`, then the generator, both public values from fixed
 private exponents, the shared value, `K`, both tags, the invite key, the Mac key mapping for F and J, a presence id
 and a pair id. Key `hold_one` holds the one-key secret: key `0x06` (the `5` key) held 2140 ms gives

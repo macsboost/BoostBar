@@ -79,6 +79,24 @@ still talks to one with it over IPv4 or Bluetooth.
   connection come up the existing rule keeps one), the refusal of an address after 5 failed connections in 10
   minutes (counted per address, scope ignored), pairing, and the `where` note's meaning (section 5).
 
+### Bonjour (0.5.3, still version 1)
+iOS lets an app neither send nor hear multicast and broadcast without a permission Apple gives app by app, so an iPhone or
+iPad can't use the beacon to find anyone. It can use the system's own Bonjour (mDNS and DNS-SD, RFC 6762 and 6763), and
+send to one address at a time. So Bonjour serves as an address book, and the beacon still does the talking:
+
+- **Announcing.** Every machine, phones and tablets too, registers the service `_clipbridge._udp`, port 47866, in the domain
+  `local`, on every interface, for exactly as long as it has beacons to send (it is in a group and switched on, or shows an
+  invitation or its pairing screen). An iPhone's ends when its app leaves the screen, since iOS suspends it.
+- **What is told.** The instance name is `cb-` and 8 random hex digits, new at each start. No TXT data, no tag, no name of
+  a person or group. (Bonjour itself also tells the machine's host name.) The TCP port is not in it: the beacon has that.
+- **Looking.** Only machines that can't hear beacons do it, while they are looking for someone. To each address found
+  they send their ordinary beacons by unicast, port 47866, over IPv4 and IPv6 (link-local with its interface), and again
+  while they look. The other machine answers straight back, as it does to any beacon, and everything goes on as above.
+- **Trust.** Nothing learned from Bonjour is believed. Anyone can announce the service: the beacon's tag and the member
+  session or pairing decide, as with a beacon from the network.
+- Announcing is best effort: Linux needs Avahi. Where Bonjour finds nothing (a network that drops multicast, a machine
+  that isn't announced), an iPhone sends its beacon to each of the 254 addresses next to its own, at most every 10 s.
+
 ### Bluetooth
 A machine that can advertise publishes one GATT service per id it answers to (its group id, and the invite id
 while an invitation is open) and advertises those ids. Each service has two characteristics:
@@ -170,7 +188,9 @@ After that every frame is `10 ‖ seal(k, n, payload)` with `n` counting from 1 
 `"J" ‖ JSON` (a control message) or `"C" ‖ transfer id (8) ‖ data` (a piece of a copy).
 
 If two members connect to each other at the same time on the same path, both keep the connection started by the
-member with the smaller id and close the other. On Bluetooth instead: an existing link not heard from for 10 s is
+member with the smaller id and close the other. When one member reached the other twice (at two of its addresses), only
+the member that was called closes one, the one it got second: if both chose, each could close a different one, leaving no
+link. On Bluetooth instead: an existing link not heard from for 10 s is
 replaced by the new one; otherwise the link made by the preferred central (above) stays, and between two made the
 same way the older one stays.
 
@@ -261,28 +281,27 @@ J -> V   27                                                               receiv
 An invitation lasts 120 s and admits one machine. The commitment stops a machine in the middle from choosing its
 key to make the numbers match.
 
-## 6a. Pairing by holding keys (0.4.21; types 0x41 to 0x44)
+## 6a. Pairing by holding a key (0.4.21; types 0x41 to 0x44; many machines at once since 0.5.3, types 0x45 to 0x49)
 
 Both machines open their pairing screen. While it is open each sends a network beacon of type 3 every second whose
 tag is `in a group with other machines (1 byte, 0 or 1) ‖ screen id (7 random bytes)`. A machine counts another as
-ready for 5 s after its last type 3 beacon.
+ready for 5 s after its last type 3 beacon, unless both are in a group with others: those two can't pair.
 
-On the screen the person holds the same key on both machines and lets go of both together, then compares a 6-digit
-number (one key, December 24, 2026). Up to 0.4.22 it was two keys on each machine and no number; that form is still
-accepted, so new and old versions pair. Keys are named by position: PC scan codes (set 1), which Linux's evdev numbers share for these keys; a Mac
-maps its virtual key codes to them (`MAC_KEYS` in hold.py). Only letters, digits, punctuation and the space bar count
-(48 keys). A one-key hold runs from the key going down to it going up. A second key going down meanwhile makes it a
-two-key hold, which runs from the moment both keys are down to the moment the first of them goes up. A third key
-spoils it. Holds under 500 ms don't count.
+On the screen the person presses the same key on both machines at the same moment, holds it a second or two, lets go of
+both together, then compares a 6-digit number. Keys are named by position: PC scan codes (set 1), which Linux's evdev
+numbers share for these keys; a Mac maps its virtual key codes to them (`MAC_KEYS` in hold.py). Only letters, digits,
+punctuation and the space bar count (48 keys). A hold runs from the key going down to it going up. A second key spoils
+it (up to 0.5.2 two keys paired without a number; 0.5.3 dropped that). Holds under 500 ms don't count.
 
-Nothing is tried unless exactly one other machine is ready. If one machine is in a group with others it is the
-inviter (V) and the other the joiner (J); if both are, it is refused; if neither, the larger screen id is V (and makes
-a group). Each side turns its hold into two candidate secrets:
+**Any number of machines may be ready, for any number of groups.** Letting go starts a round of 2.5 s, in which each
+machine finds out which of the ready machines pressed together with it. Towards each of them, if one machine is in a
+group with others it is the inviter (V) and the other the joiner (J); if neither, the larger screen id is V (and makes a
+group if they pair). J connects to every ready machine that is V to it (at most 32); a V whose own key isn't up yet
+waits up to 1.5 s for it. Each side turns its hold into two candidate secrets:
 
 ```
 step = ms div 300; near = step - 1 if ms mod 300 < 150 else step + 1
-pw_k = "CB1 hold one|" ‖ hex2(key) ‖ "|" ‖ decimal(step or near)                                   one key (k = 0, 1)
-pw_k = "CB1 hold 1|" ‖ hex2(lower key) ‖ "+" ‖ hex2(higher key) ‖ "|" ‖ decimal(step or near)     two keys
+pw_k = "CB1 hold one|" ‖ hex2(key) ‖ "|" ‖ decimal(step or near)                (k = 0, 1)
 ```
 
 Two holds less than 300 ms apart always share a candidate. The check is SPEKE in the RFC 3526 2048-bit MODP group:
@@ -290,30 +309,57 @@ Two holds less than 300 ms apart always share a candidate. The check is SPEKE in
 is 32 random bytes with the low bit set; public values are 256 bytes big-endian and must lie in [2, p-2].
 
 ```
-J -> V   41 ‖ AJ0 ‖ AJ1                                   AJk = g(pwJk)^aJk
-V -> J   42 ‖ AV0 ‖ AV1 ‖ tagV(0,0) ‖ tagV(0,1) ‖ tagV(1,0) ‖ tagV(1,1)
-J -> V   43 ‖ i ‖ j ‖ tagJ(i,j)      for the first (i, j) whose tagV is right; otherwise 44 and both report a miss
-T = AJ0 ‖ AJ1 ‖ AV0 ‖ AV1;  Z(i,j) = AVj^aJi = AJi^aVj (equal only when pwJi = pwVj)
+J -> V   45 ‖ J in a group (1) ‖ screen id of J (7) ‖ screen id of V (7) ‖ AJ0 ‖ AJ1         AJk = g(pwJk)^aJk
+V -> J   46 ‖ AV0 ‖ AV1 ‖ tagV(0,0) ‖ tagV(0,1) ‖ tagV(1,0) ‖ tagV(1,1)
+         44                                     not for this screen, or no key let go here at this moment
+J -> V   47 ‖ i ‖ j ‖ tagJ(i,j) ‖ seal(kJ, 0, age)     for the first (i, j) whose tagV is right; otherwise 44
+V -> J   48 ‖ seal(kV, 0, age)                  if the keys went down together; otherwise 44
+T = everything in 45 after the type ‖ AV0 ‖ AV1;  Z(i,j) = AVj^aJi = AJi^aVj (equal only when pwJi = pwVj)
 K(i,j) = SHA-256("CB1 hold" ‖ T ‖ i ‖ j ‖ Z(i,j));  tagX = first 16 bytes of HMAC(K, "CB1 hold " ‖ "V" or "J")
+kJ ‖ kV = hkdf(K(i,j), salt = "", info = "CB1 hold together", 64)
 invite_key = hkdf(K(i,j), salt = "", info = "CB1 hold invite", 32)
 ```
 
-Then section 6 runs on the same connection with that invite key. After a **one-key** match both machines show the
-number of section 6 and ask their own person whether the two are the same. V sends 25 (or 26) only after its person
-answers; J reads 25 and answers 27 only after its own person says yes, and otherwise closes the connection. Each
-person has 120 s, and each side waits at least 130 s for the other. If 27 doesn't come, V removes J from its members again.
-A no, or no answer, on either side pairs nobody and closes both pairing screens. After a **two-key** match V approves
-at once (no number to compare).
+`age` is a u32 (big-endian): how many ms ago the sender's key went down, as it sends. The receiver takes it from its own
+clock; the two keys must have gone down within **500 ms** of each other, and each side checks. No clocks are compared, and
+nobody listening learns when or how long a key was held.
 
-Someone in the middle has to guess the keys and the hold before either side answers, and gets one guess per try.
-Each pairing screen allows three tries; a miss uses one on both sides, and the screen closes after the third. The
-joiner connects over the network and Bluetooth at once and keeps whichever connection comes first; V waits up to
-4 s (12 s when the other machine was seen only over Bluetooth) for it.
+A machine that passes **fits**. When its round is over (or every ready machine has answered) each side tells each one
+that fits whether it was the only one, and waits for the same:
+
+```
+both     49 ‖ seal(kJ or kV, 1, 01)             only you fit here        (02: more than one does)
+```
+
+Only when both say 01 does section 6 run on the same connection with that invite key. Both machines then show the number of
+section 6 and ask their own person whether the two are the same. V sends 25 (or 26) only after its person answers; J reads
+25 and answers 27 only after its own person says yes, and otherwise closes the connection. Each person has 120 s, and each
+side waits at least 130 s for the other. If 27 doesn't come, V removes J from its members again. A no, or no answer, on
+either side pairs nobody and closes both pairing screens. If more than one fits, nobody is paired and the person tries
+another key.
+
+Wrong attempts (44 after 46, a wrong tag, keys not down together) are counted against the machine that made them: after 5
+from one screen id it is ignored, and after 20 in all the screen closes and offers a code. A press that nobody else made
+counts for nothing. A screen with nothing pressed for 5 minutes closes.
+
+Someone in the middle has to guess the key and the hold before either side answers. Ten number keys make that a small
+hurdle (spec/PAIRING.md 1.8): the number is what proves the machine.
+
+**Versions 0.4.23 to 0.5.2** know only this, and only with exactly one other machine ready:
+
+```
+J -> V   41 ‖ AJ0 ‖ AJ1
+V -> J   42 ‖ AV0 ‖ AV1 ‖ tagV(0,0) ‖ tagV(0,1) ‖ tagV(1,0) ‖ tagV(1,1)
+J -> V   43 ‖ i ‖ j ‖ tagJ(i,j)      or 44;     T = AJ0 ‖ AJ1 ‖ AV0 ‖ AV1, the rest as above
+```
+
+then section 6 with the number. They close a connection that starts with 45 without a word. A machine that sees that, with
+only one machine ready, connects again and sends 41; one that receives 41 answers it only while one other machine is ready.
 
 Over Bluetooth, while the pairing screen is open a machine advertises the service id
 `prefix ‖ in a group with others (1 byte) ‖ screen id (7 bytes)`, prefix = first 8 bytes of SHA-256("CB1 hold ble"),
-first among its ids, and scans for every advertisement so it sees the others' ids. Once the keys are up both sides
-switch to the pair id, first 16 bytes of SHA-256("CB1 hold pair" ‖ lower screen id ‖ higher screen id), and treat it
+first among its ids, and scans for every advertisement so it sees the others' ids. Once the key is up both sides
+switch to the pair id of the ready machine heard loudest, first 16 bytes of SHA-256("CB1 hold pair" ‖ lower screen id ‖ higher screen id), and treat it
 like an invitation id (section 3): both advertise and scan for it, the joiner speaks first whichever end connected.
 
 ## 7. Sealed messages (type 0x31): no longer used
