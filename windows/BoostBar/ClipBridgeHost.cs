@@ -344,7 +344,9 @@ namespace BoostBar
                 CustomHeight = radarH + 10 + idle.Count * 17,
                 Custom = (g, r) =>
                 {
-                    radar.Paint(g, new RectangleF(r.X, r.Y, r.Width, radarH));
+                    var box = new RectangleF(r.X, r.Y, r.Width, radarH);
+                    var shown = clip?.ShownPreview;               // Dec 28, 2026: a copy that arrived in the last 2 minutes
+                    if (shown != null) { clip.WantFirstPicture(shown); PreviewPainter.Paint(g, shown, box, Engine); } else radar.Paint(g, box);
                     float y = r.Y + radarH + 10;
                     DrawStats(g, idle, r.X, ref y, r.Width);
                 },
@@ -408,6 +410,7 @@ namespace BoostBar
             var ago = d < 60 ? "just now" : d < 3600 ? $"{(int)(d / 60)} min ago" : $"{(int)(d / 3600)} h ago";
             o.Add(Tuple.Create("Last transfer", $"{(lc.Direction == "received" ? "from" : "to")} {(who.Length == 0 ? "nobody" : who)}, {ago}"));
             o.Add(Tuple.Create("What", lc.Describe()));
+            if (lc.Note != "") o.Add(Tuple.Create("Clipboard", lc.Note));
             if (lc.Secs > 0)
             {
                 o.Add(Tuple.Create("Took", $"{lc.Secs:0.00} s by " + string.Join(" + ", lc.Paths.Select(p => p == "bluetooth" ? "Bluetooth" : "network"))));
@@ -666,6 +669,8 @@ namespace BoostBar
                     o.Add(bad.Count == 0 ? "PASS vectors" : "FAIL vectors: " + string.Join(", ", bad)); failed |= bad.Count > 0;
                 }
                 var lb = Vectors.Loopback();
+                var pv = PreviewPainter.SelfTest();
+                o.Add(pv.Count == 0 ? "PASS previews" : "FAIL previews: " + string.Join(", ", pv)); failed |= pv.Count > 0;
                 o.Add(lb.Count == 0 ? "PASS loopback" : "FAIL loopback: " + string.Join(", ", lb)); failed |= lb.Count > 0;
             }
             catch (Exception e) { o.Add("FAIL exception: " + e); failed = true; }

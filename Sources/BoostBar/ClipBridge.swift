@@ -418,7 +418,11 @@ final class ClipBridgeHost: NSObject, EngineUI {
         let radarH: CGFloat = 190
         c.custom = .init(height: radarH + 10 + CGFloat(rows.count) * 17) { [weak self] r in
             guard let self else { return }
-            self.radar.draw(in: NSRect(x: r.minX, y: r.minY, width: r.width, height: radarH), engine: e, pairing: false, center: "this Mac")
+            let box = NSRect(x: r.minX, y: r.minY, width: r.width, height: radarH)
+            if let p = self.clip?.shownPreview {        // Dec 28, 2026: a copy that arrived in the last 2 minutes
+                self.clip?.wantFirstPicture()
+                PreviewDrawing.draw(p, in: box, engine: e)
+            } else { self.radar.draw(in: box, engine: e, pairing: false, center: "this Mac") }
             var y = r.minY + radarH + 10
             Self.drawStats(rows, x: r.minX, y: &y, width: r.width)
         }
@@ -476,6 +480,7 @@ final class ClipBridgeHost: NSObject, EngineUI {
         let who = lc.peers.map { e.nameOf($0) }.joined(separator: ", ")
         var out = [("Last transfer", "\(lc.direction == "received" ? "from" : "to") \(who.isEmpty ? "nobody" : who), \(shortAgo(lc.at))"),
                    ("What", describe(kind: lc.kind, size: lc.size, mime: lc.mime, s: lc.summary))]
+        if !lc.note.isEmpty { out.append(("Clipboard", lc.note)) }
         if lc.secs > 0 {
             out.append(("Took", String(format: "%.2f s by %@", lc.secs, lc.paths.map { $0 == "bluetooth" ? "Bluetooth" : "network" }.joined(separator: " + "))))
             out.append(("Speed", "\(human(lc.rate))/s"))

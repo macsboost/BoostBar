@@ -1471,7 +1471,10 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             let notices = ["every", "slow", "off"]
             p.popup("Notice", items: ["Every copy and paste", "Only transfers over 1 second", "Off"],
                     get: { notices.firstIndex(of: cb.engine?.pasteNotice ?? "every") ?? 0 }, set: { cb.engine?.store.set("paste_notice", notices[$0]) })
-            p.note("The paperclip rests white while another machine is linked by the network, and blue when the only links are Bluetooth. A copy from another machine turns it green while it's ready to paste.")
+            p.note("The paperclip rests white while another machine is linked by the network, and blue when the only links are Bluetooth. A copy from another machine turns it green while it's ready to paste, and for 2 minutes its hover shows the copy in the radar's place.")
+            p.text("Name for Universal Clipboard copies", placeholder: "Mac's iPhone", width: 170,
+                   get: { strv(cb.engine?.store.get("univ_name")) }, set: { cb.engine?.store.set("univ_name", $0.trimmingCharacters(in: .whitespaces)) })
+            p.note("Apple's clipboard doesn't say which device a copy came from. With one other Apple device, type its name here and the hover shows it.", indent: true)
 
             p.header("Transfers", visible: on)
             p.check("Pop up a transfer's progress", get: { ClipBridgeHost.popUpTransfers }, set: { ClipBridgeHost.popUpTransfers = $0 })

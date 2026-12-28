@@ -196,7 +196,7 @@ namespace ClipBridge
 
     sealed class LastCopy
     {
-        public double At, Secs, Rate; public string Direction, Kind, Mime; public List<string> Peers, Paths; public long Size, Total; public int Chars, Words, Lines, Width, Height;
+        public double At, Secs, Rate; public string Direction, Kind, Mime; public List<string> Peers, Paths; public long Size, Total; public int Chars, Words, Lines, Width, Height; public string Note = "";
         public string Describe() => Kinds.Describe(Kind, Size, Mime, Chars, Words, Lines, Width, Height, Total);
     }
 
@@ -2533,8 +2533,9 @@ namespace ClipBridge
         /// are put under their exact names, and anything Windows refuses goes into a .zip in its place; without, they
         /// stay as numbered parts for the clipboard's file streams (see VirtualFiles). Interruptions are retried,
         /// resuming where they stopped, for up to 15 minutes without progress. Blocks until done. Returns the top-level
-        /// files and folders (with `place`), or null with why not in `note`.
-        public List<string> FetchOffer(D meta, byte[] manifest, string dest, out string note, bool place = true, Action<FetchJob> started = null)
+        /// files and folders (with `place`), or null with why not in `note`. `only`: just that file, for the preview; it
+        /// shows no transfer.
+        public List<string> FetchOffer(D meta, byte[] manifest, string dest, out string note, bool place = true, Action<FetchJob> started = null, int only = -1)
         {
             note = null;
             var man = FileBundle.ParseManifest(manifest);
@@ -2553,7 +2554,7 @@ namespace ClipBridge
             };
             try
             {
-                if (place) { job.Pl = new Placer(dest); foreach (var d in man.Dirs) job.Pl.AddDir(d); }
+                if (place) { job.Pl = new Placer(dest); if (only < 0) foreach (var d in man.Dirs) job.Pl.AddDir(d); }
                 else Directory.CreateDirectory(FileBundle.Long(job.StagingDir));
             }
             catch (Exception ex) { note = "could not write the files: " + ex.Message; return null; }
@@ -2565,7 +2566,8 @@ namespace ClipBridge
                 try { File.Copy(FileBundle.Long(got.Item1), job.Staging(i), true); job.Have[i] = got.Item2; reused += got.Item2; } catch { }
             }
             peer.Done = job.Have.Sum();
-            lock (gate) { jobs[xid] = job; transfers[xid] = tr; }
+            if (only >= 0) for (int i = 0; i < nf; i++) if (i != only) job.State[i] = "left";
+            lock (gate) { jobs[xid] = job; if (only < 0) transfers[xid] = tr; }
             UI?.TransferChanged(tr);
             started?.Invoke(job);
             SetThreadExecutionState(EsContinuous | EsSystemRequired);
@@ -2641,7 +2643,7 @@ namespace ClipBridge
             tr.Sample(); UI?.TransferChanged(tr);
             long gotBytes = done.Sum(i => job.Files[i].Size);
             double dur = tr.Finished.Value - tr.Started;
-            var line = new D { ["what"] = ok ? "files fetched" : "fetch failed", ["src"] = "network", ["peer"] = origin, ["size"] = gotBytes, ["files"] = done.Count, ["secs"] = Math.Round(dur, 3), ["rate"] = dur > 0 ? (long)(gotBytes / dur) : 0 };
+            var line = new D { ["what"] = only >= 0 ? "picture fetched to show" : ok ? "files fetched" : "fetch failed", ["src"] = "network", ["peer"] = origin, ["size"] = gotBytes, ["files"] = done.Count, ["secs"] = Math.Round(dur, 3), ["rate"] = dur > 0 ? (long)(gotBytes / dur) : 0 };
             if (note != null) line["note"] = note;
             if (reused > 0) line["reused"] = reused;
             if (tries > 1) line["attempts"] = tries;
@@ -2649,6 +2651,7 @@ namespace ClipBridge
             if (job.Pl != null && job.Pl.Zipped.Count > 0) line["zipped"] = string.Join("; ", job.Pl.Zipped.Select(z => z.Item1 + " -> " + Path.GetFileName(z.Item2)));
             Log(line);
             if (!ok) { if (note == null) note = "nothing arrived"; return null; }
+            if (only >= 0) return tops ?? new List<string>();
             SetLastCopy(new D { ["kind"] = "files", ["size"] = gotBytes, ["lines"] = done.Count }, "received", new List<string> { origin }, new List<string> { "network" }, tr);
             return tops ?? new List<string>();
         }

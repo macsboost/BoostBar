@@ -395,6 +395,7 @@ final class HoverView: NSView {
         let who = lc.peers.map { e.nameOf($0) }.joined(separator: ", ")
         var out = [("Last transfer", "\(lc.direction == "received" ? "from" : "to") \(who.isEmpty ? "nobody" : who), \(shortAgo(lc.at))"),
                    ("What", describe(kind: lc.kind, size: lc.size, mime: lc.mime, s: lc.summary))]
+        if !lc.note.isEmpty { out.append(("Clipboard", lc.note)) }
         if lc.secs > 0 {
             out.append(("Took", String(format: "%.2f s by %@", lc.secs, lc.paths.map { $0 == "bluetooth" ? "Bluetooth" : "network" }.joined(separator: " + "))))
             out.append(("Speed", "\(human(lc.rate))/s"))
@@ -435,7 +436,11 @@ final class HoverView: NSView {
         let r = radarRect
         radar.engine = shell?.engine
         if radar.frame != r { radar.frame = r }
-        radar.isHidden = false
+        if let p = shell?.clip.shownPreview {            // Dec 28, 2026: a copy that arrived in the last 2 minutes
+            radar.isHidden = true
+            shell?.clip.wantFirstPicture()
+            PreviewDrawing.draw(p, in: r, engine: shell?.engine)
+        } else { radar.isHidden = false }
         var y = r.maxY + 10
         drawStats(stats(), x: 16, y: &y, width: bounds.width - 32)
         if pinned {
@@ -1475,6 +1480,17 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
         return row
     }
 
+    private func nameField(_ label: String, placeholder: String, _ store: Store) -> NSView {
+        let t = NSTextField(string: strv(store.get("univ_name")))
+        t.placeholderString = placeholder
+        t.widthAnchor.constraint(equalToConstant: 170).isActive = true
+        t.cell?.sendsActionOnEndEditing = true
+        wire(t) { store.set("univ_name", ($0 as! NSTextField).stringValue.trimmingCharacters(in: .whitespaces)) }
+        let row = NSStackView(views: [NSTextField(labelWithString: label), t])
+        row.spacing = 8
+        return row
+    }
+
     private func button(_ title: String, _ f: @escaping () -> Void) -> NSButton {
         let b = NSButton(title: title, target: nil, action: nil)
         b.bezelStyle = .rounded
@@ -1517,7 +1533,9 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
                       selected: { ($0 as! Int) == Int(e.keepSeconds) }) { [weak self] v in self?.e.store.set("keep_time", v as! Int) },
                 popup("Notice", [("Every copy and paste", "every"), ("Only transfers over 1 second", "slow"), ("Off", "off")],
                       selected: { ($0 as! String) == e.pasteNotice }) { [weak self] v in self?.e.store.set("paste_notice", v as! String) },
-                note("A copy from another machine turns the paperclip green while it's ready to paste.")]),
+                note("A copy from another machine turns the paperclip green while it's ready to paste, and for 2 minutes the paperclip's panel shows it."),
+                nameField("Name for Universal Clipboard copies", placeholder: "Mac's iPhone", e.store),
+                note("Apple's clipboard doesn't say which device a copy came from. With one other Apple device, type its name here.")]),
             card("Big files", [
                 check("No size limit for files sent when pasted", e.unlimitedFiles) { [weak self] on in self?.e.store.set("unlimited_files", on) },
                 note("Small copies travel as soon as you copy: text, a picture up to 32 MB, files up to 8 MB. Bigger pictures and files wait on this machine until you paste them elsewhere.")]),

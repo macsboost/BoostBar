@@ -33,6 +33,8 @@ namespace ClipBridge
                     var lb = Vectors.Loopback();
                     var up = Updates.SelfTest();
                     o.Add(up.Count == 0 ? "PASS updates" : "FAIL updates: " + string.Join(", ", up)); failed |= up.Count > 0;
+                    var pv = PreviewPainter.SelfTest();
+                    o.Add(pv.Count == 0 ? "PASS previews" : "FAIL previews: " + string.Join(", ", pv)); failed |= pv.Count > 0;
                     o.Add(lb.Count == 0 ? "PASS loopback" : "FAIL loopback: " + string.Join(", ", lb)); failed |= lb.Count > 0;
                 }
                 catch (Exception e) { o.Add("FAIL exception: " + e); failed = true; }

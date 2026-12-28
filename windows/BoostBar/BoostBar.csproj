@@ -50,6 +50,7 @@
     <Compile Include="..\..\clipbridge\windows\ClipBridge\Lan.cs" Link="ClipBridge\Lan.cs" />
     <Compile Include="..\..\clipbridge\windows\ClipBridge\Notice.cs" Link="ClipBridge\Notice.cs" />
     <Compile Include="..\..\clipbridge\windows\ClipBridge\PortMap.cs" Link="ClipBridge\PortMap.cs" />
+    <Compile Include="..\..\clipbridge\windows\ClipBridge\Preview.cs" Link="ClipBridge\Preview.cs" />
     <Compile Include="..\..\clipbridge\windows\ClipBridge\Proto.cs" Link="ClipBridge\Proto.cs" />
     <Compile Include="..\..\clipbridge\windows\ClipBridge\Store.cs" Link="ClipBridge\Store.cs" />
     <Compile Include="..\..\clipbridge\windows\ClipBridge\Vectors.cs" Link="ClipBridge\Vectors.cs" />

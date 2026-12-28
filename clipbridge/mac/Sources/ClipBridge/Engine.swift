@@ -222,7 +222,9 @@ protocol ClipboardWriter: AnyObject {
     func writeRich(_ r: RichText)                   // 0.4.15: text with its formatting
     func writeOffer(_ meta: [String: Any], _ manifest: Data)   // 0.4.15: files to fetch when the user pastes
     func willWrite(_ meta: [String: Any], from: String)       // 0.4.18: whose copy the next write is, for the paste notice
+    func cameFrom(_ name: String)                   // Dec 2026: the copy Apple's clipboard brought was made on that machine
 }
+extension ClipboardWriter { func cameFrom(_ name: String) {} }
 
 protocol Transport: AnyObject {
     func groupChanged()
@@ -267,6 +269,7 @@ struct LastCopy {
     let chars: Int, words: Int, lines: Int, secs: Double, rate: Double
     let mime: String, width: Int, height: Int
     var total = 0
+    var note = ""                       // "not on the clipboard: ..." when a received copy could not be put there
     var summary: [String: Int] { ["chars": chars, "words": words, "lines": lines, "width": width, "height": height, "total": total] }
 }
 
@@ -2021,6 +2024,7 @@ final class Engine {
             expects.removeValue(forKey: strv(meta["id"]))
         }
         lock.unlock()
+        if what == "dropped as repeat" { clip?.cameFrom(nameOf(key.1)) }     // Apple's clipboard, or something else, was first
         if let l = learn { pairSeen(l.0, meId, l.1) }       // Apple's clipboard brought it here before ClipBridge did
         let isText = strv(meta["kind"]) == "text"
         let text = isText ? String(decoding: data, as: UTF8.self) : ""
@@ -2571,6 +2575,7 @@ final class Engine {
         let srcMac = src.map { osOf($0.0) == "mac" } ?? false
         let from = hit.flatMap { sessions[$0.value.from]?.first }
         lock.unlock()
+        if let who = hit.map({ $0.value.origin }) ?? src.map({ $0.0 }) { clip?.cameFrom(nameOf(who)) }
         if let h = hit {
             try? from?.sendJSON(["t": "expect_ok", "id": h.key])
             pairSeen(h.value.via, meId, Date().timeIntervalSince(h.value.at))
@@ -2769,9 +2774,9 @@ final class Engine {
     /// Fetches offered files from the machine that copied them into the folder `dest` (empty), under their exact
     /// names; anything the disk refuses goes into a .zip in its place. Interruptions are retried, resuming where they
     /// stopped, for up to 15 minutes without progress. Blocks until done. Returns the top-level files and folders,
-    /// or nil and why not.
+    /// or nil and why not. `only`: just that file, for the preview; it shows no transfer.
     func fetchOffer(_ meta: [String: Any], _ manifest: Data, into dest: URL,
-                    started: ((Transfer) -> Void)? = nil) -> (urls: [URL]?, note: String?) {
+                    only: Int? = nil, started: ((Transfer) -> Void)? = nil) -> (urls: [URL]?, note: String?) {
         guard let man = parseManifest(manifest) else { return (nil, "the list of files could not be read") }
         let origin = strv(meta["origin"])
         let total = man.files.reduce(0) { $0 + $1.size }
@@ -2781,7 +2786,7 @@ final class Engine {
         tr.peers[origin] = peer
         let pl: Placer
         do { pl = try Placer(dest) } catch { return (nil, "could not write the files: \(error)") }
-        for d in man.dirs { pl.addDir(d) }
+        if only == nil { for d in man.dirs { pl.addDir(d) } }
         let job = FetchJob(files: man.files, pl: pl, tr: tr, origin: origin)
         var reused = 0
         for (i, f) in man.files.enumerated() {
@@ -2793,7 +2798,8 @@ final class Engine {
             } catch {}
         }
         peer.done = job.have.reduce(0, +)
-        lock.lock(); jobs[xid] = job; transfers[xid] = tr; lock.unlock()
+        if let o = only { for i in job.files.indices where i != o { job.state[i] = "left" } }
+        lock.lock(); jobs[xid] = job; if only == nil { transfers[xid] = tr }; lock.unlock()
         ui?.transfer(tr)
         started?(tr)
         let act = ProcessInfo.processInfo.beginActivity(options: [.idleSystemSleepDisabled, .userInitiated], reason: "ClipBridge is receiving files")
@@ -2861,6 +2867,7 @@ final class Engine {
         let skipped = job.files.indices.filter { job.state[$0] == "skip" }.map { "\(job.files[$0].name): \(job.notes[$0] ?? "skipped")" }
         for i in job.files.indices {             // what is here now can be used again if the same files come again
             let f = job.files[i]
+            if job.state[i] == "left" { continue }
             let u: URL? = job.state[i] == "todo" ? pl.staging(i)
                 : (pl.created.contains(f.name) ? f.name.split(separator: "/").reduce(dest) { $0.appendingPathComponent(String($1)) } : nil)
             if let u = u, FileManager.default.fileExists(atPath: u.path), job.state[i] == "done" || job.have[i] > 0 { remember(f, u) }
@@ -2875,7 +2882,7 @@ final class Engine {
         ui?.transfer(tr)
         let got = done.reduce(0) { $0 + job.files[$1].size }
         let dur = (tr.finished ?? now()) - tr.started
-        var line: [String: Any] = ["what": ok ? "files fetched" : "fetch failed", "src": "network", "peer": origin, "size": got,
+        var line: [String: Any] = ["what": only != nil ? "picture fetched to show" : ok ? "files fetched" : "fetch failed", "src": "network", "peer": origin, "size": got,
                                    "files": done.count, "secs": (dur * 1000).rounded() / 1000, "rate": dur > 0 ? Int(Double(got) / dur) : 0]
         if let n = note { line["note"] = n }
         if reused > 0 { line["reused"] = reused }
@@ -2884,6 +2891,7 @@ final class Engine {
         if !pl.zipped.isEmpty { line["zipped"] = pl.zipped.map { "\($0.0) -> \($0.1.lastPathComponent)" }.joined(separator: "; ") }
         log(line)
         guard ok else { return (nil, note ?? "nothing arrived") }
+        if only != nil { return (tops, nil) }
         setLastCopy(["kind": "files", "size": got, "lines": done.count], "received", [origin], ["network"], tr)
         return (tops, nil)
     }
@@ -2989,6 +2997,14 @@ final class Engine {
     }
 
     // MARK: status for the shell
+    /// The clipboard watcher: a received copy was not put on the clipboard, and why.
+    func notWritten(_ why: String) {
+        log(["what": "note", "note": why])
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {       // after apply() has noted the copy
+            if self.lastCopy?.direction == "received" { self.lastCopy?.note = "not kept: something was copied here" }
+        }
+    }
+
     private func setLastCopy(_ meta: [String: Any], _ direction: String, _ peers: [String], _ paths: [String], _ tr: Transfer?) {
         let secs = tr.flatMap { t in t.finished.map { $0 - t.started } } ?? 0
         lastCopy = LastCopy(at: now(), direction: direction, peers: peers, paths: Array(Set(paths)).sorted(),
