@@ -1037,7 +1037,7 @@ extension ClipboardWatcher {
         check(w.glows, "the same picture put back in another format stays green")
         let f = FileFacts([("a/1.jpg", 10, 0), ("a/2.jpg", 10, 0), ("b.pdf", 3_000_000, 0)], dirs: ["a"])
         check(f.title == "3 files, 1 folder, 2.9 MB" && f.pictures == 2 && f.rows.first?.name == "b.pdf", "facts about files: \(f.title)")
-        check(CopyPreview.status(here: false, size: 40 << 20, who: "Office PC", linked: true, rate: 1 << 20, free: nil) == "Sent when you paste, about 40 s", "the time a paste takes")
+        check(CopyPreview.status(here: false, size: 40 << 20, who: "Office PC", linked: true, rate: 1_048_576, free: nil) == "Sent when you paste, about 40 s", "the time a paste takes")
         return bad
     }
 

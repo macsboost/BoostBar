@@ -30,7 +30,7 @@ Section: utils
 Priority: optional
 Architecture: all
 Depends: python3 (>= 3.10), python3-gi, python3-gi-cairo, python3-cairo, gir1.2-gtk-3.0, gir1.2-gdkpixbuf-2.0, python3-cryptography
-Recommends: gir1.2-ayatanaappindicator3-0.1, bluez
+Recommends: gir1.2-ayatanaappindicator3-0.1, bluez, fuse3
 Replaces: clipbridge-beta
 Conflicts: clipbridge-beta
 Maintainer: MacsBoost <sales@macsboost.com>

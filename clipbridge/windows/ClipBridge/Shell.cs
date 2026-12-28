@@ -953,7 +953,7 @@ namespace ClipBridge
             using (var b = new SolidBrush(Color.FromArgb(153, 255, 255, 255))) g.DrawString(Subtitle(null), LineFont, b, 16, 34);
             var r = new RectangleF(16, 60, Wd - 32, RadarH);
             radar.Engine = Shell.Engine;
-            var shown = Shell.Shown();                    // Dec 28, 2026: a copy that arrived in the last 2 minutes
+            var shown = Shell.ShownCopy();                    // Dec 28, 2026: a copy that arrived in the last 2 minutes
             if (shown != null) PreviewPainter.Paint(g, shown, r, Shell.Engine); else radar.Paint(g, r);
             float yy = r.Bottom + 10;
             DrawStats(g, Stats(null), 16, ref yy, Wd - 32);
@@ -1009,7 +1009,7 @@ namespace ClipBridge
         public readonly Engine Engine;
         readonly ClipboardWatcher clip = new ClipboardWatcher();
         /// The preview the hover shows in the radar's place, or null.
-        public CopyPreview Shown() { var p = clip.ShownPreview; clip.WantFirstPicture(p); return p; }
+        public CopyPreview ShownCopy() { var p = clip.ShownPreview; clip.WantFirstPicture(p); return p; }
         NoticeForm notice;
         bool lastGlow;
         readonly Lan lan; readonly Ble ble; readonly PortMapper portmap;

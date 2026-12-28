@@ -983,3 +983,111 @@ def test_hold_bluetooth_ids():
     r = e.hold_ready()
     assert len(r) == 1 and r[0]["addr"] == ("10.0.0.5", 47866) and r[0]["ble"]
     assert H.parse_presence(e.hold_ble_uuid()) == (0, e.hold["sid"])
+
+
+def test_preview_facts():
+    """What the paperclip's hover says about a copy (the same on the Mac and Windows)."""
+    from clipbridge import preview as V
+    f = V.FileFacts([("a/1.jpg", 10, 0), ("a/2.jpg", 10, 0), ("b.pdf", 3000000, 0)], ["a"])
+    assert f.title == "3 files, 1 folder, 2.9 MB" and f.pictures == 2 and f.first_picture == 0 and f.rows[0][0] == "b.pdf"
+    f = V.FileFacts([(f"Race day/p{i}.jpg", 1, 0) for i in range(142)] + [("Race day/v.mov", 5, 0), ("Race day/x", 1, 0)], ["Race day"])
+    assert f.title == "Race day" and f.line == "144 files, 148 bytes\n142 photos, 1 video, 1 other", f.line
+    assert V.kind_name("a/B.HEIC") == "HEIC photo" and V.kind_name("x") == "file" and V.kind_name("r.pdf") == "PDF"
+    t = V.TextFacts("https://www.macsboost.com/a?b=1\n")
+    assert (t.site, t.rest) == ("macsboost.com", "/a?b=1")
+    assert V.TextFacts("a\r\nb").count == "3 characters, 2 lines" and V.TextFacts("see https://x.com now").site is None
+    assert V.status(False, 40 << 20, "Office PC", True, 1 << 20, None) == "Sent when you paste, about 40 s"
+    assert V.status(False, 1, "Office PC", False, 0, None) == "Office PC isn't connected"
+    assert V.status(False, 3 << 30, "Office PC", True, 0, 1 << 30) == "Not enough room on this disk: needs 3.0 GB"
+    said = []
+    look = V.CopyLook(lambda **k: said.append(k["what"]))
+    look.coming(V.text_mark("hello\nthere"), V.CopyPreview("Office PC", text=V.TextFacts("hello\nthere")))
+    look.landed()
+    assert look.shown(True).tag == "ClipBridge \u00b7 Office PC"
+    assert look.kept(V.text_mark("hello\r\nthere"), True), "put back by a clipboard manager: still green"
+    look.preview.at -= 121
+    assert look.shown(True) is None, "the radar again after 2 minutes"
+    assert not look.kept(V.text_mark("other"), True) and said == ["green on", "green off"]
+
+
+def test_large_files_only_when_pasted():
+    """Offered files are listed with nothing fetched; the paste (cp, from the private folder) fetches them, through a
+    lost link too; an indexer's read, a listing and a canceled paste don't."""
+    import pytest
+    import shutil
+    import subprocess
+    from clipbridge import lazyfiles
+    if not lazyfiles.available():
+        pytest.skip("no FUSE here")
+    tmp = tempfile.mkdtemp()
+    a, ca, ua, la = make("lazy-a", tmp)
+    b, cb, ub, lb = make("lazy-b", tmp)
+    z = None
+    try:
+        assert b.join(a.start_invite(), lambda *x: None) == "ok"
+        assert wait(lambda: b.session_for(a.me["id"], "network") and a.session_for(b.me["id"], "network"))
+        tree = os.path.join(tmp, "Big one")
+        os.makedirs(os.path.join(tree, "empty"))
+        blob = os.urandom(24 * 1024 * 1024)
+        for n, d in (("film.mov", blob), ("h\u00e9llo.txt", b"hello"), ("nothing", b"")):
+            with open(os.path.join(tree, n), "wb") as f:
+                f.write(d)
+        a.clipboard_paths([tree], eager_max=0)
+        assert wait(lambda: isinstance(cb.text, tuple) and cb.text[0] == "offer")
+        _, meta, man = cb.text
+        from clipbridge.engine import parse_manifest, top_level
+        m = parse_manifest(man)
+        began = []
+        try:
+            z = lazyfiles.LazyOffer(b, meta, man, m[0], m[1], os.path.join(tmp, "2026-12-28 10.00.00"), started=began.append)
+        except OSError as ex:
+            pytest.skip(f"FUSE can't mount here: {ex}")
+        src = z.paths(top_level(*m))[0]
+        assert sorted(os.listdir(src)) == ["empty", "film.mov", "h\u00e9llo.txt", "nothing"]
+        assert os.path.getsize(os.path.join(src, "film.mov")) == len(blob)
+        # an indexer reading them (by its name) is refused, and starts nothing
+        ix = os.path.join(tmp, "tracker-extract")
+        shutil.copy(shutil.which("cat"), ix)
+        assert subprocess.run([ix, os.path.join(src, "film.mov")], capture_output=True).returncode != 0
+        time.sleep(0.5)
+        assert not began and not [t for t in b.transfers.values() if t.kind == "files"], "listing and indexing fetch nothing"
+        # the paste, with the link lost half-way
+        real, cut = b._fetch_chunk, {"n": 0}
+
+        def chunk(sess, at, d):
+            cut["n"] += 1
+            real(sess, at, d)
+            if cut["n"] == 5:
+                sess.close()
+        b._fetch_chunk = chunk
+        out = os.path.join(tmp, "Desktop")
+        os.makedirs(out)
+        r = subprocess.run(["cp", "-r", src, out], capture_output=True, timeout=60)
+        assert r.returncode == 0, r.stderr
+        with open(os.path.join(out, "Big one", "film.mov"), "rb") as f:
+            assert f.read() == blob
+        with open(os.path.join(out, "Big one", "h\u00e9llo.txt"), "rb") as f:
+            assert f.read() == b"hello"
+        assert os.path.isdir(os.path.join(out, "Big one", "empty")) and len(began) == 1 and cut["n"] > 5
+        assert subprocess.run(["cp", "-r", src, os.path.join(tmp, "again")], capture_output=True, timeout=30).returncode == 0
+        assert len(began) == 1, "a second paste fetches nothing again"
+        z.close()
+        assert not os.path.exists(z.mount)
+        # canceled in ClipBridge: the paste stops with an error rather than a broken file; pasting again goes on
+        b._recent = []
+        b._fetch_chunk = lambda sess, at, d: (time.sleep(0.05), real(sess, at, d))[1]
+        z = lazyfiles.LazyOffer(b, meta, man, m[0], m[1], os.path.join(tmp, "2026-12-28 11.00.00"), started=began.append)
+        src = z.paths(top_level(*m))[0]
+        p = subprocess.Popen(["cp", "-r", src, os.path.join(tmp, "third")], stderr=subprocess.PIPE)
+        assert wait(lambda: len(began) == 2 and began[1].done_bytes > 0)
+        began[1].cancelled = True
+        assert p.wait(20) != 0 and len(began) == 2
+        b._fetch_chunk = real
+        time.sleep(2.2)
+        assert subprocess.run(["cp", "-r", src, os.path.join(tmp, "fourth")], capture_output=True, timeout=60).returncode == 0
+        with open(os.path.join(tmp, "fourth", "film.mov"), "rb") as f:
+            assert f.read() == blob
+    finally:
+        if z:
+            z.close()
+        a.stop() if hasattr(a, "stop") else None

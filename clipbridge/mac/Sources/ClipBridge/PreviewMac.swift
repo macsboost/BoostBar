@@ -135,7 +135,7 @@ enum PreviewDrawing {
         let upright = CopyPreview(.picture(made(900, 1200), 900, 1200), who: "Mac's iPhone"); upright.apple = true
         typealias Entry = (name: String, size: Int, mtime: Int)
         var sixList: [Entry] = [("notes.txt", 900, 0), ("plan.pdf", 90_000, 0)]
-        for i in 1...6 { sixList.append(("IMG_\(i).JPG", 900_000, 1_766_800_000)) }
+        for i in 1...6 { sixList.append(("IMG_\(i).JPG", 900_000, 1_766_800_000_000)) }
         let six = files(sixList); six.image = made(1200, 900)
         var parts: [Entry] = [("Photos/a.jpg", 4_000_000, 0)]
         for i in 1...17 { parts.append(("Part \(i).step", i * 9_000_000, 0)) }
@@ -146,7 +146,7 @@ enum PreviewDrawing {
                 ("words", CopyPreview(.text(TextFacts("Gate code 4417#")), who: who)), ("text", CopyPreview(.text(TextFacts(long)), who: who)),
                 ("arabic", CopyPreview(.text(TextFacts("مرحبا بالعالم، هذا نص منسوخ من جهاز آخر 🚤 ويظهر من اليمين إلى اليسار في المعاينة كما هو مكتوب.")), who: who)),
                 ("link", CopyPreview(.text(TextFacts("https://www.macsboost.com/products/boost-gauge?variant=42#reviews")), who: who)),
-                ("file", files([("Intercooler drawing revision 7 with every dimension marked for the shop.pdf", 3_355_443, 1_766_800_000)])),
+                ("file", files([("Intercooler drawing revision 7 with every dimension marked for the shop.pdf", 3_355_443, 1_766_800_000_000)])),
                 ("many", files(parts, ["Photos"], here: false)),
                 ("folder", files(race, ["Race day"], here: false)),
                 ("unread", unread)]

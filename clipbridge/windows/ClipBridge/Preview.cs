@@ -115,7 +115,7 @@ namespace ClipBridge
                 else
                 {
                     long m = list.Count > 0 ? list[0].Mtime : 0;
-                    Line = FileKinds.Name(Title) + ", " + FileKinds.SizeText(Size) + (m > 0 ? ", changed " + DateTimeOffset.FromUnixTimeSeconds(m).LocalDateTime.ToString("MMM d, yyyy") : "");
+                    Line = FileKinds.Name(Title) + ", " + FileKinds.SizeText(Size) + (m > 0 ? ", changed " + DateTimeOffset.FromUnixTimeMilliseconds(m).LocalDateTime.ToString("MMM d, yyyy") : "");
                 }
             }
             else Title = count + (Folders > 0 ? ", " + FileKinds.Some(Folders, "folder", "folders") : "") + ", " + FileKinds.SizeText(Size);
@@ -440,7 +440,7 @@ namespace ClipBridge
                 ["text"] = CopyPreview.OfText(string.Join("\n", Enumerable.Range(1, 18).Select(i => $"Line {i}: the pump runs at 2,400 rpm with the bypass shut, so check it again when warm.")), "Office PC"),
                 ["arabic"] = CopyPreview.OfText("مرحبا بالعالم، هذا نص منسوخ من جهاز آخر ويظهر من اليمين إلى اليسار في المعاينة كما هو مكتوب.", "Office PC"),
                 ["link"] = CopyPreview.OfText("https://www.macsboost.com/products/boost-gauge?variant=42#reviews", "Office PC"),
-                ["file"] = Files(new[] { MF("Intercooler drawing revision 7 with every dimension marked for the shop.pdf", 3355443, 1766800000) }, none, true),
+                ["file"] = Files(new[] { MF("Intercooler drawing revision 7 with every dimension marked for the shop.pdf", 3355443, 1766800000000) }, none, true),
                 ["many"] = Files(Enumerable.Range(1, 17).Select(i => MF("Part " + i + ".step", i * 9000000L)).Concat(new[] { MF("Photos/a.jpg", 4000000) }), new[] { "Photos" }, false),
                 ["folder"] = Files(Enumerable.Range(1, 142).Select(i => MF("Race day/p" + i + ".jpg", 3000000)).Concat(new[] { MF("Race day/v1.mov", 900000000), MF("Race day/r.pdf", 9000) }), new[] { "Race day" }, false),
             };

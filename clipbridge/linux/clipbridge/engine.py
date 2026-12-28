@@ -2660,11 +2660,16 @@ class Engine:
             self._recent.append({"rel": rel, "size": size, "mtime": mtime, "path": path, "at": time.time()})
             self._recent = self._recent[-5000:]
 
-    def fetch_offer(self, meta, manifest, dest, started=None):
+    def fetch_job(self, xid):
+        """The running fetch behind a transfer (what has arrived of each file, and where)."""
+        with self.lock:
+            return self._jobs.get(xid)
+
+    def fetch_offer(self, meta, manifest, dest, started=None, only=None):
         """Fetches offered files from the machine that copied them into the folder `dest` (empty), under their exact
         names; anything the disk refuses goes into a .zip in its place. Interruptions are retried, resuming where
         they stopped, for up to 15 minutes without progress. Blocks until done.
-        Returns (top-level paths, None) or (None, why not)."""
+        Returns (top-level paths, None) or (None, why not). `only`: just that file, for the preview; it shows no transfer."""
         man = parse_manifest(manifest)
         origin = str(meta.get("origin"))
         if not man:
@@ -2677,7 +2682,7 @@ class Engine:
         peer = tr.peers[origin] = {"path": "network", "done": 0, "state": "active", "note": None}
         try:
             pl = X.Placer(dest)
-            for d in dirs:
+            for d in dirs if only is None else ():
                 pl.add_dir(d)
         except OSError as ex:
             return None, f"could not write the files: {ex}"
@@ -2698,9 +2703,12 @@ class Engine:
                 except OSError:
                     pass
         peer["done"] = sum(job["have"])
+        if only is not None:
+            job["state"] = ["todo" if i == only else "left" for i in range(len(files))]
         with self.lock:
             self._jobs[xid] = job
-            self.transfers[xid] = tr
+            if only is None:
+                self.transfers[xid] = tr
         self.ui.transfer(tr)
         if started:
             started(tr)
@@ -2792,13 +2800,15 @@ class Engine:
         self.ui.transfer(tr)
         dur = tr.finished - tr.started
         got = sum(files[i][1] for i in done)
-        self._log(what="files fetched" if ok else "fetch failed", src="network", peer=origin, size=got,
+        self._log(what="picture fetched to show" if only is not None else "files fetched" if ok else "fetch failed", src="network", peer=origin, size=got,
                   files=len(done), secs=round(dur, 3), rate=int(got / dur) if dur > 0 else 0, note=note,
                   reused=reused or None, attempts=attempts if attempts > 1 else None,
                   skipped="; ".join(f"{n}: {w}" for n, w in skipped) or None,
                   zipped="; ".join(f"{o} -> {os.path.basename(z)}" for o, z in pl.zipped) or None)
         if not ok:
             return None, note or "nothing arrived"
+        if only is not None:
+            return tops, None
         self._set_last_copy({"kind": "files", "size": got, "lines": len(done)}, "received", [origin], ["network"], tr)
         return tops, None
 

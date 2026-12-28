@@ -112,7 +112,7 @@ struct FileFacts {
             } else {
                 let f = DateFormatter(); f.dateStyle = .medium; f.timeStyle = .none
                 let when = list.first?.mtime ?? 0
-                let changed = when > 0 ? ", changed " + f.string(from: Date(timeIntervalSince1970: TimeInterval(when))) : ""
+                let changed = when > 0 ? ", changed " + f.string(from: Date(timeIntervalSince1970: TimeInterval(when) / 1000)) : ""
                 line = FileKinds.name(only.name) + ", " + sizeText(size) + changed
             }
         } else {

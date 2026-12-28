@@ -259,10 +259,10 @@ class ClipBridgeHost:
             def __init__(self, inner):
                 self.inner = inner
 
-            def show(self, frm, title, detail=None, transfer=None):
+            def show(self, frm, title, detail=None, transfer=None, **more):
                 if transfer is not None and host.p['clipbridge_popup_transfers']:
                     return
-                self.inner.show(frm, title, detail, transfer)
+                self.inner.show(frm, title, detail, transfer, **more)
 
             def __getattr__(self, k):
                 return getattr(self.inner, k)
@@ -294,6 +294,7 @@ class ClipBridgeHost:
             if getattr(self.shell.clip, 'notice', None) is not None:
                 self.shell.clip.notice = QuietNotice(self.shell.clip.notice)
             self.radar = HoverRadar(self.shell.e)
+            self.radar.clip = self.shell.clip           # a copy that arrived in the last 2 minutes, in the radar's place
         except Exception as ex:
             self.error = 'ClipBridge did not start: %s' % ex
             print('BoostBar:', self.error)
