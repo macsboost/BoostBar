@@ -16,6 +16,7 @@ class Announcer:
     def __init__(self, port, log=lambda note: None):
         self.port, self.log = port, log
         self.on = False
+        self.bus = None                 # kept: Avahi drops an announcement when the connection that made it goes
         self.group = None               # Avahi's object while announced
         self.name = None
         self.said = set()
@@ -41,8 +42,9 @@ class Announcer:
 
     def _call(self, path, iface, method, sig=None, args=None):
         from gi.repository import Gio, GLib
-        bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
-        r = bus.call_sync(AVAHI, path, iface, method, GLib.Variant(sig, args) if sig else None, None,
+        if self.bus is None or self.bus.is_closed():
+            self.bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+        r = self.bus.call_sync(AVAHI, path, iface, method, GLib.Variant(sig, args) if sig else None, None,
                           Gio.DBusCallFlags.NONE, 5000, None)
         return r.unpack()
 

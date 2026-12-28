@@ -37,13 +37,15 @@ def main():
         Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION, None, None)
     node = Gio.DBusNodeInfo.new_for_xml(XML)
 
-    def call(_b, _s, path, _i, method, args, inv):
+    def call(_b, sender, path, _i, method, args, inv):
         if method == "EntryGroupNew":
             p = f"/Client/EntryGroup{len(groups) + 1}"
-            groups[p] = {"state": 0}
+            groups[p] = {"state": 0, "sender": sender}
             bus.register_object(p, node.lookup_interface("org.freedesktop.Avahi.EntryGroup"), call, None, None)
             return inv.return_value(GLib.Variant("(o)", (p,)))
         g = groups[path]
+        if g["sender"] != sender:                  # as Avahi: a group belongs to the connection that made it
+            return inv.return_dbus_error("org.freedesktop.DBus.Error.UnknownObject", "not yours")
         if method == "GetState":
             return inv.return_value(GLib.Variant("(i)", (g["state"],)))
         if method == "AddService":
