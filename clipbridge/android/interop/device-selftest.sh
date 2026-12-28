@@ -26,7 +26,7 @@ page() {
   adb shell uiautomator dump /sdcard/page.xml > /dev/null 2>&1 || true
   adb shell cat /sdcard/page.xml | tr '>' '\n' | sed -n 's/.* text="\([^"]\{1,\}\)".* bounds="\([^"]*\)".*/\2  \1/p' > page.txt
   # the rest of the page, on a small screen
-  adb shell input swipe 300 900 300 300 400; sleep 2
+  adb shell input swipe 160 520 160 140 400; sleep 2
   adb shell uiautomator dump /sdcard/page.xml > /dev/null 2>&1 || true
   adb shell cat /sdcard/page.xml | tr '>' '\n' | sed -n 's/.* text="\([^"]\{1,\}\)".* bounds="\([^"]*\)".*/\2  \1/p' >> page.txt
   echo "---- ClipBridge setup, $2"; cut -c1-110 page.txt
