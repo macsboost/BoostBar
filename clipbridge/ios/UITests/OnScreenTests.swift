@@ -193,8 +193,14 @@ final class OnScreenTests: XCTestCase {
         shot("51 its actions", tree: app)
         print("GATE Send to ClipBridge is in the share sheet: \(mine.exists)")
         guard mine.exists else { return }
+        _ = ask("/copy", ["pc": "Office PC", "text": "before sharing"])
         mine.tap()
-        Thread.sleep(forTimeInterval: 3); shot("52 sending"); Thread.sleep(forTimeInterval: 9); shot("53 sent", tree: app)
+        for i in 1...6 { Thread.sleep(forTimeInterval: 0.7); shot("52 sending \(i)") }
+        if !until(15, { self.ask("/kind", ["pc": "Office PC"]) == "files" }) {      // a second tap: the first may only have closed a tip
+            shot("52 not yet", tree: app)
+            if mine.exists && mine.isHittable { mine.tap(); _ = until(15) { self.ask("/kind", ["pc": "Office PC"]) == "files" } }
+        }
+        shot("53 sent", tree: app)
         print("GATE Office PC has \(ask("/kind", ["pc": "Office PC"])), after sharing a file")
     }
 

@@ -21,9 +21,9 @@ struct Card: View {
                     Text("Ready: \(r.title)").font(.headline).accessibilityIdentifier("ready")
                     Text("Keep ClipBridge open and paste on your computer.").font(.subheadline).foregroundStyle(.secondary)
                 }
-                if !pages.working, let k = phone.newKind {
-                    Text("This phone has \(k).").font(.subheadline).accessibilityIdentifier("kind")
-                }
+                // always one line, so that nothing below moves under a finger when something is copied
+                Text(pages.working ? "Copying across…" : phone.newKind.map { "This phone has \($0)." } ?? "Nothing new on this phone.")
+                    .font(.subheadline).foregroundStyle(.secondary).lineLimit(1).accessibilityIdentifier("kind")
             }
             .onChange(of: phone.engine.activeTransfer() != nil || phone.ready != nil) { on in UIApplication.shared.isIdleTimerDisabled = on }
         }
@@ -32,7 +32,7 @@ struct Card: View {
     @ViewBuilder private func copy(_ p: CopyPreview) -> some View {
         PreviewBox(p: p).frame(height: 200)
         if let i = phone.incoming() {
-            Button { phone.put(i, "the Copy button on the card") } label: { Label("Copy", systemImage: "doc.on.doc") }.buttonStyle(.borderedProminent)
+            Button { phone.put(i, "the Copy button on the card") } label: { Label("Copy", systemImage: "doc.on.doc").foregroundStyle(.white) }.buttonStyle(.borderedProminent)
                 .accessibilityIdentifier("take")
         }
     }
@@ -153,7 +153,7 @@ struct OfferedCard: View {
             switch o.state {
             case .waiting:
                 Text(o.preview.status(Phone.shared.engine).map { $0.replacingOccurrences(of: "Sent when you paste", with: "Sent when you press Get Files") } ?? "").font(.subheadline).foregroundStyle(.secondary)
-                Button { o.get() } label: { Label("Get Files", systemImage: "arrow.down.circle") }.buttonStyle(.borderedProminent).accessibilityIdentifier("get")
+                Button { o.get() } label: { Label("Get Files", systemImage: "arrow.down.circle").foregroundStyle(.white) }.buttonStyle(.borderedProminent).accessibilityIdentifier("get")
             case .getting: Text("Keep ClipBridge open until it's done.").font(.subheadline).foregroundStyle(.secondary)
             case .failed(let why):
                 Text(why).font(.subheadline).foregroundStyle(.orange)
