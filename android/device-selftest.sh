@@ -41,6 +41,10 @@ page() {
   adb exec-out screencap -p > "settings-clipbridge-$2.png" || true
   adb shell uiautomator dump /sdcard/page.xml > /dev/null 2>&1 || true
   adb shell cat /sdcard/page.xml | tr '>' '\n' | sed -n 's/.* text="\([^"]\{1,\}\)".* bounds="\([^"]*\)".*/\2  \1/p' > page.txt
+  # the rest of the page, on a small screen
+  adb shell input swipe 300 900 300 300 400; sleep 2
+  adb shell uiautomator dump /sdcard/page.xml > /dev/null 2>&1 || true
+  adb shell cat /sdcard/page.xml | tr '>' '\n' | sed -n 's/.* text="\([^"]\{1,\}\)".* bounds="\([^"]*\)".*/\2  \1/p' >> page.txt
   echo "---- ClipBridge setup, $2"; cut -c1-110 page.txt
 }
 # the self-test above left Android's permission question on screen: answer it, and put it away
