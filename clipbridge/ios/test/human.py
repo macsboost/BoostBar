@@ -282,6 +282,36 @@ class Person:
         for m in sorted(self.awake): self.link("phone", m)
         self.phone(do="open")
 
+    def open_and_send(self):
+        """Copies something and just opens ClipBridge: that sends it, or asks when a computer has a new copy too."""
+        if self.front: self.leave_app()
+        want = self.rnd.choice(["get", "send"])
+        self.tell("opens ClipBridge, which sends by itself")
+        self.front = True
+        if self.waiting and self.waiting.age < FRESH and not self.touched: self.take(self.waiting)
+        changed = self.touched
+        for m in sorted(self.awake): self.link("phone", m)
+        c = self.waiting if self.waiting and self.waiting.age < FRESH and self.awake else None
+        new = changed and self.clip["phone"] is not None and self.clip["phone"] != self.known
+        already = changed and bool(c) and self.clip["phone"] == c.clip
+        way = "nothing" if not changed or not self.awake or already else "ask" if new and c else "send" if new else "get" if c else "nothing"
+        ask = way == "ask"
+        if ask: way = want; self.asked += 1
+        r = self.phone(do="opened", choice=want)
+        said, meant = r["way"] + (" after asking" if r["asked"] else ""), way + (" after asking" if ask else "")
+        self.story[-1] += f": {said} ({r.get('message') or ''})"
+        if said != meant: self.fail(f"opening did '{said}', a person expects '{meant}'")
+        self.did["opened: " + meant] = self.did.get("opened: " + meant, 0) + 1
+        if already:
+            self.known, self.touched, self.waiting = c.clip, False, None
+            self.handled.add(c.id)
+        elif way == "get": self.take(c)
+        elif way == "send":
+            self.known, self.touched = self.clip["phone"], False
+            self.made("phone", self.clip["phone"], self.names[self.clip["phone"]])
+            if c: self.handled.add(c.id)
+            self.waiting = None
+
     def leave_app(self):
         if not self.front: return
         self.tell("goes to another app")
@@ -357,7 +387,7 @@ class Person:
 
     def live(self, steps):
         habits = [(self.copy_on_pc, 22), (self.copy_on_both, 5), (self.copy_on_phone, 17), (self.hold_button, 4), (self.take_photo, 6), (self.control_center, 9), (self.paste, 10),
-                  (self.open_app, 3), (self.leave_app, 12), (self.time_passes, 8), (self.laptop, 4), (self.restart_app, 1)]
+                  (self.open_app, 3), (self.open_and_send, 7), (self.leave_app, 12), (self.time_passes, 8), (self.laptop, 4), (self.restart_app, 1)]
         self.check()
         while len(self.story) < steps:
             # too close to the 2 minutes to say which side of them the machines will find themselves on

@@ -17,8 +17,8 @@ struct ClipBridgeApp: App {
     var body: some Scene {
         WindowGroup { MainPage() }
             .onChange(of: phase) { p in
-                if p == .active { Phone.shared.cameToFront() }
-                if p == .background { Phone.shared.leftFront() }
+                if p == .active { Phone.shared.cameToFront(); Pages.shared.onScreen() }
+                if p == .background { Pages.shared.away = true; Phone.shared.leftFront() }
             }
     }
 }

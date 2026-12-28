@@ -1,4 +1,4 @@
-// The test app's pages: what is linked, the button, pairing, and the log to send back.
+// The test app's pages: the card, what is linked, the button, pairing, and the log to send back.
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -21,6 +21,29 @@ final class Pages: ObservableObject {
         await run(await p.background { p.read(route) }, route)
     }
 
+    var away = true                                 // the app was off the screen: a question of iOS's own over it isn't that
+    @Published var offerAllow = UserDefaults.standard.integer(forKey: "allowHint") == 1
+
+    /// ClipBridge came to the screen: that alone sends what was copied on the phone (Mac, December 27). A computer's copy
+    /// arrives by itself; with something new on both sides it asks.
+    func onScreen() {
+        guard away else { return }
+        away = false
+        if Phone.shared.driven { return }
+        Task {
+            try? await Task.sleep(nanoseconds: 350_000_000)          // a tapped notice is told a moment later
+            let p = Phone.shared
+            defer { p.fromNotice = false }
+            if working || p.fromNotice || !p.openingSends() { return }
+            working = true
+            _ = await p.sendOnOpening { await self.ask($0) }
+            working = false
+            let d = UserDefaults.standard
+            if d.integer(forKey: "allowHint") == 0, p.lastSent { d.set(1, forKey: "allowHint"); offerAllow = true }
+        }
+    }
+    func allowSeen() { UserDefaults.standard.set(2, forKey: "allowHint"); offerAllow = false }
+
     func run(_ clip: PhoneClip, _ route: String) async {
         if working { return }
         working = true
@@ -38,6 +61,7 @@ struct MainPage: View {
     var body: some View {
         NavigationStack {
             List {
+                Section { Card().listRowInsets(EdgeInsets(top: 12, leading: 12, bottom: 12, trailing: 12)) }
                 Section {
                     Button { Task { await pages.copyAcross(route: "the button in the app") } } label: {
                         Label(pages.working ? "Copying across…" : "Copy Across", systemImage: "paperclip").font(.title3.bold())
@@ -45,10 +69,28 @@ struct MainPage: View {
                     }
                     .disabled(pages.working || !phone.paired).accessibilityIdentifier("across")
                     if !phone.lastResult.isEmpty { Text(phone.lastResult).accessibilityIdentifier("result") }
-                    PasteButton(supportedContentTypes: [.png, .jpeg, .image, .utf8PlainText]) { items in take(items) }
-                        .disabled(!phone.paired)
+                    if phone.refused != nil && phone.refused == UIPasteboard.general.changeCount {
+                        HStack {
+                            Text("iOS wasn't allowed to hand it over. To send it anyway:")
+                            Spacer()
+                            PasteButton(supportedContentTypes: [.png, .jpeg, .image, .utf8PlainText]) { items in take(items) }
+                        }
+                    }
+                    if pages.offerAllow {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Send without being asked each time: in Settings, Paste from Other Apps, Allow.").font(.subheadline)
+                            HStack {
+                                Button("Open Settings") { pages.allowSeen(); if let u = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(u) } }
+                                Spacer()
+                                Button("Not Now") { pages.allowSeen() }.foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.borderless)
+                        }
+                    }
+                    Toggle("Send when I open ClipBridge", isOn: Binding(get: { phone.sendsOnOpening }, set: { phone.sendsOnOpening = $0; phone.tick += 1 }))
+                        .accessibilityIdentifier("sendonopening")
                 } footer: {
-                    Text("Copy Across asks to paste, because it reads the clipboard itself. Paste is Apple's own button: it sends without asking.")
+                    Text("Copy something in any app, then open ClipBridge: it goes to your computers. Large files go when you paste them there.")
                 }
                 Section("Your machines") {
                     if !phone.paired { Text("None yet").foregroundStyle(.secondary) }
@@ -71,7 +113,7 @@ struct MainPage: View {
                         Text("In Settings, Accessibility, Touch, Back Tap, Double Tap, pick Copy Across. Copy something on the computer, tap the back of the phone twice in another app, and paste. A Copy Across shortcut on the Home Screen works too.")
                     }
                     Text("The first time you send, iOS asks: Allow Paste. To stop it asking: Settings, Apps, \(Phone.appName), Paste from Other Apps, Allow.")
-                    if Phone.hasActionButton { Text("For photos too, make a shortcut and put that on the button: Get Current App. If its Name is Camera: Get Latest Photos (1), Send Photo. Otherwise: Copy Across. Then in Camera, take the photo and hold the button.") }
+                    if Phone.hasActionButton { Text("For photos too, make a shortcut and put that on the button: Get Current App. If its Name is Camera: Get Latest Photos (1), Send to ClipBridge. Otherwise: Copy Across. Then in Camera, take the photo and hold the button.") }
                     Text("If that fails, make a shortcut: Get Clipboard, Copy Across Text, Copy to Clipboard. Use that one instead.")
                 }
                 if #available(iOS 18.0, *) {
@@ -114,53 +156,145 @@ struct MainPage: View {
 }
 
 struct PairPage: View {
+    enum Page: Equatable { case looking, confirming(String), paired(String), failed(String) }
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var phone = Phone.shared
+    @State private var page = Page.looking
     @State private var code = ""
     @State private var address = ""
+    @State private var useCode = false
     @State private var state = ""
     @State private var number: (peer: String, sas: String, answer: (Bool) -> Void)?
+    @State private var sure = false                 // They Match works 2 seconds after the number shows
     @State private var tracker = Hold.Tracker()
     @State private var pressed: Int?
     @State private var busy = false
     @State private var refused = false              // They Don't was pressed here
+    @State private var ready = 0
+    @State private var before = 0                   // copies that had arrived when the pairing was made
+    private let look = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
 
     var body: some View {
         NavigationStack {
-            Form {
-                if let n = number {
-                    Section("Does \(n.peer) show the same number?") {
-                        Text(n.sas).font(.system(size: 44, weight: .bold, design: .monospaced)).frame(maxWidth: .infinity).accessibilityIdentifier("number")
-                        Button("They Match") { n.answer(true); number = nil }.accessibilityIdentifier("match")
-                        Button("They Don't", role: .destructive) { refused = true; n.answer(false); number = nil }.accessibilityIdentifier("nomatch")
-                    }
+            Group {
+                switch page {
+                case .paired(let who): success(who)
+                case .failed(let why): failure(why)
+                default: form
                 }
+            }
+            .navigationTitle("Pair")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { if case .paired = page {} else { Button("Done") { dismiss() } } }
+            .onAppear {
+                phone.pairing = true
+                phone.startBluetooth(); phone.engine.openHold()
+                phone.lookAround { phone.engine.hold != nil }
+            }
+            .onDisappear {
+                phone.pairing = false
+                phone.engine.closeHold(); number?.answer(false)
+                if case .paired = page { phone.allowNotices() }         // iOS's question comes after this page, not over it
+            }
+            .onReceive(look) { _ in
+                ready = phone.engine.holdReady().count
+                if phone.engine.holdIdle, !busy, number == nil, page == .looking { dismiss() }
+            }
+        }
+        .tint(.green)
+    }
+
+    private var form: some View {
+        Form {
+            if let n = number {
+                Section("\(n.peer) must show this same number now") {
+                    Text(n.sas).font(.system(size: 44, weight: .bold, design: .monospaced)).frame(maxWidth: .infinity).accessibilityIdentifier("number")
+                    let note = phone.engine.holdNote()
+                    if !note.isEmpty { Text(note) }
+                    Button("They Match") { page = .confirming(n.peer); n.answer(true); number = nil }.disabled(!sure).accessibilityIdentifier("match")
+                    Button("They Don't", role: .destructive) { refused = true; n.answer(false); number = nil }.accessibilityIdentifier("nomatch")
+                }
+            } else if case .confirming(let who) = page {
+                Section { HStack(spacing: 12) { ProgressView(); Text("Waiting for \(who) to confirm…") } }
+            } else {
                 Section {
-                    TextField("Code", text: $code).textInputAutocapitalization(.characters).autocorrectionDisabled().font(.title3.monospaced())
-                        .accessibilityIdentifier("code")
-                    TextField("Address", text: $address).keyboardType(.numbersAndPunctuation).autocorrectionDisabled()
-                        .accessibilityIdentifier("address")
-                    Button("Pair") { join() }.disabled(busy || code.isEmpty).accessibilityIdentifier("join")
-                } header: { Text("Type a code") } footer: {
-                    Text("On the computer: Add a Machine, Show a Code. The address is only needed if the computer isn't found, for example 192.168.1.20.")
-                }
+                    RadarView(pairing: true).frame(height: 230).listRowInsets(EdgeInsets())
+                    Text(ready == 0 ? "Looking for your computer…" : ready == 1 ? "1 machine is ready" : "\(ready) machines are ready. Only the one you press together with counts.")
+                        .font(.headline).accessibilityIdentifier("ready")
+                } header: { Text("Open Pair on the computer too") }
                 Section {
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 5), spacing: 8) {
                         ForEach(1...10, id: \.self) { i in key(i) }
                     }
-                } header: { Text("Or hold one key") } footer: {
-                    Text("Open Pair on the computer. Hold the same number on both for a second or two and let go together. Works over Bluetooth.")
+                    if !state.isEmpty && !useCode { Text(state).accessibilityIdentifier("pairstate") }
+                } footer: {
+                    Text("Press the same number on both at the same moment. Hold a second or two, then let go together. On the computer, use the top row of numbers.")
                 }
-                if !state.isEmpty { Text(state).accessibilityIdentifier("pairstate") }
             }
-            .navigationTitle("Pair")
-            .toolbar { Button("Done") { dismiss() } }
-            .onAppear {
-                phone.startBluetooth(); phone.engine.openHold()
-                phone.lookAround { phone.engine.hold != nil }
+            if number == nil, page == .looking {
+                Section {
+                    Button(useCode ? "Hide the code" : "Use a code instead") { useCode.toggle() }.accessibilityIdentifier("usecode")
+                    if useCode {
+                        TextField("Code", text: $code).textInputAutocapitalization(.characters).autocorrectionDisabled().font(.title3.monospaced())
+                            .accessibilityIdentifier("code")
+                        TextField("Address", text: $address).keyboardType(.numbersAndPunctuation).autocorrectionDisabled()
+                            .accessibilityIdentifier("address")
+                        Button("Pair") { join() }.disabled(busy || code.isEmpty).accessibilityIdentifier("join")
+                        if !state.isEmpty { Text(state).accessibilityIdentifier("pairstate") }
+                    }
+                } footer: {
+                    if useCode { Text("On the computer: Pair, Show a Code. The address is only needed if the computer isn't found, for example 192.168.1.20.") }
+                }
             }
-            .onDisappear { phone.engine.closeHold(); number?.answer(false) }
         }
+    }
+
+    // MARK: how it ended
+    private func success(_ who: String) -> some View {
+        let others = phone.engine.members().map { strv($0["name"]) }.filter { $0 != who }
+        return VStack(spacing: 18) {
+            Spacer()
+            Image(systemName: "checkmark.circle.fill").font(.system(size: 88)).foregroundStyle(.green)
+            Text("Paired with \(who)").font(.title.bold()).multilineTextAlignment(.center).accessibilityIdentifier("paired")
+            if !others.isEmpty { Text("Also in the group: \(others.joined(separator: ", "))").foregroundStyle(.secondary).multilineTextAlignment(.center) }
+            if phone.arrivals > before {
+                Label("It works. Got a copy from \(phone.arrived?.who ?? phone.offered?.from ?? who).", systemImage: "paperclip").foregroundStyle(.green).accessibilityIdentifier("works")
+            } else { Text("Try it: copy something on \(who).") }
+            Spacer()
+            Button { dismiss() } label: { Text("Done").frame(maxWidth: .infinity) }.buttonStyle(.borderedProminent).controlSize(.large).accessibilityIdentifier("Done")
+            Button("Pair Another") { start() }
+        }
+        .padding(24)
+    }
+
+    private func failure(_ why: String) -> some View {
+        VStack(spacing: 18) {
+            Spacer()
+            Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 72)).foregroundStyle(.orange)
+            Text("Not paired").font(.title.bold())
+            Text(why).multilineTextAlignment(.center).accessibilityIdentifier("pairstate")
+            Spacer()
+            Button { start() } label: { Text("Try Again").frame(maxWidth: .infinity) }.buttonStyle(.borderedProminent).controlSize(.large).tint(.orange).accessibilityIdentifier("again")
+        }
+        .padding(24)
+    }
+
+    private func start() {
+        page = .looking; state = ""; code = ""; number = nil
+        if phone.engine.hold == nil { phone.engine.openHold(); phone.lookAround { phone.engine.hold != nil } }
+    }
+
+    private func finished(_ who: String) {
+        phone.countAsSeen()                         // what was copied before isn't sent by the next opening
+        before = phone.arrivals
+        page = .paired(who); state = ""
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        phone.engine.callMembers()
+    }
+
+    private func failed(_ why: String) {
+        page = .failed(refused ? "Not paired, because the numbers were different. That is what the check is for. Start again on both, and pair only if they are the same." : why)
+        UINotificationFeedbackGenerator().notificationOccurred(.warning)
     }
 
     /// The top row of a computer's keyboard: 1 to 9, then 0. Scan codes 2 to 11.
@@ -177,34 +311,36 @@ struct PairPage: View {
             })
     }
 
-    private static let refusal = "Not paired, because the numbers were different. That is what the check is for. Start again on both, and pair only if they are the same."
-
     private func held(_ keys: [Int], _ ms: Int) {
-        state = "Looking for the other machine…"; refused = false
+        state = "Checking…"; refused = false
         phone.engine.holdRelease(keys: keys, ms: ms, ask: { peer, sas, respond in show(peer, sas, respond) }) { result, why in
             DispatchQueue.main.async {
                 number = nil
-                if result == "paired" { finished(why) } else { state = refused ? Self.refusal : why; if result == "closed" { phone.engine.openHold() } }
+                switch result {
+                case "paired": finished(why)
+                case "closed": failed(why)
+                default: page = .looking; state = why           // the keys missed each other: press again
+                }
             }
         }
     }
 
     private func show(_ peer: [String: Any], _ sas: String, _ respond: @escaping (Bool) -> Void) {
-        DispatchQueue.main.async { number = (strv(peer["name"]), sas, respond); state = "" }
-    }
-
-    private func finished(_ names: String) {
-        state = "Paired with \(names)"
-        phone.allowNotices()
-        phone.engine.callMembers()
+        DispatchQueue.main.async {
+            number = (strv(peer["name"]), sas, respond); state = ""; sure = false
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { sure = true }
+        }
     }
 
     private func join() {
         busy = true; state = "Looking for the computer…"; refused = false
         let c = code, a = address.trimmingCharacters(in: .whitespaces), e = phone.engine
+        let had = Set(e.members().map { strv($0["id"]) })
+        var with = ""
         let confirm: (String, [String: Any]) -> Bool = { sas, peer in
             let sem = DispatchSemaphore(value: 0)
             var yes = false
+            with = strv(peer["name"])
             show(peer, sas) { yes = $0; sem.signal() }
             _ = sem.wait(timeout: .now() + Hold.confirmSecs)
             return yes
@@ -222,9 +358,9 @@ struct PairPage: View {
             DispatchQueue.main.async {
                 busy = false; number = nil
                 switch result {
-                case "ok": finished(e.members().map { strv($0["name"]) }.joined(separator: ", ")); code = ""
-                case "failed": code = ""; state = refused ? Self.refusal : "Not paired. Check the code, and that both sides said the numbers match."
-                default: state = "The computer wasn't found. Check that it is showing its code, or type its address."
+                case "ok": finished(with.isEmpty ? e.members().first { !had.contains(strv($0["id"])) }.map { strv($0["name"]) } ?? "your computer" : with)
+                case "failed": failed("Not paired. Check the code, and that both sides said the numbers match.")
+                default: page = .looking; state = "The computer wasn't found. Check that it is showing its code, or type its address."
                 }
             }
         }

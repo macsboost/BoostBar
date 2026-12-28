@@ -3,7 +3,7 @@
 //   Copy Across            reads and writes the clipboard itself, in the background
 //   Copy Across Text       Shortcuts reads the clipboard, hands it over, and writes back what this returns
 //   Copy Across Picture    the same for a picture
-//   Send Photo             sends a picture handed to it: for the button held in the Camera app
+//   Send to ClipBridge     sends what is handed to it: text, a link, a picture, a file. Also for the button in the Camera app
 //   Open and Copy Across   opens the app and does it there: the way that is left if the others fail
 import AppIntents
 import Foundation
@@ -76,16 +76,21 @@ struct CopyAcrossPicture: AppIntent {
     }
 }
 
-struct SendPhoto: AppIntent {
-    static var title: LocalizedStringResource = "Send Photo"
-    static var description = IntentDescription("Sends a photo to your computers' clipboards. In a shortcut: Get Latest Photos, then this.")
+struct SendToClipBridge: AppIntent {
+    static var title: LocalizedStringResource = "Send to ClipBridge"
+    static var description = IntentDescription("Sends text, a link, a picture or a file to your computers' clipboards. For photos, in a shortcut: Get Latest Photos, then this.")
     static var openAppWhenRun = false
-    @Parameter(title: "Photo", supportedTypeIdentifiers: ["public.image"]) var photo: IntentFile
+    @Parameter(title: "Content", supportedTypeIdentifiers: ["public.image", "public.plain-text", "public.url", "public.data"]) var content: IntentFile
 
-    static var parameterSummary: some ParameterSummary { Summary("Send \(\.$photo) to your computers") }
+    static var parameterSummary: some ParameterSummary { Summary("Send \(\.$content) to your computers") }
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
-        let r = await Phone.shared.sendPhoto(Phone.picture(photo.data), route: "through Shortcuts")
+        let t = content.type ?? UTType(filenameExtension: (content.filename as NSString).pathExtension) ?? .data
+        var clip = PhoneClip.nothing
+        if t.conforms(to: .image) { clip = Phone.picture(content.data) }
+        else if t.conforms(to: .plainText) || t.conforms(to: .url) { clip = .text(String(decoding: content.data, as: UTF8.self)) }
+        else if let u = PhoneFiles.keep(content.data, name: content.filename) { clip = .files([u]) }
+        let r = await Phone.shared.sendThis(clip, route: "through Shortcuts")
         return .result(dialog: "\(r.message)")
     }
 }

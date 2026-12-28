@@ -354,10 +354,25 @@ final class Lan: Transport {
 
     #if os(iOS)
     private var askedAt: TimeInterval = 0
+    private var pairingAt: [String: TimeInterval] = [:]      // addresses that said they are on their pairing page
     /// An iPhone app may neither send nor hear broadcasts without a permission Apple gives app by app, but it may send
     /// to one address at a time. So the beacon goes to each address next to ours (at most the 254 that share its first
     /// three numbers), and every ClipBridge there answers straight back (PROTOCOL.md section 3, answer straight back).
     /// About 5 KB, spread over a second, and at most once in 10 s: used only while a machine is being looked for.
+    /// The pairing page: a machine that answered from its own is asked again every 2 s, or it would leave the radar
+    /// after 5 (it answers at most once in 2 s, and the addresses around are asked only every 10).
+    func askAgain() {
+        lock.lock()
+        let fd = udp, ok = isOpen && fd >= 0
+        let ips = pairingAt.filter { now() - $0.value < 9 }.map { $0.key }
+        lock.unlock()
+        guard ok else { return }
+        for ip in ips.prefix(32) where !ip.contains(":") {
+            var to = Lan.v4(ip)
+            for k in packets() { send(fd, k, &to) }
+        }
+    }
+
     func askAround() {
         let pkts = packets()
         lock.lock()
@@ -417,6 +432,9 @@ final class Lan: Transport {
             let typ = buf[4], tag = Data(buf[5..<13]), inst = Data(buf[15..<19])
             let port = UInt16(buf[13]) << 8 | UInt16(buf[14])
             answer(fd, from, ip)
+            #if os(iOS)
+            if typ != 1 { lock.lock(); pairingAt[ip] = now(); lock.unlock() }
+            #endif
             if typ == 3 {
                 // The self-test's machines listen on ::1 only, but their beacons come from this device's other addresses too.
                 if loopbackOnly && !["127.0.0.1", "::1"].contains(NetAddr.bare(ip)) { continue }

@@ -26,7 +26,7 @@ Free for noncommercial use; see [NOTICE.md](NOTICE.md).
 |---|---|
 | Copy Across | the app, in the background |
 | Copy Across Text, Copy Across Picture | Shortcuts: Get Clipboard, the action, Copy to Clipboard |
-| Send Photo | nobody: a shortcut hands it the newest photo |
+| Send to ClipBridge | nobody: a shortcut hands it a photo, text, a link or a file. Also an action in the share sheet |
 | Open and Copy Across | the app, opened for it: what is left if the others fail |
 
 The log in the app says for each what iOS let through, and how long it took.
@@ -34,7 +34,7 @@ The log in the app says for each what iOS let through, and how long it took.
 ## The button in the Camera app
 A shortcut for the Action button, made by hand once (iOS 18.2 or later). Not tried on a phone yet:
 1. Get Current App.
-2. If the app's Name is Camera: Get Latest Photos (1), then Send Photo.
+2. If the app's Name is Camera: Get Latest Photos (1), then Send to ClipBridge.
 3. Otherwise: Copy Across.
 
 Take the photo with Camera Control or a volume button, then hold the Action button.

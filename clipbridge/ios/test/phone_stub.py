@@ -175,6 +175,9 @@ class Stub(NullUI):
             if self.pb is None: return {"kind": "nothing"}
             return {"kind": "text", "text": self.pb[1]} if self.pb[0] == "text" else {"kind": "picture", "sha": hashlib.sha256(self.pb[1]).hexdigest()}
         elif d == "press": return self.press(m.get("choice"))
+        elif d == "opened":
+            self.open()
+            return self.press(m.get("choice")) if self.pb is not None and self.seen_count != self.count else {"way": "nothing", "asked": False, "message": ""}
         elif d == "photo": return self.press(None, base64.b64decode(m["data"]))
         elif d == "look": return self.look()
         elif d == "tap": return self.tap(m["green"])

@@ -17,6 +17,7 @@ func human(_ n: Double) -> String {
 enum PhoneClip {
     case text(String)
     case picture(Data, mime: String, width: Int, height: Int)
+    case files([URL])               // on this phone's disk, in a folder of ClipBridge's own
     case other(String)              // something this test app doesn't carry: says what
     case locked                     // something is there, and iOS doesn't let this app read it from the background
     case nothing
@@ -26,6 +27,7 @@ enum PhoneClip {
         switch self {
         case .text(let s): return "t:" + C.hex(C.sha256(Data(s.utf8)))
         case .picture(let d, _, _, _): return "p:" + C.hex(C.sha256(d))
+        case .files(let u): return "f:" + u.map { "\($0.lastPathComponent)/\(PhoneFiles.size([$0]))" }.sorted().joined(separator: ":")
         default: return nil
         }
     }
@@ -54,6 +56,7 @@ enum PhoneClip {
         switch self {
         case .text(let s): return "text, \(s.count) characters"
         case .picture(let d, let m, let w, let h): return "picture, \(w) x \(h), \(m), \(d.count) bytes"
+        case .files(let u): return "\(u.count) file\(u.count == 1 ? "" : "s"), \(sizeText(PhoneFiles.size(u)))"
         case .other(let s): return s
         case .locked: return "something iOS doesn't let the app read here"
         case .nothing: return "nothing"
@@ -82,6 +85,15 @@ final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUser
     @Published var lines: [String] = []             // the log, for the page
     @Published var lastResult = ""
     @Published var tick = 0                         // moves when members or links change
+    @Published var arrived: CopyPreview?            // the last copy from another machine, shown for 2 minutes
+    @Published var arrivals = 0
+    @Published var offered: Offered?                // files a computer has for this phone, fetched when Get Files is pressed
+    @Published var ready: (title: String, at: Date)?        // large files of this phone's, sent when pasted on a computer
+    @Published var refused: Int?                    // the clipboard's change count the person said Don't Allow for
+    var fromNotice = false                          // opened from "Copy from Office PC": that only gets
+    var pairing = false                             // the pairing page is open
+    var lastSent = false                            // opening the app just sent something
+    var driven = false                              // the random person's test works the app: it says when it is opened
 
     static let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0"
 
@@ -89,7 +101,7 @@ final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUser
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("ClipBridge")
         if ProcessInfo.processInfo.arguments.contains("--fresh") {      // the tests start from nothing
             try? FileManager.default.removeItem(at: dir)
-            for k in ["seenKey", "seenLook", "seenCount", "handled"] { UserDefaults.standard.removeObject(forKey: k) }
+            for k in ["seenKey", "seenLook", "seenCount", "handled", "boot", "seenSent"] { UserDefaults.standard.removeObject(forKey: k) }
             Paperclip.clear()
         }
         engine = Engine(store: Store(dir: dir, name: UIDevice.current.name, platform: "ios"), clip: nil, ui: nil)
@@ -103,6 +115,10 @@ final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUser
         UNUserNotificationCenter.current().delegate = self
         note("started", "ClipBridge \(Phone.version), iOS \(UIDevice.current.systemVersion), \(Phone.model)")
         takePaperclipLog()
+        PhoneFiles.clean()
+        // What was on the clipboard at the first start, or before the phone was restarted, isn't sent by opening the app.
+        let boot = Phone.bootTime, last = kept.double(forKey: "boot")
+        if abs(boot - last) > 60 { kept.set(boot, forKey: "boot"); countAsSeen() }
         if paired && CBManager.authorization == .allowedAlways { startBluetooth() }
     }
 
@@ -124,6 +140,11 @@ final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUser
     private func trimLog(_ u: URL) {
         let n = ((try? FileManager.default.attributesOfItem(atPath: u.path))?[.size] as? Int) ?? 0
         if n > 2_000_000 { try? FileManager.default.removeItem(at: u) }
+    }
+
+    private static var bootTime: TimeInterval {
+        var t = timeval(), n = MemoryLayout<timeval>.size, mib: [Int32] = [CTL_KERN, KERN_BOOTTIME]
+        return sysctl(&mib, 2, &t, &n, nil, 0) == 0 ? TimeInterval(t.tv_sec) : 0
     }
 
     var paired: Bool { !engine.members().isEmpty }
@@ -161,6 +182,7 @@ final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUser
                     guard self.engine.members().contains(where: { !self.engine.hasSession(strv($0["id"])) }) else { return }
                     if Int(now()) % 4 == 0 { self.engine.callMembers() }
                 }
+                if always != nil && Int(now()) % 2 == 0 { l.askAgain() }
                 if now() >= next { l.askAround(); next = now() + gap; if always == nil { gap = min(120, gap * 3) } }
             }
         }
@@ -188,6 +210,11 @@ final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUser
                 let lan = ((addrs[strv(m["id"])] as? [String: Any])?["lan"] as? [String]) ?? []
                 return .init(id: strv(m["id"]), name: strv(m["name"]), signPub: pub, addresses: Array(lan.filter { !$0.hasPrefix("[") }.prefix(3) + lan.filter { $0.hasPrefix("[") }.prefix(1)))
             })
+            var g = engine.group ?? [:]
+            g.removeValue(forKey: "ctr")            // it moves with every copy, and is kept apart
+            let state: [String: Any] = ["group": g, "addrs": addrs, "name": strv(me["name"]), "added": intv(me["added"])]
+            k?.agree = engine.store.agree.raw
+            k?.state = (try? JSONSerialization.data(withJSONObject: state, options: [.sortedKeys])) ?? Data()
         }
         let n = engine.newest
         lock.lock(); defer { lock.unlock() }
@@ -264,10 +291,16 @@ final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUser
         lock.lock(); inFront = true; lock.unlock()
         beat()
         takePaperclipLog()
+        if engine.activeTransfer() == nil { PhoneFiles.clean() }
         wake("the app is on screen")
         lookAround()
         if let i = incoming() { offer(i, "the app was opened") }    // arrived over Bluetooth while it was closed
         tellPaperclip()
+        for (u, kind) in Shared.inbox() {           // large files from the share sheet, which can't stay open for them
+            if kind == "files", let urls = try? FileManager.default.contentsOfDirectory(at: u, includingPropertiesForKeys: nil), !urls.isEmpty {
+                Task { _ = await self.sendThis(.files(urls), route: "the share sheet"); }
+            }
+        }
     }
 
     func leftFront() {
@@ -339,6 +372,27 @@ final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUser
         kept.set(onMain { UIPasteboard.general.changeCount }, forKey: "seenCount")
     }
 
+    /// Whatever is on the clipboard now doesn't count as new for opening the app. (Copy Across still sends it.)
+    func countAsSeen() { kept.set(onMain { UIPasteboard.general.changeCount }, forKey: "seenCount") }
+
+    /// The kind of thing copied on the phone and not sent yet. iOS tells this without a question.
+    var newKind: String? {
+        guard touched() else { return nil }
+        let pb = UIPasteboard.general
+        return pb.hasImages ? (pb.numberOfItems > 1 ? "pictures" : "a new picture") : pb.hasURLs && !pb.hasStrings ? "a new link" : pb.hasStrings ? "new text" : "something new"
+    }
+
+    var sendsOnOpening: Bool {
+        get { kept.object(forKey: "sendOnOpening") as? Bool ?? true }
+        set { kept.set(newValue, forKey: "sendOnOpening") }
+    }
+
+    /// Whether opening the app has something of the phone's to send.
+    func openingSends() -> Bool {
+        lock.lock(); let ok = inFront && busy == 0; lock.unlock()
+        return ok && paired && sendsOnOpening && !pairing && touched() && refused != UIPasteboard.general.changeCount
+    }
+
     /// Why nothing was done, in words that help: "Nothing new to copy" alone looked like a fault when there was a copy.
     func whyNothing(_ mine: PhoneClip) -> String {
         if mine.key != nil { return "Nothing new to copy: this phone's copy already went across. Copy it again to send it again." }
@@ -373,20 +427,57 @@ final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUser
     func willWrite(_ meta: [String: Any], from: String) {
         coming = (strv(meta["id"]), strv(meta["origin"]), Double(intv(meta["ts"])) / 1000, from)
     }
-    func writeText(_ s: String) { arrived(.text(s)) }
-    func writeRich(_ r: RichText) { arrived(.text(r.text)) }
+    func writeText(_ s: String) { came(.text(s)) }
+    func writeRich(_ r: RichText) { came(.text(r.text)) }
     func writeImage(_ data: Data, mime: String) {
         let (w, h) = Phone.pixels(data)
-        arrived(.picture(data, mime: mime, width: w, height: h))
+        came(.picture(data, mime: mime, width: w, height: h), CopyPreview.picture(data, width: w, height: h, who: ""))
     }
-    func writeFiles(_ bundle: Data) { arrived(.other("files, which this test app doesn't take yet")) }
-    func writeOffer(_ meta: [String: Any], _ manifest: Data) { arrived(.other("files, which this test app doesn't take yet")) }
 
-    private func arrived(_ clip: PhoneClip) {
-        guard let c = coming else { return }
+    /// Files up to 8 MB in all are here already. Without a folder among them they are a copy like any other; folders
+    /// can't go on an iPhone's clipboard, so those are offered with the question where they should go.
+    func writeFiles(_ bundle: Data) {
+        guard let u = unpackBundle(bundle), let dir = PhoneFiles.folder("Received") else { return }
+        let tops = placeBundle(dir, u.files, u.dirs).tops
+        let facts = FileFacts(u.files.map { ($0.name, $0.data.count, $0.mtime) }, dirs: u.dirs)
+        let p = CopyPreview(.files(facts), who: "")
+        if let i = facts.firstPicture { p.image = CopyPreview.thumb(u.files[i].data) }
+        if facts.folders == 0 { came(.files(tops), p); return }
+        guard let c = fresh() else { return }
+        p.who = c.from
+        offer(Offered(id: c.id, from: c.from, origin: c.origin, preview: p, dir: dir, urls: tops))
+    }
+
+    /// Larger files: only their names, sizes and dates came. Nothing is fetched before Get Files.
+    func writeOffer(_ meta: [String: Any], _ manifest: Data) {
+        guard let c = fresh(), let man = parseManifest(manifest) else { return }
+        let p = CopyPreview(.files(FileFacts(man.files.map { ($0.name, $0.size, $0.mtime) }, dirs: man.dirs)), who: c.from)
+        p.here = false; p.origin = c.origin; p.meta = meta; p.manifest = manifest
+        offer(Offered(id: c.id, from: c.from, origin: c.origin, preview: p, dir: nil, urls: []))
+    }
+
+    private func offer(_ o: Offered) {
+        lock.lock(); incomingNow = nil; let front = inFront; lock.unlock()
+        note("offered", "\(o.title), from \(o.from)")
+        tellPaperclip()
+        DispatchQueue.main.async { self.offered = o; self.arrived = nil; self.arrivals += 1 }
+        if !front { banner("Files from \(o.from)", "Open \(Phone.appName) to get them.") }
+    }
+
+    /// Whose copy is being handed over; nil for this phone's own, or one already used, which a machine sends again after
+    /// a restart.
+    private func fresh() -> (id: String, origin: String, ts: TimeInterval, from: String)? {
+        guard let c = coming else { return nil }
         coming = nil
-        // After a restart a machine sends its newest copy again: this phone's own, or one already used.
-        if c.origin == engine.meId || c.id == kept.string(forKey: "handled") { return }
+        return c.origin == engine.meId || c.id == kept.string(forKey: "handled") ? nil : c
+    }
+
+    private func came(_ clip: PhoneClip, _ p: CopyPreview? = nil) {
+        guard let c = fresh() else { return }
+        var look = p
+        if look == nil, case .text(let s) = clip { look = CopyPreview(.text(TextFacts(s)), who: "") }
+        look?.who = c.from
+        DispatchQueue.main.async { self.arrived = look; self.arrivals += 1; if self.offered?.state == .waiting { self.offered = nil } }
         let i = OtherCopy(id: c.id, origin: c.origin, from: c.from, at: c.ts, clip: clip)
         lock.lock(); incomingNow = i; let front = inFront, acting = busy > 0; lock.unlock()
         note("arrived", "\(clip.words), from \(c.from), copied \(String(format: "%.1f", now() - c.ts)) s ago")
@@ -423,6 +514,7 @@ final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUser
             switch clip {
             case .text(let s): pb.string = s
             case .picture(let d, let mime, _, _): pb.setData(d, forPasteboardType: ["image/png": "public.png", "image/gif": "com.compuserve.gif"][mime] ?? "public.jpeg")
+            case .files(let u): pb.setItems(PhoneFiles.items(u))
             default: return false
             }
             let after = pb.changeCount, ok = after != before
@@ -438,7 +530,12 @@ final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUser
         let pb = UIPasteboard.general
         let count = pb.changeCount, strings = pb.hasStrings, images = pb.hasImages
         var got = PhoneClip.nothing
-        if strings { if let s = pb.string, !s.isEmpty { got = .text(s) } }
+        // Several things, or one that is neither text nor a picture, are files.
+        if count > 0, (images && pb.numberOfItems > 1) || (!strings && !images && !pb.hasURLs && pb.numberOfItems > 0) {
+            let u = PhoneFiles.fromClipboard()
+            if !u.isEmpty { got = .files(u) }
+        }
+        if case .nothing = got, strings { if let s = pb.string, !s.isEmpty { got = .text(s) } }
         if case .nothing = got, images {
             for (t, m) in [("public.png", "image/png"), ("public.jpeg", "image/jpeg")] {
                 if let d = pb.data(forPasteboardType: t) { let (w, h) = Phone.pixels(d); got = .picture(d, mime: m, width: w, height: h); break }
@@ -565,6 +662,7 @@ final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUser
             switch clip {
             case .text(let s): engine.clipboardChanged(s, source: "this machine")
             case .picture(let d, let m, let w, let h): engine.clipboardImage(d, mime: m, width: w, height: h, source: "this machine")
+            case .files(let u): engine.clipboardPaths(u, source: "this machine")
             default: engine.clipboardChanged(nil)
             }
         }
@@ -604,7 +702,14 @@ final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUser
 
     // MARK: EngineUI
     func stateChanged() { spawn { self.tellPaperclip() }; DispatchQueue.main.async { self.tick += 1 } }
-    func transfer(_ t: Transfer) { if t.direction == "send" { lock.lock(); sends[t.id] = t; lock.unlock() } }
+    func transfer(_ t: Transfer) {
+        DispatchQueue.main.async { self.tick += 1 }
+        if t.direction == "send" { lock.lock(); sends[t.id] = t; lock.unlock() }
+    }
+    func userNotificationCenter(_ c: UNUserNotificationCenter, didReceive r: UNNotificationResponse, withCompletionHandler done: @escaping () -> Void) {
+        fromNotice = true
+        done()
+    }
     func joinRequest(peer: [String: Any], sas: String, respond: @escaping (Bool) -> Void) { respond(false) }   // the phone shows no codes
     func removedFromGroup() { show("Another machine took this phone out of the group.") }
     func log(_ line: [String: Any]) {

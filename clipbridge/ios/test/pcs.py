@@ -81,6 +81,14 @@ class PC:
         self.clip.value = ("picture", hashlib.sha256(data).hexdigest())
         self.engine.clipboard_image(data, "image/png", *png_size(data))
 
+    def copy_file(self, name, size, folder):
+        """A file of this size, copied in the file manager. Over 8 MB only its name and size go to the phone."""
+        p = os.path.join(folder, name)
+        with open(p, "wb") as f: f.write(os.urandom(1024) * (size // 1024))
+        self.engine.local_change_started()
+        self.clip.value = ("files", size)
+        self.engine.clipboard_paths([p])
+
     def paste(self): return self.clip.value
 
     # what happens to a machine

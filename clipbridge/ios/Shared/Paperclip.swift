@@ -19,6 +19,8 @@ enum Paperclip {
     struct Known: Codable, Equatable {
         struct Machine: Codable, Equatable { let id: String, name: String, signPub: Data, addresses: [String] }
         let me: String, sign: Data, secret: Data, machines: [Machine]
+        // for Send to ClipBridge in the share sheet, which links as this phone does: its other key, and what the store keeps
+        var agree = Data(), state = Data()
     }
 
     private static var item: [String: Any] {
@@ -135,8 +137,8 @@ enum Paperclip {
                 answered = true
                 end = min(end, now() + 0.25)        // the offer is sent by a thread of its own, just before or after this
             case "start":
-                // (this test app doesn't take files yet)
-                guard ["text", "rich", "image"].contains(strv(m["kind"])), strv(m["origin"]) != k.me else { return nil }
+                // (larger files are fetched in the app only)
+                guard ["text", "rich", "image", "files"].contains(strv(m["kind"])), strv(m["origin"]) != k.me else { return nil }
                 let from = k.machines.first { $0.id == strv(m["origin"]) } ?? k.machines.first { $0.id == s.peerId }
                 let w = WaitingCopy(id: strv(m["id"]), origin: strv(m["origin"]), from: from?.name ?? "a computer", at: Double(intv(m["ts"])) / 1000)
                 return good(w) ? w : nil

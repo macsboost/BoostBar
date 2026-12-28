@@ -57,15 +57,27 @@ final class OnScreenTests: XCTestCase {
         app.launchArguments = ["--fresh"]
         app.launch()
         allow()
-        let there = app.buttons["pair"].waitForExistence(timeout: 20); shot("1 first start", tree: app)
+        var there = app.buttons["pair"].waitForExistence(timeout: 20)
+        if !there { app.swipeUp(); there = app.buttons["pair"].waitForExistence(timeout: 5) }
+        shot("1 first start", tree: app)
         XCTAssertTrue(there, "the first page")
         XCTAssertFalse(app.buttons["across"].isEnabled, "nothing to copy to before pairing")
         // a wrong number is refused, then the right one is confirmed
         for right in [false, true] {
             for _ in 0..<3 {
                 if app.textFields["code"].waitForExistence(timeout: right ? 1 : 0.1) { break }
-                app.buttons["pair"].tap(); allow(1)
-                if app.textFields["code"].waitForExistence(timeout: 10) { break }
+                if app.buttons["again"].exists { app.buttons["again"].tap() } else if !app.buttons["usecode"].exists {
+                    app.buttons["pair"].tap(); allow(1)
+                    XCTAssertTrue(app.buttons["key5"].waitForExistence(timeout: 10) || app.staticTexts["key5"].exists, "the number keys")
+                    XCTAssertTrue(app.descendants(matching: .any)["radar"].firstMatch.exists, "the radar")
+                    shot("1a the pairing page, its radar and keys", tree: app)
+                }
+                for _ in 0..<3 where !app.textFields["code"].exists {
+                    if !app.buttons["usecode"].isHittable { app.swipeUp() }
+                    if app.textFields["code"].exists { break }
+                    app.buttons["usecode"].tap(); _ = app.textFields["code"].waitForExistence(timeout: 2)
+                }
+                if app.textFields["code"].waitForExistence(timeout: 5) { break }
             }
             shot("1b the pairing page")
             let code = ask("/code").split(separator: " ").map(String.init)
@@ -73,25 +85,32 @@ final class OnScreenTests: XCTestCase {
             let a = app.textFields["address"]
             if (a.value as? String)?.contains(":") != true { type(code[1], a) }
             shot("2 the code is typed")
+            if !app.buttons["join"].isHittable { app.swipeUp() }
             app.buttons["join"].tap()
             allow(1)
             XCTAssertTrue(app.staticTexts["number"].waitForExistence(timeout: 15), text("pairstate"))
             XCTAssertEqual(text("number"), ask("/number"), "the two numbers"); shot("3 the number")
-            if right { app.buttons["match"].tap(); _ = ask("/yes") } else {
+            XCTAssertTrue(until(6) { self.app.buttons["match"].isEnabled }, "They Match comes on after 2 seconds")
+            if right { app.buttons["match"].tap(); shot("3b waiting for the other side"); _ = ask("/yes") } else {
                 app.buttons["nomatch"].tap(); _ = ask("/no")
                 XCTAssertTrue(until { self.text("pairstate").contains("Not paired") }, text("pairstate"))
+                shot("3c not paired")
             }
         }
-        XCTAssertTrue(until { self.text("pairstate").hasPrefix("Paired with") }, text("pairstate"))
-        allow(); shot("4 paired")
+        XCTAssertTrue(until { self.text("paired") == "Paired with Office PC" }, "the success page: " + text("pairstate")); shot("4 paired")
+        Thread.sleep(forTimeInterval: 1)
+        _ = ask("/copy", ["pc": "Office PC", "text": "the first copy"])
+        XCTAssertTrue(until { self.app.descendants(matching: .any)["works"].firstMatch.exists }, "the success page says that a copy came"); shot("4b it works")
         app.buttons["Done"].tap()
+        allow()
         XCTAssertTrue(until { self.app.buttons["across"].isEnabled })
 
         // computer to phone: ClipBridge is on screen, so it arrives by itself (the phone's clipboard is empty or known)
         _ = ask("/copy", ["pc": "Office PC", "text": "from the office"])
         let came = until(6) { self.ask("/phone") == "from the office" }
         if !came { app.buttons["across"].tap(); allow(25); if app.buttons["Get from Office PC"].waitForExistence(timeout: 6) { app.buttons["Get from Office PC"].tap() } }
-        XCTAssertTrue(until { self.ask("/phone") == "from the office" }, "the phone has: " + ask("/phone")); shot("5 from the computer")
+        XCTAssertTrue(until { self.ask("/phone") == "from the office" }, "the phone has: " + ask("/phone"))
+        XCTAssertTrue(until { self.text("tag") == "ClipBridge \u{00B7} Office PC" && self.text("preview") == "from the office" }, "the card shows: \(text("preview")), \(text("tag"))"); shot("5 from the computer")
 
         // phone to computer: copied in another app (this test), so iOS asks before ClipBridge may read it
         UIPasteboard.general.string = "from the phone"
@@ -124,6 +143,59 @@ final class OnScreenTests: XCTestCase {
             XCTAssertTrue(until { self.ask("/phone") == want && self.ask("/paste", ["pc": "Office PC"]) == want },
                           "phone: \(ask("/phone")), Office PC: \(ask("/paste", ["pc": "Office PC"]))")
         }
+    }
+
+    /// Large files come when Get Files is pressed, and are asked about once they are here. Opening the app sends a copy.
+    func test4_files() {
+        app.launchArguments = []
+        app.launch(); allow()
+        XCTAssertTrue(until { self.app.buttons["across"].isEnabled }, "not paired: test1 comes first")
+        XCTAssertTrue(until(20) { self.app.staticTexts["Office PC, Wi-Fi"].exists }, "linked")
+
+        // copied in another app, then ClipBridge opened: that is all
+        for (n, words) in ["opened with this", "and with this"].enumerated() {
+            XCUIDevice.shared.press(.home); Thread.sleep(forTimeInterval: 2)
+            UIPasteboard.general.string = words
+            app.activate(); allow(25)
+            XCTAssertTrue(until(25) { self.ask("/paste", ["pc": "Office PC"]) == words }, "Office PC has: " + ask("/paste", ["pc": "Office PC"])); shot("40 opening sent it \(n)")
+        }
+        // opened again with nothing new: nothing goes
+        _ = ask("/copy", ["pc": "Office PC", "text": "the office copies"])
+        XCTAssertTrue(until { self.ask("/phone") == "the office copies" }, "the phone has: " + ask("/phone"))
+        XCUIDevice.shared.press(.home); Thread.sleep(forTimeInterval: 2)
+        app.activate(); Thread.sleep(forTimeInterval: 5)
+        XCTAssertEqual(ask("/paste", ["pc": "Office PC"]), "the office copies")
+
+        _ = ask("/file", ["pc": "Office PC", "name": "Race video.mov", "size": "30000128"])
+        let get = app.buttons["get"]
+        XCTAssertTrue(get.waitForExistence(timeout: 15), "Get Files is there"); shot("41 offered", tree: app)
+        Thread.sleep(forTimeInterval: 3)
+        XCTAssertTrue(get.exists, "nothing is fetched by itself")
+        get.tap()
+        XCTAssertTrue(app.buttons["Clipboard"].waitForExistence(timeout: 90), "it asks once all of it is here"); shot("42 where should it go", tree: app)
+        for b in ["Photos", "Files", "Another App…"] { XCTAssertTrue(app.buttons[b].exists, b) }
+        app.buttons["Clipboard"].tap()
+        XCTAssertTrue(until { self.text("said") == "Ready to paste" }, text("said")); shot("43 on the clipboard")
+    }
+
+    /// Send to ClipBridge, from the share sheet of ClipBridge's own log. Reports: how the sheet looks differs between versions.
+    func test5_share() {
+        continueAfterFailure = true
+        app.launchArguments = []
+        app.launch(); allow()
+        XCTAssertTrue(until { self.app.buttons["across"].isEnabled }, "not paired: test1 comes first")
+        let share = app.buttons["Send the Log"]
+        for _ in 0..<8 where !(share.exists && share.isHittable) { app.swipeUp() }
+        share.tap()
+        Thread.sleep(forTimeInterval: 4); shot("50 the share sheet", tree: app)
+        let mine = app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Send to ClipBridge'")).firstMatch
+        for _ in 0..<5 where !(mine.exists && mine.isHittable) { app.swipeUp() }
+        shot("51 its actions", tree: app)
+        print("GATE Send to ClipBridge is in the share sheet: \(mine.exists)")
+        guard mine.exists else { return }
+        mine.tap()
+        Thread.sleep(forTimeInterval: 3); shot("52 sending"); Thread.sleep(forTimeInterval: 9); shot("53 sent", tree: app)
+        print("GATE Office PC has \(ask("/kind", ["pc": "Office PC"])), after sharing a file")
     }
 
     /// The gate: what iOS lets the actions do while another app is on screen. Reports; it fails only if it can't look.

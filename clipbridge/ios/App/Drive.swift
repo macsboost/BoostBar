@@ -13,6 +13,7 @@ enum Drive {
         let a = ProcessInfo.processInfo.arguments
         guard let i = a.firstIndex(of: "--drive"), i + 1 < a.count, let port = UInt16(a[i + 1]) else { return }
         Phone.shared.slowMachine = true
+        Phone.shared.driven = true
         spawn {
             let fd = socket(AF_INET, SOCK_STREAM, 0)
             var one: Int32 = 1
@@ -79,11 +80,25 @@ enum Drive {
             }
             sem.wait()
             return out
+        case "opened":                              // the person opens ClipBridge, and it sends what was copied; "choice" as above
+            let sem = DispatchSemaphore(value: 0)
+            var out: [String: Any] = [:]
+            p.cameToFront()
+            let sends = DispatchQueue.main.sync { p.openingSends() }
+            if !sends { return ["way": "nothing", "message": "", "asked": false] }
+            Task.detached {
+                var asked = false
+                let r = await p.sendOnOpening { _ in asked = true; return strv(m["choice"]) == "get" }
+                out = ["way": r?.way.rawValue ?? "nothing", "message": r?.message ?? "", "asked": asked]
+                sem.signal()
+            }
+            sem.wait()
+            return out
         case "photo":                               // the person takes a photo and holds the button in the Camera app
             guard let d = C.unb64(strv(m["data"])) else { return ["error": "no picture"] }
             let sem = DispatchSemaphore(value: 0)
             var said = ""
-            Task.detached { said = await p.sendPhoto(Phone.picture(d), route: "the test's button").message; sem.signal() }
+            Task.detached { said = await p.sendThis(Phone.picture(d), route: "the test's button").message; sem.signal() }
             sem.wait()
             return ["message": said]
         case "look":                                // the person opens Control Center and looks at the paperclip

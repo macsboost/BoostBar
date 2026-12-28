@@ -80,6 +80,8 @@ def pcs_server(udid, port):
             pc = pair.get(q.get("pc", ""), office)
             out = "ok"
             if u.path == "/copy": pc.copy_text(q["text"])
+            elif u.path == "/file": pc.copy_file(q["name"], int(q["size"]), tempfile.mkdtemp(prefix="cb-file-"))
+            elif u.path == "/kind": out = (pc.paste() or ("", ""))[0]
             elif u.path == "/paste": out = str((pc.paste() or ("", ""))[1])
             elif u.path == "/code":
                 office.ui.sas = None
@@ -170,6 +172,7 @@ def main():
         if not o.skip_screens:
             pcs_server(udid, 47912)
             for name, label, must in (("test1_pairAndCopyBothWays", "pairing and copying by touch", True), ("test2_gate", "what iOS allows from Shortcuts", False),
+                                      ("test4_files", "files from a computer, and opening the app sends", True), ("test5_share", "Send to ClipBridge in the share sheet", False),
                                       ("test3_controlCenter", "the paperclip in Control Center", False)):
                 bundle = os.path.join(out, name + ".xcresult")
                 again = ""
