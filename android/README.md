@@ -9,7 +9,15 @@ The patterns are the desktop's: `lights/…/Engine.kt` is a line-for-line port o
 `Sources/BoostBar/Lights.swift`, and the self-test checks all nine against the numbers the Mac and Windows builds
 print in the **Holiday Lights Check** workflow.
 
-## What is in this version (0.6.7)
+## What is in this version (0.6.8)
+
+- **Pairing with others about**: hold the same number on both machines at the same moment. Several pairs can do it in
+  one room without using up each other's tries. Two numbers no longer pair.
+- **A preview of the copy** on the ClipBridge page for 2 minutes, with the machine it came from, and a page that says
+  whether pairing worked.
+- The phone announces ClipBridge on the network with Bonjour, for the coming iPhone app.
+
+## 0.6.7
 
 - **Pairing with one key**: hold the same number on both machines, let go together, then check that both show the same
   6-digit number and answer on both. Two numbers still pair with an older version.
