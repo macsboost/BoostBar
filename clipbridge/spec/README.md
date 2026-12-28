@@ -51,7 +51,7 @@ An implementation states which levels it meets. Each level includes the ones abo
 | Level | Must implement |
 |---|---|
 | **Core** | Primitives, identity and group (sections 1, 2), network discovery and member sessions (3, 4, 5), `text` and `image` copies, code pairing (6), the test vectors |
-| **Paired by hand** | Core, plus key pairing with one key and the number, and with two keys (6a) |
+| **Paired by hand** | Core, plus key pairing with one key and the number (6a) |
 | **Files** | Core, plus files and folders (9), formatted text (10), offers sent when pasted (11) and names the disk refuses (12) |
 | **Bluetooth** | Core, plus the Bluetooth transport (3), including key pairing over Bluetooth if it claims that level |
 | **Full** | All of the above, plus reachable from other networks (8) and Macs that share Apple's clipboard (13, Mac only) |

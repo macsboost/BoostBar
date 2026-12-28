@@ -822,6 +822,7 @@ namespace ClipBridge
         /// One-key pairing: the 6-digit number and this person's yes or no, shown only while it is asked.
         readonly FlowLayoutPanel asking = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, Visible = false };
         Action<bool> respond;
+        Button yesButton;
         readonly Hold.Tracker tracker = new Hold.Tracker();
         readonly Stopwatch clock = Stopwatch.StartNew();
         readonly Timer timer = new Timer { Interval = 500 };
@@ -848,7 +849,7 @@ namespace ClipBridge
             }
             Add(new Label { Text = "Open Pair on both machines and put them side by side." }, "Segoe UI Semibold", 19, 6);
             // December 2026: one line and the radar; the number keys are drawn on the phone only.
-            Add(new Label { Text = "Hold the same number key on both, one finger on each. After a second or two, let go of both together. Then check that both show the same number." }, "Segoe UI", 16, 14);
+            Add(new Label { Text = "Press the same number key on both at the same moment, one finger on each. Hold a second or two, then let go of both together. Then check that both show the same number." }, "Segoe UI", 16, 14);
             radar.Size = new Size(wide, P(260)); radar.Margin = new Padding(0, 0, 0, P(12)); radar.Zoom = z;
             radar.Painter.Engine = e; radar.Painter.Pairing = true;   // what's in range: pairing screens and codes in amber, members white
             flow.Controls.Add(radar);
@@ -865,7 +866,7 @@ namespace ClipBridge
                 var b = new Button { Text = text, AutoSize = true, MinimumSize = new Size(P(150), P(36)), Font = F("Segoe UI", 15), Margin = new Padding(0, 0, P(10), 0), UseVisualStyleBackColor = true };
                 b.Click += (s, a) => act(); (into ?? row).Controls.Add(b); return b;
             }
-            B("They match", () => Answer(true), asking); B("They don't", () => Answer(false), asking);
+            yesButton = B("They match", () => Answer(true), asking); B("They don't", () => Answer(false), asking);
             B("Show a code", showCode); B("Type a code...", typeCode);
             flow.Controls.Add(row);
             Controls.Add(flow);
@@ -901,8 +902,9 @@ namespace ClipBridge
         void Tick()
         {
             if (engine == null) return;
+            if (engine.HoldIdle) { Close(); return; }          // left open with nothing pressed
             int n = engine.HoldReady().Count;
-            var t = n == 0 ? "Waiting for the other machine to open its pairing screen..." : n == 1 ? "1 other machine is ready." : $"{n} other machines are ready: close all but one.";
+            var t = n == 0 ? "Waiting for the other machine to open its pairing screen..." : n == 1 ? "1 other machine is ready." : $"{n} other machines are ready. Only the one you press together with counts.";
             var inv = engine.InviteOpen();
             if (inv != null) t = "Type this code on the other machine.";
             ShowCodeLine(inv == null ? null : inv.Code.Substring(0, 4) + " " + inv.Code.Substring(4), inv == null ? 0 : (int)(inv.Until - T.Now()));
@@ -940,7 +942,12 @@ namespace ClipBridge
         void Ask(string sas, string name, Action<bool> answer)
         {
             respond = answer;
-            result.Text = "Does " + (name == "" ? "the other machine" : name) + " show this number too?";
+            var note = engine?.HoldNote() ?? "";
+            result.Text = (name == "" ? "The other machine" : name) + " must show this same number now. If it doesn't, press They don't." + (note == "" ? "" : " " + note);
+            yesButton.Enabled = false;                           // not pressed by habit
+            var later = new Timer { Interval = 2000 };
+            later.Tick += (s, a) => { later.Stop(); later.Dispose(); if (!IsDisposed) yesButton.Enabled = true; };
+            later.Start();
             number.Text = sas.Substring(0, 3) + " " + sas.Substring(3);
             number.Visible = asking.Visible = true;
         }

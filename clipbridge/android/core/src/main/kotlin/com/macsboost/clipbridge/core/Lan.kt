@@ -24,9 +24,9 @@ interface Transport {
     fun inviteChanged()
     /** Looks for the one machine advertising this invitation. A connected pipe, or null. */
     fun findInvite(ikey: ByteArray, timeout: Double): Pipe?
-    /** Two-finger key pairing: a connection to a machine whose pairing screen is open, or null. */
+    /** Key pairing: a connection to a machine whose pairing screen is open, or null. */
     fun dial(ip: String, port: Int): Pipe?
-    /** Two-finger key pairing over Bluetooth: joins on this service id (the pair's), or null. The network has none. */
+    /** Key pairing over Bluetooth: joins on this service id (the pair's), or null. The network has none. */
     fun findHold(uuid: String, timeout: Double): Pipe? = null
     /** A nudge (Engine.nudge): the network sends its beacons now and lifts its pause before redialing. */
     fun callOut() {}

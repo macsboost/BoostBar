@@ -1,12 +1,20 @@
-// Pairing by holding keys (0.4.21): both machines on their pairing screen, the same key (or two keys) pressed and let
-// go together on both. Which key and how long it was held make a short secret, checked with SPEKE (a password
-// key exchange) so it never travels and can't be tested offline. See PROTOCOL.md section 6a; hold.py is the reference.
+// Pairing by holding a key (0.4.21): both machines on their pairing screen, the same key pressed and let go together on
+// both. Which key and how long it was held make a short secret, checked with SPEKE (a password key exchange) so it never
+// travels and can't be tested offline. Any number of machines may be on their pairing screens (0.5.3): only those that
+// press at the same moment are considered, and exactly one must fit. See PROTOCOL.md section 6a; hold.py is the reference.
 import CryptoKit
 import Foundation
 
 enum Hold {
     static let size = 256               // bytes in a group element
-    static let binMs = 300, minMs = 500, tries = 3
+    static let binMs = 300, minMs = 500
+    static let peerTries = 5            // wrong attempts one other machine gets, then this pairing screen ignores it
+    static let tries = 20               // wrong attempts in all, whoever made them (a machine can pretend to be new ones)
+    static let togetherMs = 500.0       // the two keys must have gone down this close together
+    static let gatherSecs: TimeInterval = 2.5        // after letting go: how long machines that let go too are listened for
+    static let laterSecs: TimeInterval = 1.5         // how long a caller is kept waiting for our own key to come up
+    static let crowd = 32               // most machines called for one press
+    static let idleSecs: TimeInterval = 300          // a pairing screen with nothing pressed closes after this
     static let confirmSecs: TimeInterval = 120       // how long each person has to say the numbers match (one-key pairing)
     static let readySecs: TimeInterval = 5, waitSecs: TimeInterval = 4
 
@@ -92,10 +100,15 @@ enum Hold {
         C.sha256(Data("CB1 hold".utf8) + transcript + Data([UInt8(i), UInt8(j)]) + z)
     }
     static func tag(_ k: Data, _ who: String) -> Data { C.hmac256(k, Data("CB1 hold \(who)".utf8)).prefix(16) }
+    /// What the two sides of a match say the rest with: the joiner's key and the inviter's.
+    static func togetherKeys(_ k: Data) -> (j: Data, v: Data) {
+        let b = C.hkdf(k, salt: Data(), info: Data("CB1 hold together".utf8), 64)
+        return (Data(b.prefix(32)), Data(b.suffix(32)))
+    }
     static func inviteKey(_ k: Data) -> Data { C.hkdf(k, salt: Data(), info: Data("CB1 hold invite".utf8), 32) }
 
-    /// Watches key presses on the pairing screen. A key down starts a one-key hold; a second key makes it a
-    /// two-key hold from that moment. The first of them to go up ends it. A third key spoils it until every key is up again.
+    /// Watches key presses on the pairing screen. A key down starts a hold; a second key makes it a two-key hold, which
+    /// the engine refuses (0.5.3). The first of them to go up ends it. A third key spoils it until every key is up again.
     final class Tracker {
         private var down = Set<Int>(), keys: Set<Int>?, start: TimeInterval?, spoiled = false
         func keyDown(_ code: Int, _ t: TimeInterval) {

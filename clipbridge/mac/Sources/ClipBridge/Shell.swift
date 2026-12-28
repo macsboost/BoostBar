@@ -1223,6 +1223,7 @@ final class HoldWindow: NSObject, NSWindowDelegate {
     /// One-key pairing: the 6-digit number and this person's yes or no, shown only while it is asked.
     private let number = NSTextField(labelWithString: "")
     private var asking = NSStackView()
+    private let yes = NSButton()
     private var respond: ((Bool) -> Void)?
     @objc private func numberYes() { answer(true) }
     @objc private func numberNo() { answer(false) }
@@ -1250,7 +1251,7 @@ final class HoldWindow: NSObject, NSWindowDelegate {
         let head = NSTextField(wrappingLabelWithString: "Open Add a Machine on both machines and put them side by side.")
         head.font = .boldSystemFont(ofSize: 16)
         // December 2026: one line and the radar; the number keys are drawn on the phone only.
-        let steps = NSTextField(wrappingLabelWithString: "Hold the same number key on both, one finger on each. After a second or two, let go of both together. Then check that both show the same number.")
+        let steps = NSTextField(wrappingLabelWithString: "Press the same number key on both at the same moment, one finger on each. Hold a second or two, then let go of both together. Then check that both show the same number.")
         steps.font = .systemFont(ofSize: 14)
         ready.font = .systemFont(ofSize: 14, weight: .medium)
         code.font = .systemFont(ofSize: 20, weight: .semibold)
@@ -1258,7 +1259,7 @@ final class HoldWindow: NSObject, NSWindowDelegate {
         result.font = .boldSystemFont(ofSize: 14)
         number.font = .monospacedDigitSystemFont(ofSize: 32, weight: .bold)
         number.isHidden = true
-        let yes = NSButton(title: "They Match", target: self, action: #selector(numberYes))
+        yes.title = "They Match"; yes.bezelStyle = .rounded; yes.target = self; yes.action = #selector(numberYes)
         let no = NSButton(title: "They Don't", target: self, action: #selector(numberNo))
         for b in [yes, no] { b.refusesFirstResponder = true }       // a key still held must not press one
         asking = NSStackView(views: [yes, no])
@@ -1317,9 +1318,10 @@ final class HoldWindow: NSObject, NSWindowDelegate {
     }
 
     private func tick() {
+        if engine.holdIdle { win.close(); return }          // left open with nothing pressed
         let n = engine.holdReady().count
         var t = n == 0 ? "Waiting for the other machine to open its pairing screen…"
-            : n == 1 ? "1 other machine is ready." : "\(n) other machines are ready: close all but one."
+            : n == 1 ? "1 other machine is ready." : "\(n) other machines are ready. Only the one you press together with counts."
         if let inv = engine.inviteOpen() {
             t = "Type this code on the other machine."
             code.stringValue = "Your code: \(inv.code.prefix(4)) \(inv.code.suffix(4))   (\(Int(inv.until - now())) s left)"
@@ -1354,11 +1356,16 @@ final class HoldWindow: NSObject, NSWindowDelegate {
     /// Both people compare the number, and neither machine pairs before its own person says yes.
     private func showNumber(_ sas: String, from name: String, _ respond: @escaping (Bool) -> Void) {
         self.respond = respond
-        result.stringValue = "Does \(name.isEmpty ? "the other machine" : name) show this number too?"
+        let note = engineNote
+        result.stringValue = "\(name.isEmpty ? "The other machine" : name) must show this same number now. If it doesn't, press They Don't." + (note.isEmpty ? "" : " " + note)
+        yes.isEnabled = false                       // not pressed by habit
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in self?.yes.isEnabled = true }
         number.stringValue = "\(sas.prefix(3)) \(sas.suffix(3))"
         number.isHidden = false
         asking.isHidden = false
     }
+
+    private var engineNote: String { engine.holdNote() }
 
     private func answer(_ yes: Bool) {
         guard let r = respond else { return }

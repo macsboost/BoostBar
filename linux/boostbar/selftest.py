@@ -510,6 +510,12 @@ def snapshot_ui(out):
         def hold_ready(self):
             return [1]
 
+        def hold_idle(self):
+            return False
+
+        def hold_note(self):
+            return 'It joins your group: SHOP-PC.'
+
         def invite_open(self):
             return {'code': '48217730', 'until': _t.time() + 118}
 

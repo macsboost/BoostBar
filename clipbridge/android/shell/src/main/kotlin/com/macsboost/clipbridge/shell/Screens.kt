@@ -606,18 +606,23 @@ class PairActivity : Activity(), Bridge.Listener {
         val name = peer.str("name").ifEmpty { "the other machine" }
         asking = AlertDialog.Builder(this)
             .setTitle("${sas.substring(0, 3)} ${sas.substring(3)}")
-            .setMessage("Does $name show this same number? Answer on both.")
+            .setMessage("$name must show this same number now. If it doesn't, tap They don't. Answer on both." +
+                (Bridge.engine?.holdNote()?.takeIf { it.isNotEmpty() }?.let { "\n\n$it" } ?: ""))
             .setPositiveButton("They match") { _, _ -> answer(true, "Waiting for the other machine to confirm…") }
             .setNegativeButton("They don't") { _, _ -> answer(false, "Not paired.") }
             .setOnDismissListener { answer(false) }
             .create().apply { setCanceledOnTouchOutside(false); show() }
+        asking?.getButton(AlertDialog.BUTTON_POSITIVE)?.let { yes ->
+            yes.isEnabled = false                            // not tapped by habit
+            Bridge.main.postDelayed({ yes.isEnabled = true }, 2000)
+        }
     }
 
     private fun render() {
         val e = Bridge.engine ?: return
+        if (open && e.holdIdle()) { finish(); return }       // left open with nothing pressed
         radar.items = e.radar(true)
         val n = e.holdReady().size
-        val tries = e.hold?.tries
         // Bluetooth's state on its own line, only when it matters (tap: Android's Bluetooth settings)
         val bt = Bridge.ble?.note?.takeIf { it != "On" && it != "Starting" }
         btNote.text = if (bt != null && n == 0) "Bluetooth: ${bt.trimEnd('.')}. Your network still works; tap to open Bluetooth settings." else ""
@@ -625,9 +630,8 @@ class PairActivity : Activity(), Bridge.Listener {
         status.text = when {
             !open || e.hold == null -> "Opening…"
             n == 0 -> "Press Pair on the other machine and put it next to this phone. Waiting for it…"
-            n == 1 -> "1 other machine is ready. Hold the same number here and on the other machine, one finger on each. After a second or two, let go of both together. On a computer, use the top row of numbers, not the keypad at the side." +
-                (if (tries != null && tries < Hold.TRIES) "  $tries ${if (tries == 1) "try" else "tries"} left." else "")
-            else -> "$n other machines are on their pairing screen: close all but one."
+            else -> (if (n == 1) "1 other machine is ready." else "$n other machines are ready. Only the one you press together with counts.") +
+                " Press the same number here and on the other machine at the same moment, one finger on each. Hold a second or two, then let go of both together. On a computer, use the top row of numbers, not the keypad at the side."
         }
         val inv = e.inviteOpen()
         if (inv != null) {

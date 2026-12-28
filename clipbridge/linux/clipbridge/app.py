@@ -399,8 +399,8 @@ class HoldWindow:
         # December 2026: one line and the radar; the number keys are drawn on the phone only.
         steps.set_max_width_chars(52)
         steps.set_markup("<span size='large' weight='bold'>Open Pair on both machines and put them side by side.</span>\n\n"
-                         "<span size='large'>Hold the same number key on both, one finger on each. After a second or two, "
-                         "let go of both together. Then check that both show the same number.</span>")
+                         "<span size='large'>Press the same number key on both at the same moment, one finger on each. Hold a second "
+                         "or two, then let go of both together. Then check that both show the same number.</span>")
         box.pack_start(steps, False, False, 0)
         self.radar = Radar(self.e, pairing=True)        # 0.4.21: what's in range: pairing screens and codes bright
         box.pack_start(self.radar, False, False, 0)
@@ -438,9 +438,12 @@ class HoldWindow:
     def _tick(self):
         if self.win.get_window() is None:
             return False
+        if self.e.hold_idle():                          # left open with nothing pressed
+            self.win.destroy()
+            return False
         n = len(self.e.hold_ready())
         t = ("Waiting for the other machine to open its pairing screen..." if n == 0 else
-             "1 other machine is ready." if n == 1 else f"{n} other machines are ready: close all but one.")
+             "1 other machine is ready." if n == 1 else f"{n} other machines are ready. Only the one you press together with counts.")
         inv = self.e.invite_open()
         if inv:
             code = f"{inv['code'][:4]} {inv['code'][4:]}"
@@ -471,10 +474,15 @@ class HoldWindow:
             return False
         self.respond = respond
         name = GLib.markup_escape_text(peer.get("name") or "the other machine")
-        self.result.set_markup(f"<span size='large'>Does <b>{name}</b> show this number too?</span>\n"
+        note = self.e.hold_note()
+        self.result.set_markup(f"<span size='large'><b>{name}</b> must show this same number now. If it doesn't, press They don't."
+                               f"{' ' + GLib.markup_escape_text(note) if note else ''}</span>\n"
                                f"<span size='xx-large' weight='bold'>{sas[:3]} {sas[3:]}</span>")
         for b in self.asking.get_children():
             b.show()
+        yes = self.asking.get_children()[0]
+        yes.set_sensitive(False)                        # not pressed by habit
+        GLib.timeout_add(2000, lambda: yes.set_sensitive(True) or False)
         self.asking.show()
         return False
 

@@ -1,6 +1,7 @@
-// Pairing by holding keys (0.4.21): both machines on their pairing screen, the same key (or two keys) pressed and let go
-// together on both. Which keys and how long they were held make a short secret, checked with SPEKE (a password
-// key exchange) so it never travels and can't be tested offline. See PROTOCOL.md section 6a; hold.py is the reference.
+// Pairing by holding a key (0.4.21): both machines on their pairing screen, the same key pressed and let go together on
+// both. Which key and how long it was held make a short secret, checked with SPEKE (a password key exchange) so it never
+// travels and can't be tested offline. Any number of machines may be on their pairing screens (0.5.3): only those that
+// press at the same moment are considered, and exactly one must fit. See PROTOCOL.md section 6a; hold.py is the reference.
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -11,7 +12,14 @@ namespace ClipBridge
 {
     static class Hold
     {
-        public const int Size = 256, BinMs = 300, MinMs = 500, Tries = 3;
+        public const int Size = 256, BinMs = 300, MinMs = 500;
+        public const int PeerTries = 5;               // wrong attempts one other machine gets, then this pairing screen ignores it
+        public const int Tries = 20;                  // wrong attempts in all, whoever made them (a machine can pretend to be new ones)
+        public const double TogetherMs = 500;         // the two keys must have gone down this close together
+        public const double GatherSecs = 2.5;         // after letting go: how long machines that let go too are listened for
+        public const double LaterSecs = 1.5;          // how long a caller is kept waiting for our own key to come up
+        public const int Crowd = 32;                  // most machines called for one press
+        public const double IdleSecs = 300;           // a pairing screen with nothing pressed closes after this
         public const double ReadySecs = 5, WaitSecs = 4;
 
         static readonly BigInteger P = Parse(
@@ -106,6 +114,8 @@ namespace ClipBridge
 
         public static byte[] Key(byte[] transcript, int i, int j, byte[] z) => C.Sha256(C.Cat(C.U("CB1 hold"), transcript, new[] { (byte)i, (byte)j }, z));
         public static byte[] Tag(byte[] k, string who) => C.Sub(C.Hmac(k, C.U("CB1 hold " + who)), 0, 16);
+        /// What the two sides of a match say the rest with: the joiner's key, then the inviter's.
+        public static byte[][] TogetherKeys(byte[] k) { var b = C.Hkdf(k, new byte[0], C.U("CB1 hold together"), 64); return new[] { C.Sub(b, 0, 32), C.Sub(b, 32, 32) }; }
         public static byte[] InviteKey(byte[] k) => C.Hkdf(k, new byte[0], C.U("CB1 hold invite"), 32);
 
         /// Watches key presses on the pairing screen. A key down starts a one-key hold; a second key makes it a

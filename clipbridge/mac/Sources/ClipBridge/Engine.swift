@@ -235,16 +235,20 @@ extension Transport { func dial(_ ip: String, _ port: UInt16) -> Pipe? { nil } }
 /// 0.4.21: the pairing screen is open (pairing by holding keys).
 final class HoldState {
     struct Peer { var ip: String?; var port: UInt16; let flag: UInt8; let sid: Data; var at: TimeInterval; var ble: Bool; var rssi: Double? }
+    /// A machine that pressed with us and whose key and hold match ours: its connection, ready for the numbers.
+    struct Fit { let pipe: Pipe, ikey: Data, role: String, flag: UInt8, send: Data, recv: Data, old: Bool }
     final class Attempt {
-        let cands: [Data]
-        var used = false
-        var finish: ((Bool, String, Bool) -> Void)?       // paired, why, and whether to stop here (the numbers were not confirmed)
-        var one = false                                   // one key: both people compare the number
-        var ask: Engine.AskNumber?
-        init(_ c: [Data]) { cands = c }
+        let cands: [Data], down: TimeInterval, up: TimeInterval, ask: Engine.AskNumber?
+        let cond = NSCondition()                          // guards the four below
+        var open = true, out: [Data: String] = [:], fits: [Fit] = [], fit: Fit?
+        var wait = Hold.laterSecs, near: Data?
+        init(_ c: [Data], ms: Int, ask: Engine.AskNumber?) { cands = c; up = HoldState.clock(); down = up - Double(ms) / 1000; self.ask = ask }
+        var isOpen: Bool { cond.lock(); defer { cond.unlock() }; return open }
     }
+    static func clock() -> TimeInterval { ProcessInfo.processInfo.systemUptime }
     let sid = C.random(7)
-    var tries = Hold.tries
+    var tries = Hold.tries, wrong: [Data: Int] = [:]
+    var used = HoldState.clock()
     var peers: [Data: Peer] = [:]
     var attempt: Attempt?
     var busy = false
@@ -992,6 +996,17 @@ final class Engine {
     }
 
     // MARK: pairing by holding keys (0.4.21); hold.py is the reference
+    /// Shown with the 6-digit number: whose group it will be.
+    func holdNote() -> String {
+        guard let f = hold?.attempt?.fit else { return "" }
+        if f.role == "J" { return f.flag == 1 ? "This machine joins the other one's group." : "" }
+        let names = members().map { strv($0["name"]) }.filter { !$0.isEmpty }
+        return names.isEmpty ? "" : "It joins your group: " + names.joined(separator: ", ") + "."
+    }
+
+    /// The pairing screen has been open with nothing pressed for too long: the shell closes it.
+    var holdIdle: Bool { hold.map { !$0.busy && HoldState.clock() - $0.used > Hold.idleSecs } ?? false }
+
     func openHold() { hold = HoldState(); inviteDidChange() }
     func closeHold() { hold = nil; inviteDidChange() }
 
@@ -1048,100 +1063,276 @@ final class Engine {
     /// The id this machine answers as the inviter while a try runs (so it waits for the joiner to speak).
     func holdInviterUUID() -> String? { hold.flatMap { $0.role == "V" ? $0.pair : nil } }
 
+    /// The other machines on their pairing screen right now that this one could pair with: two machines that are both in
+    /// a group with others can't.
     func holdReady() -> [HoldState.Peer] {
         guard let h = hold else { return [] }
+        let mine = holdFlag()
         lock.lock(); defer { lock.unlock() }
-        return h.peers.values.filter { now() - $0.at < Hold.readySecs }
+        return h.peers.values.filter { now() - $0.at < Hold.readySecs && !(mine == 1 && $0.flag == 1) }
+    }
+
+    /// V (lets the other one in) or J, towards one other machine; nil when the two can't pair.
+    private func holdRole(_ h: HoldState, _ flag: UInt8, _ sid: Data) -> String? {
+        let mine = holdFlag()
+        if mine == 1 && flag == 1 { return nil }
+        return (mine != flag ? mine == 1 : sid.lexicographicallyPrecedes(h.sid)) ? "V" : "J"
     }
 
     /// Shows a peer's name and the 6-digit number, and answers whether this machine's person says they match.
     typealias AskNumber = (_ peer: [String: Any], _ number: String, _ respond: @escaping (Bool) -> Void) -> Void
 
-    /// The key (or two keys) was let go. `done(result, note)` is called once, from another thread, with result "paired",
-    /// "miss" (note says how many tries are left), "closed" (no tries left, or the numbers were not confirmed) or
-    /// "refused" (nothing tried). One key is easy to guess, so after a one-key match `ask` is called on BOTH machines,
-    /// from another thread, and neither pairs before its own person has said the numbers match. Two keys pair without it.
+    /// The key was just let go. `done(result, note)` is called once, from another thread, with result "paired", "miss" (try
+    /// again: note says why), "closed" (the pairing screen is over) or "refused" (nothing tried). A key is easy to guess, so
+    /// after a match `ask` is called on BOTH machines, from another thread, and neither pairs before its own person has
+    /// said the numbers match.
     func holdRelease(keys keysIn: [Int], ms: Int, ask: AskNumber? = nil, done: @escaping (String, String) -> Void) {
         guard let h = hold else { return done("refused", "The pairing screen is closed.") }
         if h.busy { return }
+        h.used = HoldState.clock()
         let keys = Array(Set(keysIn)).sorted()
-        guard keys.count == 1 || keys.count == 2, Set(keys).isSubset(of: Hold.keys) else {
-            return done("refused", "Use a number key on the top row.") }
+        if keys.count == 2, Set(keys).isSubset(of: Hold.keys) { return done("refused", "Use one key: the same one on both machines.") }
+        guard keys.count == 1, Set(keys).isSubset(of: Hold.keys) else { return done("refused", "Use a number key on the top row.") }
         guard ms >= Hold.minMs else { return done("refused", "Hold the key a little longer, then let go of both together.") }
         let ready = holdReady()
-        guard !ready.isEmpty else { return done("refused", "No other machine is on its pairing screen.") }
-        guard ready.count == 1 else {
-            return done("refused", "\(ready.count) other machines are on their pairing screen: close all but one.") }
-        let peer = ready[0], mine = holdFlag()
-        if peer.flag == 1 && mine == 1 { return done("refused", "Both machines are already in a group with other machines.") }
-        let inviter = mine != peer.flag ? mine == 1 : h.sid.lexicographicallyPrecedes(peer.sid) == false && h.sid != peer.sid
-        let cands = Hold.candidates(keys, ms)
-        let att = HoldState.Attempt(cands)
-        let one = keys.count == 1
-        att.one = one; att.ask = ask
+        guard !ready.isEmpty else {
+            lock.lock(); let both = h.peers.values.contains { now() - $0.at < Hold.readySecs }; lock.unlock()
+            return done("refused", both ? "Both machines are already in a group with other machines." : "No other machine is on its pairing screen.")
+        }
+        let att = HoldState.Attempt(Hold.candidates(keys, ms), ms: ms, ask: ask)
+        // Bluetooth: one pair at a time, the machine heard loudest
+        if let p = ready.filter({ $0.ble }).max(by: { ($0.rssi ?? -999) < ($1.rssi ?? -999) }) {
+            h.pair = Hold.pairUUID(h.sid, p.sid); h.role = holdRole(h, p.flag, p.sid)
+            if p.ip == nil { att.wait = Hold.waitSecs + Hold.bleExtra }
+            att.near = p.sid
+        }
         h.attempt = att; h.busy = true
-        h.pair = Hold.pairUUID(h.sid, peer.sid); h.role = inviter ? "V" : "J"
         inviteDidChange()                                   // Bluetooth: advertise and scan for the pair's id
-        let wait = Hold.waitSecs + (peer.ble ? Hold.bleExtra : 0)
-        let pairId = h.pair!
-        let finish: (Bool, String, Bool) -> Void = { [weak self] ok, why, over in
-            guard let self else { return }
+        spawn { self.holdRound(h, att, ready, done) }
+    }
+
+    /// One press: finds which machine pressed with us, checks the number with the person, and pairs.
+    private func holdRound(_ h: HoldState, _ att: HoldState.Attempt, _ ready: [HoldState.Peer], _ done: @escaping (String, String) -> Void) {
+        func finish(_ result: String, _ why: String, _ note: String? = nil) {
             h.busy = false; h.attempt = nil
             h.pair = nil; h.role = nil
-            self.inviteDidChange()
-            if ok { self.closeHold(); return done("paired", why) }
-            self.log(["what": "hold pairing", "note": "no match: \(why)"])
-            if over {                                       // the key matched but the numbers were not confirmed: stop here
-                if self.hold === h { self.closeHold() }
-                return done("closed", "Not paired: the numbers were not confirmed on both machines. Open the pairing screen again to start over.")
-            }
-            h.tries -= 1
-            if h.tries <= 0 { self.closeHold(); return done("closed", "Didn't pair. Open the pairing screen again to start over.") }
-            done("miss", "Didn't match: hold the same key on both and let go together. \(h.tries) \(h.tries == 1 ? "try" : "tries") left.")
+            h.used = HoldState.clock()
+            inviteDidChange()
+            if result != "paired" { log(["what": "hold pairing", "note": why]) }
+            if (result == "paired" || result == "closed") && hold === h { closeHold() }
+            done(result, note ?? why)
         }
-        if inviter {
-            if group == nil { createGroup() }
-            att.finish = finish
-            DispatchQueue.global().asyncAfter(deadline: .now() + wait + 1) {
-                if h.attempt === att && !att.used { finish(false, "the other machine didn't connect", false) }
-            }
-            return
+        lock.lock(); let calls = ready.filter { h.wrong[$0.sid, default: 0] < Hold.peerTries }; lock.unlock()
+        guard !calls.isEmpty else {
+            att.cond.lock(); att.open = false; att.cond.unlock()
+            return finish("closed", "too many misses", "Didn't pair. Open Pair again on both machines, or use a code.")
         }
-        spawn {
-            let sem = DispatchSemaphore(value: 0)
-            let l = NSLock()
-            var got: Pipe?
+        for p in calls.filter({ holdRole(h, $0.flag, $0.sid) == "J" }).prefix(Hold.crowd) {
+            spawn { self.holdCall(h, att, p, alone: calls.count == 1) }
+        }
+        let end = att.up + max(Hold.gatherSecs, att.wait > Hold.laterSecs ? att.wait + 1 : 0)
+        att.cond.lock()
+        while HoldState.clock() < end && !calls.allSatisfy({ att.out[$0.sid] != nil }) {
+            _ = att.cond.wait(until: Date().addingTimeInterval(max(0.01, min(0.25, end - HoldState.clock()))))
+        }
+        att.open = false
+        let fits = att.fits, out = att.out
+        att.cond.unlock()
+        let only = fits.count == 1
+        let agreed = fits.map { holdVerdict($0, only, att.wait) }
+        guard only, agreed[0] == true else {
+            fits.forEach { $0.pipe.close() }
+            if h.tries <= 0 { return finish("closed", "too many wrong attempts", "Too many wrong tries here. Use a code instead.") }
+            if fits.count > 1 || (only && agreed[0] == false) {
+                return finish("miss", "more than one machine fits", "Someone nearby pressed the same key. Try another number.")
+            }
+            if only || out.values.contains("miss") {
+                return finish("miss", "no match", "Didn't match. Press the same key on both at the same moment, and let go together.")
+            }
+            return finish("miss", "nobody pressed with us", "The other machine didn't press at the same time. Press both together.")
+        }
+        let f = fits[0]
+        att.fit = f
+        do {
+            let name = try (f.role == "J" ? holdJoined(f, att) : holdAdmitted(f, att))
+            finish("paired", name)
+        } catch {
+            f.pipe.close()
+            finish("closed", "\(error)", "Not paired: the numbers were not confirmed on both machines. Open the pairing screen again to start over.")
+        }
+    }
+
+    /// Notes how one machine turned out, once for each press. False when it came too late.
+    @discardableResult
+    private func holdOut(_ h: HoldState, _ att: HoldState.Attempt, _ sid: Data, _ what: String, _ fit: HoldState.Fit? = nil) -> Bool {
+        att.cond.lock(); defer { att.cond.unlock() }
+        guard att.open, att.out[sid] == nil else { return false }
+        att.out[sid] = what
+        if let f = fit { att.fits.append(f) }
+        if what == "miss" { lock.lock(); h.wrong[sid, default: 0] += 1; h.tries -= 1; lock.unlock() }
+        att.cond.broadcast()
+        return true
+    }
+
+    /// J's side towards one machine: connects over every transport at once and keeps whichever comes first.
+    private func holdCall(_ h: HoldState, _ att: HoldState.Attempt, _ peer: HoldState.Peer, alone: Bool) {
+        let end = att.up + att.wait
+        func connect() -> Pipe? {
+            let sem = DispatchSemaphore(value: 0), l = NSLock()
+            var got: Pipe?, over = false
             let take: (Pipe) -> Void = { p in
-                l.lock(); let first = got == nil; if first { got = p }; l.unlock()
+                l.lock(); let first = got == nil && !over; if first { got = p }; l.unlock()
                 if first { sem.signal() } else { p.close() }
             }
-            for t in self.transports {
+            for t in transports {
                 if let ip = peer.ip, t is Lan {
                     spawn {
-                        let end = now() + wait
-                        while now() < end {
-                            l.lock(); let done = got != nil; l.unlock()
-                            if done { return }
+                        while HoldState.clock() < end && att.isOpen {
+                            l.lock(); let stop = got != nil || over; l.unlock()
+                            if stop { return }
                             if let p = t.dial(ip, peer.port) { return take(p) }
                             Thread.sleep(forTimeInterval: 0.3)
                         }
                     }
                 }
-                if let b = t as? Ble { spawn { if let p = b.findHold(pairId, timeout: wait) { take(p) } } }
+                if let b = t as? Ble, att.near == peer.sid {
+                    let id = Hold.pairUUID(h.sid, peer.sid)
+                    spawn { if let p = b.findHold(id, timeout: max(0.5, end - HoldState.clock())) { take(p) } }
+                }
             }
-            _ = sem.wait(timeout: .now() + wait + 1)
-            l.lock(); let pipe = got; l.unlock()
-            guard let p = pipe else { return finish(false, "the other machine didn't answer", false) }
-            let ikey: Data
-            do { ikey = try self.holdJoin(p, cands) } catch { p.close(); return finish(false, "\(error)", false) }
-            let confirm: ((String, [String: Any]) -> Bool)? = one ? { sas, who in self.askNumber(ask, who, sas) } : nil
-            if self.joinWithPipe(p, ikey: ikey, onSas: { _, _ in }, confirm: confirm) {
-                let names = self.members().map { strv($0["name"]) }.filter { !$0.isEmpty }
-                finish(true, names.isEmpty ? "the other machine" : names.joined(separator: ", "), false)
-            } else {
-                finish(false, "joining failed", one)
+            _ = sem.wait(timeout: .now() + max(0.5, end - HoldState.clock() + 0.5))
+            l.lock(); defer { l.unlock() }
+            over = true
+            return got
+        }
+        guard var pipe = connect() else { return }
+        var what = "gone", fit: HoldState.Fit?
+        do { (what, fit) = try holdAsk(att, h, pipe, peer) } catch is OldHold {
+            // up to 0.5.2: it knows only the older exchange, and only with one machine about
+            pipe.close()
+            guard alone, let again = connect() else { return }
+            pipe = again
+            do {
+                fit = HoldState.Fit(pipe: pipe, ikey: try holdJoin(pipe, att.cands), role: "J", flag: peer.flag, send: Data(), recv: Data(), old: true)
+                what = "fit"
+            } catch { what = "miss" }
+        } catch {}
+        if !holdOut(h, att, peer.sid, what, fit) || fit == nil { pipe.close() }
+    }
+
+    /// The machine called while pairing closed the connection without a word: a version up to 0.5.2.
+    private struct OldHold: Error {}
+
+    private static func holdAge(_ att: HoldState.Attempt) -> Data {
+        let ms = UInt32(max(0, min(4e9, (HoldState.clock() - att.down) * 1000)))
+        return Data([UInt8(ms >> 24), UInt8(ms >> 16 & 255), UInt8(ms >> 8 & 255), UInt8(ms & 255)])
+    }
+
+    /// Whether the other key went down at about the same moment as ours: it says how long ago it was.
+    private static func holdTogether(_ att: HoldState.Attempt, _ age: Data) -> Bool {
+        guard age.count == 4 else { return false }
+        let ms = age.reduce(0.0) { $0 * 256 + Double($1) }
+        return abs(HoldState.clock() - ms / 1000 - att.down) * 1000 <= Hold.togetherMs
+    }
+
+    private func holdAsk(_ att: HoldState.Attempt, _ h: HoldState, _ pipe: Pipe, _ peer: HoldState.Peer) throws -> (String, HoldState.Fit?) {
+        let mine = att.cands.map { Hold.Speke($0) }
+        let body = Data([holdFlag()]) + h.sid + peer.sid + mine[0].pub + mine[1].pub
+        try pipe.send(Data([0x45]) + body)
+        guard let a = try? pipe.recv(att.wait + 3) else { throw OldHold() }
+        let r = Data(a)
+        if r == Data([0x44]) { return ("gone", nil) }
+        guard r.count == 1 + 2 * Hold.size + 64, r[0] == 0x46 else { throw ProtoError("unexpected answer") }
+        let their = [r.subdata(in: 1..<1 + Hold.size), r.subdata(in: 1 + Hold.size..<1 + 2 * Hold.size)]
+        let tr = body + their[0] + their[1]
+        for i in 0..<2 {
+            for j in 0..<2 {
+                let k = Hold.key(tr, i, j, try mine[i].shared(their[j]))
+                let at = 1 + 2 * Hold.size + (2 * i + j) * 16
+                guard Hold.tag(k, "V") == r.subdata(in: at..<at + 16) else { continue }
+                let ks = Hold.togetherKeys(k)
+                try pipe.send(Data([0x47, UInt8(i), UInt8(j)]) + Hold.tag(k, "J") + C.seal(ks.j, 0, Self.holdAge(att)))
+                let b = Data(try pipe.recv(5))
+                guard b.first == 0x48, Self.holdTogether(att, try C.open(ks.v, 0, Data(b.dropFirst()))) else {
+                    try? pipe.send(Data([0x44]))
+                    return ("miss", nil)
+                }
+                return ("fit", HoldState.Fit(pipe: pipe, ikey: Hold.inviteKey(k), role: "J", flag: peer.flag, send: ks.j, recv: ks.v, old: false))
             }
         }
+        try? pipe.send(Data([0x44]))
+        return ("miss", nil)
+    }
+
+    /// V's side: a pipe whose first frame is 0x45, from a machine that let go of its key just now.
+    func handleHoldCall(_ pipe: Pipe, _ firstIn: Data) {
+        let first = Data(firstIn), end = HoldState.clock() + Hold.laterSecs
+        func no() { try? pipe.send(Data([0x44])); pipe.close() }
+        guard first.count == 16 + 2 * Hold.size, let h = hold else { return no() }
+        let flag = first[1], sid = first.subdata(in: 2..<9)
+        lock.lock(); let ignored = h.wrong[sid, default: 0] >= Hold.peerTries; lock.unlock()
+        guard first.subdata(in: 9..<16) == h.sid, holdRole(h, flag, sid) == "V", !ignored else { return no() }
+        while h.attempt == nil && HoldState.clock() < end && hold === h { Thread.sleep(forTimeInterval: 0.02) }  // our own key may come up a moment after theirs
+        guard let att = h.attempt, att.isOpen else { return no() }
+        var what = "gone", fit: HoldState.Fit?
+        do {
+            let their = [first.subdata(in: 16..<16 + Hold.size), first.subdata(in: 16 + Hold.size..<16 + 2 * Hold.size)]
+            let mine = att.cands.map { Hold.Speke($0) }
+            let tr = Data(first.dropFirst()) + mine[0].pub + mine[1].pub
+            var ks: [[Data]] = [[], []]
+            var tags = Data()
+            for i in 0..<2 { for j in 0..<2 { let k = Hold.key(tr, i, j, try mine[j].shared(their[i])); ks[i].append(k); tags += Hold.tag(k, "V") } }
+            try pipe.send(Data([0x46]) + mine[0].pub + mine[1].pub + tags)
+            let r = Data(try pipe.recv(5))
+            what = "miss"
+            if r.count == 39, r[0] == 0x47, r[1] < 2, r[2] < 2 {
+                let k = ks[Int(r[1])][Int(r[2])], two = Hold.togetherKeys(k)
+                if r.subdata(in: 3..<19) == Hold.tag(k, "J") {
+                    if Self.holdTogether(att, try C.open(two.j, 0, r.subdata(in: 19..<39))) {
+                        try pipe.send(Data([0x48]) + C.seal(two.v, 0, Self.holdAge(att)))
+                        fit = HoldState.Fit(pipe: pipe, ikey: Hold.inviteKey(k), role: "V", flag: flag, send: two.v, recv: two.j, old: false)
+                        what = "fit"
+                    } else { try pipe.send(Data([0x44])) }
+                }
+            }
+        } catch {}
+        if !holdOut(h, att, sid, what, fit) || fit == nil { pipe.close() }
+    }
+
+    /// Tells the other side whether it is the only one that fits here, and hears the same. True when both say so, false when
+    /// either has more than one, nil when it is gone (or found the moment didn't match).
+    private func holdVerdict(_ f: HoldState.Fit, _ only: Bool, _ wait: TimeInterval) -> Bool? {
+        if f.old { return only ? true : nil }
+        guard let box = try? C.seal(f.send, 1, Data([only ? 1 : 2])), (try? f.pipe.send(Data([0x49]) + box)) != nil,
+              let a = try? f.pipe.recv(wait + Hold.gatherSecs + 2) else { return nil }
+        let r = Data(a)
+        guard r.first == 0x49, let said = try? C.open(f.recv, 1, Data(r.dropFirst())) else { return nil }
+        return only && said == Data([1])
+    }
+
+    private func holdJoined(_ f: HoldState.Fit, _ att: HoldState.Attempt) throws -> String {
+        guard joinWithPipe(f.pipe, ikey: f.ikey, onSas: { _, _ in }, confirm: { sas, who in self.askNumber(att.ask, who, sas) }) else {
+            throw ProtoError("joining failed")
+        }
+        let names = members().map { strv($0["name"]) }.filter { !$0.isEmpty }
+        return names.isEmpty ? "the other machine" : names.joined(separator: ", ")
+    }
+
+    private func holdAdmitted(_ f: HoldState.Fit, _ att: HoldState.Attempt) throws -> String {
+        if group == nil { createGroup() }
+        let hs = PairingInviter(f.pipe, f.ikey, me, store.sign)
+        _ = try hs.start()
+        guard askNumber(att.ask, hs.peer, hs.sas) else {
+            hs.decline()
+            throw ProtoError("the numbers were not confirmed here")
+        }
+        guard admit(hs, f.pipe, timeout: Hold.confirmSecs + 10) else {      // the joiner answers once its person confirms
+            removeMember(strv(hs.peer["id"]))
+            throw ProtoError("the numbers were not confirmed on the other machine")
+        }
+        f.pipe.close()
+        let name = strv(hs.peer["name"])
+        return name.isEmpty ? "the other machine" : name
     }
 
     /// One-key pairing: whether this machine's person says the other machine shows the same number.
@@ -1158,6 +1349,7 @@ final class Engine {
         return answer ?? false
     }
 
+    /// The exchange of 0.4.23 to 0.5.2, with one machine about: no check of when the key went down.
     private func holdJoin(_ pipe: Pipe, _ cands: [Data]) throws -> Data {
         let mine = cands.map { Hold.Speke($0) }
         try pipe.send(Data([0x41]) + mine[0].pub + mine[1].pub)
@@ -1180,51 +1372,30 @@ final class Engine {
         throw ProtoError("the keys or the timing didn't match")
     }
 
-    /// Inviter side of pairing by holding keys: a pipe whose first frame is 0x41.
+    /// The same older exchange, called by a machine up to 0.5.2: a pipe whose first frame is 0x41. It doesn't say who it is,
+    /// so it is answered only while one other machine is about.
     func handleHoldPipe(_ pipe: Pipe) {
-        let end = now() + Hold.waitSecs + Hold.bleExtra
-        var att = hold?.attempt
-        while hold != nil && (att == nil || att?.finish == nil) && now() < end {
-            Thread.sleep(forTimeInterval: 0.05)          // our own keys may go up a moment after theirs
-            att = hold?.attempt
-        }
-        guard let a = att, let finish = a.finish, !a.used else { pipe.close(); return }
-        a.used = true
-        var name = "the other machine", matched = false
+        let end = HoldState.clock() + Hold.waitSecs + Hold.bleExtra
+        guard let h = hold else { pipe.close(); return }
+        while h.attempt == nil && HoldState.clock() < end && hold === h { Thread.sleep(forTimeInterval: 0.05) }     // our own key may come up a moment after theirs
+        let ready = holdReady()
+        guard let att = h.attempt, att.isOpen, ready.count == 1, holdRole(h, ready[0].flag, ready[0].sid) == "V" else { pipe.close(); return }
+        var fit: HoldState.Fit?
         do {
             let r = try expect(pipe, 0x41, 2 * Hold.size)
             let their = [r.subdata(in: r.startIndex..<r.startIndex + Hold.size), r.subdata(in: r.startIndex + Hold.size..<r.endIndex)]
-            let mine = a.cands.map { Hold.Speke($0) }
+            let mine = att.cands.map { Hold.Speke($0) }
             let tr = their[0] + their[1] + mine[0].pub + mine[1].pub
             var ks: [[Data]] = [[], []]
             var tags = Data()
             for i in 0..<2 { for j in 0..<2 { let k = Hold.key(tr, i, j, try mine[j].shared(their[i])); ks[i].append(k); tags += Hold.tag(k, "V") } }
             try pipe.send(Data([0x42]) + mine[0].pub + mine[1].pub + tags)
             let c = [UInt8](try pipe.recv(hsTimeout))
-            guard c.count == 19, c[0] == 0x43, c[1] < 2, c[2] < 2,
-                  Data(c[3...]) == Hold.tag(ks[Int(c[1])][Int(c[2])], "J") else { throw ProtoError("the keys or the timing didn't match") }
-            matched = true
-            let hs = PairingInviter(pipe, Hold.inviteKey(ks[Int(c[1])][Int(c[2])]), me, store.sign)
-            _ = try hs.start()
-            if !a.one {
-                admit(hs, pipe)
-            } else {
-                guard askNumber(a.ask, hs.peer, hs.sas) else {
-                    hs.decline()
-                    throw ProtoError("the numbers were not confirmed here")
-                }
-                guard admit(hs, pipe, timeout: Hold.confirmSecs + 10) else {      // the joiner answers once its person confirms
-                    removeMember(strv(hs.peer["id"]))
-                    throw ProtoError("the numbers were not confirmed on the other machine")
-                }
+            if c.count == 19, c[0] == 0x43, c[1] < 2, c[2] < 2, Data(c[3...]) == Hold.tag(ks[Int(c[1])][Int(c[2])], "J") {
+                fit = HoldState.Fit(pipe: pipe, ikey: Hold.inviteKey(ks[Int(c[1])][Int(c[2])]), role: "V", flag: ready[0].flag, send: Data(), recv: Data(), old: true)
             }
-            name = strv(hs.peer["name"]).isEmpty ? name : strv(hs.peer["name"])
-        } catch {
-            pipe.close()
-            return finish(false, "\(error)", matched && a.one)
-        }
-        pipe.close()
-        finish(true, name, false)
+        } catch {}
+        if !holdOut(h, att, ready[0].sid, fit == nil ? "miss" : "fit", fit) || fit == nil { pipe.close() }
     }
 
     @discardableResult
@@ -1347,7 +1518,8 @@ final class Engine {
             }
             let replay = ReplayPipe(pipe, first: first)
             if first.first == 0x21 { handlePairingPipe(replay); return true }
-            if first.first == 0x41 { handleHoldPipe(replay); return true }      // 0.4.21: pairing by holding keys
+            if first.first == 0x41 { handleHoldPipe(replay); return true }      // pairing by holding a key, up to 0.5.2
+            if first.first == 0x45 { handleHoldCall(pipe, first); return true } // and since
             pipe = replay
         }
         guard let secret = groupSecret() else { pipe.close(); return false }

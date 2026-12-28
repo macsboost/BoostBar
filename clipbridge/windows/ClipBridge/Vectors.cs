@@ -145,7 +145,7 @@ namespace ClipBridge
             var miss = Hold2(five, six);
             Check("another key", miss.Item1, "miss miss");
             if (miss.Item2 != "" || miss.Item3 != "") bad.Add("one key: a number shown on a miss");
-            Check("one against two", Hold2(five, both).Item1, "miss miss");
+            Check("one against two", Hold2(five, both).Item1, "miss refused");
             Check("no here", Hold2(five, five, false, true).Item1, "closed closed");
             Check("no there", Hold2(five, five, true, false).Item1, "closed closed");
             if (p.Members().Count != 0 || q.Members().Count != 0) bad.Add("one key: someone got in after a no");

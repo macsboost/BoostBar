@@ -238,7 +238,7 @@ enum Vectors {
         let miss = hold([0x06], [0x07])
         check("another key", miss.0, "miss miss")
         if miss.1.n != ["", ""] { bad.append("one key: a number shown on a miss") }
-        check("one against two", hold([0x06], [0x06, 0x07]).0, "miss miss")
+        check("one against two", hold([0x06], [0x06, 0x07]).0, "miss refused")
         check("no here", hold([0x06], [0x06], false, true).0, "closed closed")
         check("no there", hold([0x06], [0x06], true, false).0, "closed closed")
         if !p.members().isEmpty || !q.members().isEmpty { bad.append("one key: someone got in after a no") }

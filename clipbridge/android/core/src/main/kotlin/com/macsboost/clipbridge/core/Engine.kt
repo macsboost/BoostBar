@@ -80,10 +80,27 @@ class HoldState {
     @Volatile var pair: String? = null
     @Volatile var role: String? = null
 
-    class Attempt(val cands: List<ByteArray>, val one: Boolean, val ask: AskNumber?) {
-        @Volatile var used = false
-        @Volatile var finish: ((Boolean, String, Boolean) -> Unit)? = null
+    val wrong = ConcurrentHashMap<String, Int>()             // screen id (hex) -> wrong attempts it made
+    @Volatile var used = clock()
+
+    /** A machine that pressed with us and whose key and hold match ours: its connection, ready for the numbers. */
+    class Fit(val pipe: Pipe, val ikey: ByteArray, val role: String, val flag: Int, val send: ByteArray = ByteArray(0),
+              val recv: ByteArray = ByteArray(0), val old: Boolean = false)
+
+    /** One press. `out`, `fits` and `open` are read and changed under `gate`. */
+    class Attempt(val cands: List<ByteArray>, durMs: Long, val ask: AskNumber?) {
+        val up = clock()
+        val down = up - durMs / 1000.0
+        val gate = Object()
+        @Volatile var open = true
+        val out = HashMap<String, String>()
+        val fits = ArrayList<Fit>()
+        @Volatile var fit: Fit? = null
+        @Volatile var wait = Hold.LATER_SECS
+        @Volatile var near: ByteArray? = null
     }
+
+    companion object { fun clock(): Double = System.nanoTime() / 1e9 }
 }
 
 /** Shows a peer's name and the 6-digit number, and answers whether this machine's person says they match. */
@@ -91,7 +108,7 @@ typealias AskNumber = (peer: JObj, number: String, respond: (Boolean) -> Unit) -
 
 class RadarItem(val key: String, val label: String, val radius: Double, val kind: String, val linked: String?)
 
-/** The ClipBridge engine at the Core level, with two-finger key pairing over the network: member sessions, text and
+/** The ClipBridge engine at the Core level, with key pairing over the network: member sessions, text and
  *  picture copies, code pairing. A port of the parts of clipbridge/linux/clipbridge/engine.py that those need. */
 class Engine(val store: Store, private val clip: Clip, private val ui: Ui = object : Ui {},
              /** Where big pictures are written as they arrive, so they need no memory. Null: everything in memory. */
@@ -464,8 +481,19 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
         return synchronized(box) { gaveUp = true; box[0] }
     }
 
-    // ---- two-finger key pairing (PROTOCOL.md section 6a) ---------------------------------------------------
-    /** The pairing screen opened: tell machines nearby, and allow three tries. */
+    // ---- pairing by holding a key (PROTOCOL.md section 6a) --------------------------------------------------
+    /** Shown with the 6-digit number: whose group it will be. */
+    fun holdNote(): String {
+        val f = hold?.attempt?.fit ?: return ""
+        if (f.role == "J") return if (f.flag == 1) "This phone joins the other machine's group." else ""
+        val names = members().map { it.str("name") }.filter { it.isNotEmpty() }
+        return if (names.isEmpty()) "" else "It joins your group: " + names.joinToString(", ") + "."
+    }
+
+    /** The pairing screen has been open with nothing pressed for too long: the shell closes it. */
+    fun holdIdle(): Boolean = hold?.let { !it.busy && HoldState.clock() - it.used > Hold.IDLE_SECS } ?: false
+
+    /** The pairing screen opened: tell machines nearby. */
     fun openHold(): HoldState {
         val h = HoldState()
         hold = h
@@ -510,11 +538,20 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
         hold?.codes?.put(instance, Session.now())
     }
 
-    /** The other machines on their pairing screen right now. */
+    /** The other machines on their pairing screen right now that this one could pair with: two machines that are both in a
+     *  group with others can't. */
     fun holdReady(): List<HoldPeer> {
         val h = hold ?: return emptyList()
         val now = Session.now()
-        return h.peers.values.filter { now - it.at < Hold.READY_SECS }
+        val mine = holdFlag()
+        return h.peers.values.filter { now - it.at < Hold.READY_SECS && !(mine == 1 && it.flag == 1) }
+    }
+
+    /** V (lets the other one in) or J, towards one other machine; null when the two can't pair. */
+    private fun holdRole(h: HoldState, flag: Int, sid: ByteArray): String? {
+        val mine = holdFlag()
+        if (mine == 1 && flag == 1) return null
+        return if (if (mine != flag) mine == 1 else Hold.compare(h.sid, sid) > 0) "V" else "J"
     }
 
     /** What the radar shows. kind is "member" (dim on the pairing screen), "ready" (another pairing screen) or "code"
@@ -541,90 +578,249 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
         return out
     }
 
-    /** The key (or two keys) was let go. `done(result, note)` is called once, from another thread, with result "paired",
-     *  "miss" (the note says how many tries are left), "closed" (no tries left, or the numbers were not confirmed) or
-     *  "refused" (nothing was tried). One key is easy to guess, so after a one-key match `ask(peer, number, respond)` is
-     *  called on BOTH machines, from another thread, and neither pairs before its own person has said the numbers match.
-     *  Two keys pair without it. */
+    /** The key was just let go. `done(result, note)` is called once, from another thread, with result "paired", "miss" (try
+     *  again: the note says why), "closed" (the pairing screen is over) or "refused" (nothing was tried). A key is easy to
+     *  guess, so after a match `ask(peer, number, respond)` is called on BOTH machines, from another thread, and neither
+     *  pairs before its own person has said the numbers match. */
     fun holdRelease(keys: Collection<Int>, durMs: Long, ask: AskNumber? = null, done: (String, String) -> Unit) {
         val h = hold
         val ks = keys.toSortedSet().toList()
         if (h == null) return done("refused", "The pairing screen is closed.")
         if (h.busy) return
-        if (ks.size !in 1..2 || !Hold.KEYS.containsAll(ks)) return done("refused", "Use a number key on the top row.")
+        h.used = HoldState.clock()
+        if (ks.size == 2 && Hold.KEYS.containsAll(ks)) return done("refused", "Use one key: the same one on both machines.")
+        if (ks.size != 1 || !Hold.KEYS.containsAll(ks)) return done("refused", "Use a number key on the top row.")
         if (durMs < Hold.MIN_MS) return done("refused", "Hold the key a little longer, then let go of both together.")
         val ready = holdReady()
-        if (ready.isEmpty()) return done("refused", "No other machine is on its pairing screen.")
-        if (ready.size > 1) return done("refused", "${ready.size} other machines are on their pairing screen: close all but one.")
-        val peer = ready[0]
-        val mine = holdFlag()
-        if (peer.flag == 1 && mine == 1) return done("refused", "Both machines are already in a group with other machines.")
-        val inviter = if (mine != peer.flag) mine == 1 else Hold.compare(h.sid, peer.sid) > 0
-        val cands = Hold.candidates(ks, durMs)
-        val one = ks.size == 1
-        val att = HoldState.Attempt(cands, one, ask)
-        h.attempt = att; h.busy = true
-        h.pair = Hold.pairUuid(h.sid, peer.sid); h.role = if (inviter) "V" else "J"
-        inviteChanged()
-        val wait = Hold.WAIT_SECS + (if (peer.ble) Hold.BLE_EXTRA else 0.0)
-        val finished = java.util.concurrent.atomic.AtomicBoolean(false)
-
-        fun finish(ok: Boolean, why: String, over: Boolean = false) {
-            if (!finished.compareAndSet(false, true)) return
-            h.busy = false; h.attempt = null; h.pair = null; h.role = null
-            inviteChanged()
-            if (ok) { closeHold(); return done("paired", why) }
-            log("hold pairing", note = "no match: $why")
-            if (over) {                                      // the key matched but the numbers were not confirmed: stop here
-                if (hold === h) closeHold()
-                return done("closed", "Not paired: the numbers were not confirmed on both machines. Open the pairing screen again to start over.")
-            }
-            h.tries -= 1
-            if (h.tries <= 0) {
-                if (hold === h) closeHold()
-                return done("closed", "Didn't pair. Open the pairing screen again to start over.")
-            }
-            val left = h.tries
-            done("miss", "Didn't match: hold the same key on both and let go together. $left ${if (left == 1) "try" else "tries"} left.")
+        if (ready.isEmpty()) {
+            val both = h.peers.values.any { Session.now() - it.at < Hold.READY_SECS }
+            return done("refused", if (both) "Both machines are already in a group with other machines." else "No other machine is on its pairing screen.")
         }
+        val att = HoldState.Attempt(Hold.candidates(ks, durMs), durMs, ask)
+        val near = ready.filter { it.ble }.maxByOrNull { it.rssi ?: -999.0 }
+        if (near != null) {                                  // Bluetooth: one pair at a time, the machine heard loudest
+            h.pair = Hold.pairUuid(h.sid, near.sid); h.role = holdRole(h, near.flag, near.sid)
+            if (near.addr == null) att.wait = Hold.WAIT_SECS + Hold.BLE_EXTRA
+            att.near = near.sid
+        }
+        h.attempt = att; h.busy = true
+        inviteChanged()                                      // Bluetooth: advertise and scan for the pair's id
+        thread(isDaemon = true, name = "cb-hold") { holdRound(h, att, ready, done) }
+    }
 
-        if (inviter) {
-            if (group == null) createGroup()
-            att.finish = ::finish
-            thread(isDaemon = true, name = "cb-hold-wait") {
-                Thread.sleep(((wait + 1) * 1000).toLong())
-                if (h.attempt === att && !att.used) finish(false, "the other machine didn't connect")
+    /** One press: finds which machine pressed with us, checks the number with the person, and pairs. */
+    private fun holdRound(h: HoldState, att: HoldState.Attempt, ready: List<HoldPeer>, done: (String, String) -> Unit) {
+        fun finish(result: String, why: String, note: String = why) {
+            h.busy = false; h.attempt = null; h.pair = null; h.role = null
+            h.used = HoldState.clock()
+            inviteChanged()
+            if (result != "paired") log("hold pairing", note = why)
+            if ((result == "paired" || result == "closed") && hold === h) closeHold()
+            done(result, note)
+        }
+        val calls = ready.filter { (h.wrong[C.hex(it.sid)] ?: 0) < Hold.PEER_TRIES }
+        if (calls.isEmpty()) {
+            synchronized(att.gate) { att.open = false }
+            return finish("closed", "too many misses", "Didn't pair. Open Pair again on both machines, or use a code.")
+        }
+        for (p in calls.filter { holdRole(h, it.flag, it.sid) == "J" }.take(Hold.CROWD))
+            thread(isDaemon = true, name = "cb-hold-call") { holdCall(h, att, p, calls.size == 1) }
+        val end = att.up + maxOf(Hold.GATHER_SECS, if (att.wait > Hold.LATER_SECS) att.wait + 1 else 0.0)
+        var fits: List<HoldState.Fit>
+        var missed: Boolean
+        synchronized(att.gate) {
+            while (HoldState.clock() < end && !calls.all { C.hex(it.sid) in att.out })
+                att.gate.wait(((end - HoldState.clock()) * 1000).toLong().coerceIn(10, 250))
+            att.open = false
+            fits = ArrayList(att.fits); missed = "miss" in att.out.values
+        }
+        val only = fits.size == 1
+        val agreed = fits.map { holdVerdict(it, only, att.wait) }
+        if (!only || agreed[0] != true) {
+            fits.forEach { it.pipe.close() }
+            return when {
+                h.tries <= 0 -> finish("closed", "too many wrong attempts", "Too many wrong tries here. Use a code instead.")
+                fits.size > 1 || (only && agreed[0] == false) -> finish("miss", "more than one machine fits", "Someone nearby pressed the same key. Try another number.")
+                only || missed -> finish("miss", "no match", "Didn't match. Press the same key on both at the same moment, and let go together.")
+                else -> finish("miss", "nobody pressed with us", "The other machine didn't press at the same time. Press both together.")
             }
-        } else thread(isDaemon = true, name = "cb-hold-join") {
-            val addr = peer.addr
-            val pairId = h.pair
-            val end = Session.now() + wait
-            // The network and Bluetooth at once; whichever connection comes first is kept.
-            val pipe = firstPipe(wait + 1) { t ->
-                if (t.kind == "bluetooth") { if (pairId == null) null else t.findHold(pairId, wait) }
-                else if (addr == null) null
-                else {
-                    var p: Pipe? = null
-                    while (p == null && Session.now() < end) {
-                        p = t.dial(addr.first, addr.second)
-                        if (p == null) Thread.sleep(300)
-                    }
-                    p
+        }
+        val f = fits[0]
+        att.fit = f
+        val name = try {
+            if (f.role == "J") holdJoined(f, att) else holdAdmitted(f, att)
+        } catch (x: Exception) {
+            f.pipe.close()
+            return finish("closed", x.message ?: "failed", "Not paired: the numbers were not confirmed on both machines. Open the pairing screen again to start over.")
+        }
+        finish("paired", name)
+    }
+
+    /** Notes how one machine turned out, once for each press. False when it came too late. */
+    private fun holdOut(h: HoldState, att: HoldState.Attempt, sid: ByteArray, what: String, fit: HoldState.Fit?): Boolean {
+        val k = C.hex(sid)
+        synchronized(att.gate) {
+            if (!att.open || k in att.out) return false
+            att.out[k] = what
+            if (fit != null) att.fits.add(fit)
+            if (what == "miss") { h.wrong[k] = (h.wrong[k] ?: 0) + 1; h.tries -= 1 }
+            att.gate.notifyAll()
+        }
+        return true
+    }
+
+    /** The machine called while pairing closed the connection without a word: a version up to 0.5.2. */
+    private class OldHold : Exception()
+
+    /** J's side towards one machine: connects over every transport at once and keeps whichever comes first. */
+    private fun holdCall(h: HoldState, att: HoldState.Attempt, peer: HoldPeer, alone: Boolean) {
+        val end = att.up + att.wait
+        val addr = peer.addr
+        val pairId = if (att.near?.contentEquals(peer.sid) == true) Hold.pairUuid(h.sid, peer.sid) else null
+        fun left() = maxOf(0.5, end - HoldState.clock())
+        fun connect(): Pipe? = firstPipe(left() + 0.5) { t ->
+            if (t.kind == "bluetooth") { if (pairId == null) null else t.findHold(pairId, left()) }
+            else if (addr == null) null
+            else {
+                var p: Pipe? = null
+                while (p == null && HoldState.clock() < end && att.open) {
+                    p = t.dial(addr.first, addr.second)
+                    if (p == null) Thread.sleep(300)
+                }
+                p
+            }
+        }
+        var pipe = connect() ?: return
+        var what = "gone"
+        var fit: HoldState.Fit? = null
+        try {
+            fit = holdAsk(h, att, pipe, peer) { what = it }
+        } catch (x: OldHold) {
+            // up to 0.5.2: it knows only the older exchange, and only with one machine about
+            pipe.close()
+            pipe = (if (alone) connect() else null) ?: return
+            try {
+                fit = HoldState.Fit(pipe, holdJoin(pipe, att.cands), "J", peer.flag, old = true)
+                what = "fit"
+            } catch (y: Exception) { what = "miss" }
+        } catch (x: Exception) { what = "gone"; fit = null }
+        if (!holdOut(h, att, peer.sid, what, fit) || fit == null) pipe.close()
+    }
+
+    private fun holdAge(att: HoldState.Attempt): ByteArray {
+        val ms = ((HoldState.clock() - att.down) * 1000).toLong().coerceIn(0L, 0xffffffffL)
+        return byteArrayOf((ms shr 24).toByte(), (ms shr 16).toByte(), (ms shr 8).toByte(), ms.toByte())
+    }
+
+    /** Whether the other key went down at about the same moment as ours: it says how long ago it was. */
+    private fun holdTogether(att: HoldState.Attempt, age: ByteArray): Boolean {
+        if (age.size != 4) return false
+        val ms = age.fold(0L) { n, b -> n * 256 + (b.toLong() and 0xff) }
+        return Math.abs(HoldState.clock() - ms / 1000.0 - att.down) * 1000 <= Hold.TOGETHER_MS
+    }
+
+    private fun holdAsk(h: HoldState, att: HoldState.Attempt, pipe: Pipe, peer: HoldPeer, said: (String) -> Unit): HoldState.Fit? {
+        val mine = att.cands.map { Hold.Speke(it) }
+        val body = byteArrayOf(holdFlag().toByte()) + h.sid + peer.sid + mine[0].pub + mine[1].pub
+        pipe.send(byteArrayOf(0x45) + body)
+        val r = try { pipe.recv(att.wait + 3) } catch (x: Exception) { throw OldHold() }
+        if (r.size == 1 && r[0] == 0x44.toByte()) { said("gone"); return null }
+        if (r.size != 1 + 2 * Hold.SIZE + 64 || r[0] != 0x46.toByte()) throw ProtoError("unexpected answer")
+        val their = listOf(r.copyOfRange(1, 1 + Hold.SIZE), r.copyOfRange(1 + Hold.SIZE, 1 + 2 * Hold.SIZE))
+        val tr = body + their[0] + their[1]
+        for (i in 0..1) for (j in 0..1) {
+            val k = Hold.key(tr, i, j, mine[i].shared(their[j]))
+            val at = 1 + 2 * Hold.SIZE + (2 * i + j) * 16
+            if (!C.same(Hold.tag(k, "V"), r.copyOfRange(at, at + 16))) continue
+            val (kj, kv) = Hold.togetherKeys(k)
+            pipe.send(byteArrayOf(0x47, i.toByte(), j.toByte()) + Hold.tag(k, "J") + C.seal(kj, 0, holdAge(att)))
+            val b = pipe.recv(5.0)
+            if (b.isEmpty() || b[0] != 0x48.toByte() || !holdTogether(att, C.open(kv, 0, b.copyOfRange(1, b.size)))) {
+                try { pipe.send(byteArrayOf(0x44)) } catch (x: Exception) { }
+                said("miss"); return null
+            }
+            said("fit")
+            return HoldState.Fit(pipe, Hold.inviteKey(k), "J", peer.flag, kj, kv)
+        }
+        try { pipe.send(byteArrayOf(0x44)) } catch (x: Exception) { }
+        said("miss")
+        return null
+    }
+
+    /** V's side: a pipe whose first frame is 0x45, from a machine that let go of its key just now. */
+    private fun handleHoldCall(pipe: Pipe, first: ByteArray) {
+        fun no() { try { pipe.send(byteArrayOf(0x44)) } catch (x: Exception) { }; pipe.close() }
+        val h = hold
+        val end = HoldState.clock() + Hold.LATER_SECS
+        if (h == null || first.size != 16 + 2 * Hold.SIZE) return no()
+        val flag = first[1].toInt()
+        val sid = first.copyOfRange(2, 9)
+        if (!first.copyOfRange(9, 16).contentEquals(h.sid) || holdRole(h, flag, sid) != "V" || (h.wrong[C.hex(sid)] ?: 0) >= Hold.PEER_TRIES) return no()
+        while (h.attempt == null && HoldState.clock() < end && hold === h) Thread.sleep(20)      // our own key may come up a moment after theirs
+        val att = h.attempt
+        if (att == null || !att.open) return no()
+        var what = "gone"
+        var fit: HoldState.Fit? = null
+        try {
+            val their = listOf(first.copyOfRange(16, 16 + Hold.SIZE), first.copyOfRange(16 + Hold.SIZE, 16 + 2 * Hold.SIZE))
+            val mine = att.cands.map { Hold.Speke(it) }
+            val tr = first.copyOfRange(1, first.size) + mine[0].pub + mine[1].pub
+            val ks = HashMap<Int, ByteArray>()
+            var tags = ByteArray(0)
+            for (i in 0..1) for (j in 0..1) {
+                val k = Hold.key(tr, i, j, mine[j].shared(their[i]))
+                ks[2 * i + j] = k
+                tags += Hold.tag(k, "V")
+            }
+            pipe.send(byteArrayOf(0x46) + mine[0].pub + mine[1].pub + tags)
+            val r = pipe.recv(5.0)
+            what = "miss"
+            if (r.size == 39 && r[0] == 0x47.toByte() && r[1].toInt() in 0..1 && r[2].toInt() in 0..1) {
+                val k = ks[2 * r[1] + r[2]]!!
+                val (kj, kv) = Hold.togetherKeys(k)
+                if (C.same(r.copyOfRange(3, 19), Hold.tag(k, "J"))) {
+                    if (holdTogether(att, C.open(kj, 0, r.copyOfRange(19, 39)))) {
+                        pipe.send(byteArrayOf(0x48) + C.seal(kv, 0, holdAge(att)))
+                        fit = HoldState.Fit(pipe, Hold.inviteKey(k), "V", flag, kv, kj)
+                        what = "fit"
+                    } else pipe.send(byteArrayOf(0x44))
                 }
             }
-            if (pipe == null) return@thread finish(false, "the other machine didn't answer")
-            val ikey = try {
-                holdJoin(pipe, cands)
-            } catch (x: Exception) {
-                pipe.close()
-                return@thread finish(false, x.message ?: "failed")
-            }
-            val confirm: ((String, JObj) -> Boolean)? = if (one) { sas, who -> askNumber(ask, who, sas) } else null
-            if (joinWithPipe(pipe, ikey, confirm) { _, _ -> }) {
-                val names = members().map { it.str("name") }.filter { it.isNotEmpty() }
-                finish(true, if (names.isEmpty()) "the other machine" else names.joinToString(", "))
-            } else finish(false, "joining failed", one)
+        } catch (x: Exception) { }
+        if (!holdOut(h, att, sid, what, fit) || fit == null) pipe.close()
+    }
+
+    /** Tells the other side whether it is the only one that fits here, and hears the same. True when both say so, false when
+     *  either has more than one, null when it is gone (or found the moment didn't match). */
+    private fun holdVerdict(f: HoldState.Fit, only: Boolean, wait: Double): Boolean? {
+        if (f.old) return if (only) true else null
+        return try {
+            f.pipe.send(byteArrayOf(0x49) + C.seal(f.send, 1, byteArrayOf(if (only) 1 else 2)))
+            val r = f.pipe.recv(wait + Hold.GATHER_SECS + 2)
+            if (r.isEmpty() || r[0] != 0x49.toByte()) null
+            else C.open(f.recv, 1, r.copyOfRange(1, r.size)).contentEquals(byteArrayOf(1)) && only
+        } catch (x: Exception) { null }
+    }
+
+    private fun holdJoined(f: HoldState.Fit, att: HoldState.Attempt): String {
+        if (!joinWithPipe(f.pipe, f.ikey, { sas, who -> askNumber(att.ask, who, sas) }) { _, _ -> }) throw ProtoError("joining failed")
+        val names = members().map { it.str("name") }.filter { it.isNotEmpty() }
+        return if (names.isEmpty()) "the other machine" else names.joinToString(", ")
+    }
+
+    private fun holdAdmitted(f: HoldState.Fit, att: HoldState.Attempt): String {
+        if (group == null) createGroup()
+        val hs = PairingInviter(f.pipe, f.ikey, me, store.sign)
+        hs.start()
+        if (!askNumber(att.ask, hs.peer!!, hs.sas!!)) { hs.decline(); throw ProtoError("the numbers were not confirmed here") }
+        // The joiner answers once its person confirms. A connection it already closed is a no as well.
+        val joined = try { admit(hs, f.pipe, Hold.CONFIRM_SECS + 10) } catch (x: Exception) { false }
+        if (!joined) {
+            removeMember(hs.peer!!.str("id"))
+            throw ProtoError("the numbers were not confirmed on the other machine")
         }
+        f.pipe.close()
+        return hs.peer?.str("name")?.ifEmpty { null } ?: "the other machine"
     }
 
     /** One-key pairing: whether this machine's person says the other machine shows the same number. */
@@ -637,6 +833,7 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
         return answer.get() ?: false
     }
 
+    /** The exchange of 0.4.23 to 0.5.2, with one machine about: no check of when the key went down. */
     private fun holdJoin(pipe: Pipe, cands: List<ByteArray>): ByteArray {
         val mine = cands.map { Hold.Speke(it) }
         pipe.send(byteArrayOf(0x41) + mine[0].pub + mine[1].pub)
@@ -655,20 +852,16 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
         throw ProtoError("the keys or the timing didn't match")
     }
 
-    /** Inviter side of key pairing: a pipe whose first frame is 0x41. */
+    /** The same older exchange, called by a machine up to 0.5.2: a pipe whose first frame is 0x41. It doesn't say who it is, so
+     *  it is answered only while one other machine is about. */
     private fun handleHoldPipe(pipe: Pipe) {
         val h = hold
-        val end = Session.now() + Hold.WAIT_SECS + Hold.BLE_EXTRA
-        var att = h?.attempt
-        while (h != null && hold === h && (att == null || att.finish == null) && Session.now() < end) {
-            Thread.sleep(50)                                 // our own keys may go up a moment after theirs
-            att = h.attempt
-        }
-        val finish = att?.finish
-        if (h == null || att == null || finish == null || att.used) { pipe.close(); return }
-        att.used = true
-        val hs: PairingInviter
-        var matched = false
+        val end = HoldState.clock() + Hold.WAIT_SECS + Hold.BLE_EXTRA
+        while (h != null && h.attempt == null && HoldState.clock() < end && hold === h) Thread.sleep(50)   // our own key may come up a moment after theirs
+        val att = h?.attempt
+        val ready = holdReady()
+        if (h == null || att == null || !att.open || ready.size != 1 || holdRole(h, ready[0].flag, ready[0].sid) != "V") { pipe.close(); return }
+        var fit: HoldState.Fit? = null
         try {
             val r = Proto.expect(pipe, 0x41, 2 * Hold.SIZE)
             val their = listOf(r.copyOfRange(0, Hold.SIZE), r.copyOfRange(Hold.SIZE, 2 * Hold.SIZE))
@@ -683,28 +876,12 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
             }
             pipe.send(byteArrayOf(0x42) + mine[0].pub + mine[1].pub + tags)
             val a = pipe.recv(HS_TIMEOUT)
-            if (a.size != 19 || a[0] != 0x43.toByte() || a[1].toInt() !in 0..1 || a[2].toInt() !in 0..1) throw ProtoError("the keys or the timing didn't match")
-            val k = ks[2 * a[1] + a[2]]!!
-            if (!C.same(a.copyOfRange(3, 19), Hold.tag(k, "J"))) throw ProtoError("the keys or the timing didn't match")
-            matched = true
-            hs = PairingInviter(pipe, Hold.inviteKey(k), me, store.sign)
-            hs.start()
-            if (!att.one) admit(hs, pipe)                    // two keys: no number to compare
-            else {
-                if (!askNumber(att.ask, hs.peer!!, hs.sas!!)) { hs.decline(); throw ProtoError("the numbers were not confirmed here") }
-                // The joiner answers once its person confirms. A connection it already closed is a no as well.
-                val joined = try { admit(hs, pipe, Hold.CONFIRM_SECS + 10) } catch (x: Exception) { false }
-                if (!joined) {
-                    removeMember(hs.peer!!.str("id"))
-                    throw ProtoError("the numbers were not confirmed on the other machine")
-                }
+            if (a.size == 19 && a[0] == 0x43.toByte() && a[1].toInt() in 0..1 && a[2].toInt() in 0..1) {
+                val k = ks[2 * a[1] + a[2]]!!
+                if (C.same(a.copyOfRange(3, 19), Hold.tag(k, "J"))) fit = HoldState.Fit(pipe, Hold.inviteKey(k), "V", ready[0].flag, old = true)
             }
-        } catch (x: Exception) {
-            pipe.close()
-            return finish(false, x.message ?: "failed", matched && att.one)
-        }
-        pipe.close()
-        finish(true, hs.peer?.str("name")?.ifEmpty { null } ?: "the other machine", false)
+        } catch (x: Exception) { }
+        if (!holdOut(h, att, ready[0].sid, if (fit == null) "miss" else "fit", fit) || fit == null) pipe.close()
     }
 
     // ---- sessions (PROTOCOL.md section 5) ------------------------------------------------------------------
@@ -717,6 +894,7 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
             val replay = ReplayPipe(pipe, first)
             if (first.isNotEmpty() && first[0] == 0x21.toByte()) { orig.pairing = true; return handlePairingPipe(replay) }
             if (first.isNotEmpty() && first[0] == 0x41.toByte()) { orig.pairing = true; return handleHoldPipe(replay) }
+            if (first.isNotEmpty() && first[0] == 0x45.toByte()) { orig.pairing = true; return handleHoldCall(pipe, first) }
             pipe = replay
         }
         val secret = groupSecret()

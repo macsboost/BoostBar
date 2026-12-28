@@ -342,7 +342,7 @@ def main():
         return ok and k.status()["linked"] == 2
     step("a machine outside the group is refused before any copy moves", outsider)
 
-    # ---- two-finger key pairing -------------------------------------------------------------------------------
+    # ---- key pairing ------------------------------------------------------------------------------------------
     def hold(ref, kt, ref_keys, ref_ms, kt_keys, kt_ms, ref_yes=True, kt_yes=True, seen=None):
         got = {}
 
@@ -362,21 +362,30 @@ def main():
     def ready():
         d.open_hold(); k2.cmd("hold-open")
         return wait(lambda: len(d.hold_ready()) == 1 and k2.status()["ready"] == 1, 10)
-    step("both pairing screens see exactly one other machine", ready)
-    step("two-finger key pairing: different keys miss on both machines",
-         lambda: hold(d, k2, [0x21, 0x24], 2140, [0x21, 0x25], 2140) == ("miss", "miss") and d.hold["tries"] == 2
-         and k2.status()["tries"] == 2)
+    step("both pairing screens see one other machine", ready)
+    step("key pairing: a different key misses on both machines, and is counted",
+         lambda: hold(d, k2, [0x06], 2140, [0x07], 2140) == ("miss", "miss") and d.hold["tries"] == 19
+         and k2.status()["tries"] == 19)
+    step("key pairing: the same key pressed a second apart misses",
+         lambda: hold(d, k2, [0x06], 2700, [0x06], 1500) == ("miss", "miss"))
+
+    # a third machine is left on its pairing screen the whole time: it changes nothing
+    idle, ci, ui_, li = reference("idle")
 
     def paired():
-        r = hold(d, k2, [0x21, 0x24], 2140, [0x24, 0x21], 1930)
+        idle.open_hold()
+        if not wait(lambda: len(d.hold_ready()) == 2 and k2.status()["ready"] == 2, 10):
+            return False
+        r = hold(d, k2, [0x06], 2140, [0x06], 1930)
         return r == ("paired", "paired") and wait(lambda: d.has_session(k2.id) and k2.status()["linked"] == 1, 15) \
-            and k2.status()["group"] == d.group["id"]
-    step("two-finger key pairing: F and J held together pair a new reference machine and a new Android", paired)
+            and k2.status()["group"] == d.group["id"] and idle.hold["tries"] == 20 and not idle.group
+    step("key pairing: a new reference machine and a new Android pair with a third one about", paired)
+    li.close()
 
     def after_hold():
         cd.user_copies("paired by hand")
         return k2.expect("clip", 10)["text"] == "paired by hand"
-    step("a copy flows across the pair made by two-finger key pairing", after_hold)
+    step("a copy flows across the pair made by key pairing", after_hold)
 
     # ---- one-key pairing: the same key on both, then the same 6-digit number confirmed on both -------------------
     k3 = Kotlin(cp, "phone1")
@@ -389,8 +398,8 @@ def main():
     def one_miss():
         d.close_hold(); k2.cmd("hold-close")
         return one_ready() and hold(o1, k3, [0x06], 1500, [0x07], 1500) == ("miss", "miss") and \
-            hold(o1, k3, [0x06], 1500, [0x06, 0x07], 1500) == ("miss", "miss")
-    step("one-key pairing: another key, or two keys against one, misses on both", one_miss)
+            hold(o1, k3, [0x06], 1500, [0x06, 0x07], 1500) == ("miss", "refused")
+    step("one-key pairing: another key misses on both, and two keys are refused", one_miss)
 
     def one_refused():
         ok = hold(o1, k3, [0x06], 1500, [0x06], 1500, ref_yes=False) == ("closed", "closed") and one_ready()
@@ -417,10 +426,10 @@ def main():
         e2.open_hold(); k.cmd("hold-open")
         if not wait(lambda: len(e2.hold_ready()) == 1 and k.status()["ready"] == 1, 10):
             return False
-        r = hold(e2, k, [0x03, 0x08], 1500, [0x08, 0x03], 1650)     # the 2 and 7 keys, as the phone's number keys give
+        r = hold(e2, k, [0x08], 1500, [0x08], 1650)
         return r == ("paired", "paired") and wait(lambda: e2.group and e2.group["id"] == a.group["id"]
                                                   and e2.has_session(k.id) and a.has_session(e2.me["id"]), 20)
-    step("two-number pairing: an Android already in a group brings in a new reference machine (keys 2 and 7)", hold_into_group)
+    step("key pairing: an Android already in a group brings in a new reference machine", hold_into_group)
 
     # ---- catching up, and removal ------------------------------------------------------------------------------
     def catch_up():
