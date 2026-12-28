@@ -202,7 +202,8 @@ final class OnScreenTests: XCTestCase {
         }
         shot("53 sent", tree: app)
         let has = ask("/kind", ["pc": "Office PC"])
-        print("GATE Office PC has \(has), after sharing a file; the sheet said: \(app.descendants(matching: .any)["sent"].firstMatch.exists ? app.descendants(matching: .any)["sent"].firstMatch.label : "nothing")")
+        let said = try? app.descendants(matching: .any)["sent"].firstMatch.snapshot().label     // it closes by itself once sent
+        print("GATE Office PC has \(has), after sharing a file; the sheet said: \(said ?? "nothing, it has closed")")
         XCTAssertEqual(has, "files", "the shared file reached Office PC")
     }
 
