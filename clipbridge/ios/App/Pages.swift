@@ -204,7 +204,7 @@ struct PairPage: View {
     @State private var refused = false              // They Don't was pressed here
     @State private var ready = 0
     @State private var before = 0                   // copies that had arrived when the pairing was made
-    private let look = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
+    @State private var look = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()      // (kept: made anew with every redraw it might never fire)
 
     var body: some View {
         NavigationStack {

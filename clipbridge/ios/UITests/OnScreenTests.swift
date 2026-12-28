@@ -163,12 +163,15 @@ final class OnScreenTests: XCTestCase {
         shop.tap(); XCTAssertTrue(ask1.waitForExistence(timeout: 5)); ask1.buttons["Remove"].tap()
         XCTAssertTrue(until { !shop.exists }, "Shop PC is gone from the list")
         XCTAssertTrue(until { !self.ask("/members").contains("Shop PC") }, "Office PC still lists: " + ask("/members"))
+        let radar = { self.app.descendants(matching: .any)["radar"].firstMatch.label }
+        XCTAssertTrue(until(5) { !radar().contains("Shop PC") }, "still on the radar: " + radar())
         XCTAssertTrue(app.buttons["Remove Office PC"].exists, "Office PC stays"); shot("3 one is removed")
 
         XCTAssertTrue(find(all)); all.tap(); XCTAssertTrue(ask2.waitForExistence(timeout: 5)); shot("4 forget all")
         ask2.buttons["Cancel"].tap(); XCTAssertTrue(until(5) { !ask2.exists } && app.buttons["Remove Office PC"].exists, "Cancel keeps them")
         all.tap(); XCTAssertTrue(ask2.waitForExistence(timeout: 5)); ask2.buttons["Forget All"].tap()
-        XCTAssertTrue(until { !self.app.buttons["Remove Office PC"].exists && !all.exists && self.app.staticTexts["None yet"].exists }, "nothing is listed"); shot("5 all forgotten")
+        XCTAssertTrue(until { !self.app.buttons["Remove Office PC"].exists && !all.exists && self.app.staticTexts["None yet"].exists }, "nothing is listed")
+        XCTAssertTrue(until(5) { !radar().contains("Office PC") }, "still on the radar: " + radar()); shot("5 all forgotten")
         app.terminate(); app.launch(); allow()
         XCTAssertTrue(app.buttons["across"].waitForExistence(timeout: 20) && !app.buttons["across"].isEnabled, "still forgotten after a new start")
 

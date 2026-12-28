@@ -181,7 +181,7 @@ struct RadarView: View {
     let pairing: Bool
     @State private var blips: [RadarBlip] = []
     @Environment(\.accessibilityReduceMotion) private var still
-    private let look = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
+    @State private var look = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()      // (kept: made anew with every redraw it might never fire)
 
     var body: some View {
         TimelineView(.animation(minimumInterval: 1 / 30, paused: still)) { c in
@@ -190,6 +190,7 @@ struct RadarView: View {
         .background(Card.dark)
         .onAppear { blips = Phone.shared.engine.radar(pairing: pairing) }
         .onReceive(look) { _ in blips = Phone.shared.engine.radar(pairing: pairing) }
+        .onReceive(Phone.shared.$tick) { _ in blips = Phone.shared.engine.radar(pairing: pairing) }       // a machine was removed, or came
         .accessibilityElement().accessibilityLabel(blips.isEmpty ? "Radar, nothing in range" : "Radar: " + blips.map { $0.label + ($0.link == nil ? ", away" : "") }.joined(separator: "; "))
         .accessibilityIdentifier("radar")
     }
