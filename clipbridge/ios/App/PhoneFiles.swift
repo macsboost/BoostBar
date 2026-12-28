@@ -41,9 +41,11 @@ enum PhoneFiles {
         for (i, p) in providers.prefix(200).enumerated() {
             let types = p.registeredTypeIdentifiers.compactMap { UTType($0) }.filter { $0.conforms(to: .data) && !$0.conforms(to: .url) }
             // A photo is offered as HEIC and as JPEG; every computer can show the JPEG.
-            guard let t = types.first(where: { $0 == .jpeg }) ?? types.first else { continue }
+            // (iOS names a kind of file it doesn't know "dyn." and more)
+            guard let id = (types.first { $0 == .jpeg } ?? types.first)?.identifier ?? p.registeredTypeIdentifiers.first(where: { $0.hasPrefix("dyn.") }) else { continue }
+            let t = UTType(id) ?? .data
             let done = DispatchSemaphore(value: 0)
-            p.loadFileRepresentation(forTypeIdentifier: t.identifier) { u, _ in
+            p.loadFileRepresentation(forTypeIdentifier: id) { u, _ in
                 if let u {
                     var name = p.suggestedName ?? (providers.count == 1 ? "File" : "File \(i + 1)")
                     let ext = u.pathExtension.isEmpty ? (t.preferredFilenameExtension ?? "") : u.pathExtension

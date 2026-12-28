@@ -198,10 +198,12 @@ final class OnScreenTests: XCTestCase {
         for i in 1...6 { Thread.sleep(forTimeInterval: 0.7); shot("52 sending \(i)") }
         if !until(15, { self.ask("/kind", ["pc": "Office PC"]) == "files" }) {      // a second tap: the first may only have closed a tip
             shot("52 not yet", tree: app)
-            if mine.exists && mine.isHittable { mine.tap(); _ = until(15) { self.ask("/kind", ["pc": "Office PC"]) == "files" } }
+            if mine.exists && mine.isHittable && !app.descendants(matching: .any)["sent"].firstMatch.exists { mine.tap(); _ = until(15) { self.ask("/kind", ["pc": "Office PC"]) == "files" } }
         }
         shot("53 sent", tree: app)
-        print("GATE Office PC has \(ask("/kind", ["pc": "Office PC"])), after sharing a file")
+        let has = ask("/kind", ["pc": "Office PC"])
+        print("GATE Office PC has \(has), after sharing a file; the sheet said: \(app.descendants(matching: .any)["sent"].firstMatch.exists ? app.descendants(matching: .any)["sent"].firstMatch.label : "nothing")")
+        XCTAssertEqual(has, "files", "the shared file reached Office PC")
     }
 
     /// The gate: what iOS lets the actions do while another app is on screen. Reports; it fails only if it can't look.

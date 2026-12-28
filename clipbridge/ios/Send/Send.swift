@@ -96,7 +96,22 @@ final class SendModel: NSObject, ObservableObject, EngineUI {
             // Photos offers a HEIC as a JPEG too, and makes it itself: this small program has little memory.
             let t = ids.contains(UTType.jpeg.identifier) ? UTType.jpeg.identifier
                 : ids.first { UTType($0).map { $0.conforms(to: .data) && !$0.conforms(to: .url) } ?? false }
-            return t.flatMap { load(p, $0) }
+            if let t, let u = load(p, t) { return u }
+            // A file of a kind iOS has no name for comes as its address only.
+            guard p.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) else { return nil }
+            let sem = DispatchSemaphore(value: 0)
+            var out: URL?
+            p.loadItem(forTypeIdentifier: UTType.fileURL.identifier) { v, _ in
+                if let u = v as? URL ?? (v as? Data).flatMap({ URL(dataRepresentation: $0, relativeTo: nil) }) {
+                    let scoped = u.startAccessingSecurityScopedResource()
+                    let to = self.dir.appendingPathComponent(safeComponent(u.lastPathComponent))
+                    if (try? FileManager.default.copyItem(at: u, to: to)) != nil { out = to }
+                    if scoped { u.stopAccessingSecurityScopedResource() }
+                }
+                sem.signal()
+            }
+            _ = sem.wait(timeout: .now() + 60)
+            return out
         }
         let files = given.filter { p in isImage(p) || p.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) || p.hasItemConformingToTypeIdentifier(UTType.movie.identifier)
             || p.registeredTypeIdentifiers.contains { UTType($0).map { $0.conforms(to: .data) && !$0.conforms(to: .text) && !$0.conforms(to: .url) } ?? false } }
