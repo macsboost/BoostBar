@@ -171,6 +171,30 @@ final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUser
     var paired: Bool { !engine.members().isEmpty }
     func note(_ what: String, _ text: String) { engine.log(["what": what, "note": text]) }
 
+    /// Takes one machine out of the group: the machines linked now are told, and pass it on.
+    func removeMachine(_ id: String) {
+        let who = engine.nameOf(id)
+        spawn { [self] in
+            engine.removeMember(id)
+            note("removed", who)
+            if !paired { engine.leaveGroup() }      // nobody is left: the phone starts from nothing, as before its first pairing
+            show("\(who) was removed.")
+        }
+    }
+
+    /// Forgets every machine: the phone leaves the group. The others keep each other, and go on listing this phone until it
+    /// is removed there. They aren't told to refuse it, so it can be paired again with any of them.
+    func forgetAll() {
+        spawn { [self] in
+            engine.leaveGroup()
+            engine.store.set("addrs", nil)
+            if let i = incoming() { handled(i) }    // a copy still waiting from one of them
+            note("forgot all", "the phone left the group")
+            show("All machines were forgotten.")
+            stateChanged()
+        }
+    }
+
     // MARK: with the screen
     /// Sockets open and the members called. Safe to call again.
     func wake(_ why: String) {

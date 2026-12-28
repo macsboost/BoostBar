@@ -72,6 +72,8 @@ def pcs_server(udid, port):
     pair = {p.name: p for p in two_pcs(tempfile.mkdtemp(prefix="cb-screen-"))}
     office = pair["Office PC"]
 
+    def phone_id(pc): return next((m["id"] for m in pc.engine.members() if m["platform"] == "ios"), None)
+
     class H(http.server.BaseHTTPRequestHandler):
         def log_message(self, *a): pass
         def do_GET(self):
@@ -86,6 +88,8 @@ def pcs_server(udid, port):
             elif u.path == "/code":
                 office.ui.sas = None
                 out = f"{office.engine.start_invite()} 127.0.0.1:{office.lan.tcp_port}"
+            elif u.path == "/members": out = ", ".join(m["name"] for m in office.engine.members())
+            elif u.path == "/linked": out = "yes" if office.engine.sessions.get(phone_id(office)) else "no"
             elif u.path == "/number": out = office.ui.sas or ""
             elif u.path == "/yes": office.ui.respond(True)
             elif u.path == "/no": office.ui.respond(False)
@@ -173,7 +177,7 @@ def main():
             pcs_server(udid, 47912)
             for name, label, must in (("test1_pairAndCopyBothWays", "pairing and copying by touch", True), ("test2_gate", "what iOS allows from Shortcuts", False),
                                       ("test4_files", "files from a computer, and opening the app sends", True), ("test5_share", "Send to ClipBridge in the share sheet", False),
-                                      ("test3_controlCenter", "the paperclip in Control Center", False)):
+                                      ("test3_controlCenter", "the paperclip in Control Center", False), ("test6_forget", "removing a machine, forgetting all, pairing again", True)):
                 bundle = os.path.join(out, name + ".xcresult")
                 again = ""
                 for _ in range(2):

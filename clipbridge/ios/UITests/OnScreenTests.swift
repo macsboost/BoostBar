@@ -53,6 +53,42 @@ final class OnScreenTests: XCTestCase {
 
     private func text(_ id: String) -> String { app.staticTexts[id].exists ? app.staticTexts[id].label : "" }
 
+    /// From the first page: the code of Office PC, and the answer to the 6-digit number.
+    private func typeCode(right: Bool) {
+        for _ in 0..<3 {
+            if app.textFields["code"].waitForExistence(timeout: right ? 1 : 0.1) { break }
+            if app.buttons["again"].exists { app.buttons["again"].tap() } else if !app.buttons["usecode"].exists {
+                app.buttons["pair"].tap(); allow(1)
+                XCTAssertTrue(app.buttons["key5"].waitForExistence(timeout: 10) || app.staticTexts["key5"].exists, "the number keys")
+                XCTAssertTrue(app.descendants(matching: .any)["radar"].firstMatch.exists, "the radar")
+                shot("1a the pairing page, its radar and keys", tree: app)
+            }
+            for _ in 0..<3 where !app.textFields["code"].exists {
+                if !app.buttons["usecode"].isHittable { app.swipeUp() }
+                if app.textFields["code"].exists { break }
+                app.buttons["usecode"].tap(); _ = app.textFields["code"].waitForExistence(timeout: 2)
+            }
+            if app.textFields["code"].waitForExistence(timeout: 5) { break }
+        }
+        shot("1b the pairing page")
+        let code = ask("/code").split(separator: " ").map(String.init)
+        let f = app.textFields["code"]; XCTAssertTrue(f.waitForExistence(timeout: 5)); type(code[0], f)
+        let a = app.textFields["address"]
+        if (a.value as? String)?.contains(":") != true { type(code[1], a) }
+        shot("2 the code is typed")
+        if !app.buttons["join"].isHittable { app.swipeUp() }
+        app.buttons["join"].tap()
+        allow(1)
+        XCTAssertTrue(app.staticTexts["number"].waitForExistence(timeout: 15), text("pairstate"))
+        XCTAssertEqual(text("number"), ask("/number"), "the two numbers"); shot("3 the number")
+        XCTAssertTrue(until(6) { self.app.buttons["match"].isEnabled }, "They Match comes on after 2 seconds")
+        if right { app.buttons["match"].tap(); shot("3b waiting for the other side"); _ = ask("/yes") } else {
+            app.buttons["nomatch"].tap(); _ = ask("/no")
+            XCTAssertTrue(until { self.text("pairstate").contains("Not paired") }, text("pairstate"))
+            shot("3c not paired")
+        }
+    }
+
     func test1_pairAndCopyBothWays() {
         app.launchArguments = ["--fresh"]
         app.launch()
@@ -63,40 +99,7 @@ final class OnScreenTests: XCTestCase {
         XCTAssertTrue(there, "the first page")
         XCTAssertFalse(app.buttons["across"].isEnabled, "nothing to copy to before pairing")
         // a wrong number is refused, then the right one is confirmed
-        for right in [false, true] {
-            for _ in 0..<3 {
-                if app.textFields["code"].waitForExistence(timeout: right ? 1 : 0.1) { break }
-                if app.buttons["again"].exists { app.buttons["again"].tap() } else if !app.buttons["usecode"].exists {
-                    app.buttons["pair"].tap(); allow(1)
-                    XCTAssertTrue(app.buttons["key5"].waitForExistence(timeout: 10) || app.staticTexts["key5"].exists, "the number keys")
-                    XCTAssertTrue(app.descendants(matching: .any)["radar"].firstMatch.exists, "the radar")
-                    shot("1a the pairing page, its radar and keys", tree: app)
-                }
-                for _ in 0..<3 where !app.textFields["code"].exists {
-                    if !app.buttons["usecode"].isHittable { app.swipeUp() }
-                    if app.textFields["code"].exists { break }
-                    app.buttons["usecode"].tap(); _ = app.textFields["code"].waitForExistence(timeout: 2)
-                }
-                if app.textFields["code"].waitForExistence(timeout: 5) { break }
-            }
-            shot("1b the pairing page")
-            let code = ask("/code").split(separator: " ").map(String.init)
-            let f = app.textFields["code"]; XCTAssertTrue(f.waitForExistence(timeout: 5)); type(code[0], f)
-            let a = app.textFields["address"]
-            if (a.value as? String)?.contains(":") != true { type(code[1], a) }
-            shot("2 the code is typed")
-            if !app.buttons["join"].isHittable { app.swipeUp() }
-            app.buttons["join"].tap()
-            allow(1)
-            XCTAssertTrue(app.staticTexts["number"].waitForExistence(timeout: 15), text("pairstate"))
-            XCTAssertEqual(text("number"), ask("/number"), "the two numbers"); shot("3 the number")
-            XCTAssertTrue(until(6) { self.app.buttons["match"].isEnabled }, "They Match comes on after 2 seconds")
-            if right { app.buttons["match"].tap(); shot("3b waiting for the other side"); _ = ask("/yes") } else {
-                app.buttons["nomatch"].tap(); _ = ask("/no")
-                XCTAssertTrue(until { self.text("pairstate").contains("Not paired") }, text("pairstate"))
-                shot("3c not paired")
-            }
-        }
+        for right in [false, true] { typeCode(right: right) }
         XCTAssertTrue(until { self.text("paired") == "Paired with Office PC" }, "the success page: " + text("pairstate")); shot("4 paired")
         Thread.sleep(forTimeInterval: 1)
         _ = ask("/copy", ["pc": "Office PC", "text": "the first copy"])
@@ -143,6 +146,36 @@ final class OnScreenTests: XCTestCase {
             XCTAssertTrue(until { self.ask("/phone") == want && self.ask("/paste", ["pc": "Office PC"]) == want },
                           "phone: \(ask("/phone")), Office PC: \(ask("/paste", ["pc": "Office PC"]))")
         }
+    }
+
+    /// One machine removed, then all forgotten, then paired again. (After the others: they need the pairing.)
+    func test6_forget() {
+        app.launch(); allow()
+        func find(_ e: XCUIElement) -> Bool { for _ in 0..<4 { if e.exists && e.isHittable { return true }; app.swipeUp() }; return e.exists && e.isHittable }
+        let shop = app.buttons["Remove Shop PC"], ask1 = app.alerts["Remove Shop PC?"], all = app.buttons["forgetall"], ask2 = app.alerts["Forget all machines?"]
+        XCTAssertTrue(until { self.ask("/members").contains("Shop PC") }, "Office PC lists: " + ask("/members"))
+        XCTAssertTrue(find(shop), "a Remove button beside Shop PC"); shot("1 the machines", tree: app)
+        shop.tap(); XCTAssertTrue(ask1.waitForExistence(timeout: 5)); shot("2 remove one")
+        ask1.buttons["Cancel"].tap()
+        XCTAssertTrue(until(5) { !ask1.exists } && shop.exists, "Cancel keeps it")
+        // the others hear of it only while linked
+        XCTAssertTrue(until(20) { self.ask("/linked") == "yes" }, "linked with Office PC")
+        shop.tap(); XCTAssertTrue(ask1.waitForExistence(timeout: 5)); ask1.buttons["Remove"].tap()
+        XCTAssertTrue(until { !shop.exists }, "Shop PC is gone from the list")
+        XCTAssertTrue(until { !self.ask("/members").contains("Shop PC") }, "Office PC still lists: " + ask("/members"))
+        XCTAssertTrue(app.buttons["Remove Office PC"].exists, "Office PC stays"); shot("3 one is removed")
+
+        XCTAssertTrue(find(all)); all.tap(); XCTAssertTrue(ask2.waitForExistence(timeout: 5)); shot("4 forget all")
+        ask2.buttons["Cancel"].tap(); XCTAssertTrue(until(5) { !ask2.exists } && app.buttons["Remove Office PC"].exists, "Cancel keeps them")
+        all.tap(); XCTAssertTrue(ask2.waitForExistence(timeout: 5)); ask2.buttons["Forget All"].tap()
+        XCTAssertTrue(until { !self.app.buttons["Remove Office PC"].exists && !all.exists && self.app.staticTexts["None yet"].exists }, "nothing is listed"); shot("5 all forgotten")
+        app.terminate(); app.launch(); allow()
+        XCTAssertTrue(app.buttons["across"].waitForExistence(timeout: 20) && !app.buttons["across"].isEnabled, "still forgotten after a new start")
+
+        XCTAssertTrue(find(app.buttons["pair"])); typeCode(right: true)
+        XCTAssertTrue(until { self.text("paired") == "Paired with Office PC" }, "paired again: " + text("pairstate"))
+        _ = ask("/copy", ["pc": "Office PC", "text": "after pairing again"])
+        XCTAssertTrue(until { self.app.descendants(matching: .any)["works"].firstMatch.exists }, "a copy comes after pairing again"); shot("6 paired again")
     }
 
     /// Large files come when Get Files is pressed, and are asked about once they are here. Opening the app sends a copy.
