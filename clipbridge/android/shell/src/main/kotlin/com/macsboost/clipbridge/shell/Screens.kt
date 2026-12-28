@@ -428,6 +428,7 @@ open class ClipBridgeActivity : Activity(), Bridge.Listener {
                     val escaped = try { contentResolver.openInputStream(Uri.parse("content://${ClipProvider.authority}/..%2F..%2Ffiles%2Fstate.bin"))?.close(); true } catch (x: Exception) { false }
                     got.contentEquals(data) && !escaped
                 }
+                lines.add("NOTE Bonjour: " + Bonjour(app) { }.check())
             } catch (x: Throwable) {
                 lines.add("FAIL self-test stopped: $x")
                 ok = false
