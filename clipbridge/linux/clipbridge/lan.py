@@ -3,7 +3,8 @@ Beacon (19 bytes, every 2 s, to multicast 239.255.77.66 and broadcast, and to ff
 port 47866):
   "CBR1" | type (1 group, 2 invite, 3 pairing screen open) | tag (8) | tcp port (u16 BE) | instance (4)
 For type 3 the tag is: in a group with other machines (1 byte, 0 or 1) | pairing screen id (7 random bytes).
-Every beacon heard is answered with ours, sent straight back to its sender (PROTOCOL.md section 3, IPv6)."""
+Every beacon heard is answered with ours, sent straight back to its sender (PROTOCOL.md section 3, IPv6).
+While there are beacons to send the machine is announced on Bonjour too, for iPhones (bonjour.py)."""
 import ipaddress
 import os
 import socket
@@ -13,6 +14,7 @@ import time
 
 from . import crypto as C
 from . import proto as P
+from .bonjour import Announcer
 
 MCAST = "239.255.77.66"
 MCAST6 = "ff02::7766"
@@ -135,6 +137,9 @@ class Lan:
         self.refused_until = {} # ip -> when its refusal ends
         self.xlat_logged = 0.0
         self.stop = False
+        # (not on the loopback, nor on another port: those are tests)
+        self.bonjour = None if loopback_only or port != PORT else \
+            Announcer(port, lambda note: engine._log(what="network", note=note))
         self.ifaces = {}        # IPv6 interfaces joined: name -> index
         self.ifaces_at = 0.0
         self.all_nodes_at = 0.0
@@ -218,6 +223,8 @@ class Lan:
 
     def close(self):
         self.stop = True
+        if self.bonjour is not None:
+            self.bonjour.want(False)
         for s in self.tcps + self.udps:
             try:
                 s.close()
@@ -268,6 +275,8 @@ class Lan:
         if self.stop:
             return
         pkts = self._packets()
+        if self.bonjour is not None:
+            self.bonjour.want(bool(pkts))
         for p in pkts:
             if self.udp is not None:
                 for dest in ([MCAST] if self.loop else [MCAST, "255.255.255.255"]):

@@ -16,6 +16,7 @@ enum SelfTest {
         say("loopback", Vectors.loopback())
         say("decisions", decisions())
         say("sockets", sockets())
+        say("bonjour", Bonjour.check().bad)
         print(failed ? "SELFTEST FAILED" : "SELFTEST PASSED")
         exit(failed ? 1 : 0)
     }

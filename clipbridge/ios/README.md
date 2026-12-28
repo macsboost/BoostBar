@@ -19,7 +19,7 @@ Free for noncommercial use; see [NOTICE.md](NOTICE.md).
 
 - **On screen**, a computer's copy arrives by itself, unless that would wipe out something just copied on the phone.
 - **Wi-Fi first, Bluetooth as a helper**, for pairing and for text and pictures up to 4 MB. Nothing depends on Bluetooth.
-- **Finds computers without Apple's multicast permission**: it asks the addresses next to its own on Wi-Fi, never on cellular.
+- **Finds computers without Apple's multicast permission**: through Bonjour, where every ClipBridge announces itself, this app too while it is open. If that finds nothing within about 2 seconds it asks the addresses next to its own on Wi-Fi, never on cellular. If Local Network is switched off for the app, it says so.
 
 ## The actions
 | Action | Who touches the clipboard |

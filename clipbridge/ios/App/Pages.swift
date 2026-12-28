@@ -52,6 +52,17 @@ final class Pages: ObservableObject {
     }
 }
 
+/// The person said no to iOS's Local Network question (or switched it off since): nothing is found on Wi-Fi.
+struct NetworkOff: View {
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Local Network is off for \(Phone.appName), so it can't find your machines on Wi-Fi.").foregroundStyle(.orange)
+            Button("Open Settings") { if let u = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(u) } }.buttonStyle(.borderless)
+        }
+        .accessibilityIdentifier("networkoff")
+    }
+}
+
 struct MainPage: View {
     @ObservedObject private var phone = Phone.shared
     @ObservedObject private var pages = Pages.shared
@@ -93,6 +104,7 @@ struct MainPage: View {
                     Text("Copy something in any app, then open ClipBridge: it goes to your computers. Large files go when you paste them there.")
                 }
                 Section("Your machines") {
+                    if phone.engine.networkOff { NetworkOff() }
                     if !phone.paired { Text("None yet").foregroundStyle(.secondary) }
                     ForEach(phone.engine.linkInfo(), id: \.id) { m in
                         HStack {
@@ -219,6 +231,7 @@ struct PairPage: View {
             } else {
                 Section {
                     RadarView(pairing: true).frame(height: 230).listRowInsets(EdgeInsets())
+                    if phone.engine.networkOff { NetworkOff() }
                     Text(ready == 0 ? "Looking for your computer…" : ready == 1 ? "1 machine is ready" : "\(ready) machines are ready. Only the one you press together with counts.")
                         .font(.headline).accessibilityIdentifier("ready")
                 } header: { Text("Open Pair on the computer too") }

@@ -200,6 +200,7 @@ final class SendModel: NSObject, ObservableObject, EngineUI {
         e.onPeerUp = { [weak self] id in self?.lock.lock(); self?.up.insert(id); self?.lock.unlock() }
         engine = e
         lan = Lan(engine: e)
+        lan?.lookFor()
         e.callMembers()
         return e
     }
@@ -221,7 +222,7 @@ final class SendModel: NSObject, ObservableObject, EngineUI {
             let n = linked()
             if n > 0 && first == nil { first = now() }
             if n == all || first.map({ now() - $0 > 1.5 }) ?? false { break }
-            if now() - called > 1 { called = now(); e.callMembers() }
+            if now() - called > 1 { called = now(); e.callMembers(); lan?.lookFor() }
             Thread.sleep(forTimeInterval: 0.03)
         }
         guard linked() > 0 else { return 0 }

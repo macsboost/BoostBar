@@ -79,6 +79,24 @@ still talks to one with it over IPv4 or Bluetooth.
   connection come up the existing rule keeps one), the refusal of an address after 5 failed connections in 10
   minutes (counted per address, scope ignored), pairing, and the `where` note's meaning (section 5).
 
+### Bonjour (0.5.3, still version 1)
+iOS lets an app neither send nor hear multicast and broadcast without a permission Apple gives app by app, so an iPhone or
+iPad can't use the beacon to find anyone. It can use the system's own Bonjour (mDNS and DNS-SD, RFC 6762 and 6763), and
+send to one address at a time. So Bonjour serves as an address book, and the beacon still does the talking:
+
+- **Announcing.** Every machine, phones and tablets too, registers the service `_clipbridge._udp`, port 47866, in the domain
+  `local`, on every interface, for exactly as long as it has beacons to send (it is in a group and switched on, or shows an
+  invitation or its pairing screen). An iPhone's ends when its app leaves the screen, since iOS suspends it.
+- **What is told.** The instance name is `cb-` and 8 random hex digits, new at each start. No TXT data, no tag, no name of
+  a person or group. (Bonjour itself also tells the machine's host name.) The TCP port is not in it: the beacon has that.
+- **Looking.** Only machines that can't hear beacons do it, while they are looking for someone. To each address found
+  they send their ordinary beacons by unicast, port 47866, over IPv4 and IPv6 (link-local with its interface), and again
+  while they look. The other machine answers straight back, as it does to any beacon, and everything goes on as above.
+- **Trust.** Nothing learned from Bonjour is believed. Anyone can announce the service: the beacon's tag and the member
+  session or pairing decide, as with a beacon from the network.
+- Announcing is best effort: Linux needs Avahi. Where Bonjour finds nothing (a network that drops multicast, a machine
+  that isn't announced), an iPhone sends its beacon to each of the 254 addresses next to its own, at most every 10 s.
+
 ### Bluetooth
 A machine that can advertise publishes one GATT service per id it answers to (its group id, and the invite id
 while an invitation is open) and advertises those ids. Each service has two characteristics:

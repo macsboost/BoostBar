@@ -372,6 +372,7 @@ final class HoverView: NSView {
             let up = info.filter { !$0.links.isEmpty }.count
             s = "On \u{00B7} \(up) of \(info.count) \(info.count == 1 ? "machine" : "machines") linked"
         }
+        if e.networkOff { s = "Local Network is off for ClipBridge" }
         if let inv = e.inviteOpen() { s += " \u{00B7} code \(inv.code.prefix(4)) \(inv.code.suffix(4))" }
         return s
     }
@@ -785,6 +786,7 @@ final class Shell: NSObject, EngineUI, NSMenuDelegate {
             out.append(mi("Last: \(lc.direction == "received" ? "from" : "to") \(who.isEmpty ? "nobody" : who), \(ago(lc.at))", nil, indent: 1))
         }
         // 0.4.21: four things here; every setting is in the Settings window (a tab of its own in BoostBar)
+        if e.networkOff { out.append(mi("Local Network Is Off: Open Settings…", #selector(openLocalNetwork))) }
         out.append(mi("Pause ClipBridge", #selector(togglePause), on: e.store.bool("paused")))
         out.append(mi("Add a Machine…", #selector(pairByHolding)))
         out.append(mi("ClipBridge Settings…", #selector(openSettings)))
@@ -804,6 +806,7 @@ final class Shell: NSObject, EngineUI, NSMenuDelegate {
         menu.addItem(mi("Quit ClipBridge", #selector(quit)))
     }
 
+    @objc private func openLocalNetwork() { LocalNetwork.open() }
     @objc private func setPasteNotice(_ s: NSMenuItem) { engine.store.set("paste_notice", (s.representedObject as? String) ?? "every") }
     @objc private func toggleFormatting() { engine.store.set("plain_only", !engine.plainOnly) }
     @objc private func toggleUnlimited() { engine.store.set("unlimited_files", !engine.unlimitedFiles) }
@@ -1605,6 +1608,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             let who = lc.peers.map { e.nameOf($0) }.joined(separator: ", ")
             lines.append("Last transfer: \(lc.direction == "received" ? "from" : "to") \(who.isEmpty ? "nobody" : who), \(ago(lc.at)).")
         }
+        if e.networkOff { lines.append(LocalNetwork.off) }
         lines.append("Reachable from other networks: \(e.reachText). Bluetooth: \(sh.ble.note).")
         status.stringValue = lines.joined(separator: "\n")
         let key = info.map { "\($0.id)|\($0.name)|\($0.links.map { $0.kind }.sorted())" }.joined(separator: ",") + "|\(e.group != nil)"

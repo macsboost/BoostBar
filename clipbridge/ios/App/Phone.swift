@@ -193,12 +193,16 @@ final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUser
         lock.unlock()
         spawn {
             defer { if always == nil { self.lock.lock(); self.looking = false; self.lock.unlock() } }
-            var gap: TimeInterval = 10, next = now() + 1.5
+            // Bonjour first; the addresses around are asked only if that hasn't linked everyone soon
+            var gap: TimeInterval = 10, next = now() + 2.5
+            self.lock.lock(); let first = self.lan; self.lock.unlock()
+            first?.lookFor()
             while true {
                 Thread.sleep(forTimeInterval: 1)
                 self.lock.lock(); let front = self.inFront, l = self.lan, lent = self.lent; self.lock.unlock()
                 guard front, let l else { return }
                 if lent { continue }
+                l.lookFor()
                 if let always {
                     if !always() { return }
                 } else {
@@ -620,6 +624,8 @@ final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUser
         let lately = Set(kept.stringArray(forKey: "linkedLast") ?? [])
         defer { kept.set(Array(greetedNow), forKey: "linkedLast") }
         var called = t0, first: TimeInterval?
+        lock.lock(); let l = lan; lock.unlock()
+        l?.lookFor()
         while now() - t0 < secs {
             let n = engine.members().filter { greetedNow.contains(strv($0["id"])) && engine.hasSession(strv($0["id"])) }.count
             if n > 0 && first == nil { first = now(); note("linked", String(format: "the first machine after %.0f ms", (now() - t0) * 1000)) }
@@ -627,8 +633,8 @@ final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUser
             if let f = first, now() - f > (lately.isSubset(of: greetedNow) ? 0.7 : 2) { return n }
             if now() - called > 1 {
                 called = now(); engine.callMembers()
-                lock.lock(); let l = lan; lock.unlock()
-                l?.askAround()                      // it may have a new address
+                l?.lookFor()                        // it may have a new address
+                if now() - t0 > 1.5 { l?.askAround() }
             }
             Thread.sleep(forTimeInterval: 0.02)
         }

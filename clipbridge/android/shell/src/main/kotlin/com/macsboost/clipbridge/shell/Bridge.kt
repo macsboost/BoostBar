@@ -118,7 +118,9 @@ object Bridge {
         synchronized(this) {
             if (lan != null && ble != null) return
             if (lan == null) try {
-                lan = Lan(e)
+                val l = Lan(e)
+                appContext?.let { app -> val b = Bonjour(app) { e.log("network", note = it) }; l.announce = b::want }
+                lan = l
                 networkNote = null
             } catch (x: Exception) {
                 networkNote = "The network could not be opened: ${x.message}"

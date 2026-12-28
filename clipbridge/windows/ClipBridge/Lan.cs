@@ -2,6 +2,7 @@
 // Beacon (19 bytes): "CBR1" | type (1 group, 2 invite, 3 pairing screen open) | tag (8) | tcp port (u16 BE) | instance (4)
 // Sent every 2 s to 239.255.77.66 and broadcast, and to ff02::7766 on every interface with an IPv6 link-local address
 // (plus ff02::1 every 10 s). Every beacon heard is answered with ours sent straight back (PROTOCOL.md section 3, IPv6).
+// While there are beacons to send the machine is announced on Bonjour too, for iPhones (Bonjour.cs).
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -87,6 +88,7 @@ namespace ClipBridge
         readonly List<Tuple<byte[], Action<string, int>>> waiters = new List<Tuple<byte[], Action<string, int>>>();
         Dictionary<string, int> ifaces6 = new Dictionary<string, int>();                  // interface id -> index
         double ifacesAt, allNodesAt, xlatLogged;
+        readonly Bonjour bonjour;                       // null in the self-test, whose machines are on the loopback
 
         public static string Key(string ip, int port) => NetAddr.HostPort(ip, port);
 
@@ -161,6 +163,7 @@ namespace ClipBridge
                 catch { udp6 = null; }
             }
             Join6();
+            if (!loopbackOnly) bonjour = new Bonjour(Port, s => e.Log(new D { ["what"] = "network", ["note"] = s }));
             e.Transports.Add(this);
             foreach (var t in tcps) { var tt = t; T.Spawn(() => AcceptLoop(tt)); }
             if (udp != null) T.Spawn(() => ListenLoop(udp));
@@ -253,6 +256,7 @@ namespace ClipBridge
         void SendBeacons()
         {
             var pkts = Packets();
+            bonjour?.Want(pkts.Count > 0);
             if (pkts.Count == 0) return;
             if (udp != null)
                 foreach (var p in pkts)

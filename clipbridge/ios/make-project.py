@@ -5,7 +5,7 @@ import hashlib
 import os
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-CORE = ["Ble", "Crypto", "Engine", "Files", "Hold", "Lan", "PortMap", "Preview", "Proto", "Store", "Vectors"]
+CORE = ["Ble", "Bonjour", "Crypto", "Engine", "Files", "Hold", "Lan", "PortMap", "Preview", "Proto", "Store", "Vectors"]
 VERSION = open(os.path.join(HERE, "..", "VERSION")).read().strip()
 
 

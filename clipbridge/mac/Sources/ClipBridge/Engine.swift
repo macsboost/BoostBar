@@ -346,6 +346,8 @@ final class Engine {
     private(set) var invite: Invite?
     private(set) var hold: HoldState?
     var portmap: PortMapper?        // the router forward (PortMap.swift), set by the shell
+    /// iOS or macOS doesn't let this app use the local network: the person said no, or hasn't answered (set by Lan).
+    var networkOff = false
     private var whereSent: [String: AnyHashable]?
     var transports: [Transport] = []
     private(set) var logLines: [[String: Any]] = []

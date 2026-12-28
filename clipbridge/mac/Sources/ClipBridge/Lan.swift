@@ -2,6 +2,7 @@
 // Beacon (19 bytes): "CBR1" | type (1 group, 2 invite, 3 pairing screen) | tag (8) | tcp port (u16 BE) | instance (4)
 // Sent every 2 s to 239.255.77.66 and broadcast, and to ff02::7766 on every interface with an IPv6 link-local address
 // (plus ff02::1 every 10 s). Every beacon heard is answered with ours sent straight back (PROTOCOL.md section 3, IPv6).
+// While there are beacons to send the machine is announced on Bonjour too, which is how an iPhone finds it (Bonjour.swift).
 import Foundation
 
 /// Socket addresses as text, both families.
@@ -78,6 +79,15 @@ final class Lan: Transport {
     private var allNodesAt: TimeInterval = 0
     private var xlatLogged: TimeInterval = 0
     private let lock = NSLock()
+    private var bonjour: Bonjour?
+    private var lookUntil: TimeInterval = 0         // an iPhone looks for machines on Bonjour until then
+    /// An iPhone may not send or hear multicast and broadcast (without a permission Apple gives app by app), so it doesn't
+    /// try. The simulator lets it, and the tests' machines are heard that way.
+    #if os(iOS) && !targetEnvironment(simulator)
+    static let casts = false
+    #else
+    static let casts = true
+    #endif
 
     static func key(_ ip: String, _ port: UInt16) -> String { NetAddr.hostPort(ip, port) }
 
@@ -103,7 +113,9 @@ final class Lan: Transport {
         let all = tcps + [udp, udp6].filter { $0 >= 0 }
         tcps = []; udp = -1; udp6 = -1
         active = [:]; ifaces6 = [:]; heard = [:]
+        let b = bonjour; bonjour = nil; lookUntil = 0
         lock.unlock()
+        b?.stop()
         engine.listenPort = nil
         for fd in all { shutdown(fd, SHUT_RDWR); Darwin.close(fd) }
     }
@@ -155,7 +167,7 @@ final class Lan: Transport {
             var mreq = ip_mreq()
             inet_pton(AF_INET, Lan.mcast, &mreq.imr_multiaddr)
             mreq.imr_interface.s_addr = loopbackOnly ? inet_addr("127.0.0.1") : INADDR_ANY
-            setsockopt(udp, IPPROTO_IP, IP_ADD_MEMBERSHIP, &mreq, socklen_t(MemoryLayout<ip_mreq>.size))
+            if Lan.casts { setsockopt(udp, IPPROTO_IP, IP_ADD_MEMBERSHIP, &mreq, socklen_t(MemoryLayout<ip_mreq>.size)) }
         }
         let u6 = socket(AF_INET6, SOCK_DGRAM, 0)
         if u6 >= 0 {
@@ -175,7 +187,11 @@ final class Lan: Transport {
         }
         join6()
 
-        lock.lock(); isOpen = true; let n = opened; lock.unlock()
+        // (not in the self-test, whose machines are on the loopback)
+        let b = loopbackOnly ? nil : Bonjour(port: Lan.port, found: { [weak self] ip in self?.ask(ip) },
+                                             changed: { [weak self] in self?.networkOffChanged() },
+                                             log: { [weak self] in self?.engine.log(["what": "network", "note": $0]) })
+        lock.lock(); isOpen = true; let n = opened; bonjour = b; lock.unlock()
         for t in tcps { spawn { self.acceptLoop(t, n) } }
         if udp >= 0 { let u = udp; spawn { self.listenLoop(u, n) } }
         if udp6 >= 0 { let u = udp6; spawn { self.listenLoop(u, n) } }
@@ -258,6 +274,7 @@ final class Lan: Transport {
         let found = Lan.interfaces6(loopback: loopbackOnly)
         lock.lock(); let old = ifaces6; lock.unlock()
         for (name, idx) in found where old[name] == nil {
+            guard Lan.casts else { continue }
             var m = ipv6_mreq()
             inet_pton(AF_INET6, Lan.mcast6, &m.ipv6mr_multiaddr)
             m.ipv6mr_interface = idx
@@ -331,7 +348,14 @@ final class Lan: Transport {
 
     private func sendBeacons() {
         let pkts = packets()
+        lock.lock(); let b = bonjour, look = now() < lookUntil; lock.unlock()
+        b?.want(announce: !pkts.isEmpty, look: look)
         if pkts.isEmpty { return }
+        #if os(iOS)
+        // the machines Bonjour knows, again: a pairing screen counts as open for 5 s after its last beacon
+        if look { b?.addresses().prefix(64).forEach { ask($0) } }
+        #endif
+        guard Lan.casts else { return }
         if udp >= 0 {
             var dests = [Lan.v4(Lan.mcast)]
             if !loopbackOnly { dests.append(Lan.v4("255.255.255.255")) }
@@ -352,13 +376,37 @@ final class Lan: Transport {
         }
     }
 
+    /// Our beacons to one address, which answers straight back if ClipBridge is there.
+    private func ask(_ ip: String) {
+        lock.lock(); let on = isOpen, u4 = udp, u6 = udp6; lock.unlock()
+        guard on else { return }
+        let p = ip.split(separator: "%", maxSplits: 1).map(String.init)
+        let v6 = NetAddr.isV6(ip), fd = v6 ? u6 : u4
+        guard fd >= 0 else { return }
+        var to = v6 ? Lan.v6(p[0], scope: p.count > 1 ? if_nametoindex(p[1]) : 0) : Lan.v4(ip)
+        for k in packets() { send(fd, k, &to) }
+    }
+
+    private func networkOffChanged() {
+        lock.lock(); let b = bonjour; lock.unlock()
+        engine.networkOff = b?.denied ?? false
+        engine.ui?.stateChanged()
+    }
+
     #if os(iOS)
+    /// Looks for machines on Bonjour for the next 15 s. Called again and again while one is being looked for.
+    func lookFor() {
+        lock.lock(); let new = now() >= lookUntil; lookUntil = now() + 15; lock.unlock()
+        if new { spawn { self.sendBeacons() } }
+    }
+
     private var askedAt: TimeInterval = 0
     private var pairingAt: [String: TimeInterval] = [:]      // addresses that said they are on their pairing page
     /// An iPhone app may neither send nor hear broadcasts without a permission Apple gives app by app, but it may send
     /// to one address at a time. So the beacon goes to each address next to ours (at most the 254 that share its first
     /// three numbers), and every ClipBridge there answers straight back (PROTOCOL.md section 3, answer straight back).
-    /// About 5 KB, spread over a second, and at most once in 10 s: used only while a machine is being looked for.
+    /// About 5 KB, spread over a second, and at most once in 10 s: used only while a machine is being looked for, and after
+    /// Bonjour had its chance. It finds machines on networks that drop multicast, and Linux without Avahi.
     /// The pairing page: a machine that answered from its own is asked again every 2 s, or it would leave the radar
     /// after 5 (it answers at most once in 2 s, and the addresses around are asked only every 10).
     func askAgain() {

@@ -457,6 +457,7 @@ final class ClipBridgeHost: NSObject, EngineUI {
             let up = info.filter { !$0.links.isEmpty }.count
             s = "On \u{00B7} \(up) of \(info.count) \(info.count == 1 ? "machine" : "machines") linked"
         }
+        if e.networkOff { s = "Local Network is off: Privacy & Security in System Settings" }
         if let inv = e.inviteOpen() { s += " \u{00B7} code \(inv.code.prefix(4)) \(inv.code.suffix(4))" }
         return s
     }
@@ -546,6 +547,7 @@ final class ClipBridgeHost: NSObject, EngineUI {
             let who = lc.peers.map { e.nameOf($0) }.joined(separator: ", ")
             lines.append("Last transfer: \(lc.direction == "received" ? "from" : "to") \(who.isEmpty ? "nobody" : who), \(clipAgo(lc.at)).")
         }
+        if e.networkOff { lines.append(LocalNetwork.off) }
         lines.append("Reachable from other networks: \(e.reachText). Bluetooth: \(ble?.note ?? "off").")
         return lines.joined(separator: "\n")
     }

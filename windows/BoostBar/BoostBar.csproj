@@ -43,6 +43,7 @@
     <!-- ClipBridge's cores, unchanged from clipbridge/windows (see clipbridge/PROTOCOL.md); the beta's Program.cs and
          Shell.cs stay out: BoostBar is ClipBridge's shell here (ClipBridgeShell.cs, ClipBridgeHost.cs) -->
     <Compile Include="..\..\clipbridge\windows\ClipBridge\Ble.cs" Link="ClipBridge\Ble.cs" />
+    <Compile Include="..\..\clipbridge\windows\ClipBridge\Bonjour.cs" Link="ClipBridge\Bonjour.cs" />
     <Compile Include="..\..\clipbridge\windows\ClipBridge\Crypto.cs" Link="ClipBridge\Crypto.cs" />
     <Compile Include="..\..\clipbridge\windows\ClipBridge\Engine.cs" Link="ClipBridge\Engine.cs" />
     <Compile Include="..\..\clipbridge\windows\ClipBridge\Files.cs" Link="ClipBridge\Files.cs" />
