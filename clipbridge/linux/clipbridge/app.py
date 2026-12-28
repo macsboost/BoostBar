@@ -215,7 +215,9 @@ class Radar(Gtk.DrawingArea):
             rows = [("Size", f"{human(t.done_bytes)} of {human(t.total_bytes)}")]
             if t.state == "active":
                 left = t.seconds_left()
+                waits = next((p.get("note") for p in t.peers.values() if str(p.get("note") or "").startswith("waiting")), None)
                 rows += [("Speed", f"{human(t.rate())}/s"),
+                         ("Paused", waits) if waits else
                          ("Left", "working it out" if left is None else "almost done" if left < 1 else f"{round(left)} s")]
             else:
                 rows += [("Speed", f"avg {human(t.avg_rate())}/s"), ("Took", f"{max(0.1, (t.finished or time.time()) - t.started):.1f} s")]

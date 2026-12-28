@@ -389,7 +389,9 @@ namespace BoostBar
             {
                 var left = t.SecondsLeft();
                 o.Add(Tuple.Create("Speed", Art.Human(t.Rate()) + "/s"));
-                o.Add(Tuple.Create("Left", left.HasValue ? (left.Value < 1 ? "almost done" : $"{Math.Round(left.Value):0} s") : "working it out"));
+                string waits; lock (t.Peers) waits = t.Peers.Values.Select(q => q.Note).FirstOrDefault(n => n != null && n.StartsWith("waiting"));
+                    if (waits != null) o.Add(Tuple.Create("Paused", waits));
+                    else o.Add(Tuple.Create("Left", left.HasValue ? (left.Value < 1 ? "almost done" : $"{Math.Round(left.Value):0} s") : "working it out"));
             }
             else
             {

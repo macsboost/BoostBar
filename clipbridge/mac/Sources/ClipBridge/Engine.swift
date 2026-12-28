@@ -2809,7 +2809,7 @@ final class Engine {
             if tr.cancelled { note = "cancelled here"; break }
             if Date().timeIntervalSince(job.last) > Limits.offerWindow { note = "nothing arrived for \(Int(Limits.offerWindow / 60)) minutes"; break }
             guard let s = sessionFor(origin, "network") else {
-                peer.note = "waiting for a network link to \(nameOf(origin))"
+                peer.note = "waiting for \(nameOf(origin)), canceled in \(max(1, Int((Limits.offerWindow - Date().timeIntervalSince(job.last)) / 60) + 1)) min"
                 ui?.transfer(tr)
                 Thread.sleep(forTimeInterval: 1)
                 continue

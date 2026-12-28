@@ -2577,7 +2577,7 @@ namespace ClipBridge
                 if (tr.Cancelled) { note = "cancelled here"; break; }
                 if (T.Now() - job.Last > Limits.OfferWindow) { note = $"nothing arrived for {Limits.OfferWindow / 60:0} minutes"; break; }
                 var s = SessionFor(origin, "network");
-                if (s == null) { peer.Note = "waiting for a network link to " + NameOf(origin); UI?.TransferChanged(tr); Thread.Sleep(1000); continue; }
+                if (s == null) { peer.Note = $"waiting for {NameOf(origin)}, canceled in {Math.Max(1, (int)((Limits.OfferWindow - (T.Now() - job.Last)) / 60) + 1)} min"; UI?.TransferChanged(tr); Thread.Sleep(1000); continue; }
                 long needed; lock (job.Lock) needed = Enumerable.Range(0, nf).Where(i => job.State[i] == "todo").Sum(i => job.Files[i].Size - job.Have[i]);
                 try
                 {

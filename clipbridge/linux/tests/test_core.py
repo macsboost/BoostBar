@@ -1059,6 +1059,8 @@ def test_large_files_only_when_pasted():
             real(sess, at, d)
             if cut["n"] == 5:
                 sess.close()
+            if cut["n"] == 9:                        # a new copy on either machine doesn't stop a transfer that is running
+                threading.Thread(target=lambda: (ca.user_copies("copied on the sender meanwhile"), cb.user_copies("and here"))).start()
         b._fetch_chunk = chunk
         out = os.path.join(tmp, "Desktop")
         os.makedirs(out)

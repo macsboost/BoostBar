@@ -2723,7 +2723,7 @@ class Engine:
                 break
             s = self.session_for(origin, "network")
             if s is None:
-                peer["note"] = f"waiting for a network link to {self.name_of(origin)}"
+                peer["note"] = f"waiting for {self.name_of(origin)}, canceled in {max(1, int((OFFER_WINDOW - (now - job['last'])) // 60) + 1)} min"
                 self.ui.transfer(tr)
                 time.sleep(1)
                 continue

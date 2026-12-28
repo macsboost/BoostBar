@@ -466,7 +466,8 @@ final class ClipBridgeHost: NSObject, EngineUI {
         var out = [("What", transferWhat(t)), ("Size", "\(human(Double(t.doneBytes))) of \(human(Double(t.totalBytes)))")]
         if t.state == "active" {
             out.append(("Speed", "\(human(t.rate()))/s"))
-            out.append(("Left", t.secondsLeft().map { $0 < 1 ? "almost done" : "\(Int($0.rounded())) s" } ?? "working it out"))
+            if let n = t.peers.values.compactMap({ $0.note }).first(where: { $0.hasPrefix("waiting") }) { out.append(("Paused", n)) }
+            else { out.append(("Left", t.secondsLeft().map { $0 < 1 ? "almost done" : "\(Int($0.rounded())) s" } ?? "working it out")) }
         } else {
             out.append(("Speed", "avg \(human(t.avgRate()))/s"))
             out.append(("Took", String(format: "%.1f s", max(0.1, (t.finished ?? now()) - t.started))))
