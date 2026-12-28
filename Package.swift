@@ -13,6 +13,7 @@ let package = Package(
             // BoostBar's own sources, plus ClipBridge's cores (unchanged, from clipbridge/mac): the beta's shell and
             // entry point stay out, since BoostBar is ClipBridge's shell here.
             path: ".",
+            exclude: ["clipbridge/ios"],        // the iPhone app: its pictures would be taken for BoostBar's
             sources: ["Sources/BoostBar"] + clipBridgeCore.map { "clipbridge/mac/Sources/ClipBridge/\($0).swift" },
             linkerSettings: [
                 .linkedFramework("AppKit"),
