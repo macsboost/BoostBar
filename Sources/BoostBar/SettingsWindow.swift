@@ -1475,6 +1475,8 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             p.text("Name for Universal Clipboard copies", placeholder: "Mac's iPhone", width: 170,
                    get: { strv(cb.engine?.store.get("univ_name")) }, set: { cb.engine?.store.set("univ_name", $0.trimmingCharacters(in: .whitespaces)) })
             p.note("Apple's clipboard doesn't say which device a copy came from. With one other Apple device, type its name here and the hover shows it.", indent: true)
+            p.check("Pass copies on to Apple's clipboard", get: { (cb.engine?.store.get("apple_pass") as? Bool) != false }, set: { cb.engine?.store.set("apple_pass", $0) })
+            p.note("One Mac at a time hands copies from your other machines to Apple's Universal Clipboard, so an iPhone gets them without ClipBridge being open. Off: an iPhone gets them only through the ClipBridge app.", indent: true)
 
             p.header("Transfers", visible: on)
             p.check("Pop up a transfer's progress", get: { ClipBridgeHost.popUpTransfers }, set: { ClipBridgeHost.popUpTransfers = $0 })

@@ -701,7 +701,11 @@ class Clipboard:
 
     # Dec 28, 2026: what the green copy is, and its preview in the hover
     def shown_preview(self):
-        return self.look.shown(self.holds_remote)
+        return self.look.shown(self.holds_remote, self.engine.last_copy if self.engine else None, self.engine.name_of if self.engine else None)
+
+    def again(self):
+        """The engine: the copy on the clipboard was made again on its machine, so its 2 minutes start afresh."""
+        GLib.idle_add(lambda: self.look.again() and False)
 
     def _landed(self):
         self.holds_remote = True
@@ -787,6 +791,8 @@ class Clipboard:
             self._kept(None, False)
 
         def got_text(cb, text):
+            # December 2026: text copied here is shown in the hover too, once it was sent (never a secret)
+            self.look.made(preview.CopyPreview("", text=preview.TextFacts(text)) if text is not None and not secret and not only_placeholders(text) else None)
             if look and not secret and text is not None and not (only_placeholders(text) and self.cb.wait_is_image_available()):
                 self._kept(preview.text_mark(text), was)
             elif look and text is None and not self.cb.wait_is_image_available():

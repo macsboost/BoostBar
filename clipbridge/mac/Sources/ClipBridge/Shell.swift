@@ -1582,6 +1582,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             card("Machines", [machines]),
             card("Copying", [
                 check("Send formatting with text", !e.plainOnly) { [weak self] on in self?.e.store.set("plain_only", !on) },
+                check("Pass copies on to Apple's clipboard, for an iPhone", (e.store.get("apple_pass") as? Bool) != false) { [weak self] on in self?.e.store.set("apple_pass", on) },
                 popup("Keep copies for", [("2 minutes (like Apple's own sync)", 120), ("5 minutes", 300), ("15 minutes", 900)],
                       selected: { ($0 as! Int) == Int(e.keepSeconds) }) { [weak self] v in self?.e.store.set("keep_time", v as! Int) },
                 popup("Notice", [("Every copy and paste", "every"), ("Only transfers over 1 second", "slow"), ("Off", "off")],

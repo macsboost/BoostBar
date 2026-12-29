@@ -279,6 +279,8 @@ namespace ClipBridge
             }
             catch { }
             if (!back) { ours = 0; look.Gone("something else was copied here"); }
+            // December 2026: what was copied here is shown in the hover too, once it was sent (text and pictures; never a secret)
+            if (!still) try { look.Made(secret ? null : text != null ? CopyPreview.OfText(text, "") : pic != null ? CopyPreview.OfPicture(pic, "") : null); } catch { }
             if (files != null)
             {
                 var ff = files;

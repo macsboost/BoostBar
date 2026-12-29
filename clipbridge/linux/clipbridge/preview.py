@@ -162,10 +162,11 @@ class CopyPreview:
         self.here = True                                              # False: files that are sent when pasted
         self.on_paste = True                                          # False: this machine needs Get Files
         self.origin, self.meta, self.manifest, self.asked = "", None, None, False
+        self.sent = None                # Dec 2026: a copy made here: the tag says where it went ("Sent · 3 machines")
 
     @property
     def tag(self):
-        return "ClipBridge \u00b7 " + (self.who or "another machine")
+        return self.sent or "ClipBridge \u00b7 " + (self.who or "another machine")
 
     @property
     def picture_tag(self):
@@ -219,6 +220,7 @@ class CopyLook:
     def __init__(self, log=None):
         self.mark = self.preview = None
         self.incoming = None                      # (mark, preview, when): the last copy ClipBridge brought, written or not
+        self.mine = None                          # Dec 2026: the preview of what was copied here, shown once it was sent
         self.said, self.log = False, log
 
     def _say(self, on, why):
@@ -230,7 +232,20 @@ class CopyLook:
     def coming(self, mark, preview):
         self.incoming = (mark, preview, time.time())
 
+    def made(self, preview):
+        """Something copied here (never a secret): shown too once it was sent, with where it went."""
+        self.mine = preview
+        if preview:
+            preview.at = time.time()
+
+    def again(self):
+        """The copy on the clipboard was made again on its machine: its 2 minutes start afresh."""
+        for p in (self.preview, self.mine):
+            if p:
+                p.at = time.time()
+
     def landed(self):
+        self.mine = None
         self.mark, self.preview, _ = self.incoming
         if self.preview:
             self.preview.at = time.time()
@@ -254,7 +269,16 @@ class CopyLook:
         self.mark = self.preview = None
         self._say(False, why)
 
-    def shown(self, green):
-        """What the hover shows: for 2 minutes after a copy arrived, while it is still there."""
+    def shown(self, green, last=None, name_of=None):
+        """What the hover shows: for 2 minutes after a copy arrived, while it is still there; or a copy made here,
+        once it was sent (`last`: the engine's last copy; December 2026)."""
         p = self.preview
-        return p if p and (green or not p.on_paste) and time.time() - p.at < SECONDS else None
+        if p and (green or not p.on_paste) and time.time() - p.at < SECONDS:
+            return p
+        m = self.mine
+        if m and last and time.time() - m.at < SECONDS and last.get("direction") == "sent" and last.get("peers") \
+                and last.get("at", 0) >= m.at - 1:
+            n = len(last["peers"])
+            m.sent = "Sent \u00b7 " + ((name_of(last["peers"][0]) if name_of else "1 machine") if n == 1 else f"{n} machines")
+            return m
+        return None
