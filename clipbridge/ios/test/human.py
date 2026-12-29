@@ -103,6 +103,7 @@ class Person:
         self.mac, self.data = ("MacBook" if "MacBook" in self.pcs else None), {}
         self.knows = {m: set() for m in self.all}       # the copies each ClipBridge has seen go round (it keeps their marks)
         self.seen_at = 0.0                              # when the phone's ClipBridge last saw its newest copy
+        self.again = None                               # something copied on the phone a second time, not sent yet
         self.also, self.also_at = None, 0.0             # a computer's copy the phone's went across over: Get brings it
 
     # ---- Apple's Universal Clipboard, between the MacBook and the phone ----
@@ -154,6 +155,8 @@ class Person:
     def sent(self, c):
         """The phone's copy went across. A computer's copy that was waiting (c) is set aside for Get."""
         self.known, self.touched = self.clip["phone"], False
+        if self.clip["phone"] == self.again: self.did["an earlier copy again"] = self.did.get("an earlier copy again", 0) + 1
+        self.again = None
         self.made("phone", self.clip["phone"], self.names[self.clip["phone"]])
         if c: self.handled.add(c.id)
         self.waiting, self.also, self.also_at = None, c, time.time()
@@ -222,6 +225,20 @@ class Person:
         self.put_on("phone", d, clip)
         self.clip["phone"], self.touched, self.also = clip, True, None
         self.apple("phone")
+
+    def copy_again_on_phone(self):
+        """Copies again, on the phone, something that went across earlier. It is the last thing copied now, so the button
+        and opening the app send it again (until December 29, 2026 opening left it: the group had seen it that day).
+        Not with a MacBook, whose own ClipBridge may take what Apple's clipboard brings it for an earlier copy coming round."""
+        if self.mac: return
+        newest = {c.clip for c in self.last.values() if c}
+        old = sorted(k for k in self.knows["phone"] if k[0] == "text" and k in self.data and k not in newest and k not in (self.clip["phone"], self.known))
+        if not old: return
+        clip = self.rnd.choice(old)
+        self.tell(f"copies {self.names[clip]} on the phone again")
+        self.put_on("phone", self.data[clip], clip)
+        self.clip["phone"], self.touched, self.also = clip, True, None
+        self.again = clip
 
     def hold_button(self):
         want = self.rnd.choice(["get", "send"])
@@ -428,7 +445,7 @@ class Person:
         raise SystemExit(1)
 
     def live(self, steps):
-        habits = [(self.copy_on_pc, 22), (self.copy_on_both, 5), (self.copy_on_phone, 17), (self.hold_button, 4), (self.get_other, 1), (self.take_photo, 6), (self.control_center, 9), (self.paste, 10),
+        habits = [(self.copy_on_pc, 22), (self.copy_on_both, 5), (self.copy_on_phone, 17), (self.copy_again_on_phone, 5), (self.hold_button, 4), (self.get_other, 1), (self.take_photo, 6), (self.control_center, 9), (self.paste, 10),
                   (self.open_app, 3), (self.open_and_send, 7), (self.leave_app, 12), (self.time_passes, 8), (self.laptop, 4), (self.restart_app, 1)]
         self.check()
         while len(self.story) < steps:
