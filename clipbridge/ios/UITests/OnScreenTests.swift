@@ -179,6 +179,39 @@ final class OnScreenTests: XCTestCase {
         XCTAssertTrue(until { self.app.descendants(matching: .any)["works"].firstMatch.exists }, "a copy comes after pairing again"); shot("6 paired again")
     }
 
+    /// One machine removed, then all forgotten, then paired again. (After the others: they need the pairing.)
+    func test6_forget() {
+        app.launch(); allow()
+        func find(_ e: XCUIElement) -> Bool { for _ in 0..<4 { if e.exists && e.isHittable { return true }; app.swipeUp() }; return e.exists && e.isHittable }
+        let shop = app.buttons["Remove Shop PC"], ask1 = app.alerts["Remove Shop PC?"], all = app.buttons["forgetall"], ask2 = app.alerts["Forget all machines?"]
+        XCTAssertTrue(until { self.ask("/members").contains("Shop PC") }, "Office PC lists: " + ask("/members"))
+        XCTAssertTrue(find(shop), "a Remove button beside Shop PC"); shot("1 the machines", tree: app)
+        shop.tap(); XCTAssertTrue(ask1.waitForExistence(timeout: 5)); shot("2 remove one")
+        ask1.buttons["Cancel"].tap()
+        XCTAssertTrue(until(5) { !ask1.exists } && shop.exists, "Cancel keeps it")
+        // the others hear of it only while linked
+        XCTAssertTrue(until(20) { self.ask("/linked") == "yes" }, "linked with Office PC")
+        shop.tap(); XCTAssertTrue(ask1.waitForExistence(timeout: 5)); ask1.buttons["Remove"].tap()
+        XCTAssertTrue(until { !shop.exists }, "Shop PC is gone from the list")
+        XCTAssertTrue(until { !self.ask("/members").contains("Shop PC") }, "Office PC still lists: " + ask("/members"))
+        let radar = { self.app.descendants(matching: .any)["radar"].firstMatch.label }
+        XCTAssertTrue(until(5) { !radar().contains("Shop PC") }, "still on the radar: " + radar())
+        XCTAssertTrue(app.buttons["Remove Office PC"].exists, "Office PC stays"); shot("3 one is removed")
+
+        XCTAssertTrue(find(all)); all.tap(); XCTAssertTrue(ask2.waitForExistence(timeout: 5)); shot("4 forget all")
+        ask2.buttons["Cancel"].tap(); XCTAssertTrue(until(5) { !ask2.exists } && app.buttons["Remove Office PC"].exists, "Cancel keeps them")
+        all.tap(); XCTAssertTrue(ask2.waitForExistence(timeout: 5)); ask2.buttons["Forget All"].tap()
+        XCTAssertTrue(until { !self.app.buttons["Remove Office PC"].exists && !all.exists && self.app.staticTexts["None yet"].exists }, "nothing is listed")
+        XCTAssertTrue(until(5) { !radar().contains("Office PC") }, "still on the radar: " + radar()); shot("5 all forgotten")
+        app.terminate(); app.launch(); allow()
+        XCTAssertTrue(app.buttons["across"].waitForExistence(timeout: 20) && !app.buttons["across"].isEnabled, "still forgotten after a new start")
+
+        XCTAssertTrue(find(app.buttons["pair"])); typeCode(right: true)
+        XCTAssertTrue(until { self.text("paired") == "Paired with Office PC" }, "paired again: " + text("pairstate"))
+        _ = ask("/copy", ["pc": "Office PC", "text": "after pairing again"])
+        XCTAssertTrue(until { self.app.descendants(matching: .any)["works"].firstMatch.exists }, "a copy comes after pairing again"); shot("6 paired again")
+    }
+
     /// Large files come when Get Files is pressed, and are asked about once they are here. Opening the app sends a copy.
     func test4_files() {
         app.launchArguments = []
