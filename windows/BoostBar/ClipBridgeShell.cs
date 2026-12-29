@@ -691,7 +691,14 @@ namespace ClipBridge
         public List<RadarBlip> Demo;                       // made-up machines, for the build's snapshots
         static readonly Font PairFont = new Font("Segoe UI Semibold", 14f, GraphicsUnit.Pixel);
         static readonly Font SmallFont = new Font("Segoe UI", 11f, GraphicsUnit.Pixel);
-        static readonly Color Blue = Color.FromArgb(62, 194, 255), Green = Color.FromArgb(60, 210, 90), Amber = Color.FromArgb(255, 184, 51);
+        static readonly Color Blue = Color.FromArgb(62, 194, 255), Green = Color.FromArgb(60, 210, 90), Amber = Color.FromArgb(255, 219, 41);
+        // December 2026, the same on every system: green is the network (also with Bluetooth beside it), blue is Bluetooth
+        // alone, yellow (Amber) is a machine that isn't paired. Like a real radar, a dot changes only when the beam passes it.
+        public const double Turn = 2;                      // seconds for one turn of the beam
+        readonly Dictionary<string, Blip> shown = new Dictionary<string, Blip>();           // each dot as it was painted at the last pass
+        readonly Dictionary<string, KeyValuePair<double, double>> ghosts = new Dictionary<string, KeyValuePair<double, double>>();   // where a dot was before it moved, and when
+        readonly Dictionary<string, double> gone = new Dictionary<string, double>();         // a machine that left, fading out after the beam passed
+        double lastStep = -99;
         readonly System.Diagnostics.Stopwatch clock = System.Diagnostics.Stopwatch.StartNew();
         readonly Dictionary<string, double> lit = new Dictionary<string, double>();
         double angle;
@@ -760,15 +767,32 @@ namespace ClipBridge
         public void Step(double dt)
         {
             double now = clock.Elapsed.TotalSeconds, a0 = angle;
-            angle += dt * 2 * Math.PI / 3;                 // one turn in 3 s
-            foreach (var b in Blips())
+            angle += dt * 2 * Math.PI / Turn;              // one turn in 2 s
+            Func<double, bool> passed = a => ((a - a0) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI) <= angle - a0;
+            var live = Blips();
+            // (not stepped for a second: it was off screen, and starts from what is true now)
+            if (now - lastStep > 1 || Demo != null) { shown.Clear(); ghosts.Clear(); gone.Clear(); foreach (var b in live) shown[b.Key] = b; }
+            lastStep = now;
+            foreach (var b in live)
             {
-                if (b.Away) continue;
-                double d = ((b.A - a0) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI);
-                if (d <= angle - a0) lit[b.Key] = now;
+                if (!passed(b.A)) continue;                // painted as the beam crosses it: the place, the color, the name
+                if (shown.TryGetValue(b.Key, out var old) && Math.Abs(old.R - b.R) > 0.02) ghosts[b.Key] = new KeyValuePair<double, double>(old.R, now);
+                shown[b.Key] = b; gone.Remove(b.Key);
+                if (!b.Away) lit[b.Key] = now;
             }
+            var keys = new HashSet<string>(live.Select(b => b.Key));
+            foreach (var kv in shown.Where(kv => !keys.Contains(kv.Key)).ToList())
+            {
+                if (gone.TryGetValue(kv.Key, out var left)) { if (now - left > Turn) { shown.Remove(kv.Key); gone.Remove(kv.Key); ghosts.Remove(kv.Key); } }
+                else if (passed(kv.Value.A)) gone[kv.Key] = now;       // it left: not painted again, and fades out over one turn
+            }
+            foreach (var k in ghosts.Where(kv => now - kv.Value.Value > Turn).Select(kv => kv.Key).ToList()) ghosts.Remove(k);
             if (angle > 2 * Math.PI * 1000) angle %= 2 * Math.PI;
         }
+
+        /// What the scope shows now: every dot as it was when the beam last passed it. (Never stepped, as in the build's
+        /// snapshots: the machines as they are.)
+        List<Blip> Painted() => lastStep < 0 ? Blips() : shown.Values.OrderBy(b => b.Key, StringComparer.Ordinal).ToList();
 
         /// A name on a dark tag, so it reads over the sweep: beside the dot, else under or over it (only under it
         /// when `side` is 0), inside the radar and off the other names and dots; if nothing is free, moved down.
@@ -803,9 +827,21 @@ namespace ClipBridge
             float cx = r.X + r.Width / 2, cy = r.Y + r.Height / 2, R = Math.Min(r.Width, r.Height) / 2 - 6;
             using (var p = new Pen(Color.FromArgb(34, 255, 255, 255), 1))
             {
-                foreach (var k in new[] { 0.34f, 0.68f, 1f }) g.DrawEllipse(p, cx - R * k, cy - R * k, 2 * R * k, 2 * R * k);
+                // range rings where a machine answers in 1, 10 and 100 ms (Hold.Radius), and the rim
+                foreach (var k in new[] { 0.18f, 0.49f, 0.80f, 1f }) g.DrawEllipse(p, cx - R * k, cy - R * k, 2 * R * k, 2 * R * k);
                 g.DrawLine(p, cx - R, cy, cx + R, cy); g.DrawLine(p, cx, cy - R, cx, cy + R);
             }
+            using (var p = new Pen(Color.FromArgb(76, 255, 255, 255), 1))      // a mark every 30 degrees round the rim
+                for (int i = 0; i < 12; i++)
+                {
+                    double ta = i * Math.PI / 6;
+                    g.DrawLine(p, cx + (R - 4) * (float)Math.Cos(ta), cy + (R - 4) * (float)Math.Sin(ta), cx + R * (float)Math.Cos(ta), cy + R * (float)Math.Sin(ta));
+                }
+            if (!Pairing)
+                using (var rb = new SolidBrush(Color.FromArgb(82, 255, 255, 255)))
+                using (var rf = new Font("Segoe UI", 9f, GraphicsUnit.Pixel))
+                    foreach (var ring in new[] { Tuple.Create(0.18f, "1 ms"), Tuple.Create(0.49f, "10 ms"), Tuple.Create(0.80f, "100 ms") })
+                        g.DrawString(ring.Item2, rf, rb, cx + 3, cy - R * ring.Item1 - 11);
             // phosphor: the beam's wake, one smooth picture turned to follow the beam
             {
                 var st = g.Save();
@@ -824,16 +860,23 @@ namespace ClipBridge
             if (Pairing)                                       // the dots first: no name covers one
             {
                 tags.Add(new RectangleF(cx - 6, cy - 6, 12, 12));
-                foreach (var d in Blips()) tags.Add(new RectangleF(cx + R * (float)(d.R * Math.Cos(d.A)) - 6, cy + R * (float)(d.R * Math.Sin(d.A)) - 6, 12, 12));
+                foreach (var d in Painted()) tags.Add(new RectangleF(cx + R * (float)(d.R * Math.Cos(d.A)) - 6, cy + R * (float)(d.R * Math.Sin(d.A)) - 6, 12, 12));
             }
             else using (var b = new SolidBrush(Color.FromArgb(140, 255, 255, 255))) g.DrawString(CenterLabel, SmallFont, b, cx - 18, cy + 6);
             double now = clock.Elapsed.TotalSeconds;
-            foreach (var bl in Blips())
+            foreach (var bl in Painted())
             {
                 float x = cx + R * (float)(bl.R * Math.Cos(bl.A)), y = cy + R * (float)(bl.R * Math.Sin(bl.A));
                 double age = lit.TryGetValue(bl.Key, out var at) ? now - at : 99;
-                double k = (bl.Away ? 0.25 : Math.Max(0.2, 1 - age / 2.6)) * bl.Cap;
+                // brightest as the beam crosses it, then fading to a quarter until the next pass
+                double k = (bl.Away ? 0.25 : Math.Max(0.25, 1 - 0.75 * age / Turn)) * bl.Cap;
                 if (Pairing) k = bl.Away ? 0.5 : bl.Cap < 1 ? 0.6 : 1;                  // steady dots
+                if (gone.TryGetValue(bl.Key, out var leftAt)) k *= Math.Max(0, 1 - (now - leftAt) / Turn);
+                if (ghosts.TryGetValue(bl.Key, out var was))                           // where it was before: a fading ghost
+                {
+                    float qx = cx + R * (float)(was.Key * Math.Cos(bl.A)), qy = cy + R * (float)(was.Key * Math.Sin(bl.A));
+                    using (var gb = new SolidBrush(Color.FromArgb((int)(76 * Math.Max(0, 1 - (now - was.Value) / Turn)), bl.Color))) g.FillEllipse(gb, qx - 3, qy - 3, 6, 6);
+                }
                 using (var b = new SolidBrush(Color.FromArgb((int)(255 * k), bl.Away ? Color.White : bl.Color))) g.FillEllipse(b, x - 4.5f, y - 4.5f, 9, 9);
                 if (!bl.Away && age < 0.4 && bl.Cap >= 1)
                 {
