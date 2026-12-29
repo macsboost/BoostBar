@@ -28,3 +28,4 @@ more, note both, and go on. Don't sign in to anything or change code. Only ever 
 | 9 | Do what you like for five minutes: copy on the PCs and the phone in any order, and paste when you want something | Every paste is what you expect. Write down each one that surprised you, and why |
 | 10 | Settings, Accessibility, Larger Text, the largest. Open ClipBridge | Everything can be read and pressed |
 | 11 | On iPhone 15 (no Action button): steps 1 to 7 | The same |
+| 12 | Under Your machines, press the red minus beside Shop PC, then Cancel, then again and Remove. Then Forget All Machines | It asks each time. Shop PC goes, then all: "None yet", and "Copy Across" is grayed out |

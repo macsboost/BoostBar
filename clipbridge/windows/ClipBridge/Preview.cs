@@ -143,7 +143,8 @@ namespace ClipBridge
 
         public const double Seconds = 120;            // how long after it arrived a copy is shown
 
-        public string Tag => "ClipBridge \u00b7 " + (string.IsNullOrEmpty(Who) ? "another machine" : Who);
+        public string Sent;                           // Dec 2026: a copy made here: the tag says where it went ("Sent · 3 machines")
+        public string Tag => Sent ?? "ClipBridge \u00b7 " + (string.IsNullOrEmpty(Who) ? "another machine" : Who);
 
         /// "1 of 6 images, 2 other files", for a copy of files whose first picture is shown.
         public string PictureTag => Files == null || Image == null || Files.Pictures == 0 || Files.Files < 2 ? null
@@ -259,7 +260,7 @@ namespace ClipBridge
         /// ClipBridge has a copy to put on the clipboard (whether or not it can).
         public void Coming(CopyMark m, CopyPreview p) { incoming = m; incomingPreview = p; incomingAt = T.Now(); }
         /// ... and it is there now.
-        public void Landed() { mark = incoming; preview = incomingPreview; if (preview != null) preview.At = T.Now(); Say(true, "a copy from " + (preview?.Who ?? "another machine")); }
+        public void Landed() { made = null; mark = incoming; preview = incomingPreview; if (preview != null) preview.At = T.Now(); Say(true, "a copy from " + (preview?.Who ?? "another machine")); }
         /// The clipboard changed here. True: it is the copy that was green, or one another machine made, so it stays (or goes) green.
         public bool Kept(CopyMark m, bool was)
         {
@@ -272,7 +273,21 @@ namespace ClipBridge
         public void Gone(string why) { mark = null; preview = null; Say(false, why); }
 
         /// What the hover shows: for 2 minutes after a copy arrived, while it is still there.
-        public CopyPreview Shown(bool green) => green && preview != null && T.Now() - preview.At < CopyPreview.Seconds ? preview : null;
+        public void Again() { if (preview != null) preview.At = T.Now(); if (made != null) made.At = T.Now(); }
+        CopyPreview made;
+        /// December 2026: something copied here (never a secret): shown too once it was sent, with where it went.
+        public void Made(CopyPreview p) { made = p; if (p != null) p.At = T.Now(); }
+        public CopyPreview Shown(bool green)
+        {
+            if (green && preview != null && T.Now() - preview.At < CopyPreview.Seconds) return preview;
+            var lc = Engine?.Last;
+            if (made != null && T.Now() - made.At < CopyPreview.Seconds && lc != null && lc.Direction == "sent" && lc.Peers != null && lc.Peers.Count > 0 && lc.At >= made.At - 1)
+            {
+                made.Sent = "Sent \u00b7 " + (lc.Peers.Count == 1 ? Engine.NameOf(lc.Peers[0]) : lc.Peers.Count + " machines");
+                return made;
+            }
+            return null;
+        }
         internal void Age(double secs) { if (preview != null) preview.At = T.Now() - secs; }
     }
 

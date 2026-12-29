@@ -16,6 +16,7 @@ struct Card: View {
                 else if let o = phone.offered, !o.over { OfferedCard(o: o) }
                 else if let t = phone.engine.activeTransfer(), now() - t.started > 0.5 { TransferCard(t: t) }
                 else if let p = phone.arrived, Date().timeIntervalSince(p.at) < CopyPreview.seconds { copy(p) }
+                else if let p = phone.mine, Date().timeIntervalSince(p.at) < CopyPreview.seconds { PreviewBox(p: p).frame(height: 200) }
                 else { RadarView(pairing: false).frame(height: 200).clipShape(RoundedRectangle(cornerRadius: 12)) }
                 if let r = phone.ready, Date().timeIntervalSince(r.at) < Limits.offerWindow {
                     Text("Ready: \(r.title)").font(.headline).accessibilityIdentifier("ready")
@@ -177,28 +178,82 @@ struct OfferedCard: View {
 }
 
 /// The radar of the desktop's hover: this phone in the middle, and the machines around it.
+/// December 2026: like a real radar, a dot changes only when the beam passes it. This keeps what was painted at the
+/// last pass. A machine that left isn't painted again, and fades out over one turn.
+final class RadarTrack {
+    static let turn: Double = 2                     // seconds for one turn of the beam
+    private var shown: [String: RadarBlip] = [:], gone: [String: Date] = [:]
+    private var lastBeam: Double = -1, lastAt = Date.distantPast
+
+    static func angle(_ key: String) -> Double {    // fixed for a machine; it says nothing about where the machine is
+        var h: UInt32 = 2166136261
+        for x in key.utf8 { h = (h ^ UInt32(x)) &* 16777619 }
+        return Double(h % 3600) / 3600 * 2 * .pi
+    }
+
+    /// `beam`: where the beam points now, from 0 to 2π. Returns each dot as it is to be drawn, with how much of it is left.
+    func painted(_ live: [RadarBlip], beam: Double) -> [(blip: RadarBlip, left: Double)] {
+        let t = Date()
+        let fresh = lastBeam < 0 || t.timeIntervalSince(lastAt) > 1         // it was off screen: it starts from what is true now
+        if fresh { shown = [:]; gone = [:]; for b in live { shown[b.key] = b } }
+        let from = fresh ? beam : lastBeam
+        func passed(_ key: String) -> Bool {
+            let a = RadarTrack.angle(key)
+            return from <= beam ? (a > from && a <= beam) : (a > from || a <= beam)
+        }
+        var keys = Set<String>()
+        for b in live {
+            keys.insert(b.key)
+            if passed(b.key) { shown[b.key] = b; gone[b.key] = nil }
+        }
+        for k in Array(shown.keys) where !keys.contains(k) {
+            if let g = gone[k] {
+                if t.timeIntervalSince(g) > RadarTrack.turn { shown[k] = nil; gone[k] = nil }
+            } else if passed(k) { gone[k] = t }
+        }
+        lastBeam = beam
+        lastAt = t
+        var out: [(blip: RadarBlip, left: Double)] = []
+        for b in shown.values.sorted(by: { $0.key < $1.key }) {
+            var left = 1.0
+            if let g = gone[b.key] { left = max(0, 1 - t.timeIntervalSince(g) / RadarTrack.turn) }
+            out.append((b, left))
+        }
+        return out
+    }
+}
+
 struct RadarView: View {
     let pairing: Bool
+    @State private var track = RadarTrack()
     @State private var blips: [RadarBlip] = []
     @Environment(\.accessibilityReduceMotion) private var still
-    private let look = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
+    @State private var look = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()      // (kept: made anew with every redraw it might never fire)
 
     var body: some View {
         TimelineView(.animation(minimumInterval: 1 / 30, paused: still)) { c in
-            Canvas { g, size in draw(g, size, still ? 0.6 : c.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 3) / 3 * 2 * .pi) }
+            Canvas { g, size in draw(g, size, still ? 0.6 : c.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: RadarTrack.turn) / RadarTrack.turn * 2 * .pi) }
         }
         .background(Card.dark)
         .onAppear { blips = Phone.shared.engine.radar(pairing: pairing) }
         .onReceive(look) { _ in blips = Phone.shared.engine.radar(pairing: pairing) }
+        .onReceive(Phone.shared.$tick) { _ in blips = Phone.shared.engine.radar(pairing: pairing) }       // a machine was removed, or came
         .accessibilityElement().accessibilityLabel(blips.isEmpty ? "Radar, nothing in range" : "Radar: " + blips.map { $0.label + ($0.link == nil ? ", away" : "") }.joined(separator: "; "))
         .accessibilityIdentifier("radar")
     }
 
     private func draw(_ g: GraphicsContext, _ size: CGSize, _ beam: Double) {
         let c = CGPoint(x: size.width / 2, y: size.height / 2), R = min(size.width, size.height) / 2 - 8
-        for k in [0.34, 0.68, 1.0] {
+        for k in [0.18, 0.49, 0.80, 1.0] {          // where a machine answers in 1, 10 and 100 ms, and the rim
             g.stroke(Path(ellipseIn: CGRect(x: c.x - R * k, y: c.y - R * k, width: 2 * R * k, height: 2 * R * k)), with: .color(.white.opacity(0.13)))
         }
+        var ticks = Path()                              // a mark every 30 degrees round the rim
+        for i in 0..<12 {
+            let a = Double(i) * .pi / 6
+            ticks.move(to: CGPoint(x: c.x + (R - 4) * cos(a), y: c.y + (R - 4) * sin(a)))
+            ticks.addLine(to: CGPoint(x: c.x + R * cos(a), y: c.y + R * sin(a)))
+        }
+        g.stroke(ticks, with: .color(.white.opacity(0.3)))
         var cross = Path()
         cross.move(to: CGPoint(x: c.x - R, y: c.y)); cross.addLine(to: CGPoint(x: c.x + R, y: c.y))
         cross.move(to: CGPoint(x: c.x, y: c.y - R)); cross.addLine(to: CGPoint(x: c.x, y: c.y + R))
@@ -214,12 +269,15 @@ struct RadarView: View {
         }
         g.fill(Path(ellipseIn: CGRect(x: c.x - 3.5, y: c.y - 3.5, width: 7, height: 7)), with: .color(.white))
         var taken: [CGRect] = []
-        for b in blips.sorted(by: { ($0.kind == "member" ? 1 : 0) < ($1.kind == "member" ? 1 : 0) }) {
-            var h: UInt32 = 2166136261
-            for x in b.key.utf8 { h = (h ^ UInt32(x)) &* 16777619 }
-            let a = Double(h % 3600) / 3600 * 2 * .pi, at = CGPoint(x: c.x + R * b.radius * cos(a), y: c.y + R * b.radius * sin(a))
-            let color: Color = b.kind != "member" ? Color(red: 1, green: 0.72, blue: 0.2) : b.link == "bluetooth" ? blue : b.link == nil ? .white.opacity(0.35) : Color(red: 0.24, green: 0.82, blue: 0.35)
-            let dim = pairing && b.kind == "member" ? 0.45 : 1.0
+        // Each dot as it was when the beam last passed it. (With Reduce Motion there is no beam: the dots as they are.)
+        let dots: [(blip: RadarBlip, left: Double)] = still ? blips.map { ($0, 1.0) } : track.painted(blips, beam: beam)
+        for d in dots.sorted(by: { ($0.blip.kind == "member" ? 1 : 0) < ($1.blip.kind == "member" ? 1 : 0) }) {
+            let b = d.blip
+            let a = RadarTrack.angle(b.key), at = CGPoint(x: c.x + R * b.radius * cos(a), y: c.y + R * b.radius * sin(a))
+            // December 2026, the same on every system: yellow is a machine that isn't paired, green is the network (also with
+            // Bluetooth beside it), blue is Bluetooth alone
+            let color: Color = b.kind != "member" ? Color(red: 1, green: 0.86, blue: 0.16) : b.link == "bluetooth" ? blue : b.link == nil ? .white.opacity(0.35) : Color(red: 0.24, green: 0.82, blue: 0.35)
+            let dim = (pairing && b.kind == "member" ? 0.45 : 1.0) * d.left
             g.fill(Path(ellipseIn: CGRect(x: at.x - 5, y: at.y - 5, width: 10, height: 10)), with: .color(color.opacity(dim)))
             let t = g.resolve(Text(b.link == nil && b.kind == "member" ? "\(b.label): away" : b.label).font(.caption.weight(.medium)).foregroundColor(.white.opacity(b.link == nil ? 0.5 : 0.95 * dim)))
             let s = t.measure(in: CGSize(width: size.width * 0.7, height: 40))

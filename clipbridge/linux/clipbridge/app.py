@@ -106,11 +106,16 @@ def icon_file(cache, state, step=None, direction="send", green=False):
 class Radar(Gtk.DrawingArea):
     """0.4.21: the radar from the Mac and Windows hover panels: the machines in range with a phosphor sweep and the
     last transfer's stats; while a transfer runs, a pie of its progress with where it comes from and its stats."""
-    BLUE, GREEN, AMBER = (0.24, 0.76, 1.0), (0.24, 0.82, 0.35), (1.0, 0.72, 0.2)
+    # December 2026, the same on every system: green is the network (also with Bluetooth beside it), blue is Bluetooth
+    # alone, yellow (AMBER) is a machine that isn't paired. The beam keeps its own light blue.
+    BLUE, GREEN, AMBER = (0.24, 0.76, 1.0), (0.24, 0.82, 0.35), (1.0, 0.86, 0.16)
+    TURN = 2.0                                       # seconds for one turn of the beam
 
     def __init__(self, engine, pairing=False):
         super().__init__()
         self.e, self.angle, self.lit, self.last = engine, 0.0, {}, time.monotonic()
+        # December 2026: like a real radar, a dot changes only when the beam passes it
+        self.shown, self.ghosts, self.gone, self.seeded = {}, {}, {}, False     # key -> blip as painted; (old radius, when); when it left
         self._trail = None                           # (radius, surface): the beam's wake, worked out once per size
         self.pairing = pairing                       # the pairing screen: machines in range bright, members dim
         self.clip = None                             # Dec 28, 2026: set by the shell: a copy that arrived in the last
@@ -195,18 +200,48 @@ class Radar(Gtk.DrawingArea):
     def _step(self):
         if not self.get_mapped():
             self.last = time.monotonic()
+            self.seeded = False                     # off screen the scope keeps nothing: it starts from what is true then
             return True
         now = time.monotonic()
         dt = min(0.1, now - self.last)
         self.last = now
         if self._transfer() is None:
-            a0 = self.angle
-            self.angle += dt * 2 * math.pi / 3
-            for mid, _, a, _, _, _, away in self._blips():
-                if not away and ((a - a0) % (2 * math.pi)) <= self.angle - a0:
-                    self.lit[mid] = now
+            self.sweep(dt, now, self._blips())
         self.queue_draw()
         return True
+
+    def sweep(self, dt, now, live):
+        """Turns the beam and paints what it passes: a machine's place, colour and name change only then. One that
+        left isn't painted again and fades out over one turn; where a dot was before it moved fades as a ghost."""
+        a0 = self.angle
+        self.angle += dt * 2 * math.pi / self.TURN
+        def passed(a): return ((a - a0) % (2 * math.pi)) <= self.angle - a0
+        if not self.seeded:
+            self.seeded, self.shown, self.ghosts, self.gone = True, {b[0]: b for b in live}, {}, {}
+        for b in live:
+            if passed(b[2]):
+                old = self.shown.get(b[0])
+                if old and abs(old[3] - b[3]) > 0.02:
+                    self.ghosts[b[0]] = (old[3], now)
+                self.shown[b[0]] = b
+                self.gone.pop(b[0], None)
+                if not b[6]:
+                    self.lit[b[0]] = now
+        keys = {b[0] for b in live}
+        for k, b in list(self.shown.items()):
+            if k in keys:
+                continue
+            if k in self.gone:
+                if now - self.gone[k] > self.TURN:
+                    del self.shown[k], self.gone[k]
+                    self.ghosts.pop(k, None)
+            elif passed(b[2]):
+                self.gone[k] = now
+        self.ghosts = {k: g for k, g in self.ghosts.items() if now - g[1] < self.TURN}
+
+    def painted(self):
+        """What the scope shows now: every dot as it was when the beam last passed it."""
+        return [self.shown[k] for k in sorted(self.shown)] if self.seeded else self._blips()
 
     def _stats(self, t):
         e = self.e
@@ -334,11 +369,19 @@ class Radar(Gtk.DrawingArea):
         R = Ht / 2 - 10 if self.pairing else min(96, Ht / 2 - 8)
         cr.set_source_rgba(1, 1, 1, 0.13)
         cr.set_line_width(1)
-        for k in (0.34, 0.68, 1.0):
+        for k in (0.18, 0.49, 0.80, 1.0):          # where a machine answers in 1, 10 and 100 ms (hold.radius), and the rim
             cr.arc(cx, cy, R * k, 0, 2 * math.pi)
             cr.stroke()
         cr.move_to(cx - R, cy); cr.line_to(cx + R, cy); cr.move_to(cx, cy - R); cr.line_to(cx, cy + R)
         cr.stroke()
+        cr.set_source_rgba(1, 1, 1, 0.3)
+        for i in range(12):                         # a mark every 30 degrees round the rim
+            a = i * math.pi / 6
+            cr.move_to(cx + (R - 4) * math.cos(a), cy + (R - 4) * math.sin(a)); cr.line_to(cx + R * math.cos(a), cy + R * math.sin(a))
+        cr.stroke()
+        if not self.pairing:
+            for k, name in ((0.18, "1 ms"), (0.49, "10 ms"), (0.80, "100 ms")):
+                self._text(cr, cx + 3, cy - R * k - 2, name, 8, 0.32)
         # phosphor: the beam's wake, one smooth picture turned to follow the beam
         trail = self._trail_surface(R)
         cr.save()
@@ -366,13 +409,21 @@ class Radar(Gtk.DrawingArea):
         if self.pairing:
             # the dots first: no name covers one
             tags = [(cx - 6, cy - 6, 12, 12)] + [(cx + R * b[3] * math.cos(b[2]) - 6, cy + R * b[3] * math.sin(b[2]) - 6, 12, 12)
-                                                 for b in self._blips()]
-        for mid, name, a, r, col, cap, away in self._blips():
+                                                 for b in self.painted()]
+        for mid, name, a, r, col, cap, away in self.painted():
             x, y = cx + R * r * math.cos(a), cy + R * r * math.sin(a)
             age = now - self.lit.get(mid, -99)
-            k = (0.25 if away else max(0.2, 1 - age / 2.6)) * cap
+            # brightest as the beam crosses it, then fading to a quarter until the next pass
+            k = (0.25 if away else max(0.25, 1 - 0.75 * age / self.TURN)) * cap
             if self.pairing:
                 k = 0.5 if away else 0.6 if cap < 1 else 1.0         # steady dots
+            if mid in self.gone:
+                k *= max(0.0, 1 - (now - self.gone[mid]) / self.TURN)
+            if mid in self.ghosts:                                    # where it was before: a fading ghost
+                gr, gat = self.ghosts[mid]
+                cr.set_source_rgba(*col, 0.3 * max(0.0, 1 - (now - gat) / self.TURN))
+                cr.arc(cx + R * gr * math.cos(a), cy + R * gr * math.sin(a), 3, 0, 2 * math.pi)
+                cr.fill()
             cr.set_source_rgba(*((1, 1, 1) if away else col), k)
             cr.arc(x, y, 4.5, 0, 2 * math.pi)
             cr.fill()
@@ -650,7 +701,11 @@ class Clipboard:
 
     # Dec 28, 2026: what the green copy is, and its preview in the hover
     def shown_preview(self):
-        return self.look.shown(self.holds_remote)
+        return self.look.shown(self.holds_remote, self.engine.last_copy if self.engine else None, self.engine.name_of if self.engine else None)
+
+    def again(self):
+        """The engine: the copy on the clipboard was made again on its machine, so its 2 minutes start afresh."""
+        GLib.idle_add(lambda: self.look.again() and False)
 
     def _landed(self):
         self.holds_remote = True
@@ -736,6 +791,8 @@ class Clipboard:
             self._kept(None, False)
 
         def got_text(cb, text):
+            # December 2026: text copied here is shown in the hover too, once it was sent (never a secret)
+            self.look.made(preview.CopyPreview("", text=preview.TextFacts(text)) if text is not None and not secret and not only_placeholders(text) else None)
             if look and not secret and text is not None and not (only_placeholders(text) and self.cb.wait_is_image_available()):
                 self._kept(preview.text_mark(text), was)
             elif look and text is None and not self.cb.wait_is_image_available():

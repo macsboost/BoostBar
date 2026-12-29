@@ -6,7 +6,7 @@ import os
 import threading
 import time
 
-from pcs import C, Engine, Lan, NullUI, Store, png_size, shut, wait
+from pcs import C, Engine, Lan, NullUI, Store, png_size, shut, wait, png_look
 
 CATCH_UP = 120.0
 
@@ -23,6 +23,7 @@ class Stub(NullUI):
         """The app starts: only what it stored is left."""
         self.waiting, self.coming, self.greeted, self.sends, self.busy, self.front = None, None, set(), {}, 0, False
         self.e = Engine(Store(os.path.join(self.folder, "phone.json"), "iPhone", "ios"), self, self)
+        self.e.my_os = "ios"
         self.e.on_peer_up = lambda i: self.greeted.add(i)
         self.e.on_peer_down = lambda i: self.greeted.discard(i)
 
@@ -57,6 +58,7 @@ class Stub(NullUI):
     def write_text(self, t): self.arrived(("text", t))
     def write_rich(self, text, html, rtf): self.arrived(("text", text))
     def write_image(self, data, mime): self.arrived(("picture", data))
+    def look(self, data, mime): return png_look(data)
     def write_files(self, d): pass
     def write_offer(self, m, d): pass
 
@@ -125,7 +127,7 @@ class Stub(NullUI):
             self.busy -= 1
             self.stop()
 
-    def press(self, choice, photo=None):
+    def press(self, choice, photo=None, auto=False):
         self.busy += 1
         try:
             self.reach()
@@ -139,10 +141,12 @@ class Stub(NullUI):
                 self.saw(self.pb); self.done(t)
                 return {"way": "nothing", "asked": False, "message": "Already on both"}
             theirs, new = self.incoming(), self.pb is not None and self.pb != self.seen
-            way = {(0, 1): "get", (1, 0): "send", (1, 1): "ask", (0, 0): "nothing"}[(int(new), int(bool(theirs)))]
-            asked = way == "ask"
-            if asked:
-                way = choice
+            # both new: the computer's copy wins (December 2026); opening doesn't send a copy that went round before
+            way = {(0, 1): "get", (1, 0): "send", (1, 1): "get", (0, 0): "nothing"}[(int(new), int(bool(theirs)))]
+            asked = False
+            if way == "send" and auto and self.known(self.pb):
+                self.saw(self.pb)
+                return {"way": "nothing", "asked": False, "message": "Already on your machines"}
             if way == "get":
                 self.put(theirs)
             elif way == "send":
@@ -155,6 +159,12 @@ class Stub(NullUI):
             self.busy -= 1
             self.stop()
 
+    def known(self, clip):
+        d = clip[1].encode() if clip[0] == "text" else clip[1]
+        meta = {"kind": "text" if clip[0] == "text" else "image", "sha256": hashlib.sha256(d).hexdigest()}
+        if clip[0] != "text": meta["width"], meta["height"] = png_size(d)
+        return self.e._not_new(meta, d, png_look(d) if clip[0] != "text" else None, "this machine", True)
+
     def push(self, clip):
         self.sends = {}
         for again in (False, True):           # what arrived within 1.5 s looks like an echo to the core
@@ -162,8 +172,8 @@ class Stub(NullUI):
                 if self.sends: break
                 time.sleep(1.6)
             self.e.local_change_started()
-            if clip[0] == "text": self.e.clipboard_changed(clip[1])
-            else: self.e.clipboard_image(clip[1], "image/png", *png_size(clip[1]))
+            if clip[0] == "text": self.e.clipboard_changed(clip[1], force=True)
+            else: self.e.clipboard_image(clip[1], "image/png", *png_size(clip[1]), force=True)
         wait(lambda: self.sends and all(t.state != "active" for t in self.sends.values()), 10)
         time.sleep(0.1)
 
@@ -177,7 +187,7 @@ class Stub(NullUI):
         elif d == "press": return self.press(m.get("choice"))
         elif d == "opened":
             self.open()
-            return self.press(m.get("choice")) if self.pb is not None and self.seen_count != self.count else {"way": "nothing", "asked": False, "message": ""}
+            return self.press(m.get("choice"), auto=True) if self.pb is not None and self.seen_count != self.count else {"way": "nothing", "asked": False, "message": ""}
         elif d == "photo": return self.press(None, base64.b64decode(m["data"]))
         elif d == "look": return self.look()
         elif d == "tap": return self.tap(m["green"])
@@ -193,6 +203,7 @@ class Stub(NullUI):
             if self.e.latest:
                 self.e.latest["meta"]["ts"] -= int(m["secs"] * 1000)
                 self.e.latest["at"] -= m["secs"]
+                self.e.latest["seen"] -= m["secs"]
         elif d == "state":
             return {"waiting": bool(self.incoming()), "links": len(self.greeted), "members": len(self.e.members())}
         elif d == "pair":

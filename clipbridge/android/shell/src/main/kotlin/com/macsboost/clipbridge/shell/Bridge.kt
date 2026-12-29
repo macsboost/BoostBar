@@ -162,7 +162,7 @@ class AndroidClip(private val app: Context) : Clip {
         val dir = File(app.cacheDir, ClipProvider.DIR)
         dir.mkdirs()
         dir.listFiles()?.forEach { it.delete() }                  // one received picture is kept: the newest
-        val ext = when (mime) { "image/png" -> "png"; "image/jpeg" -> "jpg"; else -> "gif" }
+        val ext = when (mime) { "image/png" -> "png"; "image/jpeg" -> "jpg"; "image/heic" -> "heic"; else -> "gif" }
         val f = File(dir, "clip-${System.currentTimeMillis()}.$ext")
         f.writeBytes(data)
         val uri = Uri.parse("content://${ClipProvider.authority}/${f.name}")
@@ -176,7 +176,7 @@ class AndroidClip(private val app: Context) : Clip {
         val dir = File(app.cacheDir, ClipProvider.DIR)
         dir.mkdirs()
         dir.listFiles()?.forEach { it.delete() }
-        val ext = when (mime) { "image/png" -> "png"; "image/jpeg" -> "jpg"; else -> "gif" }
+        val ext = when (mime) { "image/png" -> "png"; "image/jpeg" -> "jpg"; "image/heic" -> "heic"; else -> "gif" }
         val f = File(dir, "clip-${System.currentTimeMillis()}.$ext")
         if (!file.renameTo(f)) { file.copyTo(f, overwrite = true); file.delete() }
         set(ClipData("ClipBridge", arrayOf(mime), ClipData.Item(Uri.parse("content://${ClipProvider.authority}/${f.name}"))))

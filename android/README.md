@@ -9,7 +9,15 @@ The patterns are the desktop's: `lights/…/Engine.kt` is a line-for-line port o
 `Sources/BoostBar/Lights.swift`, and the self-test checks all nine against the numbers the Mac and Windows builds
 print in the **Holiday Lights Check** workflow.
 
-## What is in this version (0.6.8)
+## What is in this version (0.6.9)
+
+- **One copy goes round once**: a copy that comes back by another road (Phone Link, another machine's clipboard sync)
+  is recognised and not sent or written again.
+- **The radar works like a radar**: one turn in 2 seconds, a dot changes only when the beam passes it. Green is the
+  network, blue is Bluetooth alone, yellow is a machine that isn't paired.
+- **HEIC photos** arrive as they are.
+
+## 0.6.8
 
 - **Pairing with others about**: hold the same number on both machines at the same moment. Several pairs can do it in
   one room without using up each other's tries. Two numbers no longer pair.

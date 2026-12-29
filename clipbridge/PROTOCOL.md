@@ -204,6 +204,8 @@ same way the older one stays.
 | `end` | `id` | All pieces sent. |
 | `cancel` | `id` | Either side stops a transfer. |
 | `ack` | `id`, `what`, `ctr` | The receiver finished (`applied`, `dropped as echo`, `dropped as old`, `dropped as repeat`). `ctr` (0.4.9) is the newest copy counter the receiver has applied; the sender raises its own counter to at least that, so its next copy is never dropped as old. |
+| `again` | `id`, `ts` | 0.5.4 (section 9a). The member that made the newest copy copied the same thing again: a receiver that still holds that copy as its newest starts the copy's time afresh (`ts` becomes now). Nothing is sent or written. At most once in 5 s and 3 times in 2 minutes for one copy. Older versions ignore it. |
+| `seen` | `marks` (list of strings) | 0.5.4 (section 9a), sent after `hello`: keyed marks of the copies this member has seen in the last day, at most 150, and only of copies made since the receiver joined. A phone uses them when it finds something on its clipboard, to tell an earlier copy from a new one. Kept in memory only. Older versions ignore it. |
 | `probe` / `probe_ack` | `n`, `pad`, `want` | Round trip (ping), and the Bluetooth speed estimate at connect. The receiver answers `probe_ack` with the same `n` and a `pad` of `want` bytes (at most 64 KB). Timing a large `pad` measures sending; timing a large `want` measures receiving. |
 | `speed` | `id` (16 hex), `dir` ("up" or "down"), `size` (at most 16 MB), `piece` | Speed test. "up": the tester then sends `size` bytes as pieces (`C` payloads with this `id` as the transfer id), and the receiver answers each piece with `speed_got`. "down": the receiver sends `size` bytes as pieces of `piece` bytes and the tester counts them. Speed-test pieces are never treated as copies. |
 | `speed_got` | `id`, `bytes` | Bytes of an "up" test received so far. |
@@ -226,10 +228,9 @@ same way the older one stays.
 - After writing text with hash H to the clipboard, a member ignores a clipboard change with hash H for 1.5 s (its
   own write), and for the keep time when the platform marks the change as coming from another device (Apple, Windows
   cloud clipboard).
-- A copy with the same SHA-256 as the newest copy a member has, from a different origin, within 30 s of it, is
-  taken as seen (it updates the order) but not written again (`dropped as repeat`, 0.4.8): Apple's Universal
-  Clipboard put the content on another Mac, whose ClipBridge sent it on as a new copy. The same content copied
-  again on purpose comes from the same origin and is written as usual.
+- A copy that is the same copy as the newest one a member has (section 9a) is taken as seen (it updates the
+  order) but not written again (`dropped as repeat`). Since 0.5.4 this holds from any origin and for as long as
+  that copy is still the member's newest (before: the same SHA-256, from a different origin, within 30 s).
 - A new local copy cancels this member's older outgoing transfer.
 - Writing to the clipboard never undoes a copy the user just made: an incoming copy is written only while no
   local clipboard change is still being read; if one is, the write waits, and is made only if that change turns
@@ -243,7 +244,9 @@ same way the older one stays.
   carried each way.
 - A member that accepts a connection does not dial back the same member while that connection lives (the `port`
   in `hello`), so a pair of members keeps one connection per path instead of replacing it every few seconds.
-- Kinds: `text` (UTF-8) and `image` with `mime` `image/png` or `image/jpeg`, the bytes as copied. A receiver
+- Kinds: `text` (UTF-8) and `image` with `mime` `image/png`, `image/jpeg`, `image/gif` or (0.5.4) `image/heic`, the
+  bytes as copied. A HEIC photo is never converted: a member that can't open one puts it on its clipboard as a file
+  (`Photo.heic`); a member older than 0.5.4 refuses it. A receiver
   refuses any other kind or format with `cancel`. A machine that copies a picture in another format (TIFF, HEIC,
   a Windows bitmap) converts it to PNG, or to JPEG if the PNG would pass the 128 MB network limit. When a copy holds
   both text and a picture, the text is sent.
@@ -419,6 +422,76 @@ still holds them), and at start.
 `ble_role` with `"central": ""` and `"after_test": true` ends a Bluetooth speed test: the receiver also sets its own
 testing role setting back to automatic.
 
+## 9a. One copy goes round once (0.5.4)
+
+Other systems sync clipboards too: Apple's Universal Clipboard between the devices of one Apple Account, Windows'
+clipboard sync between PCs, Phone Link between a PC and a phone. They deliver the copy ClipBridge has just delivered
+a second time, earlier or later, sometimes in other bytes, and they hand a copy ClipBridge wrote back to where it
+came from. Before 0.5.4 a member told its own copy coming back only by its exact bytes and for 1.5 s, and that
+made a loop: on December 28, 2026 one Mac sent one picture 924 times in 4 minutes 37 seconds, each time written
+again by an iPhone whose clipboard Apple carried straight back to the Mac. These rules stop that, each of them
+alone, so that a member which breaks one (an older version) can't start it again.
+
+**The same copy.** Every copy has marks. Two copies with a mark in common are the same copy.
+
+| Mark | What |
+|---|---|
+| `sha:<sha256>` | The exact bytes. Every kind |
+| `txt:<sha256>` | `text` and `rich`: SHA-256 of the plain text as UTF-8, with CR LF and CR made LF and every LF at its two ends taken off. So the same words are the same copy with or without formatting, and whatever the line endings |
+| `fls:<sha256>` | `files` and `offer`: SHA-256 of the lines `<name> TAB <size>` for every file and `<name> TAB /` for every folder, sorted by their UTF-8 bytes and joined with LF |
+
+Looser marks count only where another system may have changed the bytes, that is for a clipboard change the
+platform marks as coming from another device, for something a phone's app finds on its clipboard, and for 10 s
+after ClipBridge wrote the copy on this member: a picture with the same width and height (and, where the member
+can open pictures, the same small grey version: 16 by 16, one byte each, differing by less than 3 a byte on
+average), and files with the same top-level names. A picture copied by hand on a computer is compared by its
+bytes, so two screenshots of one window that differ by a word are two copies.
+
+**Sending.**
+1. A clipboard change that is the same copy as the group's newest one is not sent, for 2 minutes after that copy
+   was last seen on this member's clipboard. Every sighting starts the 2 minutes again, so a loop can't outlast
+   it. If the member made that copy itself, it sends `again` so the others start the copy's time afresh.
+2. A change that is the same as a copy this member's newest one replaced in the last 1.5 s (10 s when the
+   platform marks it as coming from another device) is that earlier copy, delivered late by another system: not
+   sent.
+3. A phone that sends what it finds on its clipboard without the person having pressed anything (the iPhone when
+   its app opens) doesn't send a copy whose mark is among those of the last 50 copies it knows, its own or told by
+   `seen`. The person can still send it with a button.
+4. Something a person sends with a button always goes.
+5. A Mac that gets a new copy from Apple's clipboard passes it on to the group; when several Macs get it at once,
+   the first in a fixed order (by member id, among the Macs linked now) sends at once and each other one waits
+   0.3 s for every place before it, and doesn't send when the copy has arrived meanwhile.
+
+**Receiving.**
+1. The same copy again is not written again (the copy rules above), from any origin and without a time limit
+   while it is still the member's newest and its clipboard hasn't changed since. A phone can't see its clipboard
+   change, so there this counts for 2 minutes.
+2. When a `start` announces the exact bytes of the member's newest copy, the member takes the new `id`, `ctr`
+   and `origin`, and answers `ack` with `dropped as repeat` and `cancel` at once: the body isn't sent. A sender
+   counts that member as having the copy.
+
+**Not feeding the other system.**
+- An iPhone or iPad writes a copy from the group for that device only (`UIPasteboard`'s local-only option).
+- A Mac writes it for that Mac only (`NSPasteboard`'s current-host-only option) when the copy was made on an Apple
+  device, since Apple's clipboard has it already, and when another Mac is the one that hands copies on. One Mac,
+  the first in the fixed order among those linked, writes copies from the other systems normally, so that Apple's
+  clipboard carries them to an iPhone whose ClipBridge isn't open. A setting turns this off.
+- Windows marks its copies `CanUploadToCloudClipboard` = 0.
+- Section 13 (one copy shared between Macs through Apple's clipboard) is no longer used by senders: every Mac
+  gets each copy directly.
+- A copy ClipBridge writes on an Apple device carries one more type, `com.macsboost.clipbridge.copy.<id>`. A Mac
+  that finds a type of that form on a change it didn't make, with the id of a copy the group has, has nothing to
+  do. (Whether Apple's clipboard carries the type along is not known yet; nothing depends on it.)
+
+**The breaker**, for whatever the rules above miss.
+- A member that makes more than 5 copies by itself in 3 s sends, for the next 30 s, at most one copy a second,
+  the newest waiting one each time, and says so.
+- A member that gets more than 5 copies from one origin in 2 s holds them for 1 s and writes only the last.
+
+**Marks never leave memory.** They are never stored or logged. Where they go to other members (`seen`) or into
+a log line (the `sha` field), they are keyed: the first 32 (in the log 12) hex digits of
+HMAC-SHA-256(group secret, mark), so outside the group a mark can't be tested against guesses.
+
 ## 10. Formatted text (0.4.15)
 
 A text copy that also had formatting has `kind` `"rich"`. Its data is one bundle:
@@ -486,7 +559,7 @@ so on when taken. The zip has no compression, UTF-8 names, and ZIP64 when needed
 On Windows the virtual-file list Explorer receives applies the same rule ahead of time: every path part must be a
 name Windows can hold, unique (ignoring case) in its folder, and the path shorter than 260 characters.
 
-## 13. Macs that share Apple's clipboard (0.4.16)
+## 13. Macs that share Apple's clipboard (0.4.16; not used by senders since 0.5.4, see section 9a)
 
 Macs signed in to one Apple Account pass copies to each other through Universal Clipboard. ClipBridge learns which
 Macs these are and sends such a set one copy between them.

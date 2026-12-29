@@ -106,10 +106,18 @@ final class ClipboardWatcher: ClipboardWriter {
     private func read(_ count: Int, types: [String], remote: Bool, mainMs: Int) {
         let secret = types.contains { ClipboardWatcher.secretTypes.contains($0) }
         var told = false
-        func see(_ m: CopyMark?, _ p: @autoclosure () -> CopyPreview?) { told = true; saw(count, m, remote: remote, remote ? p() : nil) }
+        // (December 2026: something copied here is previewed too, once it was sent: `made`. Not files, for now.)
+        func see(_ m: CopyMark?, _ p: @autoclosure () -> CopyPreview?) {
+            told = true
+            var mine: CopyPreview?
+            if !remote, case .text? = m { mine = p() }
+            saw(count, m, remote: remote, remote ? p() : nil)
+            if !remote { made(count, mine) }
+        }
         func seePicture(_ d: Data, _ w: Int, _ h: Int) {
-            guard remote || wants(count), let p = CopyPreview.picture(d, width: w, height: h, who: ""), case .picture(let t, let x, let y) = p.body else { return }
-            see(.picture(t, x, y), p)
+            guard let p = CopyPreview.picture(d, width: w, height: h, who: ""), case .picture(let t, let x, let y) = p.body else { return }
+            if remote || wants(count) { told = true; saw(count, .picture(t, x, y), remote: remote, remote ? p : nil) }
+            if !remote { made(count, p) }
         }
         defer { if !told { saw(count, nil, remote: remote, nil) } }
         let source = remote ? "apple remote" : "this machine"
@@ -118,6 +126,12 @@ final class ClipboardWatcher: ClipboardWriter {
         guard pb.changeCount == count else {
             extra["note"] = "replaced by a newer copy before it was read"
             spawn { e?.clipboardChanged(nil, source: source, extra: extra) }
+            return
+        }
+        if let tag = types.first(where: { $0.hasPrefix(ClipboardWatcher.tagPrefix) }),
+           e?.clipboardTagged(String(tag.dropFirst(ClipboardWatcher.tagPrefix.count))) == true {
+            told = true
+            sameAgain(count, remote: remote)
             return
         }
         let t0 = Date()
@@ -367,6 +381,7 @@ final class ClipboardWatcher: ClipboardWriter {
         look.here = false; look.origin = strv(meta["origin"]); look.meta = meta; look.manifest = manifest
         let names = CopyMark.names(topLevel(man.files, man.dirs))
         p.preview = look
+        let local = engine?.appleLocal(meta) ?? false
         DispatchQueue.main.async {
             MainWatch.shared.doing("clipboard write"); defer { MainWatch.shared.done() }
             self.incoming = (names, look, Date())
@@ -381,7 +396,7 @@ final class ClipboardWatcher: ClipboardWriter {
                 p.names[ObjectIdentifier(item)] = name
                 items.append(item)
             }
-            self.pb.clearContents()
+            self.emptyFor(local)
             self.pb.writeObjects(items)
             self.last = self.pb.changeCount
             self.ours = self.last
@@ -559,6 +574,11 @@ final class ClipboardWatcher: ClipboardWriter {
         let turned = intv(props[kCGImagePropertyOrientation]) > 1
         let w = intv(props[kCGImagePropertyPixelWidth]), h = intv(props[kCGImagePropertyPixelHeight])
         if ["tiff", "tif", "gif", "bmp"].contains(ext) { return pictureData(d, limit: limit, note: "picture file, \(ext.uppercased())") }
+        // December 2026 (0.5.4): a HEIC photo goes as it is. A machine that can't open it gets it as a file.
+        if d.count <= limit, ext == "heic" || ext == "heif" {
+            let side = intv(props[kCGImagePropertyOrientation]) >= 5
+            return Picture(data: d, mime: "image/heic", w: side ? h : w, h: side ? w : h, note: "photo file from another device, HEIC, as it is")
+        }
         if !turned, d.count <= limit, ext == "jpg" || ext == "jpeg" || ext == "png" {
             return Picture(data: d, mime: ext == "png" ? "image/png" : "image/jpeg", w: w, h: h, note: "photo file from another device")
         }
@@ -582,6 +602,11 @@ final class ClipboardWatcher: ClipboardWriter {
            d.count <= Limits.networkMax {
             let size = ClipboardWatcher.pixelSize(d)
             return Picture(data: d, mime: "image/gif", w: size.0, h: size.1, note: nil)
+        }
+        // December 2026 (0.5.4): a HEIC goes as it is too
+        if types.contains(ClipboardWatcher.heic.rawValue), let d = pb.data(forType: ClipboardWatcher.heic), !d.isEmpty, d.count <= Limits.networkMax {
+            let size = ClipboardWatcher.pixelSize(d)
+            if size.0 > 0 { return Picture(data: d, mime: "image/heic", w: size.0, h: size.1, note: nil) }
         }
         var choices: [(Data, String)] = []
         if types.contains(ClipboardWatcher.jpeg.rawValue), let d = pb.data(forType: ClipboardWatcher.jpeg) { choices.append((d, "image/jpeg")) }
@@ -654,9 +679,29 @@ final class ClipboardWatcher: ClipboardWriter {
 
     /// The preview the hover shows: for 2 minutes after a copy from another machine arrived, while it is still there.
     var shownPreview: CopyPreview? {
-        guard glows, let p = preview, Date().timeIntervalSince(p.at) < CopyPreview.seconds else { return nil }
-        if p.apple && p.who.isEmpty { p.who = strv(engine?.store.get("univ_name")).trimmingCharacters(in: .whitespaces) }
-        return p
+        if glows, let p = preview, Date().timeIntervalSince(p.at) < CopyPreview.seconds {
+            if p.apple && p.who.isEmpty { p.who = strv(engine?.store.get("univ_name")).trimmingCharacters(in: .whitespaces) }
+            return p
+        }
+        // December 2026: a copy made here is shown too, once it was sent, with where it went. (The paperclip stays white.)
+        if let s = sentPreview, last == sentCount, Date().timeIntervalSince(s.at) < CopyPreview.seconds,
+           let lc = engine?.lastCopy, lc.direction == "sent", !lc.peers.isEmpty, lc.at >= s.at.timeIntervalSince1970 - 1 {
+            s.sent = "Sent \u{00B7} " + (lc.peers.count == 1 ? (engine?.nameOf(lc.peers[0]) ?? "1 machine") : "\(lc.peers.count) machines")
+            return s
+        }
+        return nil
+    }
+
+    private var sentPreview: CopyPreview?
+    private var sentCount = -1
+    /// Something copied here was read (any thread): its preview, for when the engine says it was sent. nil: nothing to show.
+    private func made(_ count: Int, _ p: CopyPreview?) {
+        DispatchQueue.main.async { [self] in
+            guard last == count else { return }
+            sentPreview = p
+            sentCount = count
+            p?.at = Date()
+        }
     }
 
     /// One log line each time the green goes on or off, with the reason.
@@ -690,6 +735,27 @@ final class ClipboardWatcher: ClipboardWriter {
                 ours = count; mark = i.0; preview = i.1                 // another machine's copy, put here by something else first
                 glowChanged("the copy \(i.1?.who ?? "another machine") made is on the clipboard")
             }
+        }
+    }
+
+    static let tagPrefix = "com.macsboost.clipbridge.copy."
+
+    /// December 2026: empties the clipboard for a copy from the group. `local`: for this Mac only, so that Apple's own
+    /// clipboard doesn't carry it on to the other Apple devices (PROTOCOL.md section 9a).
+    private func emptyFor(_ local: Bool) {
+        if local { _ = pb.prepareForNewContents(with: .currentHostOnly) } else { _ = pb.clearContents() }
+    }
+
+    /// The engine: the copy on the clipboard was made again on its machine, so its 2 minutes start afresh.
+    func again() { DispatchQueue.main.async { self.preview?.at = Date(); self.sentPreview?.at = Date() } }
+
+    /// A change that is a copy this group already has, carried here by another system: what was shown stays.
+    private func sameAgain(_ count: Int, remote: Bool) {
+        DispatchQueue.main.async { [self] in
+            guard last == count, let was = prior else { return }
+            mark = was.0; preview = was.1
+            if !remote { ours = count }
+            checking = -1
         }
     }
 
@@ -752,8 +818,13 @@ final class ClipboardWatcher: ClipboardWriter {
     private func promise(_ items: [[NSPasteboard.PasteboardType: () -> Data?]], _ info: PasteInfo, _ mark: CopyMark?, _ preview: CopyPreview?,
                          done: ((Int) -> Void)? = nil) {
         preview?.origin = strv(writing?.meta["origin"])
+        let local = engine?.appleLocal(writing?.meta ?? [:]) ?? false, tag = strv(writing?.meta["id"])
         DispatchQueue.main.async {
             MainWatch.shared.doing("clipboard write"); defer { MainWatch.shared.done() }
+            var items = items
+            // December 2026: the copy carries its id as a type of its own, so that a machine another system's sync takes
+            // it to can tell which copy it is without fetching it (PROTOCOL.md section 9a)
+            if !tag.isEmpty && !items.isEmpty { items[0][NSPasteboard.PasteboardType(ClipboardWatcher.tagPrefix + tag)] = { Data(tag.utf8) } }
             if let m = mark { self.incoming = (m, preview, Date()) }
             // the user copied something we haven't read yet: theirs wins (done gets -1: nothing of ours to clear later)
             if self.pb.changeCount != self.last || items.isEmpty {
@@ -767,7 +838,7 @@ final class ClipboardWatcher: ClipboardWriter {
                 src.data[ObjectIdentifier(it)] = types
                 return it
             }
-            self.pb.clearContents()
+            self.emptyFor(local)
             self.pb.writeObjects(objs)
             self.last = self.pb.changeCount
             self.ours = self.last
@@ -818,7 +889,7 @@ final class ClipboardWatcher: ClipboardWriter {
                 FileManager.default.fileExists(atPath: u.path, isDirectory: &isDir)
                 return NSURL(fileURLWithPath: u.path, isDirectory: isDir.boolValue)
             }
-            self.pb.clearContents()
+            self.emptyFor(self.engine?.appleLocal(p.meta) ?? false)
             self.pb.writeObjects(urls)
             self.last = self.pb.changeCount
             self.ours = self.last
@@ -839,9 +910,10 @@ final class ClipboardWatcher: ClipboardWriter {
 
     /// Puts the picture on the clipboard as it arrived (PNG, JPEG or GIF) and as TIFF, which every Mac app can paste.
     func writeImage(_ data: Data, mime: String) {
-        let t = mime == "image/png" ? ClipboardWatcher.png : mime == "image/gif" ? ClipboardWatcher.gif : ClipboardWatcher.jpeg
+        let t = mime == "image/png" ? ClipboardWatcher.png : mime == "image/gif" ? ClipboardWatcher.gif
+            : mime == "image/heic" ? ClipboardWatcher.heic : ClipboardWatcher.jpeg
         let (w, h) = ClipboardWatcher.pixelSize(data)
-        let fmt = ["image/png": "PNG", "image/jpeg": "JPEG", "image/gif": "GIF"][mime] ?? "Picture"
+        let fmt = ["image/png": "PNG", "image/jpeg": "JPEG", "image/gif": "GIF", "image/heic": "HEIC"][mime] ?? "Picture"
         let info = PasteInfo(from: from, title: "\(fmt), \(w) × \(h), \(human(Double(data.count)))", detail: nil, thumb: NSImage(data: data))
         let p = CopyPreview.picture(data, width: w, height: h, who: from)
         var m: CopyMark?

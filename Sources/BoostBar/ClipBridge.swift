@@ -919,11 +919,18 @@ final class ClipNoticeView: NSView {
 final class ClipRadar {
     static let blue = NSColor(srgbRed: 0.24, green: 0.76, blue: 1, alpha: 1)
     static let green = NSColor(srgbRed: 0.24, green: 0.82, blue: 0.35, alpha: 1)
-    static let amber = NSColor(srgbRed: 1, green: 0.72, blue: 0.2, alpha: 1)
+    // December 2026, the same on every system: green is the network (also with Bluetooth beside it), blue is Bluetooth
+    // alone, yellow is a machine that isn't paired. The beam keeps its own light blue.
+    static let amber = NSColor(srgbRed: 1, green: 0.86, blue: 0.16, alpha: 1)
+    static let turn: CGFloat = 2                    // seconds for one turn of the beam
     private var angle: CGFloat = 0
     private var lastFrame = Date()
     private var lit: [String: Date] = [:]
     private var trail: (radius: CGFloat, image: NSImage)?
+    /// December 2026: like a real radar, a dot changes only when the beam passes it. What was painted at the last pass:
+    private var shown: [String: Blip] = [:]
+    private var ghosts: [String: (r: CGFloat, at: Date)] = [:]      // where a dot was before it moved, fading for one turn
+    private var gone: [String: Date] = [:]                          // a machine that left, fading out after the beam passed
 
     /// How bright the beam's wake is, `phi` radians behind it: a bright edge right behind the beam, then a smooth fade
     /// over about two and a half seconds (300 degrees at one turn in 3 s), easing out to nothing.
@@ -987,8 +994,24 @@ final class ClipRadar {
         NSBezierPath(roundedRect: r, xRadius: 6, yRadius: 6).fill()
         let c = NSPoint(x: r.midX, y: r.midY), R = min(r.width, r.height) / 2 - 6
         white.withAlphaComponent(0.13).setStroke()
-        for k in [0.34, 0.68, 1.0] as [CGFloat] {
+        // range rings where a machine answers in 1, 10 and 100 ms (Hold.radius(pingMs:)), and the rim
+        for k in [0.18, 0.49, 0.80, 1.0] as [CGFloat] {
             let p = NSBezierPath(ovalIn: NSRect(x: c.x - R * k, y: c.y - R * k, width: 2 * R * k, height: 2 * R * k)); p.lineWidth = 1; p.stroke()
+        }
+        let ticks = NSBezierPath()                       // a mark every 30 degrees round the rim
+        for i in 0..<12 {
+            let a = CGFloat(i) * .pi / 6
+            ticks.move(to: NSPoint(x: c.x + (R - 4) * cos(a), y: c.y + (R - 4) * sin(a)))
+            ticks.line(to: NSPoint(x: c.x + R * cos(a), y: c.y + R * sin(a)))
+        }
+        white.withAlphaComponent(0.3).setStroke()
+        ticks.lineWidth = 1; ticks.stroke()
+        white.withAlphaComponent(0.13).setStroke()
+        if !pairing {
+            let ra: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 8), .foregroundColor: white.withAlphaComponent(0.32)]
+            for (k, name) in [(0.18, "1 ms"), (0.49, "10 ms"), (0.80, "100 ms")] as [(CGFloat, String)] {
+                (name as NSString).draw(at: NSPoint(x: c.x + 3, y: c.y - R * k - 10), withAttributes: ra)
+            }
         }
         let cross = NSBezierPath()
         cross.move(to: NSPoint(x: c.x - R, y: c.y)); cross.line(to: NSPoint(x: c.x + R, y: c.y))
@@ -1051,17 +1074,33 @@ final class ClipRadar {
         (text as NSString).draw(in: t.insetBy(dx: 4, dy: 2), withAttributes: at)
     }
 
-    /// Draws in a flipped view, stepping the sweep by the time since the last frame (one turn in 3 s).
+    /// Draws in a flipped view, stepping the sweep by the time since the last frame (one turn in 2 s).
     func draw(in r: NSRect, engine e: Engine?, pairing: Bool, center label: String, demo: [RadarBlip]? = nil) {
-        let dt = CGFloat(min(0.1, Date().timeIntervalSince(lastFrame)))
-        lastFrame = Date()
+        let t = Date(), since = t.timeIntervalSince(lastFrame)
+        let dt = CGFloat(min(0.1, since))
+        lastFrame = t
         let a0 = angle
-        angle += dt * 2 * .pi / 3
-        let all = blips(demo ?? e?.radar(pairing: pairing) ?? [], pairing: pairing)
-        for b in all where !b.away {
-            let d = (b.a - a0).truncatingRemainder(dividingBy: 2 * .pi)
-            if (d < 0 ? d + 2 * .pi : d) <= angle - a0 { lit[b.key] = Date() }
+        angle += dt * 2 * .pi / Self.turn
+        func passed(_ a: CGFloat) -> Bool {
+            let d = (a - a0).truncatingRemainder(dividingBy: 2 * .pi)
+            return (d < 0 ? d + 2 * .pi : d) <= angle - a0
         }
+        let live = blips(demo ?? e?.radar(pairing: pairing) ?? [], pairing: pairing)
+        // (not drawn for a second: it was off screen, and starts from what is true now)
+        if since > 1 || demo != nil { shown = [:]; ghosts = [:]; gone = [:]; for b in live { shown[b.key] = b } }
+        for b in live where passed(b.a) || shown[b.key] == nil && shown.isEmpty {     // painted as the beam crosses it
+            if let old = shown[b.key], abs(old.r - b.r) > 0.02 { ghosts[b.key] = (old.r, t) }
+            shown[b.key] = b
+            gone[b.key] = nil
+            if !b.away { lit[b.key] = t }
+        }
+        let keys = Set(live.map { $0.key })
+        for (k, b) in shown where !keys.contains(k) {
+            if let g = gone[k] { if t.timeIntervalSince(g) > Double(Self.turn) { shown[k] = nil; gone[k] = nil; ghosts[k] = nil } }
+            else if passed(b.a) { gone[k] = t }         // it left: not painted again, and fades out over one turn
+        }
+        ghosts = ghosts.filter { t.timeIntervalSince($0.value.at) < Double(Self.turn) }
+        let all = shown.values.sorted { $0.key < $1.key }
         if angle > 2 * .pi * 1000 { angle = angle.truncatingRemainder(dividingBy: 2 * .pi) }
 
         drawSweep(in: r, angle: angle, pairing: pairing)
@@ -1080,8 +1119,15 @@ final class ClipRadar {
         for b in all {
             let p = NSPoint(x: c.x + R * b.r * cos(b.a), y: c.y + R * b.r * sin(b.a))
             let age = lit[b.key].map { Date().timeIntervalSince($0) } ?? 99
-            var k = (b.away ? 0.25 : max(0.2, 1 - CGFloat(age) / 2.6)) * b.cap
+            // brightest as the beam crosses it, then fading to a quarter until the next pass
+            var k = (b.away ? 0.25 : max(0.25, 1 - 0.75 * CGFloat(age) / Self.turn)) * b.cap
             if pairing { k = b.away ? 0.5 : b.cap < 1 ? 0.6 : 1 }        // steady dots
+            if let g = gone[b.key] { k *= max(0, 1 - CGFloat(Date().timeIntervalSince(g)) / Self.turn) }
+            if let old = ghosts[b.key] {                                  // where it was before: a fading ghost
+                let q = NSPoint(x: c.x + R * old.r * cos(b.a), y: c.y + R * old.r * sin(b.a))
+                b.color.withAlphaComponent(0.3 * max(0, 1 - CGFloat(Date().timeIntervalSince(old.at)) / Self.turn)).setFill()
+                NSBezierPath(ovalIn: NSRect(x: q.x - 3, y: q.y - 3, width: 6, height: 6)).fill()
+            }
             (b.away ? white : b.color).withAlphaComponent(k).setFill()
             NSBezierPath(ovalIn: NSRect(x: p.x - 4.5, y: p.y - 4.5, width: 9, height: 9)).fill()
             if !b.away && age < 0.4 && b.cap == 1 {                       // a ring flares as the beam passes

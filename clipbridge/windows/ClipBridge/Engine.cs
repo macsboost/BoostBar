@@ -47,7 +47,7 @@ namespace ClipBridge
 
     static class Kinds
     {
-        public static readonly string[] ImageMimes = { "image/png", "image/jpeg", "image/gif" };
+        public static readonly string[] ImageMimes = { "image/png", "image/jpeg", "image/gif", "image/heic" };    // HEIC since 0.5.4: sent as it is
         public static string ImageKey(long w, long h) => $"img:{w}x{h}";
 
         /// The same text with or without its formatting: a key from the plain text's hash.
@@ -70,6 +70,65 @@ namespace ClipBridge
                 man = new Manifest { Files = fs.Select(f => new ManifestFile { Name = f.Name }).ToList(), Dirs = ds };
             if (man != null) foreach (var t in FileBundle.TopLevel(man)) keys.Add("fname:" + t);
             return keys;
+        }
+
+        /// Text as it is compared: line endings alike, and none at the ends.
+        public static string NormText(string t) => t.Replace("\r\n", "\n").Replace("\r", "\n").Trim('\n');
+
+        /// December 2026 (PROTOCOL.md section 9a): the exact marks of a copy. Two copies with one in common are the same copy.
+        public static HashSet<string> CopyMarks(D meta, byte[] data)
+        {
+            var kind = meta.Str("kind"); var marks = new HashSet<string> { "sha:" + meta.Str("sha256") };
+            string text = null;
+            if (kind == "text") text = Encoding.UTF8.GetString(data);
+            else if (kind == "rich") text = FileBundle.UnpackRich(data)?.Text;
+            if (text != null) marks.Add("txt:" + C.Hex(C.Sha256(Encoding.UTF8.GetBytes(NormText(text)))));
+            List<string> lines = null;
+            if (kind == "offer")
+            {
+                var man = FileBundle.ParseManifest(data);
+                if (man != null) lines = man.Files.Select(f => f.Name + "\t" + f.Size).Concat(man.Dirs.Select(d => d + "\t/")).ToList();
+            }
+            else if (kind == "files" && FileBundle.UnpackBundle(data, out var fs, out var ds))
+                lines = fs.Select(f => f.Name + "\t" + f.Data.Length).Concat(ds.Select(d => d + "\t/")).ToList();
+            if (lines != null)
+            {
+                lines.Sort(string.CompareOrdinal);
+                marks.Add("fls:" + C.Hex(C.Sha256(Encoding.UTF8.GetBytes(string.Join("\n", lines)))));
+            }
+            return marks;
+        }
+
+        /// A picture's small grey version, 16 by 16, one byte each: the same picture in other bytes gives nearly the same one.
+        public static byte[] PictureLook(byte[] data)
+        {
+            try
+            {
+                using (var ms = new MemoryStream(data))
+                using (var im = System.Drawing.Image.FromStream(ms))
+                using (var bmp = new System.Drawing.Bitmap(16, 16, System.Drawing.Imaging.PixelFormat.Format24bppRgb))
+                {
+                    using (var g = System.Drawing.Graphics.FromImage(bmp))
+                    {
+                        g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBilinear;
+                        g.DrawImage(im, 0, 0, 16, 16);
+                    }
+                    var px = new byte[256];
+                    for (int y = 0; y < 16; y++)
+                        for (int x = 0; x < 16; x++) { var c = bmp.GetPixel(x, y); px[y * 16 + x] = (byte)((c.R * 299 + c.G * 587 + c.B * 114) / 1000); }
+                    return px;
+                }
+            }
+            catch { return null; }
+        }
+
+        /// Two small grey versions that differ no more than re-encoding does.
+        public static bool LooksAlike(byte[] a, byte[] b)
+        {
+            if (a == null || b == null || a.Length != b.Length || a.Length == 0) return false;
+            int sum = 0;
+            for (int i = 0; i < a.Length; i++) sum += Math.Abs(a[i] - b[i]);
+            return sum < 3 * a.Length;
         }
 
         /// One line for the hover and the log: what a copy was, never what it said.
@@ -153,6 +212,9 @@ namespace ClipBridge
         void WriteOffer(D meta, byte[] manifest);       // 0.4.15: files to fetch when the user pastes
     }
 
+    /// December 2026: a shell that shows the copy on the clipboard can restart its 2 minutes when the copy is made again.
+    interface IClipboardAgain { void Again(); }
+
     interface ITransport
     {
         void GroupChanged();
@@ -225,6 +287,25 @@ namespace ClipBridge
         readonly Dictionary<string, Transfer> serving = new Dictionary<string, Transfer>();      // fetch id -> a fetch we are answering
         Transfer outCurrent;
         D latestMeta; byte[] latestData; double latestAt;
+        // December 2026 (PROTOCOL.md section 9a): one copy goes round once, whatever else syncs the clipboards.
+        double latestSeen, latestWrote; byte[] latestLook;       // when the newest copy was last seen on the clipboard here, and written here
+        HashSet<string> latestMarks = new HashSet<string>(), latestLoose = new HashSet<string>();
+        readonly Dictionary<string, long> seenMarks = new Dictionary<string, long>();          // mark -> when (ms), of the last copies; memory only
+        readonly Dictionary<string, double> seenRemote = new Dictionary<string, double>();      // keyed marks other members told of
+        Dictionary<string, double> replaced = new Dictionary<string, double>();                 // mark -> when a copy stopped being the newest
+        readonly Dictionary<string, double> copyIds = new Dictionary<string, double>();         // the ids of the last copies
+        readonly Dictionary<string, long> memberSince = new Dictionary<string, long>();         // member -> when it joined while this machine ran (ms)
+        string againId = ""; List<double> againAt = new List<double>();
+        List<double> autoSent = new List<double>(); double slowedUntil;                         // the breaker: copies made here by themselves
+        readonly Dictionary<string, List<double>> recvTimes = new Dictionary<string, List<double>>();   // ... and copies written from one machine
+        Tuple<long, string, D, byte[]> held;        // a copy the breaker holds back
+        Action offerHeld; long offerHeldCtr; string offerHeldOrigin;   // ... and one made here that waits to be sent, and the newest copy here when it began to wait
+        bool otherHere;                              // the clipboard here holds something that was not sent
+        const double SameSeconds = 120, LooseSeconds = 10, StaleSeconds = 1.5, SeenSeconds = 86400, AgainGap = 5;
+        const double BurstSentSecs = 3, BurstPause = 30, BurstRecvSecs = 2, BurstHold = 1;
+        const int SeenMax = 50, AgainMax = 3, BurstSent = 5, BurstRecv = 5;
+        /// Before December 2026 Macs that share Apple's clipboard got one copy between them. Now every Mac gets each copy directly.
+        public bool AppleShares = false;
         int bleTesting;                       // Bluetooth speed tests running here: no dialing unknown devices meanwhile
         const double RepeatSeconds = 30;      // the same content from another machine this soon isn't written again
         long appliedCtr; string appliedOrigin = "";
@@ -547,7 +628,7 @@ namespace ClipBridge
             lock (gate) if (PeerOs.TryGetValue(mid, out var o)) return o;
             var g = Group;
             var p = g != null && GM(g).TryGetValue(mid, out var v) && v is D m ? m.Str("platform") : null;
-            return p == "mac" || p == "windows" || p == "linux" ? p : null;
+            return p == "mac" || p == "windows" || p == "linux" || p == "ios" || p == "android" ? p : null;
         }
 
         /// 0.4.13: between two PCs Bluetooth is a fallback only. One side has to be the Windows peripheral, which
@@ -948,6 +1029,7 @@ namespace ClipBridge
                     var id = e.Str("id"); byte[] sp = C.Unb64(e.Str("sign_pub")), ap = C.Unb64(e.Str("agree_pub"));
                     if (sp == null || ap == null || sp.Length != 65 || ap.Length != 65 || id != C.MemberId(sp, ap) || mem.ContainsKey(id)) continue;
                     mem[id] = new D { ["id"] = id, ["sign_pub"] = e.Str("sign_pub"), ["agree_pub"] = e.Str("agree_pub"), ["name"] = e.Str("name"), ["platform"] = e.Str("platform"), ["added"] = e.Int("added") };
+                    if (!memberSince.ContainsKey(id)) memberSince[id] = T.NowMs();
                     changed = true;
                 }
                 var r = msg.Dict("removed");
@@ -1440,6 +1522,7 @@ namespace ClipBridge
             var b = Bundle(); b["secret"] = g.Str("secret");
             bool got = hs.Approve(b, timeout);
             if (timeout > 10 && !got) return false;
+            lock (gate) if (!memberSince.ContainsKey(hs.Peer.Str("id"))) memberSince[hs.Peer.Str("id")] = T.NowMs();
             Log(new D { ["what"] = "member added", ["src"] = pipe.Kind, ["note"] = hs.Peer.Str("name") });
             BroadcastMembers(null, null);
             GroupDidChange();
@@ -1561,6 +1644,7 @@ namespace ClipBridge
                 long c; string o; lock (gate) { c = appliedCtr; o = appliedOrigin; }
                 s.SendJson(new D { ["t"] = "hello", ["ctr"] = c, ["origin"] = o, ["port"] = ListenPort, ["os"] = MyOs });
                 s.SendJson(MyWhere());
+                SendSeen(s);
                 var pairs = PairsJson();
                 if (pairs.Count > 0) s.SendJson(new D { ["t"] = "apple_pairs", ["pairs"] = pairs });
                 if (s.Kind == "bluetooth") { if (Tracing) s.Tracer = Trace; if (s.Initiator) Probe(s); }
@@ -1621,9 +1705,18 @@ namespace ClipBridge
             {
                 case "members": MergeMembers(m, s.PeerId); break;
                 case "where": GotWhere(s.PeerId, m); break;
-                case "ack": lock (gate) BumpCtr(m.Int("ctr")); break;    // 0.4.9: the receiver's counter, so a copy dropped as old isn't repeated
+                case "ack":                                 // 0.4.9: the receiver's counter, so a copy dropped as old isn't repeated
+                    {
+                        Transfer acked; lock (gate) { BumpCtr(m.Int("ctr")); transfers.TryGetValue(id, out acked); }
+                        // December 2026: it had this copy already, so there is nothing more to send it
+                        if (m.Str("what") == "dropped as repeat" && acked != null && acked.Direction == "send")
+                            lock (acked.Peers) if (acked.Peers.TryGetValue(s.PeerId, out var aps)) aps.State = "have";
+                    }
+                    break;
+                case "again": GotAgain(s, m); break;
+                case "seen": GotSeen(m); break;
                 case "hello":
-                    { var os = m.Str("os"); if (os == "mac" || os == "windows" || os == "linux") lock (gate) PeerOs[s.PeerId] = os; }
+                    { var os = m.Str("os"); if (os == "mac" || os == "windows" || os == "linux" || os == "ios" || os == "android") lock (gate) PeerOs[s.PeerId] = os; }
                     {   // 0.4.21: a first ping now, so the radar has a distance at once
                         var sp = s; sp.LastPing = DateTime.UtcNow;
                         T.Spawn(() => { try { sp.SendJson(new D { ["t"] = "probe", ["n"] = "keepalive", ["want"] = 0 }); sp.PingDone = DateTime.UtcNow; } catch { } });
@@ -1655,6 +1748,7 @@ namespace ClipBridge
                     if (m.Str("kind") == "offer") startLimit = s.Kind == "network" ? Limits.ManifestMax : 0;     // 0.4.15: network only
                     if (size > startLimit || !okKind)
                     { try { s.SendJson(new D { ["t"] = "cancel", ["id"] = id }); } catch { } return; }
+                    if (HaveIt(s, m)) return;
                     // The same copy offered by a second member while it still arrives from the first (catch-up from two
                     // at once): the first goes on. Replacing it mid-way made the first one's end check a half-filled copy.
                     lock (gate) { if (recvs.TryGetValue(id, out var cur) && cur.Session != s && (DateTime.UtcNow - cur.Started).TotalSeconds < 30) return; }
@@ -1686,7 +1780,7 @@ namespace ClipBridge
                     bool has; Transfer t2;
                     lock (gate) { has = recvs.TryGetValue(id, out var cr) && cr.Session == s; transfers.TryGetValue(id, out t2); }   // only its own
                     if (has) FailRecv(id, "cancelled", "cancelled");
-                    if (t2 != null && t2.Direction == "send") lock (t2.Peers) if (t2.Peers.TryGetValue(s.PeerId, out var ps)) ps.State = "cancelled";
+                    if (t2 != null && t2.Direction == "send") lock (t2.Peers) if (t2.Peers.TryGetValue(s.PeerId, out var ps) && ps.State != "have") ps.State = "cancelled";
                     break;
                 case "speed":
                     {
@@ -1834,29 +1928,31 @@ namespace ClipBridge
         string Apply(D meta, byte[] data, string path, string peer, Transfer tr)
         {
             long ctr = meta.Int("ctr"); string origin = meta.Str("origin"), sha = meta.Str("sha256"), what = "applied";
+            bool again = false, hold = false;
             lock (gate)
             {
                 if (!BeatsApplied(meta))
                     what = latestMeta != null && latestMeta.Str("sha256") == sha ? "dropped as echo" : "dropped as old";
                 else if (Math.Abs(T.NowMs() - meta.Int("ts")) > KeepSeconds * 1000) what = "dropped as old";
-                else if (latestMeta != null && latestMeta.Str("origin") != origin && T.Now() - latestAt < RepeatSeconds
-                         && (latestMeta.Str("sha256") == sha || (Kinds.TextKey(meta) != null && Kinds.TextKey(meta) == Kinds.TextKey(latestMeta))))
+                else if (latestMeta != null && !otherHere && latestMarks.Overlaps(Kinds.CopyMarks(meta, data)))
                 {
-                    // The same content from a different machine within moments: Universal Clipboard put it on another Mac,
-                    // whose ClipBridge sent it on as a new copy. It's already on the clipboard here: not written again.
+                    // December 2026 (section 9a): the same copy again, from any machine and however much later. It is still
+                    // this machine's newest, so nothing is written, shown or announced; it takes the new number.
                     what = "dropped as repeat";
                     appliedCtr = ctr; appliedOrigin = origin;
                     BumpCtr(ctr);
+                    if (latestMeta.Str("sha256") == sha) { latestMeta = meta; latestAt = T.Now(); latestSeen = T.Now(); again = true; }   // the very same bytes: that copy, made again
                 }
                 else
                 {
                     appliedCtr = ctr; appliedOrigin = origin;
                     BumpCtr(ctr);
-                    latestMeta = meta; latestData = data; latestAt = T.Now();
+                    SetLatest(meta, data, null, true);
                     wrote[sha] = T.Now();
                     foreach (var ek in Kinds.EchoKeys(meta, data)) wrote[ek] = T.Now();
                 }
             }
+            if (again) (Clip as IClipboardAgain)?.Again();
             bool isText = meta.Str("kind") == "text";
             var text = isText ? Encoding.UTF8.GetString(data) : "";
             if (what == "applied" && !WatchOnly)
@@ -1867,9 +1963,10 @@ namespace ClipBridge
                     {
                         current = appliedCtr == ctr && appliedOrigin == origin; pending = localPending > 0;
                         if (current && pending) deferred = Tuple.Create(ctr, origin, meta, data);
+                        else if (current) hold = Burst(ctr, origin, meta, data);
                     }
                     if (!current) what = "dropped as old";     // a newer copy was applied while this one waited
-                    else if (!pending) Write(meta, data);
+                    else if (!pending && !hold) Write(meta, data);
                     // else: a copy just made on this machine is being taken in; it decides (see FinishLocal)
                 }
             if (what == "applied" && !WatchOnly) { SetLastCopy(meta, "received", new List<string> { peer }, new List<string> { path }, tr); }
@@ -1887,6 +1984,9 @@ namespace ClipBridge
             var k = meta.Str("kind");
             if (k == "text") Clip?.WriteText(Encoding.UTF8.GetString(data));
             else if (k == "files") Clip?.WriteFiles(data);
+            // 0.5.4: a HEIC photo arrives as it was taken. Windows' own picture code can't open one, so it pastes as a file.
+            else if (k == "image" && meta.Str("mime") == "image/heic")
+                Clip?.WriteFiles(FileBundle.PackFiles(new List<FileEntry> { new FileEntry { Name = "Photo.heic", Data = data, Mtime = T.NowMs() } }, new List<string>()));
             else if (k == "rich") { var u = FileBundle.UnpackRich(data); if (u != null) Clip?.WriteRich(u); }
             else if (k == "offer")
             {
@@ -1916,12 +2016,219 @@ namespace ClipBridge
 
         void BumpCtr(long seen) { var g = Group; if (g != null && seen > g.Int("ctr")) { g["ctr"] = seen; Store.Set("group", g); } }
 
+        // ---- December 2026: one copy goes round once (PROTOCOL.md section 9a) -------------------------------
+        /// A mark made with the group's secret: outside the group it means nothing and can't be tested against guesses.
+        public string Keyed(string mark) => C.Hex(C.Hmac(GroupSecret() ?? Encoding.UTF8.GetBytes("no group"), Encoding.UTF8.GetBytes(mark))).Substring(0, 32);
+
+        /// This is the newest copy now. Call with the gate held.
+        void SetLatest(D meta, byte[] data, byte[] look, bool wroteHere)
+        {
+            double t = T.Now();
+            var marks = Kinds.CopyMarks(meta, data);
+            if (latestMeta != null)
+            {
+                foreach (var m in latestMarks) if (!marks.Contains(m)) replaced[m] = t;
+                replaced = replaced.Where(kv => t - kv.Value < LooseSeconds).ToDictionary(kv => kv.Key, kv => kv.Value);
+            }
+            if (look == null && meta.Str("kind") == "image") look = Kinds.PictureLook(data);
+            latestMeta = meta; latestData = data; latestAt = t;
+            latestSeen = t; latestMarks = marks; latestLoose = new HashSet<string>(Kinds.EchoKeys(meta, data)); latestLook = look; latestWrote = wroteHere ? t : 0;
+            otherHere = false;
+            copyIds[meta.Str("id") ?? ""] = t;
+            if (copyIds.Count > SeenMax) copyIds.Remove(copyIds.OrderBy(kv => kv.Value).First().Key);
+            long ts = meta.Int("ts") == 0 ? T.NowMs() : meta.Int("ts");
+            foreach (var m in marks) seenMarks[m] = ts;
+            if (seenMarks.Count > SeenMax * 3)
+                foreach (var k in seenMarks.OrderBy(kv => kv.Value).Take(seenMarks.Count - SeenMax * 3).Select(kv => kv.Key).ToList()) seenMarks.Remove(k);
+        }
+
+        /// Whether this content is the newest copy. Exact marks always count; the looser ones (a picture's size and look,
+        /// files' names) only where another system may have changed the bytes. Call with the gate held.
+        bool SameCopy(D meta, byte[] data, byte[] look, bool loose)
+        {
+            if (latestMeta == null) return false;
+            if (latestMarks.Overlaps(Kinds.CopyMarks(meta, data))) return true;
+            string kind = meta.Str("kind"), was = latestMeta.Str("kind");
+            bool files = (kind == "files" || kind == "offer") && (was == "files" || was == "offer");
+            if (!loose || !(kind == was || files)) return false;
+            if (kind == "image")
+            {
+                if (meta.Int("width") <= 0 || meta.Int("width") != latestMeta.Int("width") || meta.Int("height") != latestMeta.Int("height")) return false;
+                if (look == null || latestLook == null) return false;      // it may be another picture of that size
+                return Kinds.LooksAlike(look, latestLook);
+            }
+            return Kinds.EchoKeys(meta, data).Any(k => k.StartsWith("fname:") && latestLoose.Contains(k));
+        }
+
+        /// Why a clipboard change isn't a new copy, or null when it is one.
+        string NotNew(D meta, byte[] data, byte[] look, string source)
+        {
+            double t = T.Now(); string why = null; D again = null; List<string> ids;
+            bool mine = source == "this machine";
+            var marks = Kinds.CopyMarks(meta, data);
+            lock (gate)
+            {
+                ids = Members().Select(m => m.Str("id")).ToList();
+                if (latestMeta != null && t - latestSeen < SameSeconds && SameCopy(meta, data, look, !mine || t - latestWrote < LooseSeconds))
+                {
+                    latestSeen = t;
+                    why = "the newest copy again";
+                    var id = latestMeta.Str("id");
+                    if (latestMeta.Str("origin") == MeId && mine)
+                    {
+                        var ts = againId == id ? againAt.Where(x => t - x < SameSeconds).ToList() : new List<double>();
+                        if (ts.Count < AgainMax && t - Math.Max(ts.Count > 0 ? ts.Max() : 0, latestAt) >= AgainGap)
+                        {
+                            ts.Add(t); againId = id; againAt = ts;
+                            latestMeta = new D(latestMeta) { ["ts"] = T.NowMs() }; latestAt = t;
+                            again = new D { ["t"] = "again", ["id"] = id, ["ts"] = latestMeta.Int("ts") };
+                        }
+                    }
+                }
+                // another system's sync delivered a copy that was replaced a moment ago, late
+                double stale = mine ? StaleSeconds : LooseSeconds;
+                if (why == null && marks.Any(m => replaced.TryGetValue(m, out var at) && t - at < stale)) why = "an earlier copy coming round";
+            }
+            if (again != null)
+            {
+                foreach (var mid in ids) { var p = Route(mid); var s = p == null ? null : SessionFor(mid, p); if (s != null) try { s.SendJson(again); } catch { } }
+                (Clip as IClipboardAgain)?.Again();
+            }
+            return why;
+        }
+
+        /// Copies made here by themselves, too many too fast: for a while they go out at most one a second, the newest
+        /// one each time. Returns whether this one must wait.
+        bool Breaker()
+        {
+            double t = T.Now(); string note = null; bool wait;
+            lock (gate)
+            {
+                autoSent = autoSent.Where(x => t - x < BurstSentSecs).ToList();
+                if (t >= slowedUntil && autoSent.Count >= BurstSent)
+                {
+                    slowedUntil = t + BurstPause;
+                    note = $"ClipBridge slowed itself for {(int)BurstPause} s: the clipboard here changed {BurstSent + 1} times in {(int)BurstSentSecs} seconds";
+                }
+                wait = t < slowedUntil && autoSent.Count > 0 && t - autoSent[autoSent.Count - 1] < BurstHold;
+                if (!wait) autoSent.Add(t);
+            }
+            if (note != null) { Log(new D { ["what"] = "slowed", ["note"] = note }); UI?.StateChanged(); }
+            return wait;
+        }
+
+        /// For the hover: whether the breaker is on now.
+        public bool SlowedItself { get { lock (gate) return T.Now() < slowedUntil; } }
+        public void ResumeItself() { lock (gate) { slowedUntil = 0; autoSent.Clear(); } UI?.StateChanged(); }
+
+        /// A copy the breaker made wait: only the newest waiting one goes, after a moment.
+        void HoldOffer(Action f)
+        {
+            bool first;
+            lock (gate) { first = offerHeld == null; offerHeld = f; offerHeldCtr = appliedCtr; offerHeldOrigin = appliedOrigin; }
+            if (!first) return;
+            T.Spawn(() =>
+            {
+                Thread.Sleep((int)(BurstHold * 1000));
+                Action g; bool stale;
+                lock (gate) { g = offerHeld; offerHeld = null; stale = offerHeldCtr != appliedCtr || offerHeldOrigin != appliedOrigin; }
+                // a newer copy came from another machine meanwhile: this one is older
+                if (g != null && stale) Log(new D { ["what"] = "not sent", ["note"] = "it waited, and a newer copy arrived meanwhile" });
+                else g?.Invoke();
+            });
+        }
+
+        /// Too many copies from one machine in a moment: they are held, and only the last one is written. Call with the gate held.
+        bool Burst(long ctr, string origin, D meta, byte[] data)
+        {
+            double t = T.Now();
+            var ts = (recvTimes.TryGetValue(origin, out var old) ? old : new List<double>()).Where(x => t - x < BurstRecvSecs).ToList();
+            ts.Add(t);
+            recvTimes[origin] = ts;
+            if (ts.Count <= BurstRecv) return false;
+            bool first = held == null;
+            held = Tuple.Create(ctr, origin, meta, data);
+            if (!first) return true;
+            Log(new D { ["what"] = "held", ["peer"] = origin, ["note"] = $"more than {BurstRecv} copies in {(int)BurstRecvSecs} s: only the last one is written" });
+            T.Spawn(() =>
+            {
+                Thread.Sleep((int)(BurstHold * 1000));
+                lock (writeGate)
+                {
+                    Tuple<long, string, D, byte[]> h; bool ok;
+                    lock (gate) { h = held; held = null; ok = h != null && appliedCtr == h.Item1 && appliedOrigin == h.Item2 && localPending == 0; }
+                    if (ok) Write(h.Item3, h.Item4);
+                }
+            });
+            return true;
+        }
+
+        /// A copy is announced whose bytes are this machine's newest copy already: it says so, and the body isn't sent.
+        bool HaveIt(Session s, D m)
+        {
+            long ctr;
+            lock (gate)
+            {
+                if (latestMeta == null || otherHere || string.IsNullOrEmpty(m.Str("sha256")) || latestMeta.Str("sha256") != m.Str("sha256") || !BeatsApplied(m)
+                    || Math.Abs(T.NowMs() - m.Int("ts")) > KeepSeconds * 1000) return false;
+                appliedCtr = m.Int("ctr"); appliedOrigin = m.Str("origin");
+                BumpCtr(appliedCtr);
+                var meta = new D(m); meta.Remove("t");
+                latestMeta = meta; latestAt = T.Now(); latestSeen = T.Now();
+                ctr = appliedCtr;
+            }
+            var id = m.Str("id");
+            try { s.SendJson(new D { ["t"] = "ack", ["id"] = id, ["what"] = "dropped as repeat", ["ctr"] = ctr }); s.SendJson(new D { ["t"] = "cancel", ["id"] = id }); } catch { }
+            var sha = m.Str("sha256");
+            Log(new D { ["what"] = "dropped as repeat", ["src"] = s.Kind, ["peer"] = s.PeerId, ["size"] = m.Int("size"), ["sha"] = sha.Substring(0, Math.Min(12, sha.Length)),
+                        ["ctr"] = ctr, ["kind"] = m.Str("kind"), ["note"] = "have it: not sent again" });
+            (Clip as IClipboardAgain)?.Again();
+            return true;
+        }
+
+        /// The machine that made the newest copy copied the same thing again: its 2 minutes start afresh here.
+        void GotAgain(Session s, D m)
+        {
+            lock (gate)
+            {
+                if (latestMeta == null || latestMeta.Str("id") != m.Str("id") || latestMeta.Str("origin") != s.PeerId) return;
+                latestMeta = new D(latestMeta) { ["ts"] = T.NowMs() }; latestAt = T.Now(); latestSeen = T.Now();
+            }
+            Log(new D { ["what"] = "again", ["peer"] = s.PeerId, ["note"] = "the same copy was made again: its time starts afresh" });
+            (Clip as IClipboardAgain)?.Again();
+        }
+
+        /// The marks of the last copies, for a member that was away: only copies made since it joined.
+        void SendSeen(Session s)
+        {
+            List<string> marks;
+            lock (gate)
+            {
+                long since = memberSince.TryGetValue(s.PeerId, out var ms0) ? ms0 : 0, now = T.NowMs();
+                marks = seenMarks.Where(kv => kv.Value > since && now - kv.Value < SeenSeconds * 1000).Select(kv => Keyed(kv.Key)).Take(SeenMax * 3).ToList();
+            }
+            if (marks.Count > 0) s.SendJson(new D { ["t"] = "seen", ["marks"] = marks.Cast<object>().ToList() });
+        }
+
+        void GotSeen(D m)
+        {
+            double t = T.Now();
+            lock (gate)
+            {
+                if (m.TryGetValue("marks", out var v) && v is System.Collections.IEnumerable list && !(v is string))
+                    foreach (var k in list.Cast<object>().Take(SeenMax * 3)) if (k is string ks && ks.Length <= 64) seenRemote[ks] = t;
+                if (seenRemote.Count > 1000)
+                    foreach (var k in seenRemote.OrderBy(kv => kv.Value).Take(500).Select(kv => kv.Key).ToList()) seenRemote.Remove(k);
+            }
+        }
+
         // ---- sending -------------------------------------------------------------------------------------
         /// Called by the shell's clipboard watcher for every text change it sees.
         public void ClipboardChanged(string text, bool secret = false, string source = "this machine", D extra = null)
         {
             if (text == null)
             {
+                lock (gate) otherHere = true;       // something is here that ClipBridge doesn't carry
                 FinishLocal();
                 var l = new D { ["what"] = "seen", ["src"] = source, ["note"] = "no text or picture" };
                 if (extra != null) foreach (var kv in extra) l[kv.Key] = kv.Value;
@@ -2037,7 +2344,7 @@ namespace ClipBridge
             });
         }
 
-        void Offer(string kind, byte[] data, D summary, bool secret, string source, D extra, string content, Action<D> after = null)
+        void Offer(string kind, byte[] data, D summary, bool secret, string source, D extra, string content, Action<D> after = null, bool heldBefore = false)
         {
             Nudge("a copy");
             var sha = C.Hex(C.Sha256(data));
@@ -2056,21 +2363,33 @@ namespace ClipBridge
                 else if (tkey != null && wrote.TryGetValue(tkey, out var wt)) w = wt;      // the same text with or without its formatting
             }
             if (w >= 0 && (t - w < EchoSeconds || source != "this machine")) { FinishLocal(); b0["what"] = "dropped as echo"; Log(b0); return; }
-            if (secret) { FinishLocal(); b0.Remove("sha"); b0["what"] = "skipped as secret"; Log(b0); return; }
+            if (secret) { lock (gate) otherHere = true; FinishLocal(); b0.Remove("sha"); b0["what"] = "skipped as secret"; Log(b0); return; }
             if (data.Length == 0) { FinishLocal(); return; }
-            if (WatchOnly || Group == null || Store.Bool("paused") || !Store.Bool("enabled")) { FinishLocal(); b0["what"] = "seen"; Log(b0); return; }
+            if (WatchOnly || Group == null || Store.Bool("paused") || !Store.Bool("enabled")) { lock (gate) otherHere = true; FinishLocal(); b0["what"] = "seen"; Log(b0); return; }
+            // December 2026 (section 9a): the group's newest copy again, or an earlier one another system carried here late
+            var meta0 = new D(summary) { ["kind"] = kind, ["sha256"] = sha };
+            var look = kind == "image" ? Kinds.PictureLook(data) : null;
+            var why = NotNew(meta0, data, look, source);
+            if (why != null) { FinishLocal(); b0["what"] = "the same copy again, not sent"; b0["note"] = why; Log(b0); return; }
+            if (!heldBefore && Breaker())
+            {
+                FinishLocal();
+                HoldOffer(() => { LocalChangeStarted(); Offer(kind, data, summary, secret, source, extra, content, after, true); });
+                b0["what"] = "held"; b0["note"] = "the clipboard here keeps changing: the newest copy goes in a moment"; Log(b0); return;
+            }
             D meta;
             lock (gate)
             {
                 // A new copy made here: newer than anything applied so far, so a waiting incoming write is dropped.
                 localPending = Math.Max(0, localPending - 1); deferred = null;
+                offerHeld = null;                    // anything the breaker made wait is older than this
                 var g = Group ?? new D();
                 long ctr = Math.Max(g.Int("ctr"), appliedCtr) + 1;
                 g["ctr"] = ctr; Store.Set("group", g);
                 meta = new D { ["id"] = C.Hex(C.Random(8)), ["ctr"] = ctr, ["origin"] = MeId, ["kind"] = kind, ["size"] = data.Length, ["sha256"] = sha, ["ts"] = T.NowMs() };
                 foreach (var kv in summary) meta[kv.Key] = kv.Value;
                 appliedCtr = ctr; appliedOrigin = MeId;
-                latestMeta = meta; latestData = data; latestAt = t;
+                SetLatest(meta, data, look, false);
                 foreach (var ek in Kinds.EchoKeys(meta, data)) wrote[ek] = t;
                 after?.Invoke(meta);
                 if (outCurrent != null && outCurrent.State == "active") outCurrent.Cancelled = true;
@@ -2149,7 +2468,7 @@ namespace ClipBridge
                 left.Wait();
                 tr.Finished = T.Now();
                 List<PeerState> ps; lock (tr.Peers) ps = tr.Peers.Values.ToList();
-                tr.State = tr.Cancelled ? "cancelled" : ps.Any(p => p.State == "done") ? "done" : "failed";
+                tr.State = tr.Cancelled ? "cancelled" : ps.Any(p => p.State == "done" || p.State == "have") ? "done" : "failed";
                 tr.Sample();
                 UI?.TransferChanged(tr);
                 var dur = tr.Finished.Value - tr.Started;
@@ -2179,6 +2498,7 @@ namespace ClipBridge
                 int step = Limits.Chunk(s.Kind); var tid = C.Unhex(meta.Str("id"));
                 for (int i = 0; i < data.Length; i += step)
                 {
+                    if (peer?.State == "have") return;
                     if (tr != null && (tr.Cancelled || peer?.State == "cancelled"))
                     {
                         s.SendJson(new D { ["t"] = "cancel", ["id"] = meta.Str("id") });
@@ -2189,7 +2509,7 @@ namespace ClipBridge
                     if (peer != null) { peer.Done = Math.Min(data.Length, i + step); tr.Sample(); UI?.TransferChanged(tr); }
                 }
                 s.SendJson(new D { ["t"] = "end", ["id"] = meta.Str("id") });
-                if (peer != null) { peer.Done = data.Length; peer.State = "done"; }
+                if (peer != null && peer.State != "have") { peer.Done = data.Length; peer.State = "done"; }
                 var dt = T.Now() - t0;
                 if (s.Kind == "bluetooth" && data.Length >= 8192 && dt > 0)
                     lock (BleRate) { var r = data.Length / dt; BleRate[s.PeerId] = BleRate.TryGetValue(s.PeerId, out var old) ? 0.5 * old + 0.5 * r : r; }
@@ -2249,7 +2569,7 @@ namespace ClipBridge
         Dictionary<string, string> ApplePlan(D meta)
         {
             var o = new Dictionary<string, string>();
-            if (!AppleKinds.Contains(meta.Str("kind") ?? "")) return o;
+            if (!AppleShares || !AppleKinds.Contains(meta.Str("kind") ?? "")) return o;
             var macs = Members().Select(m => m.Str("id")).Where(x => OsOf(x) == "mac" && Route(x) != null).ToList();
             var parent = macs.ToDictionary(x => x, x => x);
             Func<string, string> find = null;
@@ -2795,6 +3115,8 @@ namespace ClipBridge
         {
             var line = new D { ["time"] = DateTime.Now.ToString("yyyy-MM-ddTHH:mm:ss.fff"), ["machine"] = Me.Str("name") };
             foreach (var kv in fields) if (kv.Value != null) line[kv.Key] = kv.Value;
+            // never the plain fingerprint: a short text could be guessed from it
+            if (line.TryGetValue("sha", out var plain) && plain is string hs && hs.Length > 0) line["sha"] = Keyed("log:" + hs).Substring(0, 12);
             if (line.TryGetValue("peer", out var p) && p is string ps) line["peer_name"] = NameOf(ps);
             lock (logLines) { logLines.Add(line); if (logLines.Count > 5000) logLines.RemoveRange(0, 1000); }
             if (LogPath != null) try { lock (logLines) File.AppendAllText(LogPath, J.Write(line) + "\n"); } catch { }

@@ -16,6 +16,8 @@ import android.view.View
 import com.macsboost.clipbridge.core.Hold
 import com.macsboost.clipbridge.core.RadarItem
 
+private const val TURN_MS = 2000L         // one turn of the radar's beam
+
 /** The pairing radar: machines on a pairing screen or showing a code in amber, machines already in the group very
  *  dim, distance from the last ping (or a fixed ring before there is one). Each machine keeps its own angle. */
 class RadarView(context: Context) : View(context) {
@@ -31,6 +33,36 @@ class RadarView(context: Context) : View(context) {
     private val label = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 12 * dp; color = Color.WHITE }
     private val me = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(120, 255, 170) }
     private var gradientFor = 0f
+    // December 2026: like a real radar, a dot changes only when the beam passes it. What was painted at the last pass:
+    private val shown = HashMap<String, RadarItem>()
+    private val gone = HashMap<String, Long>()          // a machine that left, fading out after the beam passed
+    private var lastTurn = -1f
+    private var lastDraw = 0L
+
+    /** The beam has moved to `turn` (0 to 1 of a circle): what it passed is painted anew. */
+    private fun sweepOver(turn: Float) {
+        val now = SystemClock.uptimeMillis()
+        val fresh = lastTurn < 0 || now - lastDraw > 1000        // it was off screen: it starts from what is true now
+        lastDraw = now
+        if (fresh) { shown.clear(); gone.clear(); for (m in items) shown[m.key] = m }
+        val from = if (fresh) turn else lastTurn
+        fun passed(key: String): Boolean {
+            val f = (angleOf(key) / (2 * Math.PI)).toFloat()
+            return if (from <= turn) f > from && f <= turn else f > from || f <= turn
+        }
+        val keys = HashSet<String>()
+        for (m in items) {
+            keys.add(m.key)
+            if (passed(m.key)) { shown[m.key] = m; gone.remove(m.key) }
+        }
+        val left = shown.keys.filter { it !in keys }
+        for (k in left) {
+            val g = gone[k]
+            if (g != null) { if (now - g > TURN_MS) { shown.remove(k); gone.remove(k) } }
+            else if (passed(k)) gone[k] = now
+        }
+        lastTurn = turn
+    }
 
     private fun angleOf(key: String): Double {            // fixed per machine
         var h = 17
@@ -44,11 +76,18 @@ class RadarView(context: Context) : View(context) {
         val r = Math.min(width, height) / 2f - 6 * dp
         if (r <= 0) return
         canvas.drawCircle(cx, cy, r, face)
-        for (k in 1..3) canvas.drawCircle(cx, cy, r * k / 3f, ring)
+        // range rings where a machine answers in 1, 10 and 100 ms (Hold.radiusForPing), and the rim
+        for (k in floatArrayOf(0.18f, 0.49f, 0.80f, 1f)) canvas.drawCircle(cx, cy, r * k, ring)
         canvas.drawLine(cx - r, cy, cx + r, cy, ring)
         canvas.drawLine(cx, cy - r, cx, cy + r, ring)
-        // The phosphor sweep: one turn every 3 seconds, with a fading tail behind the line.
-        val turn = (SystemClock.uptimeMillis() % 3000) / 3000f
+        for (i in 0 until 12) {                             // a mark every 30 degrees round the rim
+            val ta = i * Math.PI / 6
+            canvas.drawLine(cx + ((r - 4 * dp) * Math.cos(ta)).toFloat(), cy + ((r - 4 * dp) * Math.sin(ta)).toFloat(),
+                cx + (r * Math.cos(ta)).toFloat(), cy + (r * Math.sin(ta)).toFloat(), ring)
+        }
+        // The phosphor sweep: one turn every 2 seconds, with a fading tail behind the line.
+        val turn = (SystemClock.uptimeMillis() % TURN_MS) / TURN_MS.toFloat()
+        sweepOver(turn)
         if (gradientFor != r) {
             sweep.shader = SweepGradient(cx, cy, intArrayOf(Color.TRANSPARENT, Color.TRANSPARENT, Color.argb(120, 80, 255, 150)), floatArrayOf(0f, 0.75f, 1f))
             gradientFor = r
@@ -58,7 +97,7 @@ class RadarView(context: Context) : View(context) {
         canvas.drawCircle(cx, cy, r, sweep)
         canvas.restore()
         canvas.drawCircle(cx, cy, 4 * dp, me)
-        for (m in items) {
+        for (m in shown.values.sortedBy { it.key }) {
             val a = angleOf(m.key)
             val x = cx + (Math.cos(a) * m.radius * r).toFloat()
             val y = cy + (Math.sin(a) * m.radius * r).toFloat()
@@ -66,11 +105,14 @@ class RadarView(context: Context) : View(context) {
             val behind = ((turn - a / (2 * Math.PI)) % 1.0 + 1.0) % 1.0
             val glow = (1.0 - behind).toFloat()
             val amber = m.kind == "ready" || m.kind == "code"
-            val alpha = if (amber) (140 + 115 * glow).toInt() else if (pairing) (45 + 40 * glow).toInt() else (120 + 135 * glow).toInt()
+            val fade = gone[m.key]?.let { 1f - ((SystemClock.uptimeMillis() - it) / TURN_MS.toFloat()).coerceIn(0f, 1f) } ?: 1f
+            val alpha = ((if (amber) (140 + 115 * glow) else if (pairing) (45 + 40 * glow) else (120 + 135 * glow)) * fade).toInt()
+            // December 2026, the same on every system: yellow is a machine that isn't paired, green is the network (also
+            // with Bluetooth beside it), blue is Bluetooth alone
             dot.color = when {
-                amber -> Color.argb(alpha, 255, 179, 0)
-                m.linked == "network" -> Color.argb(alpha, 70, 150, 255)
-                m.linked == "bluetooth" -> Color.argb(alpha, 80, 230, 140)
+                amber -> Color.argb(alpha, 255, 219, 41)
+                m.linked == "network" -> Color.argb(alpha, 60, 210, 90)
+                m.linked == "bluetooth" -> Color.argb(alpha, 62, 194, 255)
                 else -> Color.argb(alpha, 150, 150, 150)
             }
             canvas.drawCircle(x, y, (if (amber) 7 else 5) * dp, dot)

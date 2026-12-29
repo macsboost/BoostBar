@@ -67,7 +67,21 @@ struct MainPage: View {
     @ObservedObject private var phone = Phone.shared
     @ObservedObject private var pages = Pages.shared
     @State private var pairing = false
+    @State private var removing: (id: String, name: String)?
+    @State private var forgetting = false
     @Environment(\.dynamicTypeSize) private var textSize
+
+    /// December 2026: one line that always says whether this phone is connected, and to what.
+    @ViewBuilder private var link: some View {
+        let up = phone.engine.linkInfo().filter { !$0.links.isEmpty }.map { $0.name }
+        HStack(spacing: 8) {
+            Circle().fill(up.isEmpty ? Color.gray : Color.green).frame(width: 10, height: 10)
+            Text(!phone.paired ? "Not paired yet" : up.isEmpty ? (pages.working ? "Looking for your machines\u{2026}" : "Not connected")
+                                                              : "Connected: " + up.joined(separator: ", "))
+                .foregroundStyle(up.isEmpty ? .secondary : .primary).lineLimit(1).truncationMode(.tail)
+        }
+        .accessibilityElement(children: .combine).accessibilityIdentifier("linked")
+    }
 
     var body: some View {
         NavigationStack {
@@ -79,6 +93,7 @@ struct MainPage: View {
                             .foregroundStyle(pages.working || !phone.paired ? Color.gray : Color.green)
                     }
                     .disabled(pages.working || !phone.paired).accessibilityIdentifier("across")
+                    link
                     if !phone.lastResult.isEmpty { Text(phone.lastResult).accessibilityIdentifier("result") }
                     if phone.refused != nil && phone.refused == UIPasteboard.general.changeCount {
                         HStack {
@@ -87,13 +102,14 @@ struct MainPage: View {
                             PasteButton(supportedContentTypes: [.png, .jpeg, .image, .utf8PlainText]) { items in take(items) }
                         }
                     }
-                    if pages.offerAllow {
+                    if pages.offerAllow || phone.heldUp {
                         VStack(alignment: .leading, spacing: 8) {
-                            Text("Send without being asked each time: in Settings, Paste from Other Apps, Allow.").font(.subheadline)
+                            Text(phone.heldUp ? "iOS asked before letting \(Phone.appName) send. To stop it asking: in Settings, Paste from Other Apps, Allow."
+                                              : "Send without being asked each time: in Settings, Paste from Other Apps, Allow.").font(.subheadline)
                             HStack {
                                 Button("Open Settings") { pages.allowSeen(); if let u = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(u) } }
                                 Spacer()
-                                Button("Not Now") { pages.allowSeen() }.foregroundStyle(.secondary)
+                                Button("Not Now") { pages.allowSeen(); phone.heldUp = false }.foregroundStyle(.secondary)
                             }
                             .buttonStyle(.borderless)
                         }
@@ -107,16 +123,22 @@ struct MainPage: View {
                     if phone.engine.networkOff { NetworkOff() }
                     if !phone.paired { Text("None yet").foregroundStyle(.secondary) }
                     ForEach(phone.engine.linkInfo(), id: \.id) { m in
-                        HStack {
-                            Text(m.name)
-                            Spacer()
-                            Text(m.links.isEmpty ? "not linked" : m.links.map { $0.kind == "network" ? "Wi-Fi" : "Bluetooth" }.joined(separator: ", "))
-                                .foregroundStyle(m.links.isEmpty ? .secondary : Color.green)
+                        HStack(spacing: 12) {
+                            HStack {
+                                Text(m.name)
+                                Spacer()
+                                Text(m.links.isEmpty ? "not linked" : m.links.map { $0.kind == "network" ? "Wi-Fi" : "Bluetooth" }.joined(separator: ", "))
+                                    .foregroundStyle(m.links.isEmpty ? .secondary : Color.green)
+                            }
+                            .accessibilityElement(children: .combine)
+                            Button { removing = (m.id, m.name) } label: { Image(systemName: "minus.circle").font(.title3) }
+                                .buttonStyle(.borderless).tint(.red)
+                                .accessibilityLabel("Remove \(m.name)")
                         }
-                        .accessibilityElement(children: .combine)
-                        .swipeActions { Button("Remove", role: .destructive) { phone.engine.removeMember(m.id) } }
+                        .swipeActions(allowsFullSwipe: false) { Button("Remove") { removing = (m.id, m.name) }.tint(.red) }
                     }
                     Button("Pair with a Computer") { pairing = true }.accessibilityIdentifier("pair")
+                    if phone.paired { Button("Forget All Machines…", role: .destructive) { forgetting = true }.tint(.red).accessibilityIdentifier("forgetall") }
                 }
                 Section(Phone.hasActionButton ? "Try the Action button" : "Copy across from any app") {
                     if Phone.hasActionButton {
@@ -146,6 +168,18 @@ struct MainPage: View {
             .navigationTitle(Phone.appName)
             .navigationBarTitleDisplayMode(textSize.isAccessibilitySize ? .inline : .large)     // the large title is cut off at the largest sizes
             .sheet(isPresented: $pairing) { PairPage() }
+            .alert("Remove \(removing?.name ?? "")?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), presenting: removing) { m in
+                Button("Remove", role: .destructive) { phone.removeMachine(m.id) }
+                Button("Cancel", role: .cancel) {}
+            } message: { _ in
+                Text("It is taken out of the group on your other machines too, and can't share with them until it is paired again.")
+            }
+            .alert("Forget all machines?", isPresented: $forgetting) {
+                Button("Forget All", role: .destructive) { phone.forgetAll() }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("This phone stops sharing its clipboard. Your computers go on sharing with each other, and list this phone until you remove it there. To use it again, pair again.")
+            }
             .confirmationDialog("\(pages.asking ?? "") and this phone both have a new copy. Which one?",
                                 isPresented: Binding(get: { pages.asking != nil }, set: { _ in }), titleVisibility: .visible) {
                 Button("Get from \(pages.asking ?? "")") { pages.answered(true) }
@@ -184,7 +218,7 @@ struct PairPage: View {
     @State private var refused = false              // They Don't was pressed here
     @State private var ready = 0
     @State private var before = 0                   // copies that had arrived when the pairing was made
-    private let look = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
+    @State private var look = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()      // (kept: made anew with every redraw it might never fire)
 
     var body: some View {
         NavigationStack {

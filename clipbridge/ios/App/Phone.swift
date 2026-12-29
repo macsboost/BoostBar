@@ -86,6 +86,8 @@ final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUser
     @Published var lastResult = ""
     @Published var tick = 0                         // moves when members or links change
     @Published var arrived: CopyPreview?            // the last copy from another machine, shown for 2 minutes
+    @Published var mine: CopyPreview?               // Dec 2026: what this phone read from its own clipboard to send, shown for 2 minutes
+    @Published var heldUp = false                   // iOS asked "Allow Paste" before the last read (or refused it): the hint shows
     @Published var arrivals = 0
     @Published var offered: Offered?                // files a computer has for this phone, fetched when Get Files is pressed
     @Published var ready: (title: String, at: Date)?        // large files of this phone's, sent when pasted on a computer
@@ -170,6 +172,30 @@ final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUser
 
     var paired: Bool { !engine.members().isEmpty }
     func note(_ what: String, _ text: String) { engine.log(["what": what, "note": text]) }
+
+    /// Takes one machine out of the group: the machines linked now are told, and pass it on.
+    func removeMachine(_ id: String) {
+        let who = engine.nameOf(id)
+        spawn { [self] in
+            engine.removeMember(id)
+            note("removed", who)
+            if !paired { engine.leaveGroup() }      // nobody is left: the phone starts from nothing, as before its first pairing
+            show("\(who) was removed.")
+        }
+    }
+
+    /// Forgets every machine: the phone leaves the group. The others keep each other, and go on listing this phone until it
+    /// is removed there. They aren't told to refuse it, so it can be paired again with any of them.
+    func forgetAll() {
+        spawn { [self] in
+            engine.leaveGroup()
+            engine.store.set("addrs", nil)
+            if let i = incoming() { handled(i) }    // a copy still waiting from one of them
+            note("forgot all", "the phone left the group")
+            show("All machines were forgotten.")
+            stateChanged()
+        }
+    }
 
     // MARK: with the screen
     /// Sockets open and the members called. Safe to call again.
@@ -530,19 +556,28 @@ final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUser
     /// Puts a copy on the clipboard and checks that it got there.
     @discardableResult
     func put(_ i: OtherCopy, _ why: String) -> Bool {
-        let ok = write(i.clip, why)
+        let ok = write(i.clip, why, tag: i.id)
+        if ok { DispatchQueue.main.async { self.mine = nil } }
         if ok { seen(i.clip); handled(i); show("From \(i.from)") }
         return ok
     }
 
-    func write(_ clip: PhoneClip, _ why: String) -> Bool {
+    /// December 2026 (PROTOCOL.md section 9a): a copy from the group goes on the clipboard for this phone only, so that
+    /// Apple's Universal Clipboard doesn't carry it back to the Mac it came from, and with the copy's id as one more type.
+    func write(_ clip: PhoneClip, _ why: String, tag: String? = nil) -> Bool {
         onMain {
             let pb = UIPasteboard.general, before = pb.changeCount
+            let only: [UIPasteboard.OptionsKey: Any] = [.localOnly: true]
+            var item: [String: Any] = [:]
             switch clip {
-            case .text(let s): pb.string = s
-            case .picture(let d, let mime, _, _): pb.setData(d, forPasteboardType: ["image/png": "public.png", "image/gif": "com.compuserve.gif"][mime] ?? "public.jpeg")
-            case .files(let u): pb.setItems(PhoneFiles.items(u))
+            case .text(let s): item["public.utf8-plain-text"] = s
+            case .picture(let d, let mime, _, _): item[["image/png": "public.png", "image/gif": "com.compuserve.gif", "image/heic": "public.heic"][mime] ?? "public.jpeg"] = d
+            case .files(let u): pb.setItems(PhoneFiles.items(u), options: only)
             default: return false
+            }
+            if !item.isEmpty {
+                if let t = tag, !t.isEmpty { item["com.macsboost.clipbridge.copy." + t] = Data(t.utf8) }
+                pb.setItems([item], options: only)
             }
             let after = pb.changeCount, ok = after != before
             self.note("clipboard write", "\(ok ? "worked" : "REFUSED"), \(Phone.stateName), change count \(before) to \(after); \(why)")
@@ -564,7 +599,7 @@ final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUser
         }
         if case .nothing = got, strings { if let s = pb.string, !s.isEmpty { got = .text(s) } }
         if case .nothing = got, images {
-            for (t, m) in [("public.png", "image/png"), ("public.jpeg", "image/jpeg")] {
+            for (t, m) in [("public.heic", "image/heic"), ("public.png", "image/png"), ("public.jpeg", "image/jpeg")] {     // (HEIC as it is, since 0.5.4)
                 if let d = pb.data(forPasteboardType: t) { let (w, h) = Phone.pixels(d); got = .picture(d, mime: m, width: w, height: h); break }
             }
             if case .nothing = got, let i = pb.image { got = Phone.jpeg(i) }
@@ -575,6 +610,11 @@ final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUser
         if case .nothing = got, pb.numberOfItems > 0 {
             note("clipboard read", "neither text nor a picture; the kinds are \(pb.types.prefix(8).joined(separator: ", "))")
             got = .other("something this test app doesn't carry yet")
+        }
+        let took = now() - t0
+        if !quiet {             // a read iOS lets through takes a few milliseconds; one it asks about waits for the person
+            let slow = took > 1 || { if case .locked = got { return true } else { return false } }()
+            DispatchQueue.main.async { if self.heldUp != slow { self.heldUp = slow } }
         }
         if !quiet { note("clipboard read", "\(got.words); \(state), change count \(count), says it has text: \(strings), picture: \(images), from another Apple device: \(fromApple); took \(Int((now() - t0) * 1000)) ms; \(why)") }
         return got
@@ -603,6 +643,11 @@ final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUser
         if b.starts(with: [0x89, 0x50, 0x4E, 0x47]) { return .picture(d, mime: "image/png", width: w, height: h) }
         if b.starts(with: [0xFF, 0xD8]) { return .picture(d, mime: "image/jpeg", width: w, height: h) }
         if b.starts(with: [0x47, 0x49, 0x46]) { return .picture(d, mime: "image/gif", width: w, height: h) }
+        // December 2026 (0.5.4): a HEIC photo goes as it is ("ftyp" and a HEIF brand at the start)
+        if d.count > 12, w > 0, String(decoding: d.subdata(in: 4..<8), as: UTF8.self) == "ftyp",
+           ["heic", "heix", "hevc", "heim", "heis", "mif1", "msf1"].contains(String(decoding: d.subdata(in: 8..<12), as: UTF8.self)) {
+            return .picture(d, mime: "image/heic", width: w, height: h)
+        }
         return UIImage(data: d).map { jpeg($0) } ?? .nothing
     }
 
@@ -686,12 +731,13 @@ final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUser
     /// Sends to every linked machine. Returns how many have it.
     func send(_ clip: PhoneClip, _ secs: TimeInterval) -> Int {
         lock.lock(); sends = [:]; lock.unlock()
+        let how = Engine.How(force: true)           // the person, or opening the app, said to send it (the caller has checked that it is new)
         func go() {
             engine.localChangeStarted()
             switch clip {
-            case .text(let s): engine.clipboardChanged(s, source: "this machine")
-            case .picture(let d, let m, let w, let h): engine.clipboardImage(d, mime: m, width: w, height: h, source: "this machine")
-            case .files(let u): engine.clipboardPaths(u, source: "this machine")
+            case .text(let s): engine.clipboardChanged(s, source: "this machine", how: how)
+            case .picture(let d, let m, let w, let h): engine.clipboardImage(d, mime: m, width: w, height: h, source: "this machine", how: how)
+            case .files(let u): engine.clipboardPaths(u, source: "this machine", how: how)
             default: engine.clipboardChanged(nil)
             }
         }
@@ -708,7 +754,7 @@ final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUser
             guard let t else { return 0 }           // no one reachable
             if t.state != "active" {
                 settle()                            // the last bytes are out before the links are closed
-                return t.peers.values.filter { $0.state == "done" }.count
+                return t.peers.values.filter { $0.state == "done" || $0.state == "have" }.count      // "have": it had this copy already
             }
             Thread.sleep(forTimeInterval: 0.02)
         }

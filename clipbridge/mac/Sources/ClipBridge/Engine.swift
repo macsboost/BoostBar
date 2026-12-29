@@ -44,7 +44,7 @@ enum Limits {
     static func order(_ kind: String) -> Int { ["network": 0, "bluetooth": 1][kind] ?? 9 }
 }
 
-let imageMimes: Set<String> = ["image/png", "image/jpeg", "image/gif"]
+let imageMimes: Set<String> = ["image/png", "image/jpeg", "image/gif", "image/heic"]     // HEIC since 0.5.4: sent as it is
 
 /// One line for the hover and the log: what a copy was, never what it said.
 func describe(kind: String, size: Int, mime: String, s: [String: Int]) -> String {
@@ -60,7 +60,7 @@ func describe(kind: String, size: Int, mime: String, s: [String: Int]) -> String
         return "formatted text, \(human(Double(size))), \(s["chars"] ?? 0) characters, \(s["words"] ?? 0) words, \(s["lines"] ?? 0) lines"
     }
     if kind == "image" {
-        let fmt = ["image/png": "PNG", "image/jpeg": "JPEG", "image/gif": "GIF"][mime] ?? "image"
+        let fmt = ["image/png": "PNG", "image/jpeg": "JPEG", "image/gif": "GIF", "image/heic": "HEIC"][mime] ?? "image"
         return "image (\(fmt)), \(human(Double(size))), \(s["width"] ?? 0) × \(s["height"] ?? 0)"
     }
     return "\(kind), \(human(Double(size))), \(s["chars"] ?? 0) characters, \(s["words"] ?? 0) words, \(s["lines"] ?? 0) lines"
@@ -223,8 +223,9 @@ protocol ClipboardWriter: AnyObject {
     func writeOffer(_ meta: [String: Any], _ manifest: Data)   // 0.4.15: files to fetch when the user pastes
     func willWrite(_ meta: [String: Any], from: String)       // 0.4.18: whose copy the next write is, for the paste notice
     func cameFrom(_ name: String)                   // Dec 2026: the copy Apple's clipboard brought was made on that machine
+    func again()                                    // Dec 2026: the copy on the clipboard was made again: its 2 minutes start afresh
 }
-extension ClipboardWriter { func cameFrom(_ name: String) {} }
+extension ClipboardWriter { func cameFrom(_ name: String) {}; func again() {} }
 
 protocol Transport: AnyObject {
     func groupChanged()
@@ -297,6 +298,35 @@ final class Engine {
     private var serving: [String: Transfer] = [:]   // fetch id -> the transfer of a fetch we are answering
     private var outCurrent: Transfer?
     private var latest: (meta: [String: Any], data: Data, at: TimeInterval)?
+    // December 2026 (PROTOCOL.md section 9a): one copy goes round once, whatever else syncs the clipboards.
+    /// What else is known of `latest`: when it was last seen on a clipboard here, its marks, and when it was written here.
+    private var latestMore = LatestMore()
+    private struct LatestMore {
+        var seen: TimeInterval = 0
+        var marks = Set<String>()
+        var loose = Set<String>()
+        var look: [UInt8]? = nil
+        var wrote: TimeInterval = 0
+    }
+    private var seenMarks: [String: Int] = [:]              // mark -> when (ms), of the last copies; memory only
+    private var seenRemote: [String: TimeInterval] = [:]    // keyed marks other members told of -> when heard
+    private var replaced: [String: TimeInterval] = [:]      // mark -> when a copy stopped being the newest, for a moment
+    private var copyIds: [String: TimeInterval] = [:]       // the ids of the last copies -> when
+    private var memberSince: [String: Int] = [:]            // member -> when it joined while this machine ran (ms)
+    private var againTimes: (id: String, at: [TimeInterval]) = ("", [])
+    private var autoSent: [TimeInterval] = []               // times of copies made here by themselves (the breaker)
+    private var slowedUntil: TimeInterval = 0
+    private var recvTimes: [String: [TimeInterval]] = [:]   // origin -> times of copies written from it (the breaker)
+    private var held: (key: (Int, String), meta: [String: Any], data: Data)?    // a copy the breaker holds back
+    private var offerHeld: (() -> Void)?                     // ... and one made here that waits to be sent
+    private var offerHeldAt: (Int, String) = (0, "")         // ... and the newest copy here when it began to wait
+    private var otherHere = false                           // the clipboard here holds something that was not sent
+    static let sameSeconds: TimeInterval = 120, looseSeconds: TimeInterval = 10, staleSeconds: TimeInterval = 1.5
+    static let seenMax = 50, seenSeconds: TimeInterval = 86400
+    static let againGap: TimeInterval = 5, againMax = 3
+    static let burstSent = 5, burstSentSecs: TimeInterval = 3, burstPause: TimeInterval = 30
+    static let burstRecv = 5, burstRecvSecs: TimeInterval = 2, burstHold: TimeInterval = 1
+    static let speakStep: TimeInterval = 0.3
     private var bleTesting = 0              // Bluetooth speed tests running here: no dialing unknown devices meanwhile
     static let repeatSeconds: TimeInterval = 30     // the same content from another machine this soon isn't written again
     private var applied: (Int, String) = (0, "")
@@ -540,7 +570,7 @@ final class Engine {
     func osOf(_ mid: String) -> String? {
         if let o = peerOS[mid] { return o }
         let p = strv(group.flatMap { gMembers($0)[mid] }?["platform"])
-        return ["mac", "windows", "linux"].contains(p) ? p : nil
+        return ["mac", "windows", "linux", "ios", "android"].contains(p) ? p : nil
     }
 
     /// 0.4.13: a Mac never connects to a Windows or Linux machine over Bluetooth (unless the role is set for
@@ -935,6 +965,7 @@ final class Engine {
                   id == C.memberId(sp, ap), mem[id] == nil else { continue }
             mem[id] = ["id": id, "sign_pub": strv(e["sign_pub"]), "agree_pub": strv(e["agree_pub"]),
                        "name": strv(e["name"]), "platform": strv(e["platform"]), "added": intv(e["added"])]
+            if memberSince[id] == nil { memberSince[id] = nowMs() }
             changed = true
         }
         for (mid, ts) in (msg["removed"] as? [String: Any]) ?? [:] where rem[mid] == nil {
@@ -1418,6 +1449,7 @@ final class Engine {
         b["secret"] = strv(g["secret"])
         let got = hs.approve(b, timeout: timeout)
         if timeout > 10 && !got { return false }
+        lock.lock(); if memberSince[strv(hs.peer["id"])] == nil { memberSince[strv(hs.peer["id"])] = nowMs() }; lock.unlock()
         log(["what": "member added", "src": pipe.kind, "note": strv(hs.peer["name"])])
         #if os(iOS)
         remember(pid, pipe)         // a phone that let a computer in calls it: the computer may never hear the phone's beacon
@@ -1588,6 +1620,7 @@ final class Engine {
             if let p = listenPort { hello["port"] = p }
             try s.sendJSON(hello)
             try s.sendJSON(myWhere())
+            sendSeen(s)
             lock.lock(); let pairs = pairsJSON(); lock.unlock()
             if !pairs.isEmpty { try s.sendJSON(["t": "apple_pairs", "pairs": pairs]) }
             if s.kind == "bluetooth" {
@@ -1801,9 +1834,15 @@ final class Engine {
         case "where":
             gotWhere(s.peerId, m)
         case "ack":                                 // 0.4.9: the receiver's counter, so a copy dropped as old isn't repeated
-            lock.lock(); bumpCtr(intv(m["ctr"])); lock.unlock()
+            lock.lock(); bumpCtr(intv(m["ctr"])); let tr = transfers[id]; lock.unlock()
+            // December 2026: it had this copy already, so there is nothing more to send it
+            if strv(m["what"]) == "dropped as repeat", let tr = tr, tr.direction == "send" { tr.peers[s.peerId]?.state = "have" }
+        case "again":
+            gotAgain(s, m)
+        case "seen":
+            gotSeen(m)
         case "hello":
-            if ["mac", "windows", "linux"].contains(strv(m["os"])) { lock.lock(); peerOS[s.peerId] = strv(m["os"]); lock.unlock() }
+            if ["mac", "windows", "linux", "ios", "android"].contains(strv(m["os"])) { lock.lock(); peerOS[s.peerId] = strv(m["os"]); lock.unlock() }
             s.lastPing = Date()                     // 0.4.21: a first ping now, so the radar has a distance at once
             spawn { if (try? s.sendJSON(["t": "probe", "n": "keepalive", "want": 0])) != nil { s.pingDone = Date() } }
             lock.lock(); let leave = s.kind == "bluetooth" && s.initiator && macLeavesBleTo(s.peerId); lock.unlock()
@@ -1849,6 +1888,7 @@ final class Engine {
                 try? s.sendJSON(["t": "cancel", "id": id])
                 return
             }
+            if haveIt(s, m) { return }
             // The same copy offered by a second member while it still arrives from the first (catch-up from two at
             // once): the first goes on. Replacing it mid-way made the first one's end check a half-filled copy.
             lock.lock()
@@ -1868,7 +1908,7 @@ final class Engine {
         case "cancel":
             lock.lock(); let has = recvs[id]?.session === s; let tr = transfers[id]; lock.unlock()
             if has { failRecv(id, note: "cancelled", state: "cancelled") }
-            if let tr = tr, tr.direction == "send" { tr.peers[s.peerId]?.state = "cancelled" }
+            if let tr = tr, tr.direction == "send", tr.peers[s.peerId]?.state != "have" { tr.peers[s.peerId]?.state = "cancelled" }
         case "speed":
             let h = strv(m["id"]), size = max(0, min(intv(m["size"]), Limits.speedMax))
             let piece = max(512, min(intv(m["piece"]) == 0 ? 2048 : intv(m["piece"]), 256 * 1024))
@@ -2002,42 +2042,48 @@ final class Engine {
         let sha = strv(meta["sha256"])
         var what = "applied"
         var learn: (String, Double)?
+        var again = false, hold = false
         lock.lock()
         if !beatsApplied(meta) {
             what = (latest.map { strv($0.meta["sha256"]) == sha } ?? false) ? "dropped as echo" : "dropped as old"
         } else if abs(nowMs() - intv(meta["ts"])) > Int(keepSeconds * 1000) {
             what = "dropped as old"
-        } else if let l = latest, strv(l.meta["origin"]) != key.1,
-                  strv(l.meta["sha256"]) == sha || (textKey(meta) != nil && textKey(meta) == textKey(l.meta)),
-                  now() - l.at < Engine.repeatSeconds {
-            // The same content from a different machine within moments: Universal Clipboard put it on another Mac,
-            // whose ClipBridge sent it on as a new copy. It's already on the clipboard here, so it isn't written again.
+        } else if let l = latest, !otherHere, sameStillCounts, !latestMore.marks.isDisjoint(with: copyMarks(meta, data)) {
+            // December 2026 (section 9a): the same copy again, from any machine and however much later. It is still this
+            // machine's newest, so nothing is written, shown or announced; it takes the new number.
             what = "dropped as repeat"
-            if latestSource == "apple remote" && osOf(key.1) == "mac" { learn = (key.1, now() - l.at) }
+            if latestSource == "apple remote" && osOf(key.1) == "mac" && strv(l.meta["origin"]) != key.1 && now() - l.at < Engine.repeatSeconds {
+                learn = (key.1, now() - l.at)
+            }
             applied = key
             bumpCtr(key.0)
+            if strv(l.meta["sha256"]) == sha {          // the very same bytes: it is that copy now, made again
+                latest = (meta, l.data, now())
+                latestMore.seen = now()
+                again = true
+            }
         } else {
             applied = key
             bumpCtr(key.0)
-            latest = (meta, data, now())
+            setLatest(meta, data, source: path, look: nil, wrote: true)
             wrote[sha] = now()
-            latestSource = path
             for k in echoKeys(meta, data) + [sha] { wrote[k] = now(); appliedFrom[k] = (key.1, Date()) }
             expects.removeValue(forKey: strv(meta["id"]))
         }
         lock.unlock()
         if what == "dropped as repeat" { clip?.cameFrom(nameOf(key.1)) }     // Apple's clipboard, or something else, was first
         if let l = learn { pairSeen(l.0, meId, l.1) }       // Apple's clipboard brought it here before ClipBridge did
+        if again { clip?.again() }
         let isText = strv(meta["kind"]) == "text"
         let text = isText ? String(decoding: data, as: UTF8.self) : ""
         if what == "applied" && !watchOnly {
             writeLock.lock()
             lock.lock()
             let current = applied == key, pending = localPending > 0
-            if current && pending { deferred = (key, meta, data) }
+            if current && pending { deferred = (key, meta, data) } else if current { hold = burst(key, meta, data) }
             lock.unlock()
             if !current { what = "dropped as old" }          // a newer copy was applied while this one waited
-            else if !pending { write(meta, data) }
+            else if !pending && !hold { write(meta, data) }
             // else: a copy just made on this machine is being taken in; it decides (see finishLocal)
             writeLock.unlock()
         }
@@ -2099,8 +2145,9 @@ final class Engine {
     // MARK: sending
     /// Called by the shell's clipboard watcher for every text change it sees.
     func clipboardChanged(_ text: String?, secret: Bool = false, source: String = "this machine",
-                          extra: [String: Any] = [:]) {
+                          extra: [String: Any] = [:], how: How = How()) {
         guard let text = text else {
+            lock.lock(); otherHere = true; lock.unlock()        // something is here that ClipBridge doesn't carry
             finishLocal()
             log(["what": "seen", "src": source, "note": "no text or picture"].merging(extra) { _, b in b })
             return
@@ -2108,12 +2155,12 @@ final class Engine {
         var summary: [String: Any] = [:]
         for (k, v) in C.textSummary(text) { summary[k] = v }
         offer(kind: "text", data: Data(text.utf8), summary: summary, secret: secret, source: source, extra: extra,
-              content: showContent && !secret ? text : nil)
+              content: showContent && !secret ? text : nil, how: how)
     }
 
     /// Called by the shell's clipboard watcher for a change that holds a picture and no text.
     func clipboardImage(_ data: Data, mime: String, width: Int, height: Int, source: String = "this machine",
-                        extra: [String: Any] = [:]) {
+                        extra: [String: Any] = [:], how: How = How()) {
         guard imageMimes.contains(mime), !data.isEmpty else {
             finishLocal()
             log(["what": "seen", "src": source, "note": "picture in a format not sent (\(mime))"].merging(extra) { a, _ in a })
@@ -2124,7 +2171,7 @@ final class Engine {
             return
         }
         offer(kind: "image", data: data, summary: ["mime": mime, "width": width, "height": height], secret: false,
-              source: source, extra: extra, content: nil)
+              source: source, extra: extra, content: nil, how: how)
     }
 
     /// Where pictures copied here are kept as files while they are offered: beside the store, one folder per copy.
@@ -2184,22 +2231,24 @@ final class Engine {
 
     /// 0.4.15: a text copy that also has formatting. Formatting that is too big, or switched off, is left out and
     /// the copy goes as plain text.
-    func clipboardRich(_ text: String, html: Data?, rtf: Data?, source: String = "this machine", extra: [String: Any] = [:]) {
+    func clipboardRich(_ text: String, html: Data?, rtf: Data?, source: String = "this machine", extra: [String: Any] = [:],
+                       how: How = How()) {
         let more = (html?.count ?? 0) + (rtf?.count ?? 0)
         if more == 0 || more > Limits.richMax || plainOnly {
-            clipboardChanged(text, source: source, extra: extra)
+            clipboardChanged(text, source: source, extra: extra, how: how)
             return
         }
         var summary: [String: Any] = [:]
         for (k, v) in C.textSummary(text) { summary[k] = v }
         summary["tsha"] = C.hex(C.sha256(Data(text.utf8)))
         offer(kind: "rich", data: packRich(RichText(text: text, html: html, rtf: rtf)), summary: summary, secret: false,
-              source: source, extra: extra, content: showContent ? text : nil)
+              source: source, extra: extra, content: showContent ? text : nil, how: how)
     }
 
     /// 0.4.15: called by the shell's clipboard watcher for a copy of files and folders on disk. A small copy is sent
     /// at once; a bigger one is offered, and sent to a machine when it is pasted there.
-    func clipboardPaths(_ urls: [URL], source: String = "this machine", extra: [String: Any] = [:], eagerMax: Int = Limits.eagerFiles) {
+    func clipboardPaths(_ urls: [URL], source: String = "this machine", extra: [String: Any] = [:], eagerMax: Int = Limits.eagerFiles,
+                        how: How = How()) {
         let w = walkPaths(urls)
         let total = w.files.reduce(0) { $0 + $1.size }
         var x = extra
@@ -2216,7 +2265,7 @@ final class Engine {
             }
             if showContent { x["names"] = w.files.prefix(10).map { $0.name }.joined(separator: ", ") }
             offer(kind: "files", data: packFiles(loaded, dirs: w.dirs), summary: ["count": loaded.count, "lines": loaded.count],
-                  secret: false, source: source, extra: x, content: nil)
+                  secret: false, source: source, extra: x, content: nil, how: how)
             return
         }
         if !unlimitedFiles && (total > Limits.offerMax || w.files.count > Limits.offerFileCount) {
@@ -2228,7 +2277,7 @@ final class Engine {
         let man = makeManifest(w.files.map { ManifestFile(name: $0.name, size: $0.size, mtime: $0.mtime) }, dirs: w.dirs)
         let off = Offer(files: w.files)
         offer(kind: "offer", data: man, summary: ["count": w.files.count, "lines": w.files.count, "total": total], secret: false,
-              source: source, extra: x, content: nil) { meta in       // called with the lock held
+              source: source, extra: x, content: nil, how: how) { meta in       // called with the lock held
             self.loadSide()
             self.offers[strv(meta["id"])] = off
             self.pruneOffers()
@@ -2252,8 +2301,13 @@ final class Engine {
               source: source, extra: x, content: nil)
     }
 
+    /// How a clipboard change comes to the engine. `look`: a picture's small grey version, when the shell made one.
+    /// `force`: a person pressed a button to send this, so it goes even when it is the newest copy again. `auto`: a phone
+    /// found it on its clipboard, with nobody having said it is new.
+    struct How { var look: [UInt8]? = nil; var force = false; var auto = false; var held = false }
+
     private func offer(kind: String, data: Data, summary: [String: Any], secret: Bool, source: String,
-                       extra: [String: Any], content: String?, after: (([String: Any]) -> Void)? = nil) {
+                       extra: [String: Any], content: String?, how: How = How(), after: (([String: Any]) -> Void)? = nil) {
         nudge("a copy")
         let sha = C.hex(C.sha256(data))
         var base: [String: Any] = ["src": source, "kind": kind, "size": data.count, "sha": String(sha.prefix(12))]
@@ -2281,6 +2335,7 @@ final class Engine {
             return
         }
         if secret {
+            lock.lock(); otherHere = true; lock.unlock()
             finishLocal()
             base.removeValue(forKey: "sha")
             log(base.merging(["what": "skipped as secret"]) { _, b in b })
@@ -2288,14 +2343,49 @@ final class Engine {
         }
         if data.isEmpty { finishLocal(); return }
         if watchOnly || group == nil || store.bool("paused") || !store.bool("enabled") {
+            lock.lock(); otherHere = true; lock.unlock()
             finishLocal()
             log(base.merging(["what": "seen"]) { _, b in b })
             return
+        }
+        var look = how.look
+        if look == nil && kind == "image" { look = pictureLook(data) }
+        if !how.force {
+            var why = notNew(keyMeta, data, look, source, how.auto)
+            if why == nil && source == "apple remote" {
+                // Apple's clipboard brought this to every Mac at once: the first in a fixed order passes it on, the
+                // others wait their turn and stand down when it arrives from that one.
+                let place = macPlace()
+                if place > 0 {
+                    Thread.sleep(forTimeInterval: Double(place) * Engine.speakStep)
+                    why = notNew(keyMeta, data, look, source, how.auto)
+                }
+            }
+            if let why {
+                finishLocal()
+                if source == "apple remote" { appleBrought([sha] + echoKeys(keyMeta, data)) }
+                log(base.merging(["what": "the same copy again, not sent", "note": why]) { _, b in b })
+                return
+            }
+            if !how.held && breaker() {
+                finishLocal()
+                var again = how
+                again.held = true
+                again.look = look
+                holdOffer { [weak self] in
+                    self?.localChangeStarted()
+                    self?.offer(kind: kind, data: data, summary: summary, secret: secret, source: source, extra: extra,
+                                content: content, how: again, after: after)
+                }
+                log(base.merging(["what": "held", "note": "the clipboard here keeps changing: the newest copy goes in a moment"]) { _, b in b })
+                return
+            }
         }
         lock.lock()
         // A new copy made here: newer than anything applied so far, so a waiting incoming write is dropped.
         localPending = max(0, localPending - 1)
         deferred = nil
+        offerHeld = nil                     // anything the breaker made wait is older than this
         var g = group ?? [:]
         let ctr = max(intv(g["ctr"]), applied.0) + 1
         g["ctr"] = ctr
@@ -2304,8 +2394,7 @@ final class Engine {
                                    "size": data.count, "sha256": sha, "ts": nowMs()]
         meta.merge(summary) { a, _ in a }
         applied = (ctr, meId)
-        latest = (meta, data, t)
-        latestSource = source
+        setLatest(meta, data, source: source, look: look, wrote: false)
         for k in echoKeys(meta, data) { wrote[k] = t }
         after?(meta)
         if let prev = outCurrent, prev.state == "active" { prev.cancelled = true }
@@ -2385,7 +2474,7 @@ final class Engine {
             group.wait()
             tr.finished = now()
             let states = Set(tr.peers.values.map { $0.state })
-            tr.state = tr.cancelled ? "cancelled" : (states.contains("done") ? "done" : "failed")
+            tr.state = tr.cancelled ? "cancelled" : (states.contains("done") || states.contains("have") ? "done" : "failed")
             tr.sample()
             self.ui?.transfer(tr)
             let dur = tr.finished! - tr.started
@@ -2416,6 +2505,7 @@ final class Engine {
             let tid = C.unhex(strv(meta["id"]))
             var i = 0
             while i < data.count {
+                if peer?.state == "have" { return }
                 if let tr = tr, tr.cancelled || peer?.state == "cancelled" {
                     try s.sendJSON(["t": "cancel", "id": strv(meta["id"])])
                     peer?.state = "cancelled"
@@ -2431,8 +2521,10 @@ final class Engine {
                 }
             }
             try s.sendJSON(["t": "end", "id": strv(meta["id"])])
-            peer?.done = data.count
-            peer?.state = "done"
+            if peer?.state != "have" {
+                peer?.done = data.count
+                peer?.state = "done"
+            }
             let dt = now() - t0
             if s.kind == "bluetooth", data.count >= 8192, dt > 0 {
                 let r = Double(data.count) / dt
@@ -2445,6 +2537,7 @@ final class Engine {
 
     // MARK: 0.4.16: Macs that share Apple's clipboard get one copy between them
     private var latestSource = ""
+    var appleShares = false
 
     private func pairKey(_ a: String, _ b: String) -> String { [a, b].sorted().joined(separator: "|") }
 
@@ -2511,7 +2604,8 @@ final class Engine {
     /// linking lately form a set; one Mac in each set gets the copy (this one when it is in the set, else the one with
     /// the best connection) and the rest get a short note to expect it.
     private func applePlan(_ meta: [String: Any]) -> [String: String] {
-        guard Limits.appleKinds.contains(strv(meta["kind"])) else { return [:] }
+        // December 2026: every Mac gets each copy directly; Apple's clipboard isn't counted on to carry one.
+        guard appleShares, Limits.appleKinds.contains(strv(meta["kind"])) else { return [:] }
         lock.lock()
         var macs = members().map { strv($0["id"]) }.filter { osOf($0) == "mac" }
         lock.unlock()
@@ -3055,6 +3149,7 @@ final class Engine {
     func log(_ fields: [String: Any]) {
         var line: [String: Any] = ["time": Engine.stamp.string(from: Date()), "machine": strv(me["name"])]
         line.merge(fields) { _, b in b }
+        if let h = line["sha"] as? String, !h.isEmpty { line["sha"] = String(keyed("log:" + h).prefix(12)) }   // a short text could be guessed from the plain one
         if let p = line["peer"] as? String { line["peer_name"] = nameOf(p) }
         lock.lock()
         logLines.append(line)
@@ -3081,6 +3176,7 @@ final class Engine {
         l.meta["ts"] = intv(l.meta["ts"]) - Int(secs * 1000)
         l.at -= secs
         latest = l
+        latestMore.seen -= secs
     }
     #endif
 }
@@ -3088,3 +3184,273 @@ final class Engine {
 /// How fast a Bluetooth link is running, from the round trip of a small message (about one connection interval:
 /// 18 ms at 15 ms and 63-70 ms at 60 ms in tests). The same on every system.
 func bleGrade(_ pingMs: Double) -> String { pingMs < 30 ? "fast" : pingMs <= 50 ? "ok" : "slow" }
+
+// MARK: December 2026: one copy goes round once (PROTOCOL.md section 9a)
+extension Engine {
+    /// A mark made with the group's secret: outside the group it means nothing and can't be tested against guesses.
+    func keyed(_ mark: String) -> String {
+        String(C.hex(C.hmac256(groupSecret() ?? Data("no group".utf8), Data(mark.utf8))).prefix(32))
+    }
+
+    /// A computer sees when its clipboard changes; a phone doesn't, so there the same copy again counts for 2 minutes only.
+    fileprivate var sameStillCounts: Bool {
+        #if os(iOS)
+        return now() - latestMore.seen < Engine.sameSeconds
+        #else
+        return true
+        #endif
+    }
+
+    /// This is the newest copy now. Call with the lock held.
+    fileprivate func setLatest(_ meta: [String: Any], _ data: Data, source: String, look: [UInt8]?, wrote: Bool) {
+        let t = now()
+        let marks = copyMarks(meta, data)
+        if latest != nil {
+            for m in latestMore.marks.subtracting(marks) { replaced[m] = t }
+            replaced = replaced.filter { t - $0.value < Engine.looseSeconds }
+        }
+        var lk = look
+        if lk == nil && strv(meta["kind"]) == "image" { lk = pictureLook(data) }
+        latest = (meta, data, t)
+        latestSource = source
+        latestMore = LatestMore(seen: t, marks: marks, loose: Set(echoKeys(meta, data)), look: lk, wrote: wrote ? t : 0)
+        otherHere = false
+        copyIds[strv(meta["id"])] = t
+        if copyIds.count > Engine.seenMax, let old = copyIds.min(by: { $0.value < $1.value }) { copyIds.removeValue(forKey: old.key) }
+        let ts = intv(meta["ts"]) == 0 ? nowMs() : intv(meta["ts"])
+        for m in marks { seenMarks[m] = ts }
+        if seenMarks.count > Engine.seenMax * 3 {
+            for (m, _) in seenMarks.sorted(by: { $0.value < $1.value }).prefix(seenMarks.count - Engine.seenMax * 3) { seenMarks.removeValue(forKey: m) }
+        }
+    }
+
+    /// Whether this content is the newest copy. Exact marks always count; the looser ones (a picture's size and look,
+    /// files' names) only where another system may have changed the bytes. Call with the lock held.
+    fileprivate func sameCopy(_ meta: [String: Any], _ data: Data, _ look: [UInt8]?, loose: Bool, needLook: Bool) -> Bool {
+        guard let l = latest else { return false }
+        if !latestMore.marks.isDisjoint(with: copyMarks(meta, data)) { return true }
+        let kind = strv(meta["kind"]), was = strv(l.meta["kind"]), files = ["files", "offer"]
+        guard loose, kind == was || (files.contains(kind) && files.contains(was)) else { return false }
+        if kind == "image" {
+            guard intv(meta["width"]) > 0, intv(meta["width"]) == intv(l.meta["width"]), intv(meta["height"]) == intv(l.meta["height"]) else { return false }
+            // a change made on this machine may be another picture of that size: then both small grey versions must be there
+            guard let a = look, let b = latestMore.look else { return !needLook }
+            return looksAlike(a, b)
+        }
+        return echoKeys(meta, data).contains { $0.hasPrefix("fname:") && latestMore.loose.contains($0) }
+    }
+
+    /// Why a clipboard change isn't a new copy, or nil when it is one.
+    fileprivate func notNew(_ meta: [String: Any], _ data: Data, _ look: [UInt8]?, _ source: String, _ auto: Bool) -> String? {
+        let t = now(), marks = copyMarks(meta, data), mine = source == "this machine" && !auto
+        var why: String?
+        var again: [String: Any]?
+        lock.lock()
+        let ids = members().map { strv($0["id"]) }
+        if let l = latest, t - latestMore.seen < Engine.sameSeconds,
+           sameCopy(meta, data, look, loose: !mine || t - latestMore.wrote < Engine.looseSeconds, needLook: source == "this machine") {
+            latestMore.seen = t
+            why = "the newest copy again"
+            let id = strv(l.meta["id"])
+            if strv(l.meta["origin"]) == meId && mine {
+                let ts = againTimes.id == id ? againTimes.at.filter { t - $0 < Engine.sameSeconds } : []
+                if ts.count < Engine.againMax && t - max(ts.max() ?? 0, l.at) >= Engine.againGap {
+                    againTimes = (id, ts + [t])
+                    var m = l.meta
+                    m["ts"] = nowMs()
+                    latest = (m, l.data, t)
+                    again = ["t": "again", "id": id, "ts": intv(m["ts"])]
+                }
+            }
+        }
+        // another system's sync delivered a copy that was replaced a moment ago, late
+        let stale = mine ? Engine.staleSeconds : Engine.looseSeconds
+        if why == nil, marks.contains(where: { t - (replaced[$0] ?? 0) < stale }) { why = "an earlier copy coming round" }
+        if why == nil && auto {
+            let ms = nowMs(), day = Int(Engine.seenSeconds * 1000)
+            if marks.contains(where: { ms - (seenMarks[$0] ?? 0) < day || t - (seenRemote[keyed($0)] ?? 0) < Engine.seenSeconds }) {
+                why = "an earlier copy coming round"
+            }
+        }
+        lock.unlock()
+        if let a = again {
+            for mid in ids { if let p = route(mid), let s = sessionFor(mid, p) { try? s.sendJSON(a) } }
+            clip?.again()
+        }
+        return why
+    }
+
+    /// For a shell that asks before it sends by itself (the phone): why this isn't a new copy, or nil when it is one.
+    func knownCopy(kind: String, data: Data, summary: [String: Any] = [:]) -> String? {
+        var meta = summary
+        meta["kind"] = kind
+        meta["sha256"] = C.hex(C.sha256(data))
+        return notNew(meta, data, kind == "image" ? pictureLook(data) : nil, "this machine", true)
+    }
+
+    /// Copies made here by themselves, too many too fast: for a while they go out at most one a second, the newest one
+    /// each time. Returns whether this one must wait.
+    fileprivate func breaker() -> Bool {
+        let t = now()
+        var note: String?
+        lock.lock()
+        autoSent = autoSent.filter { t - $0 < Engine.burstSentSecs }
+        if t >= slowedUntil && autoSent.count >= Engine.burstSent {
+            slowedUntil = t + Engine.burstPause
+            note = "ClipBridge slowed itself for \(Int(Engine.burstPause)) s: the clipboard here changed \(Engine.burstSent + 1) times in \(Int(Engine.burstSentSecs)) seconds"
+        }
+        let wait = t < slowedUntil && (autoSent.last.map { t - $0 < Engine.burstHold } ?? false)
+        if !wait { autoSent.append(t) }
+        lock.unlock()
+        if let n = note {
+            log(["what": "slowed", "note": n])
+            ui?.stateChanged()
+        }
+        return wait
+    }
+
+    /// For the hover: whether the breaker is on now.
+    var slowedItself: Bool { lock.lock(); defer { lock.unlock() }; return now() < slowedUntil }
+
+    func resumeItself() {
+        lock.lock(); slowedUntil = 0; autoSent = []; lock.unlock()
+        ui?.stateChanged()
+    }
+
+    /// A copy the breaker made wait: only the newest waiting one goes, after a moment.
+    fileprivate func holdOffer(_ f: @escaping () -> Void) {
+        lock.lock(); let first = offerHeld == nil; offerHeld = f; offerHeldAt = applied; lock.unlock()
+        guard first else { return }
+        spawn {
+            Thread.sleep(forTimeInterval: Engine.burstHold)
+            self.lock.lock()
+            let g = self.offerHeld
+            self.offerHeld = nil
+            let stale = self.offerHeldAt != self.applied
+            self.lock.unlock()
+            if g != nil && stale {          // a newer copy came from another machine meanwhile: this one is older
+                self.log(["what": "not sent", "note": "it waited, and a newer copy arrived meanwhile"])
+            } else {
+                g?()
+            }
+        }
+    }
+
+    /// Too many copies from one machine in a moment: they are held, and only the last one is written. Call with the lock held.
+    fileprivate func burst(_ key: (Int, String), _ meta: [String: Any], _ data: Data) -> Bool {
+        let t = now()
+        let ts = (recvTimes[key.1] ?? []).filter { t - $0 < Engine.burstRecvSecs } + [t]
+        recvTimes[key.1] = ts
+        guard ts.count > Engine.burstRecv else { return false }
+        let first = held == nil
+        held = (key, meta, data)
+        guard first else { return true }
+        log(["what": "held", "peer": key.1, "note": "more than \(Engine.burstRecv) copies in \(Int(Engine.burstRecvSecs)) s: only the last one is written"])
+        spawn {
+            Thread.sleep(forTimeInterval: Engine.burstHold)
+            self.writeLock.lock()
+            self.lock.lock()
+            let h = self.held
+            self.held = nil
+            var ok = false
+            if let h = h { ok = self.applied == h.key && self.localPending == 0 }
+            self.lock.unlock()
+            if ok, let h = h { self.write(h.meta, h.data) }
+            self.writeLock.unlock()
+        }
+        return true
+    }
+
+    /// This Mac's place among the Macs linked now, in a fixed order (by id): 0 speaks first.
+    fileprivate func macPlace() -> Int {
+        lock.lock()
+        var macs = members().map { strv($0["id"]) }.filter { osOf($0) == "mac" }
+        lock.unlock()
+        macs = macs.filter { route($0) != nil } + [meId]
+        return macs.sorted().firstIndex(of: meId) ?? 0
+    }
+
+    /// Whether a copy from the group goes on the clipboard for this device only, so Apple's own clipboard doesn't carry
+    /// it on (section 9a). An iPhone or iPad: always. A Mac: when the copy was made on an Apple device (Apple has it
+    /// already), when another Mac is the one that hands copies to Apple, or when that is switched off. One Mac, the first
+    /// linked one in a fixed order, hands on copies from the other systems, so that an iPhone whose ClipBridge isn't open
+    /// still gets them.
+    func appleLocal(_ meta: [String: Any]) -> Bool {
+        #if os(iOS)
+        return true
+        #else
+        if (store.get("apple_pass") as? Bool) == false { return true }
+        lock.lock(); let o = osOf(strv(meta["origin"])); lock.unlock()
+        if o == "mac" || o == "ios" { return true }
+        return macPlace() != 0
+        #endif
+    }
+
+    /// The watcher found ClipBridge's own tag on a clipboard change it didn't make (another system's sync carried it
+    /// here): true when it is a copy this group already has, and then there is nothing more to do.
+    func clipboardTagged(_ id: String) -> Bool {
+        lock.lock()
+        let known = copyIds[id] != nil
+        if known, let l = latest, strv(l.meta["id"]) == id { latestMore.seen = now() }
+        lock.unlock()
+        if known {
+            finishLocal()
+            log(["what": "the same copy again, not sent", "note": "it carries this group's tag"])
+        }
+        return known
+    }
+
+    /// A copy is announced whose bytes are this machine's newest copy already: it says so, and the body isn't sent.
+    fileprivate func haveIt(_ s: Session, _ m: [String: Any]) -> Bool {
+        lock.lock()
+        guard let l = latest, !otherHere, sameStillCounts, !strv(m["sha256"]).isEmpty, strv(l.meta["sha256"]) == strv(m["sha256"]), beatsApplied(m),
+              abs(nowMs() - intv(m["ts"])) <= Int(keepSeconds * 1000) else { lock.unlock(); return false }
+        applied = (intv(m["ctr"]), strv(m["origin"]))
+        bumpCtr(applied.0)
+        var meta = m
+        meta.removeValue(forKey: "t")
+        latest = (meta, l.data, now())
+        latestMore.seen = now()
+        let ctr = applied.0
+        lock.unlock()
+        let id = strv(m["id"])
+        try? s.sendJSON(["t": "ack", "id": id, "what": "dropped as repeat", "ctr": ctr])
+        try? s.sendJSON(["t": "cancel", "id": id])
+        log(["what": "dropped as repeat", "src": s.kind, "peer": s.peerId, "size": intv(m["size"]), "sha": String(strv(m["sha256"]).prefix(12)),
+             "ctr": ctr, "kind": strv(m["kind"]), "note": "have it: not sent again"])
+        clip?.again()
+        return true
+    }
+
+    /// The machine that made the newest copy copied the same thing again: its 2 minutes start afresh here.
+    fileprivate func gotAgain(_ s: Session, _ m: [String: Any]) {
+        lock.lock()
+        guard let l = latest, strv(l.meta["id"]) == strv(m["id"]), strv(l.meta["origin"]) == s.peerId else { lock.unlock(); return }
+        var meta = l.meta
+        meta["ts"] = nowMs()
+        latest = (meta, l.data, now())
+        latestMore.seen = now()
+        lock.unlock()
+        log(["what": "again", "peer": s.peerId, "note": "the same copy was made again: its time starts afresh"])
+        clip?.again()
+    }
+
+    /// The marks of the last copies, for a member that was away: only copies made since it joined.
+    fileprivate func sendSeen(_ s: Session) {
+        lock.lock()
+        let since = memberSince[s.peerId] ?? 0, ms = nowMs(), day = Int(Engine.seenSeconds * 1000)
+        let marks = seenMarks.filter { $0.value > since && ms - $0.value < day }.keys.map { keyed($0) }
+        lock.unlock()
+        if !marks.isEmpty { try? s.sendJSON(["t": "seen", "marks": Array(marks.prefix(Engine.seenMax * 3))]) }
+    }
+
+    fileprivate func gotSeen(_ m: [String: Any]) {
+        let t = now()
+        lock.lock()
+        for k in ((m["marks"] as? [String]) ?? []).prefix(Engine.seenMax * 3) where k.count <= 64 { seenRemote[k] = t }
+        if seenRemote.count > 1000 {
+            for (k, _) in seenRemote.sorted(by: { $0.value < $1.value }).prefix(500) { seenRemote.removeValue(forKey: k) }
+        }
+        lock.unlock()
+    }
+}

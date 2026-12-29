@@ -118,10 +118,18 @@ def test_everything():
 
     assert whats(a).count("sent") == 1
 
-    # --- the same text copied again on purpose still goes
+    # --- December 2026: the same text copied again is the same copy: nothing is sent or written again
     time.sleep(1.6)
     ca.user_copies("hello from alpha")
-    assert wait(lambda: cb.writes == 2 and cc.writes == 2)
+    assert wait(lambda: "the same copy again, not sent" in whats(a))
+    time.sleep(0.3)
+    assert (cb.writes, cc.writes) == (1, 1) and whats(a).count("sent") == 1
+    # ... but something else, and then the first text again, are new copies
+    ca.user_copies("something else")
+    assert wait(lambda: cb.text == cc.text == "something else")
+    time.sleep(1.6)             # (at once, it would count as the first copy carried here late by another system's sync)
+    ca.user_copies("hello from alpha")
+    assert wait(lambda: cb.text == cc.text == "hello from alpha")
 
     # --- secrets are skipped
     cb.user_copies("hunter2", secret=True)
@@ -404,9 +412,20 @@ def test_repeat_copy_not_written_again():
         writes = clip.writes
         assert e._apply(meta(6, "q" * 32), data, "network", "q" * 32) == "dropped as repeat"
         assert e.applied[0] == 6 and clip.writes == writes
-        assert e._apply(meta(7), data, "network", "p" * 32) == "applied"   # copied again on purpose: it goes
-        e.latest["at"] -= 60                                         # long after, from another machine: it goes
-        assert e._apply(meta(8, "q" * 32), data, "network", "q" * 32) == "applied"
+        # December 2026: from the same machine too, and however much later, while it is still the newest copy here
+        assert e._apply(meta(7), data, "network", "p" * 32) == "dropped as repeat"
+        e.latest["at"] -= 600
+        e.latest["seen"] -= 600
+        assert e._apply(meta(8, "q" * 32), data, "network", "q" * 32) == "dropped as repeat"
+        assert e.applied[0] == 8 and clip.writes == writes and e.latest["meta"]["ctr"] == 8
+        # the same words with other line endings are the same copy
+        other = b"same words\r\n"
+        m9 = dict(meta(9), size=len(other), sha256=hashlib.sha256(other).hexdigest())
+        assert e._apply(m9, other, "network", "p" * 32) == "dropped as repeat" and clip.writes == writes
+        # something was copied here that wasn't sent (a password): then the copy is written again
+        e.local_change_started()
+        e.clipboard_changed("hunter2", secret=True)
+        assert e._apply(meta(10), data, "network", "p" * 32) == "applied" and clip.writes == writes + 1
 
 
 def test_new_member_learns_the_counter():
@@ -737,24 +756,16 @@ def test_apple_linked_macs_share_one_copy():
     assert wait(lambda: key in pc.apple_pairs and key in m1.apple_pairs), "every member learns the link"
     assert m2.apple_linked() == [ids[m1]]
 
-    # sharing: the next copy goes to one Mac; Apple brings it to the other, which reports it
+    # December 2026: Apple's clipboard isn't counted on any more: every Mac gets each copy directly
     c1.writes = c2.writes = 0
     cp.user_copies("second copy")
-    assert wait(lambda: c1.text == "second copy" or c2.text == "second copy")
-    got, other = (c1, c2) if c1.text == "second copy" else (c2, c1)
-    om = m2 if other is c2 else m1
-    assert wait(lambda: om._expects), "the other Mac was told to expect it"
-    om.local_change_started()
-    om.clipboard_changed("second copy", source="apple remote")
-    assert wait(lambda: any(l.get("note", "").startswith("delivered by Apple") for l in pc.log_lines))
+    assert wait(lambda: c1.text == "second copy" and c2.text == "second copy")
+    assert not m1._expects and not m2._expects
+    # ... and when Apple brings it as well, it is that copy: nothing is sent or written again
+    m2.local_change_started()
+    m2.clipboard_changed("second copy", source="apple remote")
     time.sleep(0.5)
-    assert other.writes == 0, "nothing sent to the Mac Apple reached"
-    assert "delivered by Apple" in whats(om)
-
-    # a miss: Apple doesn't bring the third copy, so after a short wait it is sent directly
-    cp.user_copies("third copy")
-    assert wait(lambda: c1.text == "third copy" and c2.text == "third copy", 15), "filled in"
-    assert any("sent directly" in l.get("note", "") for l in pc.log_lines)
+    assert (c1.writes, c2.writes) == (1, 1) and whats(m2).count("sent") == 0
     for l in (lp, l1, l2): l.close()
 
 

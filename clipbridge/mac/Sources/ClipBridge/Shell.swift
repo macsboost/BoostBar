@@ -175,9 +175,17 @@ final class RadarView: NSView {
     private var lastFrame = Date()
     private var lit: [String: Date] = [:]
     private var timer: Timer?
+    // December 2026, the same on every system: green is the network (also with Bluetooth beside it), blue is Bluetooth
+    // alone, yellow is a machine that isn't paired. The beam keeps its own light blue.
     static let blue = NSColor(srgbRed: 0.24, green: 0.76, blue: 1, alpha: 1)
     static let green = NSColor(srgbRed: 0.24, green: 0.82, blue: 0.35, alpha: 1)
-    static let amber = NSColor(srgbRed: 1, green: 0.72, blue: 0.2, alpha: 1)
+    static let amber = NSColor(srgbRed: 1, green: 0.86, blue: 0.16, alpha: 1)
+    static let turn: CGFloat = 2                    // seconds for one turn of the beam
+    /// December 2026: like a real radar, a dot changes only when the beam passes it. What was painted at the last pass:
+    private var shown: [String: Blip] = [:]
+    private var ghosts: [String: (r: CGFloat, at: Date)] = [:]      // where a dot was before it moved, fading for one turn
+    private var gone: [String: Date] = [:]                          // a machine that left, fading out after the beam passed
+    private var seeded = false
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
@@ -193,25 +201,43 @@ final class RadarView: NSView {
         return e.radar(pairing: pairing).map { b in
             var h: UInt32 = 2166136261
             for c in b.key.utf8 { h = (h ^ UInt32(c)) &* 16777619 }
-            let color = b.kind != "member" ? Self.amber : b.link == "bluetooth" ? Self.green : Self.blue
+            let color = b.kind != "member" ? Self.amber : b.link == "bluetooth" ? Self.blue : Self.green
             return Blip(key: b.key, label: b.label, a: CGFloat(h % 3600) / 3600 * 2 * .pi, r: b.radius, color: color,
                         cap: pairing && b.kind == "member" ? 0.22 : 1, away: b.link == nil)
         }
     }
 
     private func step() {
-        guard let w = window, w.isVisible, !isHidden else { lastFrame = Date(); return }
+        // (off screen the scope keeps nothing: when it shows again it starts from what is true then)
+        guard let w = window, w.isVisible, !isHidden else { lastFrame = Date(); seeded = false; return }
         let dt = CGFloat(min(0.1, Date().timeIntervalSince(lastFrame)))
         lastFrame = Date()
-        let a0 = angle
-        angle += dt * 2 * .pi / 3                       // one turn in 3 s
-        for b in blips() where !b.away {
-            let d = (b.a - a0).truncatingRemainder(dividingBy: 2 * .pi)
-            if (d < 0 ? d + 2 * .pi : d) <= angle - a0 { lit[b.key] = Date() }
+        let a0 = angle, t = Date()
+        angle += dt * 2 * .pi / Self.turn               // one turn in 2 s
+        func passed(_ a: CGFloat) -> Bool {
+            let d = (a - a0).truncatingRemainder(dividingBy: 2 * .pi)
+            return (d < 0 ? d + 2 * .pi : d) <= angle - a0
         }
+        let live = blips()
+        if !seeded { seeded = true; shown = [:]; ghosts = [:]; gone = [:]; for b in live { shown[b.key] = b } }
+        for b in live where passed(b.a) {               // painted as the beam crosses it: the place, the color, the name
+            if let old = shown[b.key], abs(old.r - b.r) > 0.02 { ghosts[b.key] = (old.r, t) }
+            shown[b.key] = b
+            gone[b.key] = nil
+            if !b.away { lit[b.key] = t }
+        }
+        let keys = Set(live.map { $0.key })
+        for (k, b) in shown where !keys.contains(k) {
+            if let g = gone[k] { if t.timeIntervalSince(g) > Double(Self.turn) { shown[k] = nil; gone[k] = nil; ghosts[k] = nil } }
+            else if passed(b.a) { gone[k] = t }         // it left: not painted again, and fades out over one turn
+        }
+        ghosts = ghosts.filter { t.timeIntervalSince($0.value.at) < Double(Self.turn) }
         if angle > 2 * .pi * 1000 { angle = angle.truncatingRemainder(dividingBy: 2 * .pi) }
         needsDisplay = true
     }
+
+    /// What the scope shows now: every dot as it was when the beam last passed it.
+    private func painted() -> [Blip] { shown.values.sorted { $0.key < $1.key } }
 
     /// December 2026, the pairing screen: a name on a dark tag, so it reads over the sweep: beside the dot, else
     /// under or over it (only under it when `side` is 0), inside the radar and off the other names and dots; if nothing
@@ -255,8 +281,24 @@ final class RadarView: NSView {
         NSBezierPath(roundedRect: r, xRadius: 6, yRadius: 6).fill()
         let c = NSPoint(x: r.midX, y: r.midY), R = min(r.width, r.height) / 2 - 6
         NSColor.white.withAlphaComponent(0.13).setStroke()
-        for k in [0.34, 0.68, 1.0] as [CGFloat] {
+        // range rings where a machine answers in 1, 10 and 100 ms (Hold.radius(pingMs:)), and the rim
+        for k in [0.18, 0.49, 0.80, 1.0] as [CGFloat] {
             let p = NSBezierPath(ovalIn: NSRect(x: c.x - R * k, y: c.y - R * k, width: 2 * R * k, height: 2 * R * k)); p.lineWidth = 1; p.stroke()
+        }
+        let ticks = NSBezierPath()                       // a mark every 30 degrees round the rim
+        for i in 0..<12 {
+            let a = CGFloat(i) * .pi / 6
+            ticks.move(to: NSPoint(x: c.x + (R - 4) * cos(a), y: c.y + (R - 4) * sin(a)))
+            ticks.line(to: NSPoint(x: c.x + R * cos(a), y: c.y + R * sin(a)))
+        }
+        NSColor.white.withAlphaComponent(0.3).setStroke()
+        ticks.lineWidth = 1; ticks.stroke()
+        NSColor.white.withAlphaComponent(0.13).setStroke()
+        if !pairing {
+            let ra: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 8), .foregroundColor: white.withAlphaComponent(0.32)]
+            for (k, name) in [(0.18, "1 ms"), (0.49, "10 ms"), (0.80, "100 ms")] as [(CGFloat, String)] {
+                (name as NSString).draw(at: NSPoint(x: c.x + 3, y: c.y - R * k - 10), withAttributes: ra)
+            }
         }
         let cross = NSBezierPath()
         cross.move(to: NSPoint(x: c.x - R, y: c.y)); cross.line(to: NSPoint(x: c.x + R, y: c.y))
@@ -265,7 +307,7 @@ final class RadarView: NSView {
         // phosphor: the beam's wake fades over about two and a half seconds
         let steps = 48, span = CGFloat(300.0 / 48.0) * .pi / 180
         for i in stride(from: steps - 1, through: 0, by: -1) {
-            let age = CGFloat(i) * span / (2 * .pi / 3)
+            let age = CGFloat(i) * span / (2 * .pi / Self.turn)
             let al = 0.55 * exp(-age * 1.1)
             if al < 0.01 { continue }
             let p = NSBezierPath()
@@ -289,18 +331,25 @@ final class RadarView: NSView {
         var tags: [NSRect] = []
         if pairing {
             // the dots first: no name covers one
-            tags = [NSRect(x: c.x - 6, y: c.y - 6, width: 12, height: 12)] + blips().map {
+            tags = [NSRect(x: c.x - 6, y: c.y - 6, width: 12, height: 12)] + painted().map {
                 NSRect(x: c.x + R * $0.r * cos($0.a) - 6, y: c.y + R * $0.r * sin($0.a) - 6, width: 12, height: 12)
             }
         } else {
             (centerLabel as NSString).draw(at: NSPoint(x: c.x - 18, y: c.y + 6),
                                            withAttributes: [.font: NSFont.systemFont(ofSize: 10), .foregroundColor: white.withAlphaComponent(0.55)])
         }
-        for b in blips() {
+        for b in painted() {
             let p = NSPoint(x: c.x + R * b.r * cos(b.a), y: c.y + R * b.r * sin(b.a))
             let age = lit[b.key].map { Date().timeIntervalSince($0) } ?? 99
-            var k = (b.away ? 0.25 : max(0.2, 1 - CGFloat(age) / 2.6)) * b.cap
+            // brightest as the beam crosses it, then fading to a quarter until the next pass
+            var k = (b.away ? 0.25 : max(0.25, 1 - 0.75 * CGFloat(age) / Self.turn)) * b.cap
             if pairing { k = b.away ? 0.5 : b.cap < 1 ? 0.6 : 1 }        // steady dots
+            if let g = gone[b.key] { k *= max(0, 1 - CGFloat(Date().timeIntervalSince(g)) / Self.turn) }
+            if let old = ghosts[b.key] {                                  // where it was before: a fading ghost
+                let q = NSPoint(x: c.x + R * old.r * cos(b.a), y: c.y + R * old.r * sin(b.a))
+                b.color.withAlphaComponent(0.3 * max(0, 1 - CGFloat(Date().timeIntervalSince(old.at)) / Self.turn)).setFill()
+                NSBezierPath(ovalIn: NSRect(x: q.x - 3, y: q.y - 3, width: 6, height: 6)).fill()
+            }
             (b.away ? NSColor.white : b.color).withAlphaComponent(k).setFill()
             NSBezierPath(ovalIn: NSRect(x: p.x - 4.5, y: p.y - 4.5, width: 9, height: 9)).fill()
             if !b.away && age < 0.4 && b.cap == 1 {                       // a ring flares as the beam passes
@@ -1533,6 +1582,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             card("Machines", [machines]),
             card("Copying", [
                 check("Send formatting with text", !e.plainOnly) { [weak self] on in self?.e.store.set("plain_only", !on) },
+                check("Pass copies on to Apple's clipboard, for an iPhone", (e.store.get("apple_pass") as? Bool) != false) { [weak self] on in self?.e.store.set("apple_pass", on) },
                 popup("Keep copies for", [("2 minutes (like Apple's own sync)", 120), ("5 minutes", 300), ("15 minutes", 900)],
                       selected: { ($0 as! Int) == Int(e.keepSeconds) }) { [weak self] v in self?.e.store.set("keep_time", v as! Int) },
                 popup("Notice", [("Every copy and paste", "every"), ("Only transfers over 1 second", "slow"), ("Off", "off")],

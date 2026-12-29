@@ -7,8 +7,9 @@
 
 Each step is something a person does: copies on a computer or the phone, holds the button, pastes, opens ClipBridge or
 goes to another app, lets time pass, closes a laptop. The person knows what they copied where, and so what should come
-out when they paste. After every step all three clipboards must hold exactly that, and a question must come exactly when
-the computer and the phone both have something new. A failure prints the story so far and the seed that repeats it."""
+out when they paste. After every step all three clipboards must hold exactly that. Since December 2026 no question comes:
+when the computer and the phone both have something new, the computer's copy wins; and opening the app doesn't send a
+copy that went round before. A failure prints the story so far and the seed that repeats it."""
 import argparse
 import base64
 import hashlib
@@ -98,6 +99,7 @@ class Person:
         self.story, self.n, self.names, self.asked = [], 0, {None: "nothing"}, 0
         self.did, self.fresh = {}, []
         self.mac, self.data = ("MacBook" if "MacBook" in self.pcs else None), {}
+        self.knows = {m: set() for m in self.all}       # the copies each ClipBridge has seen go round (it keeps their marks)
 
     # ---- Apple's Universal Clipboard, between the MacBook and the phone ----
     def apple(self, frm):
@@ -117,6 +119,7 @@ class Person:
     def link(self, a, b):
         """Two ClipBridges meet: each hands over its copy if it is the newer one and under 2 minutes old."""
         self.ctr[a] = self.ctr[b] = max(self.ctr[a], self.ctr[b])
+        self.knows[a] |= self.knows[b]; self.knows[b] |= self.knows[a]      # they tell each other the marks of the copies they have seen
         x, y = self.last[a], self.last[b]
         for frm, to, c, old in ((a, b, x, y), (b, a, y, x)):
             if c and c is not old and c.age < FRESH and (old is None or c.ctr > old.ctr):
@@ -124,6 +127,7 @@ class Person:
 
     def arrive(self, m, c):
         self.last[m] = c
+        self.knows[m].add(c.clip)
         self.ctr[m] = max(self.ctr[m], c.ctr)
         if m != "phone":
             self.clip[m] = c.clip
@@ -144,6 +148,7 @@ class Person:
         self.ctr[m] += 1
         c = Copy(clip, name, m, self.ctr[m])
         self.last[m] = c
+        self.knows[m].add(clip)
         for x in (self.reachable(m) if m != "phone" else sorted(self.awake)):
             self.arrive(x, c)
         return c
@@ -205,11 +210,11 @@ class Person:
             for m in sorted(self.awake): self.link("phone", m)
         c = self.waiting if self.waiting and self.waiting.age < FRESH and self.awake else None
         new = self.clip["phone"] is not None and self.clip["phone"] != self.known
-        way = "nothing" if not self.awake else {(False, True): "get", (True, False): "send", (True, True): "ask", (False, False): "nothing"}[(new, bool(c))]
-        already = bool(c) and self.clip["phone"] == c.clip      # Apple's clipboard was there first: nothing to ask
+        # both new: the computer's copy wins, with no question (December 2026)
+        way = "nothing" if not self.awake else {(False, True): "get", (True, False): "send", (True, True): "get", (False, False): "nothing"}[(new, bool(c))]
+        already = bool(c) and self.clip["phone"] == c.clip      # Apple's clipboard was there first: nothing to do
         if already: way = "nothing"
-        ask = way == "ask"
-        if ask: way = want; self.asked += 1
+        ask = False
         r = self.phone(do="press", choice=want)
         said = f"{r['way']}" + (" after asking" if r["asked"] else "")
         meant = way + (" after asking" if ask else "")
@@ -294,9 +299,10 @@ class Person:
         c = self.waiting if self.waiting and self.waiting.age < FRESH and self.awake else None
         new = changed and self.clip["phone"] is not None and self.clip["phone"] != self.known
         already = changed and bool(c) and self.clip["phone"] == c.clip
-        way = "nothing" if not changed or not self.awake or already else "ask" if new and c else "send" if new else "get" if c else "nothing"
-        ask = way == "ask"
-        if ask: way = want; self.asked += 1
+        # the computer's copy wins; and a copy that went round before isn't sent again by opening (the button still sends it)
+        went = self.clip["phone"] in self.knows["phone"]
+        way = "nothing" if not changed or not self.awake or already else "get" if c else "send" if new and not went else "nothing"
+        ask = False
         r = self.phone(do="opened", choice=want)
         said, meant = r["way"] + (" after asking" if r["asked"] else ""), way + (" after asking" if ask else "")
         self.story[-1] += f": {said} ({r.get('message') or ''})"
@@ -311,6 +317,8 @@ class Person:
             self.made("phone", self.clip["phone"], self.names[self.clip["phone"]])
             if c: self.handled.add(c.id)
             self.waiting = None
+        elif changed and self.awake and new and went:
+            self.known, self.touched = self.clip["phone"], False       # looked at, and not new to the group
 
     def leave_app(self):
         if not self.front: return
@@ -321,6 +329,7 @@ class Person:
     def restart_app(self):
         self.tell("throws ClipBridge away and opens it again")
         self.last["phone"], self.waiting, self.front = None, None, True
+        self.knows["phone"] = set()                 # the marks are kept in memory only
         for m in sorted(self.awake): self.link("phone", m)
         self.phone.restart()
 
