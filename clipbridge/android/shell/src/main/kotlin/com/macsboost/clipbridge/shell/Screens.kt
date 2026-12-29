@@ -38,6 +38,7 @@ import com.macsboost.clipbridge.core.Engine
 import com.macsboost.clipbridge.core.Hold
 import com.macsboost.clipbridge.core.JObj
 import com.macsboost.clipbridge.core.SelfTest
+import com.macsboost.clipbridge.core.long
 import com.macsboost.clipbridge.core.str
 import java.io.File
 import kotlin.concurrent.thread
@@ -100,13 +101,18 @@ private fun Activity.askBluetooth(code: Int, evenIfAsked: Boolean = false) {
 }
 
 /** ClipBridge setup: the machines this phone is linked with, each with its status and Remove, and Pair. Everything else
- *  (sending by hand, Pause, Bluetooth, leaving the group, the self-test and the log) is folded under Advanced. */
+ *  (sending by hand, Pause, Bluetooth, leaving the group, the self-test and the log) is folded under Advanced.
+ *  December 29, 2026: coming to the front, the page sends what was copied on the phone (see Opening). */
 open class ClipBridgeActivity : Activity(), Bridge.Listener {
     private class Row(val id: String, val name: String, val status: String, val on: Boolean)
     private lateinit var page: ScrollView
     private lateinit var notice: TextView
     private lateinit var radar: RadarView
     private lateinit var copy: PreviewView
+    private lateinit var opened: TextView            // what opening the page did with the phone's copy, for 2 minutes
+    private var openedSaid: String? = null
+    private var openedAt = 0L
+    private lateinit var onOpen: Button
     private lateinit var machines: LinearLayout
     private lateinit var advancedButton: Button
     private lateinit var advanced: LinearLayout
@@ -163,6 +169,8 @@ open class ClipBridgeActivity : Activity(), Bridge.Listener {
         copy = PreviewView(this)
         col.addView(radar, margins(MATCH, dp(190), top = dp(10)))
         col.addView(copy, margins(MATCH, dp(190), top = dp(10)))
+        opened = label("", 14f).apply { visibility = View.GONE; accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }
+        col.addView(opened, margins(MATCH, WRAP, top = dp(6)))
         machines = card()
         col.addView(machines, margins(MATCH, WRAP, top = dp(10)))
         col.addView(button("Pair", primary = true) { startActivity(Intent(this, PairActivity::class.java)) }, margins(MATCH, WRAP, top = dp(16)))
@@ -176,19 +184,21 @@ open class ClipBridgeActivity : Activity(), Bridge.Listener {
         col.addView(advanced)
 
         Shell.host.advanced(this)
-        section("Send by hand") {
+        section("Sending") {
             last = label("", 13f, DIM)
             addView(last)
-            addView(button("Send Clipboard Now") { sendNow() }, margins(MATCH, WRAP, top = dp(6)))
+            onOpen = button("") { Opening.setOn(this@ClipBridgeActivity, !Opening.on(this@ClipBridgeActivity)); render() }
+            addView(onOpen, margins(MATCH, WRAP, top = dp(6)))
+            addView(button("Send Clipboard Now") { sendNow() }, margins(MATCH, WRAP, top = dp(8)))
             // files and folders (PROTOCOL.md sections 9 and 11): small copies go at once, bigger ones when pasted
             val sendRow = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
             sendRow.addView(button("Send Files…") { pick(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
                 .setType("*/*").putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true), PICK_FILES) }, margins(0, WRAP, 1f))
             sendRow.addView(button("Send a Folder…") { pick(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), PICK_FOLDER) }, margins(0, WRAP, 1f, left = dp(8)))
             addView(sendRow, margins(MATCH, WRAP, top = dp(8)))
-            addView(label("Receiving is automatic. From another app, copy, then tap the Send clipboard tile in Quick Settings or the action on " +
-                "the ClipBridge notification, or use Share → Send with ClipBridge. Text and pictures up to 32 MB go at once; bigger pictures " +
-                "and files go when they're pasted.", 13f, DIM), margins(MATCH, WRAP, top = dp(6)))
+            addView(label("Receiving is automatic. To send, copy something and open ClipBridge. Without opening it: the Send clipboard tile in " +
+                "Quick Settings, the action on the ClipBridge notification, or Share → Send with ClipBridge. Text and pictures up to 32 MB go " +
+                "at once; bigger pictures and files go when they're pasted.", 13f, DIM), margins(MATCH, WRAP, top = dp(6)))
         }
         section("Connection") {
             pause = button("Pause") { Bridge.io { it.setPaused(!it.paused) } }
@@ -268,6 +278,45 @@ open class ClipBridgeActivity : Activity(), Bridge.Listener {
     override fun onStart() { super.onStart(); Bridge.add(this); render(); Bridge.main.removeCallbacks(look); Bridge.main.post(look); Bridge.io { it.nudge("ClipBridge was opened") } }
     override fun onStop() { Bridge.remove(this); Bridge.main.removeCallbacks(refresh); Bridge.main.removeCallbacks(look); super.onStop() }
 
+    /** Android lets only the app in front read the clipboard, and says so by giving the window the focus. */
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) sendOnOpening()
+    }
+
+    /** The page came to the front: something copied on this phone that ClipBridge hasn't looked at yet goes to the other
+     *  machines, with nothing to tap (Mac, December 29, 2026). A copy from another machine, the page's own log, and a
+     *  copy that was looked at before are left alone. */
+    private fun sendOnOpening() {
+        if (demo || !Opening.on(this)) return
+        val e = Bridge.engine ?: return
+        if (e.group == null || e.paused) return
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val fresh = try { Opening.fresh(this, cm.primaryClipDescription) } catch (x: Exception) { false }
+        if (!fresh) return
+        val clip = (try { cm.primaryClip } catch (x: Exception) { null }) ?: return
+        val app = applicationContext
+        openedSaid = "Sending what you copied…"; openedAt = System.currentTimeMillis()
+        showOpened()
+        e.log("opened", src = "this machine", note = "ClipBridge was opened with a new copy on the phone: sending it")
+        Bridge.io {
+            val said = Sender.clip(app, clip)
+            Bridge.main.post { openedSaid = said; showOpened() }
+        }
+    }
+
+    /** What opening the page did, under the radar for 2 minutes: what the send said first, then where it went. */
+    private fun showOpened() {
+        val said = openedSaid?.takeIf { System.currentTimeMillis() - openedAt < 120_000 }
+        val lc = Bridge.engine?.lastCopy
+        opened.text = when {
+            said == null -> ""
+            said.startsWith("Sending to") && lc != null && lc.str("what") == "sent" && lc.long("at") >= openedAt -> "What you copied went to ${lc.str("peer")}."
+            else -> said
+        }
+        opened.visibility = if (opened.text.isEmpty()) View.GONE else View.VISIBLE
+    }
+
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         Bridge.ble?.kick()
@@ -337,6 +386,8 @@ open class ClipBridgeActivity : Activity(), Bridge.Listener {
                 else -> "Last: $what not sent yet (no machine was reachable)."
             }
         }
+        onOpen.text = if (Opening.on(this)) "Send when ClipBridge opens: On" else "Send when ClipBridge opens: Off"
+        showOpened()
         pause.text = if (e.paused) "Resume" else "Pause"
         bluetooth.text = if (e.bluetoothOn) "Bluetooth: On" else "Bluetooth: Off"
         bluetoothNote.text = "Bluetooth pairs machines side by side and carries text and pictures up to ${Engine.human(Engine.LIMIT_BLUETOOTH)} when no network links them." +
@@ -417,6 +468,21 @@ open class ClipBridgeActivity : Activity(), Bridge.Listener {
                     val back = KeystoreStorage(f).load()
                     f.delete()
                     back == secret && !String(raw, Charsets.ISO_8859_1).contains("not-a-real-key")
+                }
+                check("opening sends a new copy made on the phone once, and never ClipBridge's own writes or an old copy after an update") {
+                    val now = 10_000_000L
+                    var noted = -1L
+                    val old = Opening.fresh("Notes", now - 600_000L, true, null, now) { noted = it }       // the first look ever, at a copy 10 minutes old: noted, not sent
+                    val empty = Opening.fresh(null, 0L, false, null, now) { noted += it }
+                    !old && noted == now - 600_000L && !empty &&
+                        Opening.fresh("Notes", now - 5_000L, true, null, now) { noted = -2L } && noted != -2L &&     // the first look, at a copy just made: goes
+                        !Opening.fresh("ClipBridge", now - 5_000L, true, null, now) { } &&
+                        Opening.fresh("Notes", 700L, true, 500L, now) { } &&                        // copied since the last look: goes, however old
+                        !Opening.fresh("Notes", 700L, true, 700L, now) { } &&                       // looked at already
+                        !Opening.fresh("ClipBridge", 900L, true, 700L, now) { } &&                  // a copy from another machine
+                        !Opening.fresh("ClipBridge log", 900L, true, 700L, now) { } &&              // the page's own Copy Log
+                        Opening.fresh(null, 900L, true, 700L, now) { } &&                           // a copy with no label
+                        !Opening.fresh("Notes", 0L, true, 700L, now) { } && !Opening.fresh(null, 0L, false, 700L, now) { }      // no time on it, or an empty clipboard
                 }
                 check("a received picture can be read through the clipboard provider, and nothing outside its folder") {
                     val dir = File(cacheDir, ClipProvider.DIR).apply { mkdirs() }

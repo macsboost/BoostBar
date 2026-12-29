@@ -2081,8 +2081,9 @@ class Engine:
         with self.lock:
             return bool(self.latest) and self._same(self.latest, meta, data, look, True)
 
-    def _not_new(self, meta, data, look, source, auto):
-        """Why a clipboard change isn't a new copy, or None when it is one."""
+    def _not_new(self, meta, data, look, source, auto, newest_only=False):
+        """Why a clipboard change isn't a new copy, or None when it is one. newest_only: only the group's newest copy
+        counts; an earlier one is taken for copied again (a phone's own clipboard when its app opens)."""
         now = time.time()
         again = None
         with self.lock:
@@ -2105,9 +2106,9 @@ class Engine:
                 why = None
             # another system's sync delivered a copy that was replaced a moment ago, late
             stale = STALE_SECONDS if source == "this machine" and not auto else LOOSE_SECONDS
-            if why is None and any(now - self._replaced.get(m, 0) < stale for m in copy_marks(meta, data)):
+            if why is None and not newest_only and any(now - self._replaced.get(m, 0) < stale for m in copy_marks(meta, data)):
                 why = "an earlier copy coming round"
-            if why is None and auto:
+            if why is None and auto and not newest_only:
                 for m in copy_marks(meta, data):
                     if now_ms() - self._seen.get(m, 0) < SEEN_SECONDS * 1000 or \
                             now - self._seen_remote.get(self._keyed(m), 0) < SEEN_SECONDS:

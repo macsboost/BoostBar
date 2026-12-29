@@ -69,6 +69,8 @@ enum Drive {
             case .picture(let d, _, let w, let h): return ["kind": "picture", "sha": C.hex(C.sha256(d)), "width": w, "height": h]
             default: return ["kind": "nothing"]
             }
+        case "also":                                // the person taps Get beside "Office PC had a copy too"
+            return ["got": p.getAside()]
         case "press":                               // the person holds the button; "choice" answers the question if it comes
             let sem = DispatchSemaphore(value: 0)
             var out: [String: Any] = [:]
@@ -121,7 +123,7 @@ enum Drive {
             if p.inFront { p.engine.callMembers() }
         case "age": p.age(Double(intv(m["secs"])))
         case "state":
-            return ["waiting": p.incoming() != nil, "result": p.lastResult,
+            return ["waiting": p.incoming() != nil, "result": p.lastResult, "also": DispatchQueue.main.sync { p.asideNow != nil },
                     "links": p.engine.linkInfo().filter { !$0.links.isEmpty }.count, "members": p.engine.members().count]
         case "pair":
             lock.lock(); pairing = "looking"; number = nil; lock.unlock()

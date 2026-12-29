@@ -3257,8 +3257,9 @@ extension Engine {
         return echoKeys(meta, data).contains { $0.hasPrefix("fname:") && latestMore.loose.contains($0) }
     }
 
-    /// Why a clipboard change isn't a new copy, or nil when it is one.
-    fileprivate func notNew(_ meta: [String: Any], _ data: Data, _ look: [UInt8]?, _ source: String, _ auto: Bool) -> String? {
+    /// Why a clipboard change isn't a new copy, or nil when it is one. `newestOnly`: only the group's newest copy counts;
+    /// an earlier one is taken for copied again (a phone's own clipboard when its app opens, December 29, 2026).
+    fileprivate func notNew(_ meta: [String: Any], _ data: Data, _ look: [UInt8]?, _ source: String, _ auto: Bool, newestOnly: Bool = false) -> String? {
         let t = now(), marks = copyMarks(meta, data), mine = source == "this machine" && !auto
         var why: String?
         var again: [String: Any]?
@@ -3282,8 +3283,8 @@ extension Engine {
         }
         // another system's sync delivered a copy that was replaced a moment ago, late
         let stale = mine ? Engine.staleSeconds : Engine.looseSeconds
-        if why == nil, marks.contains(where: { t - (replaced[$0] ?? 0) < stale }) { why = "an earlier copy coming round" }
-        if why == nil && auto {
+        if why == nil, !newestOnly, marks.contains(where: { t - (replaced[$0] ?? 0) < stale }) { why = "an earlier copy coming round" }
+        if why == nil && auto && !newestOnly {
             let ms = nowMs(), day = Int(Engine.seenSeconds * 1000)
             if marks.contains(where: { ms - (seenMarks[$0] ?? 0) < day || t - (seenRemote[keyed($0)] ?? 0) < Engine.seenSeconds }) {
                 why = "an earlier copy coming round"
@@ -3298,11 +3299,14 @@ extension Engine {
     }
 
     /// For a shell that asks before it sends by itself (the phone): why this isn't a new copy, or nil when it is one.
-    func knownCopy(kind: String, data: Data, summary: [String: Any] = [:]) -> String? {
+    /// `round`: the clipboard says the content came from another device, so a copy the group has seen in the last day is
+    /// one coming round. Without it only the group's newest copy counts: the phone's clipboard is taken for the last
+    /// thing copied, and an earlier copy found there was copied again (PROTOCOL.md section 9a, Sending, rule 3).
+    func knownCopy(kind: String, data: Data, summary: [String: Any] = [:], round: Bool = true) -> String? {
         var meta = summary
         meta["kind"] = kind
         meta["sha256"] = C.hex(C.sha256(data))
-        return notNew(meta, data, kind == "image" ? pictureLook(data) : nil, "this machine", true)
+        return notNew(meta, data, kind == "image" ? pictureLook(data) : nil, "this machine", true, newestOnly: !round)
     }
 
     /// Copies made here by themselves, too many too fast: for a while they go out at most one a second, the newest one

@@ -291,11 +291,50 @@ class KeystoreStorage(private val file: File) : Storage {
     companion object { const val ALIAS = "clipbridge-state-v1" }
 }
 
+/** December 29, 2026: opening ClipBridge sends what was copied on the phone. The last copy wins, and what is on the
+ *  phone's clipboard is the last one: a copy from another machine is written there the moment it arrives, so anything
+ *  else found there was copied on the phone after it. Android tells no app when something is copied, but every copy
+ *  carries the time it was made, so one that was looked at before is not sent a second time. */
+object Opening {
+    private const val STAMP = "sent_stamp"
+    private fun prefs(c: Context) = c.applicationContext.getSharedPreferences("clipbridge", Context.MODE_PRIVATE)
+
+    /** The switch under Advanced, on unless turned off. */
+    fun on(c: Context): Boolean = prefs(c).getBoolean("send_on_open", true)
+    fun setOn(c: Context, on: Boolean) = prefs(c).edit().putBoolean("send_on_open", on).apply()
+
+    /** Whether the clipboard holds something copied on this phone that ClipBridge has not looked at yet. Asked with the
+     *  copy's description only, which Android hands over without its "pasted from your clipboard" notice. */
+    fun fresh(c: Context, d: android.content.ClipDescription?): Boolean = fresh(d?.label?.toString(), d?.timestamp ?: 0L, d != null,
+        if (prefs(c).contains(STAMP)) prefs(c).getLong(STAMP, 0L) else null, System.currentTimeMillis()) { prefs(c).edit().putLong(STAMP, it).apply() }
+
+    /** The rule itself, apart from Android (checked by the self-test). `stamp`: when the copy was made. `looked`: that
+     *  time for the copy last looked at, null before the first look ever. Then only a copy made in the last 2 minutes
+     *  goes; an older one is noted, so that the update which brought this doesn't send something copied long ago. */
+    fun fresh(label: String?, stamp: Long, there: Boolean, looked: Long?, now: Long, note: (Long) -> Unit): Boolean {
+        val own = label?.startsWith("ClipBridge") == true               // a copy ClipBridge wrote there, or its own log
+        if (looked == null) {
+            if (there && !own && stamp > 0L && now - stamp in 0L..120_000L) return true
+            note(if (there) stamp else 0L)
+            return false
+        }
+        if (!there || stamp <= 0L || own) return false
+        return stamp != looked
+    }
+
+    /** Every way of sending the clipboard (this, the tile, the notification, the paperclip, the button) has looked at this copy. */
+    fun looked(c: Context, clip: ClipData?) {
+        val t = clip?.description?.timestamp ?: return
+        if (t > 0L) prefs(c).edit().putLong(STAMP, t).apply()
+    }
+}
+
 /** Sending what the person chose: the clipboard (read while a screen of this app is in front), or something shared. */
 object Sender {
     private const val MAX_TEXT = 8 * 1024 * 1024
 
     fun clip(c: Context, clip: ClipData?): String {
+        Opening.looked(c, clip)
         val mine = clip?.takeIf { it.itemCount > 0 }?.description?.label != "ClipBridge"
         if (mine) Bridge.preview = null                 // something copied here is on the clipboard now
         val e = Bridge.engine ?: return "ClipBridge is not running."

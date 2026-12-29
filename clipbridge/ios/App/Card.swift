@@ -18,6 +18,14 @@ struct Card: View {
                 else if let p = phone.arrived, Date().timeIntervalSince(p.at) < CopyPreview.seconds { copy(p) }
                 else if let p = phone.mine, Date().timeIntervalSince(p.at) < CopyPreview.seconds { PreviewBox(p: p).frame(height: 200) }
                 else { RadarView(pairing: false).frame(height: 200).clipShape(RoundedRectangle(cornerRadius: 12)) }
+                if let a = phone.asideNow {         // this phone's copy went across; a computer had one too (December 29, 2026)
+                    HStack {
+                        Text("\(a.from) had a copy too").font(.subheadline).lineLimit(1).truncationMode(.middle)
+                        Spacer()
+                        Button("Get") { _ = phone.getAside() }.buttonStyle(.bordered).accessibilityIdentifier("also")
+                            .accessibilityLabel("Get the copy from \(a.from)")
+                    }
+                }
                 if let r = phone.ready, Date().timeIntervalSince(r.at) < Limits.offerWindow {
                     Text("Ready: \(r.title)").font(.headline).accessibilityIdentifier("ready")
                     Text("Keep ClipBridge open and paste on your computer.").font(.subheadline).foregroundStyle(.secondary)

@@ -454,9 +454,15 @@ bytes, so two screenshots of one window that differ by a word are two copies.
 2. A change that is the same as a copy this member's newest one replaced in the last 1.5 s (10 s when the
    platform marks it as coming from another device) is that earlier copy, delivered late by another system: not
    sent.
-3. A phone that sends what it finds on its clipboard without the person having pressed anything (the iPhone when
-   its app opens) doesn't send a copy whose mark is among those of the last 50 copies it knows, its own or told by
-   `seen`. The person can still send it with a button.
+3. A phone that sends what it finds on its clipboard without the person having pressed anything (the iPhone and
+   Android apps when they are opened) takes it for the last thing copied, and sends it: the last copy wins, also
+   when another member has a newer-looking copy for the phone (December 29, 2026). Rule 1 still holds, so the
+   group's newest copy isn't sent again. Only when the platform marks the content as coming from another device
+   does the phone also leave a copy whose mark is among those of the last 50 copies it knows, its own or told by
+   `seen` (in 0.5.4 it left every such copy, so something copied again on purpose didn't go). The person can still
+   send it with a button. An iPhone, which holds another member's copy back while its own clipboard has something
+   new, keeps that copy on offer for 2 minutes after its own went; Android writes every copy as it arrives, so
+   there what is on the clipboard is the last copy already.
 4. Something a person sends with a button always goes.
 5. A Mac that gets a new copy from Apple's clipboard passes it on to the group; when several Macs get it at once,
    the first in a fixed order (by member id, among the Macs linked now) sends at once and each other one waits

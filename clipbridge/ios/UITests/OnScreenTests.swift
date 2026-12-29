@@ -133,16 +133,24 @@ final class OnScreenTests: XCTestCase {
         app.buttons["across"].tap(); allow(25)
         XCTAssertTrue(until { self.ask("/paste", ["pc": "Office PC"]) == "https://macsboost.com/link-only" }, "Office PC has: " + ask("/paste", ["pc": "Office PC"]))
 
-        // both have something new: the computer's copy wins, and nothing is asked (December 2026)
+        // both have something new: the last copy wins, which is taken to be the phone's, and nothing is asked. The
+        // computer's can still be had with Get (December 29, 2026)
         UIPasteboard.general.string = "mine"
         _ = ask("/copy", ["pc": "Office PC", "text": "theirs"])
         Thread.sleep(forTimeInterval: 1.5)
         XCTAssertEqual(ask("/phone"), "mine", "a copy on the phone was wiped out before the button was pressed")
         app.buttons["across"].tap(); allow(25)
-        XCTAssertTrue(until { self.ask("/phone") == "theirs" && self.ask("/paste", ["pc": "Office PC"]) == "theirs" },
+        XCTAssertTrue(until { self.ask("/phone") == "mine" && self.ask("/paste", ["pc": "Office PC"]) == "mine" },
                       "phone: \(ask("/phone")), Office PC: \(ask("/paste", ["pc": "Office PC"]))")
         XCTAssertFalse(app.buttons["Get from Office PC"].exists, "it asked which one")
-        shot("7 the computer wins")
+        let also = app.buttons["also"]
+        XCTAssertTrue(also.waitForExistence(timeout: 8), "no Get beside \"Office PC had a copy too\"")
+        shot("7 the phone wins")
+        also.tap()
+        XCTAssertTrue(until { self.ask("/phone") == "theirs" }, "after Get the phone has: " + ask("/phone"))
+        XCTAssertEqual(ask("/paste", ["pc": "Office PC"]), "mine", "Get changed the computer's clipboard")
+        XCTAssertTrue(until(5) { !also.exists }, "the Get line stayed after it was used")
+        shot("7b got the computer's")
     }
 
     /// One machine removed, then all forgotten, then paired again. (After the others: they need the pairing.)

@@ -23,7 +23,7 @@ enum SelfTest {
 
     private static func decisions() -> [String] {
         var bad: [String] = []
-        for (phone, other, want) in [(false, true, Way.get), (true, false, .send), (true, true, .ask), (false, false, .nothing)]
+        for (phone, other, want) in [(false, true, Way.get), (true, false, .send), (true, true, .send), (false, false, .nothing)]
         where decide(phoneChanged: phone, otherHasNew: other) != want { bad.append("\(phone) \(other)") }
         if PhoneClip.text("a").key == PhoneClip.text("b").key || PhoneClip.nothing.key != nil { bad.append("content keys") }
         return bad
