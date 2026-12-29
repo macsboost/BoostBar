@@ -272,6 +272,7 @@ namespace ClipBridge
         public void Gone(string why) { mark = null; preview = null; Say(false, why); }
 
         /// What the hover shows: for 2 minutes after a copy arrived, while it is still there.
+        public void Again() { if (preview != null) preview.At = T.Now(); }
         public CopyPreview Shown(bool green) => green && preview != null && T.Now() - preview.At < CopyPreview.Seconds ? preview : null;
         internal void Age(double secs) { if (preview != null) preview.At = T.Now() - secs; }
     }

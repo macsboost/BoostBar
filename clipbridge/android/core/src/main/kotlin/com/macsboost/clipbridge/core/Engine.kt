@@ -152,6 +152,10 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
     private val recv = HashMap<String, Recv>()
     private var outCurrent: Transfer? = null
     @Volatile var latest: Latest? = null         // the newest copy seen, kept for the keep time
+    // December 2026 (PROTOCOL.md section 9a): one copy goes round once, whatever else syncs the clipboards.
+    @Volatile private var latestMarks: Set<String> = emptySet()      // the marks of `latest`
+    private val recvTimes = HashMap<String, MutableList<Double>>()   // origin -> times of copies written from it (the breaker)
+    private var held: Triple<Pair<Long, String>, JObj, ByteArray>? = null      // a copy the breaker holds back
     private var applied = Pair(0L, "")           // (ctr, origin) of the newest copy applied or sent
     private val wrote = HashMap<String, Double>()                       // marks of what was written here -> when
     private val speedIn = ConcurrentHashMap<String, LongArray>()        // another machine's sending test: got, size
@@ -1265,6 +1269,7 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
                 val size = m.long("size", -1)
                 val kind = m.str("kind")
                 synchronized(lock) { bumpCtr(m.long("ctr")) }      // seen, even when this machine can't take it
+                if (haveIt(s, m)) return
                 // A copy of one file is taken when it turns out to be a picture (checked when it has arrived).
                 // The same copy offered by a second member while it still arrives from the first (catch-up from two
                 // at once): the first goes on. Replacing it mid-way made the first one's end check a half-filled copy
@@ -1306,13 +1311,27 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
             "cancel" -> {
                 if (synchronized(lock) { recv[m.str("id")]?.session === s }) failRecv(m.str("id"), "cancelled", "cancelled")
                 val tr = outCurrent
-                if (tr != null && tr.id == m.str("id")) tr.peers[s.peerId]?.state = "cancelled"
+                if (tr != null && tr.id == m.str("id") && tr.peers[s.peerId]?.state != "have") tr.peers[s.peerId]?.state = "cancelled"
+            }
+            "again" -> {            // December 2026: the newest copy was made again on its machine: its 2 minutes start afresh
+                synchronized(lock) {
+                    val lat = latest
+                    if (lat != null && lat.meta.str("id") == m.str("id") && lat.meta.str("origin") == s.peerId) {
+                        val meta = LinkedHashMap<String, Any?>(lat.meta)
+                        meta["ts"] = nowMs()
+                        latest = Latest(meta, lat.data, Session.now(), lat.source)
+                    }
+                }
             }
             "where" -> gotWhere(s.peerId, m)
             "ack" -> {
                 synchronized(lock) { bumpCtr(m.long("ctr")) }
                 val tr = outCurrent
-                if (tr != null && tr.id == m.str("id")) tr.peers[s.peerId]?.acked = true
+                if (tr != null && tr.id == m.str("id")) {
+                    tr.peers[s.peerId]?.acked = true
+                    // December 2026: it had this copy already, so there is nothing more to send it
+                    if (m.str("what") == "dropped as repeat") tr.peers[s.peerId]?.state = "have"
+                }
             }
             "probe" -> {
                 val want = m.long("want").coerceIn(0L, 65536L).toInt()
@@ -1440,23 +1459,25 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
         val key = Pair(meta.long("ctr"), meta.str("origin"))
         val sha = meta.str("sha256")
         val what: String
+        val marks = copyMarks(meta, data)
         synchronized(lock) {
             val lat = latest
             what = if (!beatsApplied(meta)) {
                 if (lat != null && lat.meta.str("sha256") == sha) "dropped as echo" else "dropped as old"
             } else if (Math.abs(nowMs() - meta.long("ts")) > keepSeconds() * 1000) {
                 "dropped as old"
-            } else if (lat != null && lat.meta.str("origin") != meta.str("origin") &&
-                (lat.meta.str("sha256") == sha || (textKey(meta) != null && textKey(meta) == textKey(lat.meta))) &&
-                Session.now() - lat.at < REPEAT_SECONDS) {
-                // The same content from a different machine within moments (another path brought it): seen, not rewritten.
+            } else if (lat != null && Session.now() - lat.at < SAME_SECONDS && marks.any { it in latestMarks }) {
+                // December 2026 (section 9a): the same copy again, from any machine. A phone can't see whether its
+                // clipboard still holds it, so this counts for 2 minutes after the copy last came; nothing is written again.
                 applied = key
                 bumpCtr(key.first)
+                if (lat.meta.str("sha256") == sha) latest = Latest(meta, lat.data, Session.now(), lat.source)   // that copy, made again
                 "dropped as repeat"
             } else {
                 applied = key
                 bumpCtr(key.first)
                 latest = Latest(meta, data, Session.now(), null)
+                latestMarks = marks
                 val now = Session.now()
                 wrote[sha] = now
                 for (k in echoKeys(meta)) wrote[k] = now
@@ -1467,6 +1488,7 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
         if (what == "applied") {
             synchronized(writeLock) {
                 if (synchronized(lock) { applied } != key) did = "dropped as old"      // a newer copy got in first
+                else if (!paused && file == null && meta.str("kind") != "files" && burst(key, meta, data)) { }     // held: only the last one is written
                 else if (!paused) try {
                     if (meta.str("kind") == "files") writeFilesCopy(meta, data, file)
                     else if (file != null) clip.writeImageFile(file, meta.str("mime", "image/png"), nameOf(meta.str("origin"))) else write(meta, data)
@@ -1495,6 +1517,65 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
             }
             else -> clip.writeText(String(data, Charsets.UTF_8), null, from)
         }
+    }
+
+    /** Too many copies from one machine in a moment: they are held, and only the last one is written. */
+    private fun burst(key: Pair<Long, String>, meta: JObj, data: ByteArray): Boolean {
+        val now = Session.now()
+        var first = false
+        var hold = false
+        synchronized(lock) {
+            val ts = recvTimes.getOrPut(key.second) { ArrayList() }
+            ts.removeAll { now - it >= BURST_RECV_SECS }
+            ts.add(now)
+            if (ts.size > BURST_RECV) {
+                hold = true
+                first = held == null
+                held = Triple(key, meta, data)
+            }
+        }
+        if (!hold) return false
+        if (first) {
+            log("held", peer = key.second, note = "more than $BURST_RECV copies in ${BURST_RECV_SECS.toInt()} s: only the last one is written")
+            thread(isDaemon = true) {
+                Thread.sleep((BURST_HOLD * 1000).toLong())
+                synchronized(writeLock) {
+                    val h = synchronized(lock) { val x = held; held = null; x }
+                    if (h != null && synchronized(lock) { applied } == h.first && !paused) {
+                        try { write(h.second, h.third) } catch (x: Throwable) { }
+                    }
+                }
+            }
+        }
+        return true
+    }
+
+    /** A copy is announced whose bytes are this machine's newest copy already: it says so, and the body isn't sent. */
+    private fun haveIt(s: Session, m: JObj): Boolean {
+        var ctr = 0L
+        var have = false
+        synchronized(lock) {
+            val lat = latest
+            if (lat != null && m.str("sha256").isNotEmpty() && lat.meta.str("sha256") == m.str("sha256") && beatsApplied(m) &&
+                Session.now() - lat.at < SAME_SECONDS && Math.abs(nowMs() - m.long("ts")) <= keepSeconds() * 1000) {
+                applied = Pair(m.long("ctr"), m.str("origin"))
+                bumpCtr(applied.first)
+                val meta = LinkedHashMap<String, Any?>(m)
+                meta.remove("t")
+                latest = Latest(meta, lat.data, Session.now(), lat.source)
+                ctr = applied.first
+                have = true
+            }
+        }
+        if (!have) return false
+        val id = m.str("id")
+        try {
+            s.sendJson(linkedMapOf("t" to "ack", "id" to id, "what" to "dropped as repeat", "ctr" to ctr))
+            s.sendJson(linkedMapOf("t" to "cancel", "id" to id))
+        } catch (x: Exception) { }
+        log("dropped as repeat", src = s.kind, peer = s.peerId, size = m.long("size"), sha = m.str("sha256").take(12), ctr = ctr,
+            kind = m.str("kind"), note = "have it: not sent again")
+        return true
     }
 
     private fun bumpCtr(seen: Long) {
@@ -1555,6 +1636,7 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
             meta["size"] = data.size.toLong(); meta["sha256"] = sha; meta["ts"] = nowMs()
             applied = Pair(ctr, myId)
             latest = Latest(meta, data, now, source)
+            latestMarks = copyMarks(meta, data)
             for (k in echoKeys(meta)) wrote[k] = now
             after?.invoke(meta)
             prev = outCurrent
@@ -1596,7 +1678,7 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
             for (t in threads) t.join()
             tr.finished = Session.now()
             val states = tr.peers.values.map { it.state }
-            tr.state = if (tr.cancelled) "cancelled" else if ("done" in states) "done" else "failed"
+            tr.state = if (tr.cancelled) "cancelled" else if ("done" in states || "have" in states) "done" else "failed"
             ui.transfer(tr)
             log(if (tr.state == "done") "sent" else tr.state, src = source, kind = meta.str("kind"), size = data.size.toLong(),
                 sha = meta.str("sha256").take(12), ctr = meta.long("ctr"),
@@ -1622,6 +1704,7 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
             val tid = C.unhex(id)
             var i = 0
             while (i < data.size) {
+                if (peer?.state == "have") return
                 if (tr != null && (tr.cancelled || peer?.state == "cancelled")) {
                     s.sendJson(linkedMapOf("t" to "cancel", "id" to id))
                     peer?.state = "cancelled"
@@ -1633,7 +1716,7 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
                 if (peer != null) { peer.done = i.toLong(); ui.transfer(tr) }
             }
             s.sendJson(linkedMapOf("t" to "end", "id" to id))
-            peer?.let { it.done = data.size.toLong(); it.state = "done" }
+            peer?.let { if (it.state != "have") { it.done = data.size.toLong(); it.state = "done" } }
         } catch (x: Exception) {
             peer?.state = "failed"
         }
@@ -2072,7 +2155,8 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
         if (peer != null) { line["peer"] = peer; line["peer_name"] = nameOf(peer) }
         if (kind != null) line["kind"] = kind
         if (size != null) line["size"] = size
-        if (sha != null) line["sha"] = sha
+        // never the plain fingerprint: a short text could be guessed from it
+        if (sha != null) line["sha"] = C.hex(C.hmac256(groupSecret() ?: "no group".toByteArray(), ("log:$sha").toByteArray(Charsets.UTF_8))).take(12)
         if (ctr != null) line["ctr"] = ctr
         if (note != null) line["note"] = note
         synchronized(logLines) {
@@ -2110,6 +2194,10 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
         const val INVITE_SECONDS = 120
         const val INVITE_TRIES = 5
         const val REPEAT_SECONDS = 30
+        const val SAME_SECONDS = 120.0          // December 2026 (section 9a): the same copy again isn't written again this long
+        const val BURST_RECV = 5
+        const val BURST_RECV_SECS = 2.0
+        const val BURST_HOLD = 1.0
         const val KEEPALIVE_AFTER = 10.0
         const val ONE_WAY_AFTER = 5.0
         const val DEAD_AFTER = 40.0
@@ -2159,6 +2247,23 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
 
         /** Other marks a copy leaves, besides its hash, for recognising it when it comes back. */
         fun echoKeys(meta: JObj): List<String> = listOfNotNull(if (meta.str("kind") == "image") imageKey(meta) else null, textKey(meta))
+
+        /** Text as it is compared: line endings alike, and none at the ends. */
+        fun normText(t: String): String = t.replace("\r\n", "\n").replace("\r", "\n").trim('\n')
+
+        /** December 2026 (PROTOCOL.md section 9a): the exact marks of a copy. Two copies with one in common are the
+         *  same copy. (This version compares text and exact bytes; files only by their bytes.) */
+        fun copyMarks(meta: JObj, data: ByteArray): Set<String> {
+            val marks = LinkedHashSet<String>()
+            marks.add("sha:" + meta.str("sha256"))
+            val text = when (meta.str("kind")) {
+                "text" -> String(data, Charsets.UTF_8)
+                "rich" -> unpackRich(data)?.first
+                else -> null
+            }
+            if (text != null) marks.add("txt:" + C.hex(C.sha256(normText(text).toByteArray(Charsets.UTF_8))))
+            return marks
+        }
 
         /** Formatted text (PROTOCOL.md section 10): the plain text and the HTML of a CBR1 bundle, or null. */
         fun unpackRich(b: ByteArray): Pair<String, String?>? {

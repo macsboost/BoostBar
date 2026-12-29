@@ -240,3 +240,58 @@ enum CopyMark {
         }
     }
 }
+
+// MARK: December 2026 (PROTOCOL.md section 9a): what makes two copies the same copy
+
+/// Text as it is compared: line endings alike, and none at the ends.
+func normText(_ t: String) -> String {
+    var s = t.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+    while s.hasPrefix("\n") { s.removeFirst() }
+    while s.hasSuffix("\n") { s.removeLast() }
+    return s
+}
+
+/// The exact marks of a copy: two copies with one in common are the same copy.
+func copyMarks(_ meta: [String: Any], _ data: Data) -> Set<String> {
+    let kind = strv(meta["kind"])
+    var marks: Set<String> = ["sha:" + strv(meta["sha256"])]
+    var text: String?
+    if kind == "text" { text = String(decoding: data, as: UTF8.self) } else if kind == "rich" { text = unpackRich(data)?.text }
+    if let t = text { marks.insert("txt:" + C.hex(C.sha256(Data(normText(t).utf8)))) }
+    var lines: [String]?
+    if kind == "offer", let m = parseManifest(data) {
+        lines = m.files.map { "\($0.name)\t\($0.size)" } + m.dirs.map { "\($0)\t/" }
+    } else if kind == "files", let u = unpackBundle(data) {
+        lines = u.files.map { "\($0.name)\t\($0.data.count)" } + u.dirs.map { "\($0)\t/" }
+    }
+    if let l = lines {
+        let sorted = l.sorted { Array($0.utf8).lexicographicallyPrecedes(Array($1.utf8)) }
+        marks.insert("fls:" + C.hex(C.sha256(Data(sorted.joined(separator: "\n").utf8))))
+    }
+    return marks
+}
+
+/// A picture's small grey version, 16 by 16, one byte each: the same picture in other bytes (another format, re-encoded)
+/// gives nearly the same one.
+func pictureLook(_ data: Data) -> [UInt8]? {
+    guard let src = CGImageSourceCreateWithData(data as CFData, nil),
+          let img = CGImageSourceCreateThumbnailAtIndex(src, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true,
+              kCGImageSourceThumbnailMaxPixelSize: 128, kCGImageSourceCreateThumbnailWithTransform: true] as CFDictionary) else { return nil }
+    var px = [UInt8](repeating: 0, count: 256)
+    let ok = px.withUnsafeMutableBytes { b -> Bool in
+        guard let c = CGContext(data: b.baseAddress, width: 16, height: 16, bitsPerComponent: 8, bytesPerRow: 16,
+                                space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return false }
+        c.interpolationQuality = .medium
+        c.draw(img, in: CGRect(x: 0, y: 0, width: 16, height: 16))
+        return true
+    }
+    return ok ? px : nil
+}
+
+/// Two small grey versions that differ no more than re-encoding does.
+func looksAlike(_ a: [UInt8], _ b: [UInt8]) -> Bool {
+    guard a.count == b.count, !a.isEmpty else { return false }
+    var sum = 0
+    for i in 0..<a.count { sum += abs(Int(a[i]) - Int(b[i])) }
+    return sum < 3 * a.count
+}

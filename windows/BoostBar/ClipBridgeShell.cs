@@ -147,7 +147,7 @@ namespace ClipBridge
         }
     }
 
-    sealed class ClipboardWatcher : Form, IClipboardWriter
+    sealed class ClipboardWatcher : Form, IClipboardWriter, IClipboardAgain
     {
         [DllImport("user32.dll")] static extern bool AddClipboardFormatListener(IntPtr hwnd);
         [DllImport("user32.dll")] static extern uint GetClipboardSequenceNumber();
@@ -409,10 +409,16 @@ namespace ClipBridge
             return t + ", " + Art.Human(size);
         }
 
+        /// The engine: the copy on the clipboard was made again on its machine, so its 2 minutes start afresh.
+        public void Again() { try { BeginInvoke((Action)(() => look.Again())); } catch { } }
+
         /// Puts a live copy on the clipboard: Windows asks it for the data on each paste. False if Windows won't take it.
         bool PutLive(LiveClip c)
         {
             c.Log = n => Engine?.Log(new D { ["what"] = "clipboard asked", ["note"] = n });
+            // December 2026 (PROTOCOL.md section 9a): a copy ClipBridge brought isn't handed to Windows' own clipboard sync
+            // as well; the other PCs in the group have it from ClipBridge already. (It stays in the clipboard history.)
+            c.Add(LiveClip.Cf("CanUploadToCloudClipboard"), () => BitConverter.GetBytes(0));
             if (LiveClip.OleSetClipboard(c) != 0) return false;
             c.SetAt = DateTime.UtcNow;
             ignore = seen = ours = lastWrite = GetClipboardSequenceNumber();

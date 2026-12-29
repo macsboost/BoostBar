@@ -120,6 +120,12 @@ final class ClipboardWatcher: ClipboardWriter {
             spawn { e?.clipboardChanged(nil, source: source, extra: extra) }
             return
         }
+        if let tag = types.first(where: { $0.hasPrefix(ClipboardWatcher.tagPrefix) }),
+           e?.clipboardTagged(String(tag.dropFirst(ClipboardWatcher.tagPrefix.count))) == true {
+            told = true
+            sameAgain(count, remote: remote)
+            return
+        }
         let t0 = Date()
         let text = secret ? "" : pb.string(forType: .string)
         // 0.4.13: a picture copied in Notes, Pages, Word and the like comes with a plain-text version that is only
@@ -367,6 +373,7 @@ final class ClipboardWatcher: ClipboardWriter {
         look.here = false; look.origin = strv(meta["origin"]); look.meta = meta; look.manifest = manifest
         let names = CopyMark.names(topLevel(man.files, man.dirs))
         p.preview = look
+        let local = engine?.appleLocal(meta) ?? false
         DispatchQueue.main.async {
             MainWatch.shared.doing("clipboard write"); defer { MainWatch.shared.done() }
             self.incoming = (names, look, Date())
@@ -381,7 +388,7 @@ final class ClipboardWatcher: ClipboardWriter {
                 p.names[ObjectIdentifier(item)] = name
                 items.append(item)
             }
-            self.pb.clearContents()
+            self.emptyFor(local)
             self.pb.writeObjects(items)
             self.last = self.pb.changeCount
             self.ours = self.last
@@ -693,6 +700,27 @@ final class ClipboardWatcher: ClipboardWriter {
         }
     }
 
+    static let tagPrefix = "com.macsboost.clipbridge.copy."
+
+    /// December 2026: empties the clipboard for a copy from the group. `local`: for this Mac only, so that Apple's own
+    /// clipboard doesn't carry it on to the other Apple devices (PROTOCOL.md section 9a).
+    private func emptyFor(_ local: Bool) {
+        if local { _ = pb.prepareForNewContents(with: .currentHostOnly) } else { _ = pb.clearContents() }
+    }
+
+    /// The engine: the copy on the clipboard was made again on its machine, so its 2 minutes start afresh.
+    func again() { DispatchQueue.main.async { self.preview?.at = Date() } }
+
+    /// A change that is a copy this group already has, carried here by another system: what was shown stays.
+    private func sameAgain(_ count: Int, remote: Bool) {
+        DispatchQueue.main.async { [self] in
+            guard last == count, let was = prior else { return }
+            mark = was.0; preview = was.1
+            if !remote { ours = count }
+            checking = -1
+        }
+    }
+
     /// The engine: the copy now on the clipboard was made on that machine (it came by Apple's clipboard, and ClipBridge
     /// brought it too or had been told of it). Lights the green when macOS hadn't marked the copy, and gives the name.
     func cameFrom(_ name: String) {
@@ -752,8 +780,13 @@ final class ClipboardWatcher: ClipboardWriter {
     private func promise(_ items: [[NSPasteboard.PasteboardType: () -> Data?]], _ info: PasteInfo, _ mark: CopyMark?, _ preview: CopyPreview?,
                          done: ((Int) -> Void)? = nil) {
         preview?.origin = strv(writing?.meta["origin"])
+        let local = engine?.appleLocal(writing?.meta ?? [:]) ?? false, tag = strv(writing?.meta["id"])
         DispatchQueue.main.async {
             MainWatch.shared.doing("clipboard write"); defer { MainWatch.shared.done() }
+            var items = items
+            // December 2026: the copy carries its id as a type of its own, so that a machine another system's sync takes
+            // it to can tell which copy it is without fetching it (PROTOCOL.md section 9a)
+            if !tag.isEmpty && !items.isEmpty { items[0][NSPasteboard.PasteboardType(ClipboardWatcher.tagPrefix + tag)] = { Data(tag.utf8) } }
             if let m = mark { self.incoming = (m, preview, Date()) }
             // the user copied something we haven't read yet: theirs wins (done gets -1: nothing of ours to clear later)
             if self.pb.changeCount != self.last || items.isEmpty {
@@ -767,7 +800,7 @@ final class ClipboardWatcher: ClipboardWriter {
                 src.data[ObjectIdentifier(it)] = types
                 return it
             }
-            self.pb.clearContents()
+            self.emptyFor(local)
             self.pb.writeObjects(objs)
             self.last = self.pb.changeCount
             self.ours = self.last
@@ -818,7 +851,7 @@ final class ClipboardWatcher: ClipboardWriter {
                 FileManager.default.fileExists(atPath: u.path, isDirectory: &isDir)
                 return NSURL(fileURLWithPath: u.path, isDirectory: isDir.boolValue)
             }
-            self.pb.clearContents()
+            self.emptyFor(self.engine?.appleLocal(p.meta) ?? false)
             self.pb.writeObjects(urls)
             self.last = self.pb.changeCount
             self.ours = self.last

@@ -60,7 +60,16 @@ SUMMARY_KEYS = ("chars", "words", "lines", "mime", "width", "height", "total")
 
 
 
-REPEAT_SECONDS = 30       # the same content arriving again this soon is not written again (PROTOCOL.md)
+REPEAT_SECONDS = 30       # (before December 2026: the same content arriving again this soon was not written again)
+# December 2026, PROTOCOL.md section 9a: one copy goes round once, whatever else syncs the clipboards.
+SAME_SECONDS = 120        # a change that is the group's newest copy again isn't sent, this long after it was last seen
+LOOSE_SECONDS = 10        # after a picture was written here, the same picture in other bytes counts as that copy
+SEEN_MAX, SEEN_SECONDS = 50, 86400      # marks of the last copies, kept in memory only
+AGAIN_GAP, AGAIN_MAX = 5.0, 3           # "that copy, again": at most this often, and this many times in SAME_SECONDS
+BURST_SENT, BURST_SENT_SECS, BURST_PAUSE = 5, 3.0, 30.0     # the breaker: copies made here by themselves
+BURST_RECV, BURST_RECV_SECS, BURST_HOLD = 5, 2.0, 1.0        # ... and copies arriving from one machine
+STALE_SECONDS = 1.5       # a copy replaced this lately that turns up again was carried here late by another system
+SPEAK_STEP = 0.3          # a Mac that isn't first waits this long per place before passing on a copy Apple brought
 
 
 def ble_grade(ping_ms):
@@ -312,6 +321,20 @@ class Engine:
         self.ble_testing = 0          # Bluetooth speed tests running here: no dialing unknown devices meanwhile
         self.applied = (0, "")        # (ctr, origin) of the newest copy applied or sent
         self._wrote = {}              # sha256 hex -> time we wrote it to the clipboard
+        self._seen = {}               # December 2026: mark -> when (ms), of the last copies; memory only
+        self._member_since = {}       # member -> when it joined while this machine ran (ms); it gets no marks from before
+        self._replaced = {}           # mark -> when a copy stopped being the newest, for a moment
+        self._ids = {}                # the ids of the last copies -> when
+        self.my_os = MY_OS
+        self._seen_remote = {}        # keyed marks other members told of -> when heard
+        self._again = {}              # copy id -> times "again" was said for it
+        self._auto_sent = []          # times of copies made here by themselves (the breaker)
+        self.paused_itself = 0.0      # ... until when sending by itself is stopped
+        self._recv_times = {}         # origin -> times of copies written from it (the breaker)
+        self._held = None             # a copy held back by the breaker: (key, meta, data)
+        self._offer_held = None       # ... and one made here that waits to be sent
+        self.apple_shares = False     # December 2026: every Mac gets a copy directly; Apple's clipboard isn't counted on
+        self._other_here = False      # the clipboard here holds something that was not sent (a secret, while paused)
         self.last_copy = None         # summary for the idle hover
         self.ble_rate = {}            # peer_id -> bytes/s
         self._probes = {}             # probe id -> threading.Event, for the ping
@@ -528,6 +551,7 @@ class Engine:
                 except Exception:
                     continue
                 g["members"][e["id"]] = {k: e.get(k) for k in ("id", "sign_pub", "agree_pub", "name", "platform", "added")}
+                self._member_since.setdefault(e["id"], now_ms())
                 changed = True
             for mid, ts in msg.get("removed", {}).items():
                 if mid not in g["removed"]:
@@ -1044,6 +1068,7 @@ class Engine:
         got = hs.approve(b, timeout)
         if timeout > 10 and not got:
             return False
+        self._member_since.setdefault(hs.peer["id"], now_ms())
         self._log(what="member added", src=pipe.kind, note=hs.peer["name"])
         self._broadcast_members()
         self._group_changed()
@@ -1218,8 +1243,9 @@ class Engine:
         try:
             s.send_json(self._bundle())
             s.send_json({"t": "hello", "ctr": self.applied[0], "origin": self.applied[1], "port": self.listen_port,
-                         "os": MY_OS})
+                         "os": self.my_os})
             s.send_json(self.my_where())
+            self._send_seen(s)
             if self.apple_pairs:
                 s.send_json({"t": "apple_pairs", "pairs": self.apple_pairs})
             if s.kind == "bluetooth":
@@ -1637,7 +1663,7 @@ class Engine:
         if t == "members":
             self._merge_members(m, from_id=s.peer_id)
         elif t == "hello":
-            if m.get("os") in ("mac", "windows", "linux"):
+            if m.get("os") in ("mac", "windows", "linux", "ios", "android"):
                 self.peer_os[s.peer_id] = m["os"]
             with self.lock:
                 drop = s.kind == "bluetooth" and s.initiator and self._pc_pair(s.peer_id) and self._network_up(s.peer_id, time.time())
@@ -1685,6 +1711,8 @@ class Engine:
             if size > limit or not ok_kind:
                 s.send_json({"t": "cancel", "id": m["id"]})
                 return
+            if self._have_it(s, m):
+                return
             with self.lock:
                 cur = self._recv.get(m["id"])
             # The same copy offered by a second member while it still arrives from the first (catch-up from two
@@ -1706,7 +1734,7 @@ class Engine:
             if self._recv_from(m["id"], s):
                 self._fail_recv(m["id"], "cancelled", state="cancelled")
             tr = self.transfers.get(m["id"])
-            if tr and tr.direction == "send" and s.peer_id in tr.peers:
+            if tr and tr.direction == "send" and s.peer_id in tr.peers and tr.peers[s.peer_id]["state"] != "have":
                 tr.peers[s.peer_id]["state"] = "cancelled"
         elif t == "where":
             self._got_where(s.peer_id, m)
@@ -1732,6 +1760,12 @@ class Engine:
             tr = self.transfers.get(m["id"])
             if tr and s.peer_id in tr.peers:
                 tr.peers[s.peer_id]["acked"] = True
+                if m.get("what") == "dropped as repeat":     # it had this copy already: nothing more to send it
+                    tr.peers[s.peer_id]["state"] = "have"
+        elif t == "again":
+            self._got_again(s, m)
+        elif t == "seen":
+            self._got_seen(s, m)
         elif t == "speed":
             h, size = str(m.get("id", "")), max(0, min(int(m.get("size", 0) or 0), SPEED_MAX))
             piece = max(512, min(int(m.get("piece", 2048) or 2048), 256 * 1024))
@@ -1869,28 +1903,30 @@ class Engine:
         """Applies a complete, verified copy from another member. Returns what was done."""
         key = (int(meta["ctr"]), str(meta["origin"]))
         sha = meta["sha256"]
-        learn = None
+        learn, again, hold = None, False, False
         with self.lock:
             if not self._beats_applied(meta):
                 what = "dropped as echo" if self.latest and self.latest["meta"]["sha256"] == sha else "dropped as old"
             elif abs(now_ms() - int(meta.get("ts", 0))) > self.keep_seconds() * 1000:
                 what = "dropped as old"
-            elif (self.latest and self.latest["meta"]["origin"] != meta["origin"]
-                  and (self.latest["meta"]["sha256"] == sha or (_text_key(meta) and _text_key(meta) == _text_key(self.latest["meta"])))
-                  and time.time() - self.latest["at"] < REPEAT_SECONDS):
-                # The same content from a different machine within moments: Apple's Universal Clipboard put it on
-                # another Mac, whose ClipBridge sent it on as a new copy. It's already on the clipboard here, so it
-                # isn't written again. (The same text copied again on purpose comes from the same machine: it goes.)
+            elif self.latest and not self._other_here and self._same_counts() and self.latest["marks"] & set(copy_marks(meta, data)):
+                # December 2026 (section 9a): the same copy again, from any machine and however much later. It is
+                # still this machine's newest, so nothing is written, shown or announced; it takes the new number.
                 what = "dropped as repeat"
-                if self.latest.get("source") == "apple remote" and self._os_of(meta["origin"]) == "mac":
-                    learn = (meta["origin"], time.time() - self.latest["at"])
+                lat = self.latest
+                if (lat.get("source") == "apple remote" and self._os_of(meta["origin"]) == "mac"
+                        and lat["meta"]["origin"] != meta["origin"] and time.time() - lat["at"] < REPEAT_SECONDS):
+                    learn = (meta["origin"], time.time() - lat["at"])
                 self.applied = key
                 self._bump_ctr(key[0])
+                if lat["meta"]["sha256"] == sha:        # the very same bytes: it is that copy now, made again
+                    lat["meta"], lat["at"], lat["seen"] = meta, time.time(), time.time()
+                    again = True
             else:
                 what = "applied"
                 self.applied = key
                 self._bump_ctr(key[0])
-                self.latest = {"meta": meta, "data": data, "at": time.time()}
+                self._set_latest(meta, data, wrote=True)
                 self._wrote[sha] = time.time()
                 for k in _echo_keys(meta, data) + [sha]:
                     self._wrote[k] = time.time()
@@ -1898,15 +1934,19 @@ class Engine:
                 self._expects.pop(str(meta.get("id")), None)
         if learn:                                   # Apple's clipboard brought it here before ClipBridge did
             self._pair_seen(learn[0], self.me["id"], learn[1])
+        if again and hasattr(self.clip, "again"):
+            self.clip.again()
         if what == "applied" and not self.watch_only:
             with self._write_lock:
                 with self.lock:
                     current, pending = self.applied == key, self._local_pending > 0
                     if current and pending:
                         self._deferred = (key, meta, data)
+                    elif current:
+                        hold = self._burst(key, meta, data)
                 if not current:
                     what = "dropped as old"         # a newer copy was applied while this one waited
-                elif not pending:
+                elif not pending and not hold:
                     self._write(meta, data)
                 # else: a copy just made on this machine is being taken in; it decides (see _finish_local)
             if what == "applied":
@@ -1957,20 +1997,258 @@ class Engine:
                 if ok:
                     self._write(d[1], d[2])
 
+    # --- December 2026: one copy goes round once (PROTOCOL.md section 9a)
+    def _keyed(self, mark):
+        """A mark made with the group's secret: outside the group it means nothing and can't be tested against guesses."""
+        return C.hmac256(self.group_secret() or b"no group", mark.encode("utf-8")).hex()[:32]
+
+    def _same_counts(self):
+        """A computer sees when its clipboard changes; a phone doesn't, so there the same copy again counts for 2 minutes only."""
+        return self.my_os not in ("ios", "android") or time.time() - self.latest["seen"] < SAME_SECONDS
+
+    def _set_latest(self, meta, data, source=None, look=None, wrote=False):
+        """This is the newest copy now. Lock held."""
+        now = time.time()
+        if look is None and meta.get("kind") == "image" and hasattr(self.clip, "look"):
+            try:
+                look = self.clip.look(data, meta.get("mime"))
+            except Exception:
+                look = None
+        marks = set(copy_marks(meta, data))
+        if self.latest:
+            for m in self.latest["marks"] - marks:
+                self._replaced[m] = now
+            self._replaced = {m: t for m, t in self._replaced.items() if now - t < LOOSE_SECONDS}
+        self.latest = {"meta": meta, "data": data, "at": now, "seen": now, "source": source, "marks": marks,
+                       "loose": set(_echo_keys(meta, data)), "look": look, "wrote": now if wrote else 0}
+        self._other_here = False
+        self._ids[str(meta.get("id"))] = now
+        if len(self._ids) > SEEN_MAX:
+            del self._ids[min(self._ids, key=self._ids.get)]
+        for m in marks:
+            self._seen[m] = int(meta.get("ts", now_ms()))
+        if len(self._seen) > SEEN_MAX * 3:
+            for m, _ in sorted(self._seen.items(), key=lambda kv: kv[1])[:len(self._seen) - SEEN_MAX * 3]:
+                del self._seen[m]
+
+    def _same(self, lat, meta, data, look, loose):
+        """Whether this content is the copy `lat`. Exact marks always count; the looser ones (a picture's size and
+        look, files' names) only where another system may have changed the bytes."""
+        if lat["marks"] & set(copy_marks(meta, data)):
+            return True
+        kind, was = meta.get("kind"), lat["meta"].get("kind")
+        if not loose or not (kind == was or {kind, was} <= {"files", "offer"}):
+            return False
+        if meta.get("kind") == "image":
+            if _image_key(meta) != _image_key(lat["meta"]) or not int(meta.get("width", 0) or 0):
+                return False
+            return look is None or lat.get("look") is None or looks_alike(look, lat["look"])
+        return any(k.startswith("fname:") and k in lat["loose"] for k in _echo_keys(meta, data))
+
+    def same_as_newest(self, meta, data, look=None):
+        """For a shell that asks before sending (the phones): whether this is the group's newest copy already."""
+        with self.lock:
+            return bool(self.latest) and self._same(self.latest, meta, data, look, True)
+
+    def _not_new(self, meta, data, look, source, auto):
+        """Why a clipboard change isn't a new copy, or None when it is one."""
+        now = time.time()
+        again = None
+        with self.lock:
+            lat = self.latest
+            if lat and now - lat["seen"] < SAME_SECONDS:
+                loose = source != "this machine" or auto or now - lat["wrote"] < LOOSE_SECONDS
+                if self._same(lat, meta, data, look, loose):
+                    lat["seen"] = now
+                    if lat["meta"]["origin"] == self.me["id"] and source == "this machine" and not auto:
+                        ts = [t for t in self._again.get(lat["meta"]["id"], []) if now - t < SAME_SECONDS]
+                        if len(ts) < AGAIN_MAX and now - max(ts + [lat["at"]]) >= AGAIN_GAP:
+                            self._again = {lat["meta"]["id"]: ts + [now]}
+                            lat["at"] = now
+                            lat["meta"]["ts"] = now_ms()
+                            again = dict(t="again", id=lat["meta"]["id"], ts=lat["meta"]["ts"])
+                    why = "the newest copy again"
+                else:
+                    why = None
+            else:
+                why = None
+            # another system's sync delivered a copy that was replaced a moment ago, late
+            stale = STALE_SECONDS if source == "this machine" and not auto else LOOSE_SECONDS
+            if why is None and any(now - self._replaced.get(m, 0) < stale for m in copy_marks(meta, data)):
+                why = "an earlier copy coming round"
+            if why is None and auto:
+                for m in copy_marks(meta, data):
+                    if now_ms() - self._seen.get(m, 0) < SEEN_SECONDS * 1000 or \
+                            now - self._seen_remote.get(self._keyed(m), 0) < SEEN_SECONDS:
+                        why = "an earlier copy coming round"
+        if again:
+            for m in self.members():
+                path = self.route(m["id"])
+                s = self.session_for(m["id"], path) if path else None
+                if s:
+                    self._send_quiet(s, again)
+            if hasattr(self.clip, "again"):
+                self.clip.again()
+        return why
+
+    def _breaker(self, now):
+        """Copies made here by themselves, too many too fast: for a while they go out at most one a second, the
+        newest one each time. Returns whether this one must wait."""
+        note = None
+        with self.lock:
+            self._auto_sent = [t for t in self._auto_sent if now - t < BURST_SENT_SECS]
+            if now >= self.paused_itself and len(self._auto_sent) >= BURST_SENT:
+                self.paused_itself = now + BURST_PAUSE
+                note = (f"ClipBridge slowed itself for {int(BURST_PAUSE)} s: the clipboard here changed "
+                        f"{BURST_SENT + 1} times in {int(BURST_SENT_SECS)} seconds")
+            wait = now < self.paused_itself and bool(self._auto_sent) and now - self._auto_sent[-1] < BURST_HOLD
+            if not wait:
+                self._auto_sent.append(now)
+        if note:
+            self._log(what="slowed", note=note)
+            self.ui.state_changed()
+        return wait
+
+    def slowed_itself(self):
+        """For the hover: whether the breaker is on now."""
+        return time.time() < self.paused_itself
+
+    def resume_itself(self):
+        with self.lock:
+            self.paused_itself, self._auto_sent = 0.0, []
+        self.ui.state_changed()
+
+    def _hold_offer(self, args):
+        """A copy the breaker made wait: only the newest waiting one goes, after a moment."""
+        with self.lock:
+            first = self._offer_held is None
+            self._offer_held = args
+        if not first:
+            return
+
+        def later():
+            time.sleep(BURST_HOLD)
+            with self.lock:
+                a, self._offer_held = self._offer_held, None
+            if a:
+                self.local_change_started()
+                self._offer(*a, held=True)
+        threading.Thread(target=later, daemon=True).start()
+
+    def _burst(self, key, meta, data):
+        """Too many copies from one machine in a moment: they are held, and only the last one is written. Lock held."""
+        now, o = time.time(), key[1]
+        ts = [t for t in self._recv_times.get(o, []) if now - t < BURST_RECV_SECS] + [now]
+        self._recv_times[o] = ts
+        if len(ts) <= BURST_RECV:
+            return False
+        first = self._held is None
+        self._held = (key, meta, data)
+        if first:
+            self._log(what="held", peer=o, note=f"more than {BURST_RECV} copies in {int(BURST_RECV_SECS)} s: only the last one is written")
+
+            def later():
+                time.sleep(BURST_HOLD)
+                with self._write_lock:
+                    with self.lock:
+                        h, self._held = self._held, None
+                        ok = h is not None and self.applied == h[0] and self._local_pending == 0
+                    if ok:
+                        self._write(h[1], h[2])
+            threading.Thread(target=later, daemon=True).start()
+        return True
+
+    def _mac_place(self):
+        """This Mac's place among the Macs linked now, in a fixed order (by id): 0 speaks first."""
+        macs = sorted([m["id"] for m in self.members() if self._os_of(m["id"]) == "mac" and self.route(m["id"])] + [self.me["id"]])
+        return macs.index(self.me["id"])
+
+    def apple_local(self, meta):
+        """On an Apple device, whether a copy from the group goes on the clipboard for this device only, so Apple's own
+        clipboard doesn't carry it on (section 9a). An iPhone or iPad: always. A Mac: when the copy was made on an Apple
+        device (Apple has it already), when another Mac is the one that hands copies to Apple, or when that is switched
+        off. One Mac, the first linked one in a fixed order, hands on copies from the other systems, so that an iPhone
+        whose ClipBridge isn't open still gets them."""
+        if self.my_os != "mac":
+            return self.my_os == "ios"
+        if self.store.get("apple_pass") is False or self._os_of(str(meta.get("origin"))) in ("mac", "ios"):
+            return True
+        return self._mac_place() != 0
+
+    def clipboard_tagged(self, copy_id):
+        """The watcher found ClipBridge's own tag on a clipboard change it didn't make (another system's sync carried
+        it here): True when it is a copy this group already has, and then there is nothing more to do."""
+        with self.lock:
+            known = copy_id in self._ids
+            if known and self.latest and self.latest["meta"].get("id") == copy_id:
+                self.latest["seen"] = time.time()
+        if known:
+            self._finish_local()
+            self._log(what="the same copy again, not sent", note="it carries this group's tag")
+        return known
+
+    def _have_it(self, s, m):
+        """A copy is announced whose bytes are this machine's newest copy already: it says so, and the body isn't sent."""
+        with self.lock:
+            lat = self.latest
+            if not (lat and not self._other_here and self._same_counts() and lat["meta"].get("sha256") == m.get("sha256") and self._beats_applied(m)
+                    and abs(now_ms() - int(m.get("ts", 0))) <= self.keep_seconds() * 1000):
+                return False
+            self.applied = (int(m["ctr"]), str(m["origin"]))
+            self._bump_ctr(self.applied[0])
+            lat["meta"], lat["at"], lat["seen"] = {k: v for k, v in m.items() if k != "t"}, time.time(), time.time()
+        self._send_quiet(s, {"t": "ack", "id": m["id"], "what": "dropped as repeat", "ctr": self.applied[0]})
+        self._send_quiet(s, {"t": "cancel", "id": m["id"]})
+        self._log(what="dropped as repeat", src=s.kind, peer=s.peer_id, size=int(m.get("size", 0)), sha=str(m.get("sha256"))[:12],
+                  ctr=int(m["ctr"]), kind=m.get("kind"), note="have it: not sent again")
+        if hasattr(self.clip, "again"):
+            self.clip.again()
+        return True
+
+    def _got_again(self, s, m):
+        """The machine that made the newest copy copied the same thing again: its 2 minutes start afresh here."""
+        with self.lock:
+            lat = self.latest
+            if not lat or lat["meta"].get("id") != m.get("id") or lat["meta"].get("origin") != s.peer_id:
+                return
+            lat["meta"]["ts"], lat["at"], lat["seen"] = now_ms(), time.time(), time.time()
+        self._log(what="again", peer=s.peer_id, note="the same copy was made again: its time starts afresh")
+        if hasattr(self.clip, "again"):
+            self.clip.again()
+
+    def _send_seen(self, s):
+        """The marks of the last copies, for a member that was away: only copies made since it joined."""
+        with self.lock:
+            since = self._member_since.get(s.peer_id, 0)
+            marks = [self._keyed(k) for k, ts in self._seen.items() if ts > since and now_ms() - ts < SEEN_SECONDS * 1000]
+        if marks:
+            s.send_json({"t": "seen", "marks": marks[:SEEN_MAX * 3]})
+
+    def _got_seen(self, s, m):
+        now = time.time()
+        with self.lock:
+            for k in (m.get("marks") or [])[:SEEN_MAX * 3]:
+                if isinstance(k, str) and len(k) <= 64:
+                    self._seen_remote[k] = now
+            if len(self._seen_remote) > 1000:
+                for k, _ in sorted(self._seen_remote.items(), key=lambda kv: kv[1])[:500]:
+                    del self._seen_remote[k]
+
     def _bump_ctr(self, seen):
         g = self.group
         if g and seen > g.get("ctr", 0):
             g["ctr"] = seen
             self.store.set("group", g)
 
-    def clipboard_changed(self, text, secret=False, source="this machine", counter=None):
-        """Called by the shell's clipboard watcher for every text change it sees."""
+    def clipboard_changed(self, text, secret=False, source="this machine", counter=None, **how):
+        """Called by the shell's clipboard watcher for every text change it sees. `how`: look, force, auto (see _offer)."""
         if text is None:
+            self._other_here = True         # something is on the clipboard here that ClipBridge doesn't carry
             return self._finish_local()
-        self._offer("text", text.encode("utf-8"), C.text_summary(text), secret, source, counter,
+        self._offer("text", text.encode("utf-8"), C.text_summary(text), secret, source, counter, **how,
                     content=text if self.show_content and not secret else None)
 
-    def clipboard_image(self, data, mime, width, height, source="this machine", counter=None):
+    def clipboard_image(self, data, mime, width, height, source="this machine", counter=None, **how):
         """Called by the shell's clipboard watcher for a change that holds a picture and no text. December 2026: a
         picture over PICTURE_PUSH goes as a file instead, sent when pasted (clipboard_pictures)."""
         if mime not in IMAGE_MIMES or not data:
@@ -1978,7 +2256,7 @@ class Engine:
             return self._log(what="seen", src=source, note=f"picture in a format not sent ({mime})")
         if len(data) > PICTURE_PUSH:
             return self.clipboard_pictures([(data, mime)], source, counter)
-        self._offer("image", data, {"mime": mime, "width": int(width), "height": int(height)}, False, source, counter)
+        self._offer("image", data, {"mime": mime, "width": int(width), "height": int(height)}, False, source, counter, **how)
 
     def copied_dir(self):
         """Where pictures copied here are kept as files while they are offered: beside the store, one folder per copy."""
@@ -2038,17 +2316,17 @@ class Engine:
         v = self.store.get("paste_notice")
         return v if v in ("every", "slow", "off") else "every"
 
-    def clipboard_rich(self, text, html=None, rtf=None, secret=False, source="this machine", counter=None):
+    def clipboard_rich(self, text, html=None, rtf=None, secret=False, source="this machine", counter=None, **how):
         """0.4.15: a text copy that also has formatting (HTML and/or RTF, as bytes). Formatting that is too big,
         or switched off, is left out and the copy goes as plain text."""
         if text is None:
             return self._finish_local()
         extra = len(html or b"") + len(rtf or b"")
         if secret or extra == 0 or extra > RICH_MAX or self.plain_only():
-            return self.clipboard_changed(text, secret, source, counter)
+            return self.clipboard_changed(text, secret, source, counter, **how)
         summary = dict(C.text_summary(text), tsha=hashlib.sha256(text.encode("utf-8")).hexdigest())
         self._offer("rich", pack_rich(text, html, rtf), summary, False, source, counter,
-                    content=text if self.show_content else None)
+                    content=text if self.show_content else None, **how)
 
     @staticmethod
     def walk_paths(paths):
@@ -2095,7 +2373,7 @@ class Engine:
         note = f"{skipped} {'item' if skipped == 1 else 'items'} left out (links or unreadable)" if skipped else None
         return files, dirs, note
 
-    def clipboard_paths(self, paths, source="this machine", counter=None, eager_max=EAGER_FILES):
+    def clipboard_paths(self, paths, source="this machine", counter=None, eager_max=EAGER_FILES, **how):
         """0.4.15: called by the shell's clipboard watcher for a copy of files and folders on disk. A small copy is
         sent at once; a bigger one is offered, and sent to a machine when it is pasted there."""
         files, dirs, note = self.walk_paths(paths)
@@ -2114,7 +2392,7 @@ class Engine:
             if note:
                 self._log(what="note", src=source, note=note)
             return self._offer("files", pack_files(loaded, dirs), {"count": len(loaded), "lines": len(loaded)},
-                               False, source, counter)
+                               False, source, counter, **how)
         if not self.unlimited_files() and (total > OFFER_MAX or len(files) > OFFER_FILE_COUNT):
             self._finish_local()
             return self._log(what="seen", src=source, size=total, files=len(files), clip_counter=counter,
@@ -2129,9 +2407,9 @@ class Engine:
                                         "at": time.time(), "last": 0.0, "total": total}
             self._prune_offers()
         self._offer("offer", man, {"count": len(files), "lines": len(files), "total": total}, False, source, counter,
-                    after=keep)
+                    after=keep, **how)
 
-    def clipboard_files(self, files, source="this machine", counter=None, note=None):
+    def clipboard_files(self, files, source="this machine", counter=None, note=None, **how):
         """0.4.14: called by the shell's clipboard watcher for a copy of files: [(name, data, mtime_ms)]."""
         total = sum(len(d) for _, d, _ in files)
         if not files or total > self.network_limit():
@@ -2140,9 +2418,12 @@ class Engine:
                 "no files to send" if not files else f"files too big: {human(total)}, more than the largest copy on the network"))
         if note:
             self._log(what="note", src=source, note=note)
-        self._offer("files", pack_files(files), {"count": len(files), "lines": len(files)}, False, source, counter)
+        self._offer("files", pack_files(files), {"count": len(files), "lines": len(files)}, False, source, counter, **how)
 
-    def _offer(self, kind, data, summary, secret, source, counter, content=None, after=None):
+    def _offer(self, kind, data, summary, secret, source, counter, content=None, after=None, look=None, force=False,
+               auto=False, held=False):
+        """`look`: a picture's small grey version, when the shell can make one. `force`: a person pressed a button to
+        send this, so it goes even when it is the newest copy again. `auto`: a phone found it on its clipboard."""
         self.nudge("a copy")
         sha = hashlib.sha256(data).hexdigest()
         base = dict(src=source, kind=kind, size=len(data), sha=sha[:12], clip_counter=counter, content=content)
@@ -2167,15 +2448,35 @@ class Engine:
                 self._apple_brought([sha] + _echo_keys(dict(summary, kind=kind, sha256=sha), data))
             return self._log(what="dropped as echo", **base)
         if secret:
+            self._other_here = True
             self._finish_local()
             return self._log(what="skipped as secret", **dict(base, sha=None))
         if not data or self.watch_only or not self.group or self.store.get("paused") or not self.store.get("enabled"):
+            self._other_here = bool(data)
             self._finish_local()
             return self._log(what="seen", **base) if data else None
+        meta0 = dict(summary, kind=kind, sha256=sha)
+        if not force:
+            why = self._not_new(meta0, data, look, source, auto)
+            if why is None and source == "apple remote":
+                # Apple's clipboard brought this to every Mac at once: the first in a fixed order passes it on, the
+                # others wait their turn and stand down when it arrives from that one.
+                place = self._mac_place()
+                if place > 0:
+                    time.sleep(place * SPEAK_STEP)
+                    why = self._not_new(meta0, data, look, source, auto)
+            if why:
+                self._finish_local()
+                return self._log(what="the same copy again, not sent", note=why, **base)
+            if not held and self._breaker(now):
+                self._finish_local()
+                self._hold_offer((kind, data, summary, secret, source, counter, content, after, look, force, auto))
+                return self._log(what="held", note="the clipboard here keeps changing: the newest copy goes in a moment", **base)
         with self.lock:
             # A new copy made here: newer than anything applied so far, so a waiting incoming write is dropped.
             self._local_pending = max(0, self._local_pending - 1)
             self._deferred = None
+            self._offer_held = None         # anything the breaker made wait is older than this
             g = self.group
             ctr = max(g.get("ctr", 0), self.applied[0]) + 1
             g["ctr"] = ctr
@@ -2183,7 +2484,7 @@ class Engine:
             meta = dict(summary, id=os.urandom(8).hex(), ctr=ctr, origin=self.me["id"], kind=kind,
                         size=len(data), sha256=sha, ts=now_ms())
             self.applied = (ctr, self.me["id"])
-            self.latest = {"meta": meta, "data": data, "at": now, "source": source}
+            self._set_latest(meta, data, source=source, look=look)
             for k in _echo_keys(meta, data):
                 self._wrote[k] = now
             if after:
@@ -2260,7 +2561,7 @@ class Engine:
                 th.join()
             tr.finished = time.time()
             states = {p["state"] for p in tr.peers.values()}
-            tr.state = "cancelled" if tr.cancelled else ("done" if "done" in states else "failed")
+            tr.state = "cancelled" if tr.cancelled else ("done" if states & {"done", "have"} else "failed")
             tr.sample()
             self.ui.transfer(tr)
             dur = tr.finished - tr.started
@@ -2283,6 +2584,8 @@ class Engine:
             step = CHUNK.get(s.kind, 2048)
             tid = bytes.fromhex(meta["id"])
             for i in range(0, len(data), step):
+                if peer and peer["state"] == "have":
+                    return
                 if tr and (tr.cancelled or peer["state"] == "cancelled"):
                     s.send_json({"t": "cancel", "id": meta["id"]})
                     peer["state"] = "cancelled"
@@ -2293,7 +2596,7 @@ class Engine:
                     tr.sample()
                     self.ui.transfer(tr)
             s.send_json({"t": "end", "id": meta["id"]})
-            if peer:
+            if peer and peer["state"] != "have":
                 peer["done"], peer["state"] = len(data), "done"
             dt = time.time() - t0
             if s.kind == "bluetooth" and len(data) >= 8192 and dt > 0:
@@ -2364,7 +2667,7 @@ class Engine:
         """Which Macs get this copy from Apple's clipboard instead: {mid: the Mac it comes from}. Macs that Apple has
         been seen linking lately form a set; one Mac in each set gets the copy (this machine when it is one of them,
         else the one with the best connection) and the rest get a short note to expect it."""
-        if meta.get("kind") not in APPLE_KINDS:
+        if meta.get("kind") not in APPLE_KINDS or not self.apple_shares:
             return {}
         me = self.me["id"]
         macs = [m["id"] for m in self.members() if self._os_of(m["id"]) == "mac" and self.route(m["id"])]
@@ -3097,6 +3400,8 @@ class Engine:
         line = {"time": time.strftime("%Y-%m-%dT%H:%M:%S") + f".{int(time.time() * 1000) % 1000:03d}",
                 "machine": self.me["name"]}
         line.update({k: v for k, v in kw.items() if v is not None})
+        if line.get("sha"):                 # never the plain fingerprint: a short text could be guessed from it
+            line["sha"] = self._keyed("log:" + str(line["sha"]))[:12]
         if "peer" in line:
             line["peer_name"] = self.name_of(line["peer"])
         self.log_lines.append(line)
@@ -3109,6 +3414,38 @@ class Engine:
             except OSError:
                 pass
         self.ui.log(line)
+
+
+def norm_text(t):
+    """Text as it is compared: line endings alike, and none at the ends."""
+    return t.replace("\r\n", "\n").replace("\r", "\n").strip("\n")
+
+
+def copy_marks(meta, data):
+    """The exact marks of a copy (PROTOCOL.md section 9a): two copies with one in common are the same copy."""
+    kind, marks, text = meta.get("kind"), ["sha:" + str(meta.get("sha256"))], None
+    if kind == "text":
+        text = data.decode("utf-8", "replace")
+    elif kind == "rich":
+        u = unpack_rich(data)
+        text = u["text"] if u else None
+    if text is not None:
+        marks.append("txt:" + hashlib.sha256(norm_text(text).encode("utf-8")).hexdigest())
+    man = None
+    if kind == "offer":
+        man = parse_manifest(data)
+    elif kind == "files":
+        u = unpack_bundle(data)
+        man = ([(n, len(d), t) for n, d, t in u[0]], u[1]) if u else None
+    if man:
+        lines = sorted([f"{n}\t{size}" for n, size, _ in man[0]] + [f"{d}\t/" for d in man[1]])
+        marks.append("fls:" + hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest())
+    return marks
+
+
+def looks_alike(a, b):
+    """Two small grey versions of a picture (16 by 16, one byte each) that differ no more than re-encoding does."""
+    return len(a) == len(b) and len(a) > 0 and sum(abs(x - y) for x, y in zip(a, b)) < 3 * len(a)
 
 
 def _text_key(meta):
