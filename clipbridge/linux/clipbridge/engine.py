@@ -331,6 +331,7 @@ class Engine:
         self._auto_sent = []          # times of copies made here by themselves (the breaker)
         self.paused_itself = 0.0      # ... until when sending by itself is stopped
         self._recv_times = {}         # origin -> times of copies written from it (the breaker)
+        self._also = set()            # earlier numbers of the newest copy: the same copy came again before it was written
         self._held = None             # a copy held back by the breaker: (key, meta, data)
         self._offer_held = None       # ... and one made here that waits to be sent
         self.apple_shares = False     # December 2026: every Mac gets a copy directly; Apple's clipboard isn't counted on
@@ -1909,7 +1910,8 @@ class Engine:
                 what = "dropped as echo" if self.latest and self.latest["meta"]["sha256"] == sha else "dropped as old"
             elif abs(now_ms() - int(meta.get("ts", 0))) > self.keep_seconds() * 1000:
                 what = "dropped as old"
-            elif self.latest and not self._other_here and self._same_counts() and self.latest["marks"] & set(copy_marks(meta, data)):
+            elif self.latest and not self._other_here and self._same_counts() and (
+                    self.latest["marks"] & set(copy_marks(meta, data)) or self._twin(meta, data)):
                 # December 2026 (section 9a): the same copy again, from any machine and however much later. It is
                 # still this machine's newest, so nothing is written, shown or announced; it takes the new number.
                 what = "dropped as repeat"
@@ -1917,6 +1919,7 @@ class Engine:
                 if (lat.get("source") == "apple remote" and self._os_of(meta["origin"]) == "mac"
                         and lat["meta"]["origin"] != meta["origin"] and time.time() - lat["at"] < REPEAT_SECONDS):
                     learn = (meta["origin"], time.time() - lat["at"])
+                self._also.add(self.applied)            # a write of it that still waits goes ahead under the new number
                 self.applied = key
                 self._bump_ctr(key[0])
                 if lat["meta"]["sha256"] == sha:        # the very same bytes: it is that copy now, made again
@@ -1939,7 +1942,7 @@ class Engine:
         if what == "applied" and not self.watch_only:
             with self._write_lock:
                 with self.lock:
-                    current, pending = self.applied == key, self._local_pending > 0
+                    current, pending = self._is_newest(key), self._local_pending > 0
                     if current and pending:
                         self._deferred = (key, meta, data)
                     elif current:
@@ -1996,7 +1999,7 @@ class Engine:
         if d:
             with self._write_lock:
                 with self.lock:
-                    ok = self.applied == d[0] and self._local_pending == 0
+                    ok = self._is_newest(d[0]) and self._local_pending == 0
                 if ok:
                     self._write(d[1], d[2])
 
@@ -2025,6 +2028,7 @@ class Engine:
         self.latest = {"meta": meta, "data": data, "at": now, "seen": now, "source": source, "marks": marks,
                        "loose": set(_echo_keys(meta, data)), "look": look, "wrote": now if wrote else 0}
         self._other_here = False
+        self._also = set()
         self._ids[str(meta.get("id"))] = now
         if len(self._ids) > SEEN_MAX:
             del self._ids[min(self._ids, key=self._ids.get)]
@@ -2051,6 +2055,26 @@ class Engine:
                 return not need_look
             return looks_alike(look, lat["look"])
         return any(k.startswith("fname:") and k in lat["loose"] for k in _echo_keys(meta, data))
+
+    def _is_newest(self, key):
+        """Whether the copy with this number is still the newest one: under that number, or under a later one that the
+        same copy took when it came again (so a write that waited is not lost). Lock held."""
+        return self.applied == key or key in self._also
+
+    def _twin(self, meta, data):
+        """0.5.4: a picture from another machine that is the newest picture in other bytes, within 10 s of it: two
+        machines were handed the same picture by another system (two Macs by Apple's clipboard) and both sent it.
+        Counts only when the size is the same and both small grey versions are there and alike. Lock held."""
+        lat = self.latest
+        if not (meta.get("kind") == "image" == lat["meta"].get("kind") and lat["meta"].get("origin") != meta.get("origin")
+                and time.time() - lat["at"] < LOOSE_SECONDS and lat.get("look") is not None
+                and int(meta.get("width", 0) or 0) and _image_key(meta) == _image_key(lat["meta"]) and hasattr(self.clip, "look")):
+            return False
+        try:
+            look = self.clip.look(data, meta.get("mime"))
+        except Exception:
+            return False
+        return look is not None and looks_alike(look, lat["look"])
 
     def same_as_newest(self, meta, data, look=None):
         """For a shell that asks before sending (the phones): whether this is the group's newest copy already."""
@@ -2162,7 +2186,7 @@ class Engine:
                 with self._write_lock:
                     with self.lock:
                         h, self._held = self._held, None
-                        ok = h is not None and self.applied == h[0] and self._local_pending == 0
+                        ok = h is not None and self._is_newest(h[0]) and self._local_pending == 0
                     if ok:
                         self._write(h[1], h[2])
             threading.Thread(target=later, daemon=True).start()
@@ -2204,6 +2228,7 @@ class Engine:
             if not (lat and not self._other_here and self._same_counts() and lat["meta"].get("sha256") == m.get("sha256") and self._beats_applied(m)
                     and abs(now_ms() - int(m.get("ts", 0))) <= self.keep_seconds() * 1000):
                 return False
+            self._also.add(self.applied)
             self.applied = (int(m["ctr"]), str(m["origin"]))
             self._bump_ctr(self.applied[0])
             lat["meta"], lat["at"], lat["seen"] = {k: v for k, v in m.items() if k != "t"}, time.time(), time.time()

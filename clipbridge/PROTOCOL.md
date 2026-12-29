@@ -469,6 +469,9 @@ bytes, so two screenshots of one window that differ by a word are two copies.
 2. When a `start` announces the exact bytes of the member's newest copy, the member takes the new `id`, `ctr`
    and `origin`, and answers `ack` with `dropped as repeat` and `cancel` at once: the body isn't sent. A sender
    counts that member as having the copy.
+3. A picture from another origin that arrives within 10 s of the member's newest picture, with the same pixel size
+   and a small grey version that is alike, is that copy in other bytes (two Macs were handed one picture by Apple's
+   clipboard and both sent it): `dropped as repeat`. Computers do this; a phone may.
 
 **Not feeding the other system.**
 - An iPhone or iPad writes a copy from the group for that device only (`UIPasteboard`'s local-only option).

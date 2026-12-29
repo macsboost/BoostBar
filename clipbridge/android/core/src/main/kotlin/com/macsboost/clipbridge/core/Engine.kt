@@ -157,6 +157,9 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
     private val recvTimes = HashMap<String, MutableList<Double>>()   // origin -> times of copies written from it (the breaker)
     private var held: Triple<Pair<Long, String>, JObj, ByteArray>? = null      // a copy the breaker holds back
     private var applied = Pair(0L, "")           // (ctr, origin) of the newest copy applied or sent
+    /** 0.5.4: earlier numbers of the newest copy: the same copy came again before it was written. Guarded by lock. */
+    private val also = HashSet<Pair<Long, String>>()
+    private fun isNewest(key: Pair<Long, String>) = synchronized(lock) { applied == key || key in also }
     private val wrote = HashMap<String, Double>()                       // marks of what was written here -> when
     private val speedIn = ConcurrentHashMap<String, LongArray>()        // another machine's sending test: got, size
     private val speedStop = ConcurrentHashMap.newKeySet<String>()
@@ -1469,12 +1472,14 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
             } else if (lat != null && Session.now() - lat.at < SAME_SECONDS && marks.any { it in latestMarks }) {
                 // December 2026 (section 9a): the same copy again, from any machine. A phone can't see whether its
                 // clipboard still holds it, so this counts for 2 minutes after the copy last came; nothing is written again.
+                also.add(applied)                    // a write of it that still waits goes ahead under the new number
                 applied = key
                 bumpCtr(key.first)
                 if (lat.meta.str("sha256") == sha) latest = Latest(meta, lat.data, Session.now(), lat.source)   // that copy, made again
                 "dropped as repeat"
             } else {
                 applied = key
+                also.clear()
                 bumpCtr(key.first)
                 latest = Latest(meta, data, Session.now(), null)
                 latestMarks = marks
@@ -1487,7 +1492,7 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
         var did = what
         if (what == "applied") {
             synchronized(writeLock) {
-                if (synchronized(lock) { applied } != key) did = "dropped as old"      // a newer copy got in first
+                if (!isNewest(key)) did = "dropped as old"      // a newer copy got in first
                 else if (!paused && file == null && meta.str("kind") != "files" && burst(key, meta, data)) { }     // held: only the last one is written
                 else if (!paused) try {
                     if (meta.str("kind") == "files") writeFilesCopy(meta, data, file)
@@ -1541,7 +1546,7 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
                 Thread.sleep((BURST_HOLD * 1000).toLong())
                 synchronized(writeLock) {
                     val h = synchronized(lock) { val x = held; held = null; x }
-                    if (h != null && synchronized(lock) { applied } == h.first && !paused) {
+                    if (h != null && isNewest(h.first) && !paused) {
                         try { write(h.second, h.third) } catch (x: Throwable) { }
                     }
                 }
@@ -1558,6 +1563,7 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
             val lat = latest
             if (lat != null && m.str("sha256").isNotEmpty() && lat.meta.str("sha256") == m.str("sha256") && beatsApplied(m) &&
                 Session.now() - lat.at < SAME_SECONDS && Math.abs(nowMs() - m.long("ts")) <= keepSeconds() * 1000) {
+                also.add(applied)
                 applied = Pair(m.long("ctr"), m.str("origin"))
                 bumpCtr(applied.first)
                 val meta = LinkedHashMap<String, Any?>(m)
@@ -1635,6 +1641,7 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
             meta["id"] = C.hex(C.randomBytes(8)); meta["ctr"] = ctr; meta["origin"] = myId; meta["kind"] = kind
             meta["size"] = data.size.toLong(); meta["sha256"] = sha; meta["ts"] = nowMs()
             applied = Pair(ctr, myId)
+            also.clear()
             latest = Latest(meta, data, now, source)
             latestMarks = copyMarks(meta, data)
             for (k in echoKeys(meta)) wrote[k] = now
