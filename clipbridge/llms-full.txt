@@ -752,7 +752,9 @@ same way the older one stays.
   carried each way.
 - A member that accepts a connection does not dial back the same member while that connection lives (the `port`
   in `hello`), so a pair of members keeps one connection per path instead of replacing it every few seconds.
-- Kinds: `text` (UTF-8) and `image` with `mime` `image/png` or `image/jpeg`, the bytes as copied. A receiver
+- Kinds: `text` (UTF-8) and `image` with `mime` `image/png`, `image/jpeg`, `image/gif` or (0.5.4) `image/heic`, the
+  bytes as copied. A HEIC photo is never converted: a member that can't open one puts it on its clipboard as a file
+  (`Photo.heic`); a member older than 0.5.4 refuses it. A receiver
   refuses any other kind or format with `cancel`. A machine that copies a picture in another format (TIFF, HEIC,
   a Windows bitmap) converts it to PNG, or to JPEG if the PNG would pass the 128 MB network limit. When a copy holds
   both text and a picture, the text is sent.

@@ -2202,7 +2202,7 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
         const val ONE_WAY_AFTER = 5.0
         const val DEAD_AFTER = 40.0
         const val STUCK_AFTER = 120.0
-        val IMAGE_MIMES = listOf("image/png", "image/jpeg", "image/gif")
+        val IMAGE_MIMES = listOf("image/png", "image/jpeg", "image/gif", "image/heic")       // HEIC since 0.5.4: sent as it is
 
         fun nowMs() = System.currentTimeMillis()
         const val ONE_FILE_MAX = 8L * 1024 * 1024               // a copy of one file is taken up to this size

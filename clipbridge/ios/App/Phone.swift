@@ -571,7 +571,7 @@ final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUser
             var item: [String: Any] = [:]
             switch clip {
             case .text(let s): item["public.utf8-plain-text"] = s
-            case .picture(let d, let mime, _, _): item[["image/png": "public.png", "image/gif": "com.compuserve.gif"][mime] ?? "public.jpeg"] = d
+            case .picture(let d, let mime, _, _): item[["image/png": "public.png", "image/gif": "com.compuserve.gif", "image/heic": "public.heic"][mime] ?? "public.jpeg"] = d
             case .files(let u): pb.setItems(PhoneFiles.items(u), options: only)
             default: return false
             }
@@ -599,7 +599,7 @@ final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUser
         }
         if case .nothing = got, strings { if let s = pb.string, !s.isEmpty { got = .text(s) } }
         if case .nothing = got, images {
-            for (t, m) in [("public.png", "image/png"), ("public.jpeg", "image/jpeg")] {
+            for (t, m) in [("public.heic", "image/heic"), ("public.png", "image/png"), ("public.jpeg", "image/jpeg")] {     // (HEIC as it is, since 0.5.4)
                 if let d = pb.data(forPasteboardType: t) { let (w, h) = Phone.pixels(d); got = .picture(d, mime: m, width: w, height: h); break }
             }
             if case .nothing = got, let i = pb.image { got = Phone.jpeg(i) }
@@ -643,6 +643,11 @@ final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUser
         if b.starts(with: [0x89, 0x50, 0x4E, 0x47]) { return .picture(d, mime: "image/png", width: w, height: h) }
         if b.starts(with: [0xFF, 0xD8]) { return .picture(d, mime: "image/jpeg", width: w, height: h) }
         if b.starts(with: [0x47, 0x49, 0x46]) { return .picture(d, mime: "image/gif", width: w, height: h) }
+        // December 2026 (0.5.4): a HEIC photo goes as it is ("ftyp" and a HEIF brand at the start)
+        if d.count > 12, w > 0, String(decoding: d.subdata(in: 4..<8), as: UTF8.self) == "ftyp",
+           ["heic", "heix", "hevc", "heim", "heis", "mif1", "msf1"].contains(String(decoding: d.subdata(in: 8..<12), as: UTF8.self)) {
+            return .picture(d, mime: "image/heic", width: w, height: h)
+        }
         return UIImage(data: d).map { jpeg($0) } ?? .nothing
     }
 

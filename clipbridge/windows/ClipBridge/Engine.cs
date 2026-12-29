@@ -47,7 +47,7 @@ namespace ClipBridge
 
     static class Kinds
     {
-        public static readonly string[] ImageMimes = { "image/png", "image/jpeg", "image/gif" };
+        public static readonly string[] ImageMimes = { "image/png", "image/jpeg", "image/gif", "image/heic" };    // HEIC since 0.5.4: sent as it is
         public static string ImageKey(long w, long h) => $"img:{w}x{h}";
 
         /// The same text with or without its formatting: a key from the plain text's hash.
@@ -1984,6 +1984,9 @@ namespace ClipBridge
             var k = meta.Str("kind");
             if (k == "text") Clip?.WriteText(Encoding.UTF8.GetString(data));
             else if (k == "files") Clip?.WriteFiles(data);
+            // 0.5.4: a HEIC photo arrives as it was taken. Windows' own picture code can't open one, so it pastes as a file.
+            else if (k == "image" && meta.Str("mime") == "image/heic")
+                Clip?.WriteFiles(FileBundle.PackFiles(new List<FileEntry> { new FileEntry { Name = "Photo.heic", Data = data, Mtime = T.NowMs() } }, new List<string>()));
             else if (k == "rich") { var u = FileBundle.UnpackRich(data); if (u != null) Clip?.WriteRich(u); }
             else if (k == "offer")
             {

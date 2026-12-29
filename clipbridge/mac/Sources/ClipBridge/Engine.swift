@@ -44,7 +44,7 @@ enum Limits {
     static func order(_ kind: String) -> Int { ["network": 0, "bluetooth": 1][kind] ?? 9 }
 }
 
-let imageMimes: Set<String> = ["image/png", "image/jpeg", "image/gif"]
+let imageMimes: Set<String> = ["image/png", "image/jpeg", "image/gif", "image/heic"]     // HEIC since 0.5.4: sent as it is
 
 /// One line for the hover and the log: what a copy was, never what it said.
 func describe(kind: String, size: Int, mime: String, s: [String: Int]) -> String {
@@ -60,7 +60,7 @@ func describe(kind: String, size: Int, mime: String, s: [String: Int]) -> String
         return "formatted text, \(human(Double(size))), \(s["chars"] ?? 0) characters, \(s["words"] ?? 0) words, \(s["lines"] ?? 0) lines"
     }
     if kind == "image" {
-        let fmt = ["image/png": "PNG", "image/jpeg": "JPEG", "image/gif": "GIF"][mime] ?? "image"
+        let fmt = ["image/png": "PNG", "image/jpeg": "JPEG", "image/gif": "GIF", "image/heic": "HEIC"][mime] ?? "image"
         return "image (\(fmt)), \(human(Double(size))), \(s["width"] ?? 0) × \(s["height"] ?? 0)"
     }
     return "\(kind), \(human(Double(size))), \(s["chars"] ?? 0) characters, \(s["words"] ?? 0) words, \(s["lines"] ?? 0) lines"

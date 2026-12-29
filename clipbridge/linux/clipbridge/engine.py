@@ -55,7 +55,7 @@ KEEP_CHOICES = (120, 300, 900)
 INVITE_SECONDS = 120
 INVITE_TRIES = 5
 ROUTE_ORDER = {"network": 0, "bluetooth": 1}
-IMAGE_MIMES = ("image/png", "image/jpeg", "image/gif")
+IMAGE_MIMES = ("image/png", "image/jpeg", "image/gif", "image/heic")       # HEIC since 0.5.4: sent as it is
 SUMMARY_KEYS = ("chars", "words", "lines", "mime", "width", "height", "total")
 
 
@@ -1962,7 +1962,10 @@ class Engine:
     def _write(self, meta, data):
         if hasattr(self.clip, "will_write"):
             self.clip.will_write(meta, self.name_of(meta.get("origin")))
-        if meta.get("kind") == "image":
+        if meta.get("kind") == "image" and meta.get("mime") == "image/heic" and not getattr(self.clip, "opens_heic", False):
+            # 0.5.4: a HEIC photo arrives as it was taken. This system can't open one, so it pastes as a file.
+            self.clip.write_files(pack_files([("Photo.heic", data, now_ms())]))
+        elif meta.get("kind") == "image":
             self.clip.write_image(data, meta.get("mime", "image/png"))
         elif meta.get("kind") == "files":
             self.clip.write_files(data)
