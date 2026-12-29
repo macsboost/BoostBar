@@ -309,6 +309,9 @@ namespace ClipBridge
         int bleTesting;                       // Bluetooth speed tests running here: no dialing unknown devices meanwhile
         const double RepeatSeconds = 30;      // the same content from another machine this soon isn't written again
         long appliedCtr; string appliedOrigin = "";
+        // 0.5.4: earlier numbers of the newest copy ("ctr origin"): the same copy came again before it was written.
+        readonly HashSet<string> also = new HashSet<string>();
+        bool IsNewest(long ctr, string origin) => (appliedCtr == ctr && appliedOrigin == origin) || also.Contains(ctr + " " + origin);
         readonly Dictionary<string, double> wrote = new Dictionary<string, double>();
         public LastCopy Last { get; private set; }
         public readonly Dictionary<string, double> BleRate = new Dictionary<string, double>();
@@ -1934,11 +1937,12 @@ namespace ClipBridge
                 if (!BeatsApplied(meta))
                     what = latestMeta != null && latestMeta.Str("sha256") == sha ? "dropped as echo" : "dropped as old";
                 else if (Math.Abs(T.NowMs() - meta.Int("ts")) > KeepSeconds * 1000) what = "dropped as old";
-                else if (latestMeta != null && !otherHere && latestMarks.Overlaps(Kinds.CopyMarks(meta, data)))
+                else if (latestMeta != null && !otherHere && (latestMarks.Overlaps(Kinds.CopyMarks(meta, data)) || Twin(meta, data)))
                 {
                     // December 2026 (section 9a): the same copy again, from any machine and however much later. It is still
                     // this machine's newest, so nothing is written, shown or announced; it takes the new number.
                     what = "dropped as repeat";
+                    also.Add(appliedCtr + " " + appliedOrigin);     // a write of it that still waits goes ahead under the new number
                     appliedCtr = ctr; appliedOrigin = origin;
                     BumpCtr(ctr);
                     if (latestMeta.Str("sha256") == sha) { latestMeta = meta; latestAt = T.Now(); latestSeen = T.Now(); again = true; }   // the very same bytes: that copy, made again
@@ -1961,7 +1965,7 @@ namespace ClipBridge
                     bool current, pending;
                     lock (gate)
                     {
-                        current = appliedCtr == ctr && appliedOrigin == origin; pending = localPending > 0;
+                        current = IsNewest(ctr, origin); pending = localPending > 0;
                         if (current && pending) deferred = Tuple.Create(ctr, origin, meta, data);
                         else if (current) hold = Burst(ctr, origin, meta, data);
                     }
@@ -2009,7 +2013,7 @@ namespace ClipBridge
             if (d == null) return;
             lock (writeGate)
             {
-                bool ok; lock (gate) ok = appliedCtr == d.Item1 && appliedOrigin == d.Item2 && localPending == 0;
+                bool ok; lock (gate) ok = IsNewest(d.Item1, d.Item2) && localPending == 0;
                 if (ok) Write(d.Item3, d.Item4);
             }
         }
@@ -2019,6 +2023,18 @@ namespace ClipBridge
         // ---- December 2026: one copy goes round once (PROTOCOL.md section 9a) -------------------------------
         /// A mark made with the group's secret: outside the group it means nothing and can't be tested against guesses.
         public string Keyed(string mark) => C.Hex(C.Hmac(GroupSecret() ?? Encoding.UTF8.GetBytes("no group"), Encoding.UTF8.GetBytes(mark))).Substring(0, 32);
+
+        /// 0.5.4: a picture from another machine that is the newest picture in other bytes, within 10 s of it: two machines
+        /// were handed the same picture by another system (two Macs by Apple's clipboard) and both sent it. Counts only
+        /// when the size is the same and both small grey versions are there and alike. Call with the gate held.
+        bool Twin(D meta, byte[] data)
+        {
+            if (latestMeta == null || meta.Str("kind") != "image" || latestMeta.Str("kind") != "image") return false;
+            if (latestMeta.Str("origin") == meta.Str("origin") || T.Now() - latestAt >= LooseSeconds || latestLook == null) return false;
+            if (meta.Int("width") <= 0 || meta.Int("width") != latestMeta.Int("width") || meta.Int("height") != latestMeta.Int("height")) return false;
+            var look = Kinds.PictureLook(data);
+            return look != null && Kinds.LooksAlike(look, latestLook);
+        }
 
         /// This is the newest copy now. Call with the gate held.
         void SetLatest(D meta, byte[] data, byte[] look, bool wroteHere)
@@ -2032,6 +2048,7 @@ namespace ClipBridge
             }
             if (look == null && meta.Str("kind") == "image") look = Kinds.PictureLook(data);
             latestMeta = meta; latestData = data; latestAt = t;
+            also.Clear();
             latestSeen = t; latestMarks = marks; latestLoose = new HashSet<string>(Kinds.EchoKeys(meta, data)); latestLook = look; latestWrote = wroteHere ? t : 0;
             otherHere = false;
             copyIds[meta.Str("id") ?? ""] = t;
@@ -2156,7 +2173,7 @@ namespace ClipBridge
                 lock (writeGate)
                 {
                     Tuple<long, string, D, byte[]> h; bool ok;
-                    lock (gate) { h = held; held = null; ok = h != null && appliedCtr == h.Item1 && appliedOrigin == h.Item2 && localPending == 0; }
+                    lock (gate) { h = held; held = null; ok = h != null && IsNewest(h.Item1, h.Item2) && localPending == 0; }
                     if (ok) Write(h.Item3, h.Item4);
                 }
             });
@@ -2171,6 +2188,7 @@ namespace ClipBridge
             {
                 if (latestMeta == null || otherHere || string.IsNullOrEmpty(m.Str("sha256")) || latestMeta.Str("sha256") != m.Str("sha256") || !BeatsApplied(m)
                     || Math.Abs(T.NowMs() - m.Int("ts")) > KeepSeconds * 1000) return false;
+                also.Add(appliedCtr + " " + appliedOrigin);
                 appliedCtr = m.Int("ctr"); appliedOrigin = m.Str("origin");
                 BumpCtr(appliedCtr);
                 var meta = new D(m); meta.Remove("t");

@@ -330,6 +330,9 @@ final class Engine {
     private var bleTesting = 0              // Bluetooth speed tests running here: no dialing unknown devices meanwhile
     static let repeatSeconds: TimeInterval = 30     // the same content from another machine this soon isn't written again
     private var applied: (Int, String) = (0, "")
+    /// 0.5.4: earlier numbers of the newest copy ("ctr origin"): the same copy came again before it was written.
+    private var also: Set<String> = []
+    private func isNewest(_ key: (Int, String)) -> Bool { applied == key || also.contains("\(key.0) \(key.1)") }
     private var wrote: [String: TimeInterval] = [:]
     private(set) var lastCopy: LastCopy?
     var bleRate: [String: Double] = [:]
@@ -2048,13 +2051,14 @@ final class Engine {
             what = (latest.map { strv($0.meta["sha256"]) == sha } ?? false) ? "dropped as echo" : "dropped as old"
         } else if abs(nowMs() - intv(meta["ts"])) > Int(keepSeconds * 1000) {
             what = "dropped as old"
-        } else if let l = latest, !otherHere, sameStillCounts, !latestMore.marks.isDisjoint(with: copyMarks(meta, data)) {
+        } else if let l = latest, !otherHere, sameStillCounts, !latestMore.marks.isDisjoint(with: copyMarks(meta, data)) || twin(meta, data) {
             // December 2026 (section 9a): the same copy again, from any machine and however much later. It is still this
             // machine's newest, so nothing is written, shown or announced; it takes the new number.
             what = "dropped as repeat"
             if latestSource == "apple remote" && osOf(key.1) == "mac" && strv(l.meta["origin"]) != key.1 && now() - l.at < Engine.repeatSeconds {
                 learn = (key.1, now() - l.at)
             }
+            also.insert("\(applied.0) \(applied.1)")      // a write of it that still waits goes ahead under the new number
             applied = key
             bumpCtr(key.0)
             if strv(l.meta["sha256"]) == sha {          // the very same bytes: it is that copy now, made again
@@ -2079,7 +2083,7 @@ final class Engine {
         if what == "applied" && !watchOnly {
             writeLock.lock()
             lock.lock()
-            let current = applied == key, pending = localPending > 0
+            let current = isNewest(key), pending = localPending > 0
             if current && pending { deferred = (key, meta, data) } else if current { hold = burst(key, meta, data) }
             lock.unlock()
             if !current { what = "dropped as old" }          // a newer copy was applied while this one waited
@@ -2130,7 +2134,7 @@ final class Engine {
         lock.unlock()
         guard let w = d else { return }
         writeLock.lock()
-        lock.lock(); let ok = applied == w.key && localPending == 0; lock.unlock()
+        lock.lock(); let ok = isNewest(w.key) && localPending == 0; lock.unlock()
         if ok { write(w.meta, w.data) }
         writeLock.unlock()
     }
@@ -3202,6 +3206,18 @@ extension Engine {
     }
 
     /// This is the newest copy now. Call with the lock held.
+    /// 0.5.4: a picture from another machine that is the newest picture in other bytes, within 10 s of it: two machines
+    /// were handed the same picture by another system (two Macs by Apple's clipboard) and both sent it. Counts only when
+    /// the size is the same and both small grey versions are there and alike. Lock held.
+    fileprivate func twin(_ meta: [String: Any], _ data: Data) -> Bool {
+        guard let l = latest, strv(meta["kind"]) == "image", strv(l.meta["kind"]) == "image",
+              strv(l.meta["origin"]) != strv(meta["origin"]), now() - l.at < Engine.looseSeconds,
+              let was = latestMore.look, intv(meta["width"]) > 0,
+              intv(meta["width"]) == intv(l.meta["width"]), intv(meta["height"]) == intv(l.meta["height"]),
+              let look = pictureLook(data) else { return false }
+        return looksAlike(look, was)
+    }
+
     fileprivate func setLatest(_ meta: [String: Any], _ data: Data, source: String, look: [UInt8]?, wrote: Bool) {
         let t = now()
         let marks = copyMarks(meta, data)
@@ -3212,6 +3228,7 @@ extension Engine {
         var lk = look
         if lk == nil && strv(meta["kind"]) == "image" { lk = pictureLook(data) }
         latest = (meta, data, t)
+        also = []
         latestSource = source
         latestMore = LatestMore(seen: t, marks: marks, loose: Set(echoKeys(meta, data)), look: lk, wrote: wrote ? t : 0)
         otherHere = false
@@ -3353,7 +3370,7 @@ extension Engine {
             let h = self.held
             self.held = nil
             var ok = false
-            if let h = h { ok = self.applied == h.key && self.localPending == 0 }
+            if let h = h { ok = self.isNewest(h.key) && self.localPending == 0 }
             self.lock.unlock()
             if ok, let h = h { self.write(h.meta, h.data) }
             self.writeLock.unlock()
@@ -3405,6 +3422,7 @@ extension Engine {
         lock.lock()
         guard let l = latest, !otherHere, sameStillCounts, !strv(m["sha256"]).isEmpty, strv(l.meta["sha256"]) == strv(m["sha256"]), beatsApplied(m),
               abs(nowMs() - intv(m["ts"])) <= Int(keepSeconds * 1000) else { lock.unlock(); return false }
+        also.insert("\(applied.0) \(applied.1)")
         applied = (intv(m["ctr"]), strv(m["origin"]))
         bumpCtr(applied.0)
         var meta = m
