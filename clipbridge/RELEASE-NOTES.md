@@ -6,13 +6,14 @@ This is ClipBridge by itself. [BoostBar](https://github.com/macsboost/BoostBar/r
 - **Text, pictures, files and folders**, over your own network or Bluetooth, encrypted between your machines.
 - **Android**: a paperclip that floats over your apps. Tap it to send what you copied. Android 10 or later.
 
-New in 0.5.3:
+New in 0.5.4:
 
-- **Pairing in a crowd**: several pairs of machines can pair in the same room without using up each other's tries. Pairing with two keys is gone. **Update all your machines**: an older one still pairs, but only when no other machine is pairing nearby.
-- **A preview of the copy** for 2 minutes where the radar is, with the machine it came from. The paperclip stays green while there is something to paste.
-- **Linux**: large files transfer only when you paste them, as on the other systems.
-- **Transfers** that have started have no time limit. An interrupted one can go on for 15 minutes.
-- Machines also announce themselves with Bonjour, for the coming iPhone app. This shows other devices on your network that a machine runs ClipBridge, and its network name.
+- **One copy goes round once.** A copy that comes back by another road (Apple's Universal Clipboard, Windows' clipboard sync, Phone Link) is recognised and not sent again, so machines no longer flash the same picture over and over. **Update all your machines.**
+- **Copies from ClipBridge stay out of other sync**: Windows doesn't upload them to its cloud clipboard, and with several Macs only one hands them to Apple's clipboard (Settings: "Pass copies on to Apple's clipboard").
+- **A machine that goes wrong slows itself down**: more than 5 copies in 3 seconds and it sends at most one a second for 30 seconds.
+- **A preview of what you sent**, where the radar is, on Mac and Windows (text and pictures; text on Linux).
+- **The radar works like a radar**: one turn in 2 seconds, and a machine's dot changes only when the beam passes it. Green is the network, blue is Bluetooth alone, yellow is a machine that isn't paired.
+- **HEIC photos go across as they are**, not converted. Windows and Linux get one as a file, Photo.heic.
 
 | | |
 |---|---|
