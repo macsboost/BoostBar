@@ -105,3 +105,15 @@ jobs:
     secrets:
       APT_SIGNING_KEY: ${{ secrets.APT_SIGNING_KEY }}
       APT_SIGNING_PASSPHRASE: ${{ secrets.APT_SIGNING_PASSPHRASE }}
+
+  # the Android app goes to Google Play too, if this release has a newer one than Google Play does
+  google-play:
+    needs: publish
+    if: ${{ !inputs.checks_only }}
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/google-play.yml
+    with:
+      app: boostbar
+      tag: v${{ inputs.version }}

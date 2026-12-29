@@ -1,0 +1,107 @@
+name: Google Play
+
+# Sends a published Android version to Google Play: production, 100%, for review. How it is set up: docs/google-play.md.
+#
+# Publish Release and Publish ClipBridge call it once a release is public, so it only ever sends what was published on
+# purpose. It can also be started by hand, for a release that is already out. The bundle is the one on the GitHub
+# release, checked against its .sha256. A version Google Play already has is skipped (most desktop releases carry the
+# same Android version as the one before).
+#
+# On pull requests: the uploader's own tests, and that both apps' versions have release notes (docs/play/notes).
+on:
+  workflow_call:
+    inputs:
+      app: { type: string, required: true }
+      tag: { type: string, required: true }
+  workflow_dispatch:
+    inputs:
+      app:
+        description: "Which app"
+        type: choice
+        options: [both, boostbar, clipbridge]
+        default: both
+      checks_only:
+        description: "Only check that signing in to Google Play works (sends nothing)"
+        type: boolean
+        default: true
+  pull_request:
+    paths: [scripts/play_upload.py, scripts/play_upload_test.py, scripts/play-setup.sh, 'docs/play/notes/**', android/VERSION, clipbridge/android/VERSION, .github/workflows/google-play.yml]
+
+permissions:
+  contents: read
+
+env:
+  # From scripts/play-setup.sh. Neither is secret: signing in is OpenID Connect, which Google allows only for this
+  # workflow on this repository's main branch. Until both are filled in, nothing is sent.
+  PLAY_PROVIDER: ""
+  PLAY_ACCOUNT: ""
+
+jobs:
+  test:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 scripts/play_upload_test.py -v
+      - run: python3 scripts/play_upload.py notes
+      - run: bash -n scripts/play-setup.sh && shellcheck scripts/play-setup.sh
+
+  send:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write      # signs in to Google (OpenID Connect: no password or key is stored here)
+    strategy:
+      fail-fast: false
+      matrix:
+        app: ${{ fromJSON(inputs.app == 'both' && '["boostbar","clipbridge"]' || format('["{0}"]', inputs.app)) }}
+    concurrency: google-play-${{ matrix.app }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Is it set up?
+        id: setup
+        run: |
+          if [[ "$GITHUB_REF" != refs/heads/main ]]; then echo "::error::Run this from main."; exit 1; fi
+          if [[ -n "$PLAY_PROVIDER" && -n "$PLAY_ACCOUNT" ]]; then echo "ready=yes" >> "$GITHUB_OUTPUT"
+          else echo "::warning::Google Play uploads aren't set up yet (docs/google-play.md). Nothing was sent."; fi
+      - name: Sign in to Google
+        id: google
+        if: steps.setup.outputs.ready == 'yes'
+        uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ env.PLAY_PROVIDER }}
+          service_account: ${{ env.PLAY_ACCOUNT }}
+          token_format: access_token
+          access_token_scopes: https://www.googleapis.com/auth/androidpublisher
+          access_token_lifetime: 1200s
+          create_credentials_file: false
+      - name: Check the sign-in
+        if: steps.setup.outputs.ready == 'yes' && inputs.checks_only
+        env:
+          PLAY_TOKEN: ${{ steps.google.outputs.access_token }}
+          APP: ${{ matrix.app }}
+        run: python3 scripts/play_upload.py access --app "$APP"
+      - name: Send the bundle
+        if: steps.setup.outputs.ready == 'yes' && !inputs.checks_only
+        env:
+          PLAY_TOKEN: ${{ steps.google.outputs.access_token }}
+          GH_TOKEN: ${{ github.token }}
+          APP: ${{ matrix.app }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [[ "$APP" == boostbar ]]; then
+            bundle=BoostBar-Android.aab; file=android/VERSION
+            [[ -n "$TAG" ]] || TAG="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)"
+          else
+            bundle=ClipBridge-Android.aab; file=clipbridge/android/VERSION
+            [[ -n "$TAG" ]] || TAG="clipbridge-v$(tr -d '[:space:]' < clipbridge/VERSION)"
+          fi
+          version="$(gh api -H 'Accept: application/vnd.github.raw' "repos/$GITHUB_REPOSITORY/contents/$file?ref=$TAG" | tr -d '[:space:]')"
+          echo "$APP $version, from the release $TAG"
+          mkdir "$RUNNER_TEMP/bundle"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$RUNNER_TEMP/bundle" --pattern "$bundle" --pattern "$bundle.sha256"
+          (cd "$RUNNER_TEMP/bundle" && sha256sum -c "$bundle.sha256")
+          python3 scripts/play_upload.py upload --app "$APP" --version "$version" --bundle "$RUNNER_TEMP/bundle/$bundle"
