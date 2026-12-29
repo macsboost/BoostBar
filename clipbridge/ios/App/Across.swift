@@ -24,7 +24,9 @@ struct Outcome {
 extension Phone {
     /// `ask` gets the other machine's name and answers true for its copy, false for the phone's.
     /// With `putItself` the app writes the clipboard; otherwise the caller (a shortcut) does.
-    func across(_ mine: PhoneClip, route: String, putItself: Bool, ask: (String) async throws -> Bool) async throws -> Outcome {
+    /// December 2026: `ask` is no longer called: with something new on both sides the computer's copy wins. `auto`: the app
+    /// was opened, nobody pressed anything, so a copy that went round before isn't sent again.
+    func across(_ mine: PhoneClip, route: String, putItself: Bool, auto: Bool = false, ask: (String) async throws -> Bool) async throws -> Outcome {
         let t0 = Date()
         begin("Copy Across, \(route)")
         defer { end() }
@@ -44,7 +46,13 @@ extension Phone {
         if let i = theirs, same(mine, i.clip) { seen(mine); handled(i); return done(.nothing, "Already on both") }
         var way = decide(phoneChanged: !isOld(mine), otherHasNew: theirs != nil)
         if way == .ask, let i = theirs {
-            do { way = try await ask(i.from) ? .get : .send } catch { note("copy across", "asked, with no answer: \(error)"); throw error }
+            way = .get
+            note("copy across", "\(i.from) and this phone both have something new: the computer's copy wins")
+        }
+        if way == .send, auto, let why = known(mine) {
+            seen(mine)
+            note("copy across", "not sent: \(why)")
+            return done(.nothing, why.contains("earlier") ? "This went across before. Copy Across sends it again." : "Already on your machines")
         }
         switch way {
         case .get:
@@ -60,8 +68,10 @@ extension Phone {
                 return done(.nothing, "iOS didn't let \(Phone.appName) read this phone's copy. In the app, tap Paste to send it. To allow it always: Settings, Apps, \(Phone.appName), Paste from Other Apps, Allow.")
             }
             if case .other(let what) = mine { return done(.nothing, "This phone has \(what).") }
+            show(mine, "This phone")
             let n = await background { self.send(mine, 60) }
             guard n > 0 else { return done(.send, "It couldn't be sent.") }
+            show(mine, "Sent \u{00B7} \(n) machine\(n == 1 ? "" : "s")")
             seen(mine, sent: putItself)             // a shortcut puts the clipboard back itself, which looks like copying again
             if let i = theirs { handled(i) }        // the person chose the phone's
             if let r = largeReady(mine) { return done(.send, r) }
@@ -89,10 +99,11 @@ extension Phone {
         }
         let end = now() + 120
         while true {
-            let r = try? await across(mine, route: "the app was opened", putItself: true, ask: ask)
+            let r = try? await across(mine, route: "the app was opened", putItself: true, auto: true, ask: ask)
             guard let r, r.message == Phone.nobody else { lastSent = r?.way == .send; return r }
             if driven { return r }
-            show("Waiting for your machines. It goes across as soon as one answers.")
+            show(mine, "This phone")
+            show("Not connected. It goes across if a machine answers in the next 2 minutes.")
             while engine.linkInfo().allSatisfy({ $0.links.isEmpty }) {
                 let go = await MainActor.run { UIPasteboard.general.changeCount == count && self.inFront }
                 if !go || now() > end { return r }
@@ -101,6 +112,28 @@ extension Phone {
         }
     }
     static let nobody = "None of your machines answered."
+
+    /// Why this isn't a new copy for the group (it is the newest one, or one that went round before), or nil.
+    func known(_ c: PhoneClip) -> String? {
+        switch c {
+        case .text(let s): return engine.knownCopy(kind: "text", data: Data(s.utf8))
+        case .picture(let d, let m, let w, let h): return engine.knownCopy(kind: "image", data: d, summary: ["mime": m, "width": w, "height": h])
+        default: return nil
+        }
+    }
+
+    /// The card shows what this phone is sending, where the radar is, for 2 minutes.
+    func show(_ c: PhoneClip, _ tag: String) {
+        var p: CopyPreview?
+        switch c {
+        case .text(let s): p = CopyPreview(.text(TextFacts(s)), who: "")
+        case .picture(let d, _, let w, let h): p = CopyPreview.picture(d, width: w, height: h, who: "")
+        default: p = nil
+        }
+        guard let p else { return }
+        p.sent = tag
+        DispatchQueue.main.async { self.mine = p; self.arrived = nil }
+    }
 
     /// Files over 8 MB in all only went across as names and sizes: the card says so until they are pasted, or 15 minutes.
     func largeReady(_ c: PhoneClip) -> String? {

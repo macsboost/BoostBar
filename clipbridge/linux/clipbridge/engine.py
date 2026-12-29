@@ -2031,9 +2031,11 @@ class Engine:
             for m, _ in sorted(self._seen.items(), key=lambda kv: kv[1])[:len(self._seen) - SEEN_MAX * 3]:
                 del self._seen[m]
 
-    def _same(self, lat, meta, data, look, loose):
+    def _same(self, lat, meta, data, look, loose, need_look=False):
         """Whether this content is the copy `lat`. Exact marks always count; the looser ones (a picture's size and
-        look, files' names) only where another system may have changed the bytes."""
+        look, files' names) only where another system may have changed the bytes. `need_look`: a picture of the same
+        size counts only when both small grey versions are there and alike (a change made on this machine: it may be
+        another picture of that size)."""
         if lat["marks"] & set(copy_marks(meta, data)):
             return True
         kind, was = meta.get("kind"), lat["meta"].get("kind")
@@ -2042,7 +2044,9 @@ class Engine:
         if meta.get("kind") == "image":
             if _image_key(meta) != _image_key(lat["meta"]) or not int(meta.get("width", 0) or 0):
                 return False
-            return look is None or lat.get("look") is None or looks_alike(look, lat["look"])
+            if look is None or lat.get("look") is None:
+                return not need_look
+            return looks_alike(look, lat["look"])
         return any(k.startswith("fname:") and k in lat["loose"] for k in _echo_keys(meta, data))
 
     def same_as_newest(self, meta, data, look=None):
@@ -2057,8 +2061,8 @@ class Engine:
         with self.lock:
             lat = self.latest
             if lat and now - lat["seen"] < SAME_SECONDS:
-                loose = source != "this machine" or auto or now - lat["wrote"] < LOOSE_SECONDS
-                if self._same(lat, meta, data, look, loose):
+                mine = source == "this machine" and not auto
+                if self._same(lat, meta, data, look, not mine or now - lat["wrote"] < LOOSE_SECONDS, need_look=source == "this machine"):
                     lat["seen"] = now
                     if lat["meta"]["origin"] == self.me["id"] and source == "this machine" and not auto:
                         ts = [t for t in self._again.get(lat["meta"]["id"], []) if now - t < SAME_SECONDS]
@@ -2456,6 +2460,11 @@ class Engine:
             self._finish_local()
             return self._log(what="seen", **base) if data else None
         meta0 = dict(summary, kind=kind, sha256=sha)
+        if look is None and kind == "image" and hasattr(self.clip, "look"):
+            try:
+                look = self.clip.look(data, summary.get("mime"))
+            except Exception:
+                look = None
         if not force:
             why = self._not_new(meta0, data, look, source, auto)
             if why is None and source == "apple remote":

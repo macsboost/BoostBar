@@ -33,6 +33,7 @@ class Clip:
         self.engine.local_change_started()
         self.engine.clipboard_image(data, mime, *png_size(data))
 
+    def look(self, data, mime): return png_look(data)
     def write_files(self, data): self.value = ("files", len(data))
     def write_rich(self, text, html, rtf): self.value = ("text", text)
     def write_offer(self, meta, manifest): self.value = ("files", len(manifest))
@@ -60,6 +61,26 @@ def shut(lan):
         except OSError:
             pass
     lan.close()
+
+
+def png_look(data, mime=None):
+    """A picture's small grey version (16 by 16, one byte each), for the plain 8-bit RGB PNGs these tests make."""
+    import struct, zlib
+    try:
+        if data[:8] != b"\x89PNG\r\n\x1a\n": return None
+        i, idat, w, h = 8, b"", 0, 0
+        while i + 8 <= len(data):
+            n, t = struct.unpack(">I", data[i:i + 4])[0], data[i + 4:i + 8]
+            if t == b"IHDR":
+                w, h, depth, color, _, _, lace = struct.unpack(">IIBBBBB", data[i + 8:i + 21])
+                if (depth, color, lace) != (8, 2, 0): return None
+            elif t == b"IDAT": idat += data[i + 8:i + 8 + n]
+            i += 12 + n
+        raw, row = zlib.decompress(idat), 1 + 3 * w
+        if any(raw[y * row] for y in range(h)): return None             # only rows stored as they are
+        return bytes(sum(raw[(y * h // 16) * row + 1 + 3 * (x * w // 16) + k] for k in range(3)) // 3 for y in range(16) for x in range(16))
+    except Exception:
+        return None
 
 
 class PC:
@@ -121,6 +142,8 @@ class PC:
         if lat:
             lat["meta"]["ts"] -= int(secs * 1000)
             lat["at"] -= secs
+            lat["seen"] -= secs
+            if lat["wrote"]: lat["wrote"] -= secs
 
     def linked_to(self, other): return self.engine.has_session(other.engine.me["id"])
     def drop(self, name):

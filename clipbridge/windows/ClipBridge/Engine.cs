@@ -2051,7 +2051,8 @@ namespace ClipBridge
             if (kind == "image")
             {
                 if (meta.Int("width") <= 0 || meta.Int("width") != latestMeta.Int("width") || meta.Int("height") != latestMeta.Int("height")) return false;
-                return look == null || latestLook == null || Kinds.LooksAlike(look, latestLook);
+                if (look == null || latestLook == null) return false;      // it may be another picture of that size
+                return Kinds.LooksAlike(look, latestLook);
             }
             return Kinds.EchoKeys(meta, data).Any(k => k.StartsWith("fname:") && latestLoose.Contains(k));
         }

@@ -146,6 +146,7 @@ final class CopyPreview {
     let body: Body
     var image: CGImage?                         // files with pictures among them: the first picture, once it is here
     var apple = false                           // it came by Apple's clipboard
+    var sent: String?                           // Dec 2026: a copy made here: the tag says where it went ("Sent · 3 machines")
     var who: String                             // the machine it was copied on; empty: not known
     var at = Date()
     var here = true                             // false: files that are sent when pasted
@@ -158,6 +159,7 @@ final class CopyPreview {
 
     /// The corner tag: the way it came and the machine: "ClipBridge · Office PC", "Univ Clip · Mac's iPhone".
     var tag: String {
+        if let s = sent { return s }
         let name = !who.isEmpty ? who : apple ? "Apple device" : "another machine"
         return (apple ? "Univ Clip" : "ClipBridge") + " \u{00B7} " + name
     }

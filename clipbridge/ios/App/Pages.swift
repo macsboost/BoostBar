@@ -71,6 +71,18 @@ struct MainPage: View {
     @State private var forgetting = false
     @Environment(\.dynamicTypeSize) private var textSize
 
+    /// December 2026: one line that always says whether this phone is connected, and to what.
+    @ViewBuilder private var link: some View {
+        let up = phone.engine.linkInfo().filter { !$0.links.isEmpty }.map { $0.name }
+        HStack(spacing: 8) {
+            Circle().fill(up.isEmpty ? Color.gray : Color.green).frame(width: 10, height: 10)
+            Text(!phone.paired ? "Not paired yet" : up.isEmpty ? (pages.working ? "Looking for your machines\u{2026}" : "Not connected")
+                                                              : "Connected: " + up.joined(separator: ", "))
+                .foregroundStyle(up.isEmpty ? .secondary : .primary).lineLimit(1).truncationMode(.tail)
+        }
+        .accessibilityElement(children: .combine).accessibilityIdentifier("linked")
+    }
+
     var body: some View {
         NavigationStack {
             List {
@@ -81,6 +93,7 @@ struct MainPage: View {
                             .foregroundStyle(pages.working || !phone.paired ? Color.gray : Color.green)
                     }
                     .disabled(pages.working || !phone.paired).accessibilityIdentifier("across")
+                    link
                     if !phone.lastResult.isEmpty { Text(phone.lastResult).accessibilityIdentifier("result") }
                     if phone.refused != nil && phone.refused == UIPasteboard.general.changeCount {
                         HStack {
@@ -89,13 +102,14 @@ struct MainPage: View {
                             PasteButton(supportedContentTypes: [.png, .jpeg, .image, .utf8PlainText]) { items in take(items) }
                         }
                     }
-                    if pages.offerAllow {
+                    if pages.offerAllow || phone.heldUp {
                         VStack(alignment: .leading, spacing: 8) {
-                            Text("Send without being asked each time: in Settings, Paste from Other Apps, Allow.").font(.subheadline)
+                            Text(phone.heldUp ? "iOS asked before letting \(Phone.appName) send. To stop it asking: in Settings, Paste from Other Apps, Allow."
+                                              : "Send without being asked each time: in Settings, Paste from Other Apps, Allow.").font(.subheadline)
                             HStack {
                                 Button("Open Settings") { pages.allowSeen(); if let u = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(u) } }
                                 Spacer()
-                                Button("Not Now") { pages.allowSeen() }.foregroundStyle(.secondary)
+                                Button("Not Now") { pages.allowSeen(); phone.heldUp = false }.foregroundStyle(.secondary)
                             }
                             .buttonStyle(.borderless)
                         }

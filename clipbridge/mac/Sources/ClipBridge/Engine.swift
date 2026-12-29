@@ -3225,14 +3225,15 @@ extension Engine {
 
     /// Whether this content is the newest copy. Exact marks always count; the looser ones (a picture's size and look,
     /// files' names) only where another system may have changed the bytes. Call with the lock held.
-    fileprivate func sameCopy(_ meta: [String: Any], _ data: Data, _ look: [UInt8]?, loose: Bool) -> Bool {
+    fileprivate func sameCopy(_ meta: [String: Any], _ data: Data, _ look: [UInt8]?, loose: Bool, needLook: Bool) -> Bool {
         guard let l = latest else { return false }
         if !latestMore.marks.isDisjoint(with: copyMarks(meta, data)) { return true }
         let kind = strv(meta["kind"]), was = strv(l.meta["kind"]), files = ["files", "offer"]
         guard loose, kind == was || (files.contains(kind) && files.contains(was)) else { return false }
         if kind == "image" {
             guard intv(meta["width"]) > 0, intv(meta["width"]) == intv(l.meta["width"]), intv(meta["height"]) == intv(l.meta["height"]) else { return false }
-            guard let a = look, let b = latestMore.look else { return true }
+            // a change made on this machine may be another picture of that size: then both small grey versions must be there
+            guard let a = look, let b = latestMore.look else { return !needLook }
             return looksAlike(a, b)
         }
         return echoKeys(meta, data).contains { $0.hasPrefix("fname:") && latestMore.loose.contains($0) }
@@ -3246,7 +3247,7 @@ extension Engine {
         lock.lock()
         let ids = members().map { strv($0["id"]) }
         if let l = latest, t - latestMore.seen < Engine.sameSeconds,
-           sameCopy(meta, data, look, loose: !mine || t - latestMore.wrote < Engine.looseSeconds) {
+           sameCopy(meta, data, look, loose: !mine || t - latestMore.wrote < Engine.looseSeconds, needLook: source == "this machine") {
             latestMore.seen = t
             why = "the newest copy again"
             let id = strv(l.meta["id"])

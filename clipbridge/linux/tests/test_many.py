@@ -59,6 +59,11 @@ class Clip:
     def write_files(self, data): pass
     def write_offer(self, meta, manifest): pass
 
+    def look(self, data, mime):
+        """The picture's small grey version: here simply its pixels, which `other_bytes` leaves as they are."""
+        i = data.find(b"IDAT")
+        return hashlib.sha256(data[i:i + struct.unpack(">I", data[i - 4:i])[0] + 4]).digest() * 8
+
 
 class Box:
     def __init__(self, sim, name, os_, tmp):

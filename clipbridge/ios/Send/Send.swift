@@ -240,7 +240,7 @@ final class SendModel: NSObject, ObservableObject, EngineUI {
             guard let t else { return 0 }
             if t.state != "active" {
                 for m in e.linkInfo() { if let s = m.links.first { _ = e.ping(s, timeout: 3) } }       // the last bytes are out
-                return t.peers.values.filter { $0.state == "done" }.count
+                return t.peers.values.filter { $0.state == "done" || $0.state == "have" }.count      // "have": it had this copy already
             }
             Thread.sleep(forTimeInterval: 0.03)
         }

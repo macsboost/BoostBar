@@ -16,6 +16,7 @@ struct Card: View {
                 else if let o = phone.offered, !o.over { OfferedCard(o: o) }
                 else if let t = phone.engine.activeTransfer(), now() - t.started > 0.5 { TransferCard(t: t) }
                 else if let p = phone.arrived, Date().timeIntervalSince(p.at) < CopyPreview.seconds { copy(p) }
+                else if let p = phone.mine, Date().timeIntervalSince(p.at) < CopyPreview.seconds { PreviewBox(p: p).frame(height: 200) }
                 else { RadarView(pairing: false).frame(height: 200).clipShape(RoundedRectangle(cornerRadius: 12)) }
                 if let r = phone.ready, Date().timeIntervalSince(r.at) < Limits.offerWindow {
                     Text("Ready: \(r.title)").font(.headline).accessibilityIdentifier("ready")

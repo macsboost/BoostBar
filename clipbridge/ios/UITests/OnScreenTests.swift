@@ -133,19 +133,16 @@ final class OnScreenTests: XCTestCase {
         app.buttons["across"].tap(); allow(25)
         XCTAssertTrue(until { self.ask("/paste", ["pc": "Office PC"]) == "https://macsboost.com/link-only" }, "Office PC has: " + ask("/paste", ["pc": "Office PC"]))
 
-        // both: it asks, and each answer does what it says
-        for (say, button) in [("get", "Get from Office PC"), ("send", "Send this phone's")] {
-            UIPasteboard.general.string = "mine, \(say)"
-            _ = ask("/copy", ["pc": "Office PC", "text": "theirs, \(say)"])
-            Thread.sleep(forTimeInterval: 1.5)
-            XCTAssertEqual(ask("/phone"), "mine, \(say)", "a copy on the phone was wiped out without asking")
-            app.buttons["across"].tap(); allow(25)
-            XCTAssertTrue(app.buttons[button].waitForExistence(timeout: 10)); shot("7 which one, \(say)")
-            app.buttons[button].tap()
-            let want = say == "get" ? "theirs, get" : "mine, send"
-            XCTAssertTrue(until { self.ask("/phone") == want && self.ask("/paste", ["pc": "Office PC"]) == want },
-                          "phone: \(ask("/phone")), Office PC: \(ask("/paste", ["pc": "Office PC"]))")
-        }
+        // both have something new: the computer's copy wins, and nothing is asked (December 2026)
+        UIPasteboard.general.string = "mine"
+        _ = ask("/copy", ["pc": "Office PC", "text": "theirs"])
+        Thread.sleep(forTimeInterval: 1.5)
+        XCTAssertEqual(ask("/phone"), "mine", "a copy on the phone was wiped out before the button was pressed")
+        app.buttons["across"].tap(); allow(25)
+        XCTAssertTrue(until { self.ask("/phone") == "theirs" && self.ask("/paste", ["pc": "Office PC"]) == "theirs" },
+                      "phone: \(ask("/phone")), Office PC: \(ask("/paste", ["pc": "Office PC"]))")
+        XCTAssertFalse(app.buttons["Get from Office PC"].exists, "it asked which one")
+        shot("7 the computer wins")
     }
 
     /// One machine removed, then all forgotten, then paired again. (After the others: they need the pairing.)
@@ -163,7 +160,8 @@ final class OnScreenTests: XCTestCase {
         shop.tap(); XCTAssertTrue(ask1.waitForExistence(timeout: 5)); ask1.buttons["Remove"].tap()
         XCTAssertTrue(until { !shop.exists }, "Shop PC is gone from the list")
         XCTAssertTrue(until { !self.ask("/members").contains("Shop PC") }, "Office PC still lists: " + ask("/members"))
-        let radar = { self.app.descendants(matching: .any)["radar"].firstMatch.label }
+        // (a copy that just arrived is shown where the radar is, for 2 minutes: then there is no radar to read)
+        let radar = { () -> String in let r = self.app.descendants(matching: .any)["radar"].firstMatch; return r.exists ? r.label : "" }
         XCTAssertTrue(until(5) { !radar().contains("Shop PC") }, "still on the radar: " + radar())
         XCTAssertTrue(app.buttons["Remove Office PC"].exists, "Office PC stays"); shot("3 one is removed")
 
