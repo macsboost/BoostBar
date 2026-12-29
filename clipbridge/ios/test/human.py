@@ -106,11 +106,15 @@ class Person:
         self.also, self.also_at = None, 0.0             # a computer's copy the phone's went across over: Get brings it
 
     # ---- Apple's Universal Clipboard, between the MacBook and the phone ----
-    def apple(self, frm):
-        """What was just copied on one turns up on the other by itself, if both are on."""
+    def apple(self, frm, first=False):
+        """What was just copied on one turns up on the other by itself, if both are on. `first`: on the phone before
+        ClipBridge brings it; otherwise after. (Until December 29, 2026 the order was left to chance, 20 ms apart, and
+        the person couldn't know which it had been: then a copy from the MacBook was either taken or still waiting.)"""
         if not self.mac or self.mac not in self.awake or frm not in ("phone", self.mac): return
         clip = self.clip[frm]
-        time.sleep(self.rnd.choice([0.02, 0.2, 0.6]))       # before ClipBridge, about the same time, or after it
+        if not first:
+            if frm == self.mac and self.clip["phone"] == clip: wait(lambda: self.read("phone") == clip, 5, 0.02)     # ClipBridge was there first
+            time.sleep(self.rnd.choice([0.05, 0.2, 0.6]))
         if frm == self.mac:
             self.put_on("phone", self.data[clip], clip)
             self.clip["phone"], self.touched, self.also = clip, True, None
@@ -194,9 +198,11 @@ class Person:
         d, clip, name = self.something()
         self.tell(f"copies {name} on {m}")
         self.clip[m] = clip
+        early = m == self.mac and self.rnd.random() < 0.3      # Apple's clipboard has it on the phone before ClipBridge does
+        if early: self.apple(m, first=True)
         self.put_on(m, d, clip)
         self.made(m, clip, name)
-        self.apple(m)
+        if not early: self.apple(m)
 
     def copy_on_both(self):
         """Copies on one computer, turns to the other and copies there at once."""
