@@ -2126,7 +2126,7 @@ class Engine:
         """A copy the breaker made wait: only the newest waiting one goes, after a moment."""
         with self.lock:
             first = self._offer_held is None
-            self._offer_held = args
+            self._offer_held = (args, self.applied)
         if not first:
             return
 
@@ -2134,9 +2134,12 @@ class Engine:
             time.sleep(BURST_HOLD)
             with self.lock:
                 a, self._offer_held = self._offer_held, None
-            if a:
+                stale = a is not None and a[1] != self.applied
+            if a and stale:                 # a newer copy came from another machine meanwhile: this one is older
+                self._log(what="not sent", note="it waited, and a newer copy arrived meanwhile")
+            elif a:
                 self.local_change_started()
-                self._offer(*a, held=True)
+                self._offer(*a[0], held=True)
         threading.Thread(target=later, daemon=True).start()
 
     def _burst(self, key, meta, data):

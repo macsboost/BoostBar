@@ -299,7 +299,7 @@ namespace ClipBridge
         List<double> autoSent = new List<double>(); double slowedUntil;                         // the breaker: copies made here by themselves
         readonly Dictionary<string, List<double>> recvTimes = new Dictionary<string, List<double>>();   // ... and copies written from one machine
         Tuple<long, string, D, byte[]> held;        // a copy the breaker holds back
-        Action offerHeld;                            // ... and one made here that waits to be sent
+        Action offerHeld; long offerHeldCtr; string offerHeldOrigin;   // ... and one made here that waits to be sent, and the newest copy here when it began to wait
         bool otherHere;                              // the clipboard here holds something that was not sent
         const double SameSeconds = 120, LooseSeconds = 10, StaleSeconds = 1.5, SeenSeconds = 86400, AgainGap = 5;
         const double BurstSentSecs = 3, BurstPause = 30, BurstRecvSecs = 2, BurstHold = 1;
@@ -2122,14 +2122,16 @@ namespace ClipBridge
         void HoldOffer(Action f)
         {
             bool first;
-            lock (gate) { first = offerHeld == null; offerHeld = f; }
+            lock (gate) { first = offerHeld == null; offerHeld = f; offerHeldCtr = appliedCtr; offerHeldOrigin = appliedOrigin; }
             if (!first) return;
             T.Spawn(() =>
             {
                 Thread.Sleep((int)(BurstHold * 1000));
-                Action g;
-                lock (gate) { g = offerHeld; offerHeld = null; }
-                g?.Invoke();
+                Action g; bool stale;
+                lock (gate) { g = offerHeld; offerHeld = null; stale = offerHeldCtr != appliedCtr || offerHeldOrigin != appliedOrigin; }
+                // a newer copy came from another machine meanwhile: this one is older
+                if (g != null && stale) Log(new D { ["what"] = "not sent", ["note"] = "it waited, and a newer copy arrived meanwhile" });
+                else g?.Invoke();
             });
         }
 

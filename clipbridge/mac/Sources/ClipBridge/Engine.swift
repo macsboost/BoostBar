@@ -319,6 +319,7 @@ final class Engine {
     private var recvTimes: [String: [TimeInterval]] = [:]   // origin -> times of copies written from it (the breaker)
     private var held: (key: (Int, String), meta: [String: Any], data: Data)?    // a copy the breaker holds back
     private var offerHeld: (() -> Void)?                     // ... and one made here that waits to be sent
+    private var offerHeldAt: (Int, String) = (0, "")         // ... and the newest copy here when it began to wait
     private var otherHere = false                           // the clipboard here holds something that was not sent
     static let sameSeconds: TimeInterval = 120, looseSeconds: TimeInterval = 10, staleSeconds: TimeInterval = 1.5
     static let seenMax = 50, seenSeconds: TimeInterval = 86400
@@ -3318,12 +3319,20 @@ extension Engine {
 
     /// A copy the breaker made wait: only the newest waiting one goes, after a moment.
     fileprivate func holdOffer(_ f: @escaping () -> Void) {
-        lock.lock(); let first = offerHeld == nil; offerHeld = f; lock.unlock()
+        lock.lock(); let first = offerHeld == nil; offerHeld = f; offerHeldAt = applied; lock.unlock()
         guard first else { return }
         spawn {
             Thread.sleep(forTimeInterval: Engine.burstHold)
-            self.lock.lock(); let g = self.offerHeld; self.offerHeld = nil; self.lock.unlock()
-            g?()
+            self.lock.lock()
+            let g = self.offerHeld
+            self.offerHeld = nil
+            let stale = self.offerHeldAt != self.applied
+            self.lock.unlock()
+            if g != nil && stale {          // a newer copy came from another machine meanwhile: this one is older
+                self.log(["what": "not sent", "note": "it waited, and a newer copy arrived meanwhile"])
+            } else {
+                g?()
+            }
         }
     }
 
