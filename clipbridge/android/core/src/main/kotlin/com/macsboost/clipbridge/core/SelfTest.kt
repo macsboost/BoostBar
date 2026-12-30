@@ -73,12 +73,18 @@ object SelfTest {
             }
         }.also { engine.transports.add(it) }
 
+        private val links = ArrayList<MemPipe>()
+
         fun link(to: Node) {
             val a = MemPipe(); val b = MemPipe()
             a.other = b; b.other = a
+            synchronized(links) { links.add(a) }
             thread(isDaemon = true) { to.engine.handlePipe(b, false) }
             thread(isDaemon = true) { engine.handlePipe(a, true) }
         }
+
+        /** Every link this node made goes, at both ends. */
+        fun unlink() { synchronized(links) { for (l in links) l.close(); links.clear() } }
     }
 
     /** A Bluetooth link in memory: a central's link wired to a peripheral's port, in pieces for this MTU. `replies`
@@ -401,6 +407,31 @@ object SelfTest {
                 a.engine.setSendLimitMb(Engine.DEFAULT_LIMIT_MB)
                 Thread.sleep(200)
                 said.startsWith("Too big to send") && b.count() == n
+            }
+            step("a copy that didn't go across is said after the grace, by name, and no longer once it arrives or was looked at") {
+                // December 2026. The link goes; a copy made in the next moments names bravo once the grace is over (5 s,
+                // shortened here); when the link is back the copy catches up and nothing is wrong any more.
+                a.engine.notDeliveredGrace = 0.4
+                fun said(): String = a.engine.notDelivered()?.let { n -> n.direction + " " + n.peers.joinToString(", ") { it.name + ": " + it.why } } ?: ""
+                fun apart() = wait { !a.engine.hasSession(b.engine.myId) && !b.engine.hasSession(a.engine.myId) }
+                b.unlink()
+                val down = apart()
+                a.engine.clipboardText("while bravo was away")
+                val early = said()
+                val named = wait(3.0) { said() == "out bravo: gone" }
+                b.link(a)
+                val caught = wait { b.last() == "while bravo was away" } && wait(3.0) { said() == "" }
+                b.unlink()
+                val down2 = apart()
+                a.engine.clipboardText("away again")
+                val again = wait(3.0) { said() == "out bravo: gone" }
+                a.engine.notDeliveredSeen()
+                val looked = said() == ""
+                b.link(a)
+                val back = wait { b.last() == "away again" && a.engine.hasSession(b.engine.myId) && b.engine.hasSession(a.engine.myId) }
+                val ok = down && early == "" && named && caught && down2 && again && looked && back
+                if (!ok) lines.add("  down $down/$down2, early '$early', named $named, caught $caught, again $again, looked $looked, back $back, now '${said()}'")
+                ok
             }
             step("what was just received is not sent back as a new copy") {
                 a.engine.clipboardText("ping")

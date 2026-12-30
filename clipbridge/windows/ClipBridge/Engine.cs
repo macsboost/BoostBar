@@ -1665,6 +1665,7 @@ namespace ClipBridge
             {
                 if (sessions.TryGetValue(s.PeerId, out var l)) { l.Remove(s); if (l.Count == 0) sessions.Remove(s.PeerId); }
                 down = !sessions.ContainsKey(s.PeerId);
+                if (down) unlinked[s.PeerId] = T.Now();
                 dead = recvs.Where(kv => kv.Value.Session == s).Select(kv => kv.Key).ToList();
             }
             foreach (var tid in dead) FailRecv(tid, "connection lost");
@@ -1890,6 +1891,7 @@ namespace ClipBridge
             r.Tr.State = state; r.Tr.Finished = T.Now();
             UI?.TransferChanged(r.Tr);
             Log(new D { ["what"] = state, ["src"] = r.Session.Kind, ["peer"] = r.Session.PeerId, ["size"] = r.Tr.Size, ["note"] = note });
+            if (state == "failed") UndBroke(r.Meta, r.Session.PeerId);
         }
 
         void FinishRecv(string tid)
@@ -1902,6 +1904,7 @@ namespace ClipBridge
             {
                 tr.State = "failed"; UI?.TransferChanged(tr);
                 Log(new D { ["what"] = "failed", ["src"] = s.Kind, ["peer"] = s.PeerId, ["size"] = tr.Size, ["note"] = "hash mismatch" });
+                UndBroke(r.Meta, s.PeerId);
                 return;
             }
             var what = Apply(r.Meta, data, s.Kind, s.PeerId, tr);
@@ -2051,6 +2054,8 @@ namespace ClipBridge
             also.Clear();
             latestSeen = t; latestMarks = marks; latestLoose = new HashSet<string>(Kinds.EchoKeys(meta, data)); latestLook = look; latestWrote = wroteHere ? t : 0;
             otherHere = false;
+            undIn = null;                                   // whatever was coming here and broke off is behind this copy now
+            if (meta.Str("origin") != MeId) und = null;     // and so is a copy made here that didn't get everywhere
             copyIds[meta.Str("id") ?? ""] = t;
             if (copyIds.Count > SeenMax) copyIds.Remove(copyIds.OrderBy(kv => kv.Value).First().Key);
             long ts = meta.Int("ts") == 0 ? T.NowMs() : meta.Int("ts");
@@ -2444,14 +2449,25 @@ namespace ClipBridge
         {
             var tr = new Transfer(meta.Str("id"), "send", meta);
             var plan = new List<Tuple<D, string, D, byte[]>>();
+            var cid = meta.Str("id");
+            lock (gate) und = new Und { Id = cid, Kind = meta.Str("kind"), Size = meta.Int("size"), At = T.Now() };
             var expected = ApplePlan(meta);         // Macs that Apple's clipboard should reach: mid -> the Mac it comes from
             foreach (var kv in expected) SendExpect(kv.Key, kv.Value, meta, data);
             foreach (var m in Members())
             {
                 var mid = m.Str("id"); var path = Route(mid);
+                if (path == null && !expected.ContainsKey(mid))
+                {
+                    double went; lock (gate) unlinked.TryGetValue(mid, out went);
+                    if (T.Now() - went < Limits.CatchUp) UndAdd(cid, mid, "gone");      // it was here a moment ago: the person counts on it
+                }
                 if (path == null || expected.ContainsKey(mid)) continue;
                 if (!ForPath(meta, data, path, out var pm, out var pd) || (path == "network" && data.Length > LimitFor(mid, path)))
-                { Log(new D { ["what"] = "too big for " + path, ["peer"] = mid, ["src"] = b0.Str("src"), ["size"] = data.Length }); continue; }
+                {
+                    Log(new D { ["what"] = "too big for " + path, ["peer"] = mid, ["src"] = b0.Str("src"), ["size"] = data.Length });
+                    UndAdd(cid, mid, path == "network" ? "over the limit" : meta.Str("kind") == "offer" ? "needs the network" : "too big for bluetooth");
+                    continue;
+                }
                 tr.Peers[mid] = new PeerState(path, pd.Length);
                 plan.Add(Tuple.Create(m, path, pm, pd));
             }
@@ -2476,7 +2492,7 @@ namespace ClipBridge
                 {
                     try
                     {
-                        var s = SessionFor(mid, path); if (s != null) SendToSession(s, pm, pd, tr); else tr.Peers[mid].State = "failed";
+                        var s = SessionFor(mid, path); if (s != null) SendToSession(s, pm, pd, tr); else { tr.Peers[mid].State = "failed"; UndAdd(cid, mid, "failed"); }
                     }
                     finally { left.Signal(); }
                 });
@@ -2516,7 +2532,7 @@ namespace ClipBridge
                 int step = Limits.Chunk(s.Kind); var tid = C.Unhex(meta.Str("id"));
                 for (int i = 0; i < data.Length; i += step)
                 {
-                    if (peer?.State == "have") return;
+                    if (peer?.State == "have") { UndDone(meta.Str("id"), s.PeerId); return; }
                     if (tr != null && (tr.Cancelled || peer?.State == "cancelled"))
                     {
                         s.SendJson(new D { ["t"] = "cancel", ["id"] = meta.Str("id") });
@@ -2528,11 +2544,102 @@ namespace ClipBridge
                 }
                 s.SendJson(new D { ["t"] = "end", ["id"] = meta.Str("id") });
                 if (peer != null && peer.State != "have") { peer.Done = data.Length; peer.State = "done"; }
+                UndDone(meta.Str("id"), s.PeerId);
                 var dt = T.Now() - t0;
                 if (s.Kind == "bluetooth" && data.Length >= 8192 && dt > 0)
                     lock (BleRate) { var r = data.Length / dt; BleRate[s.PeerId] = BleRate.TryGetValue(s.PeerId, out var old) ? 0.5 * old + 0.5 * r : r; }
             }
-            catch { if (peer != null) peer.State = "failed"; }
+            catch { if (peer != null) peer.State = "failed"; UndAdd(meta.Str("id"), s.PeerId, "failed"); }
+        }
+
+        // ---- December 2026: saying when a copy didn't go across ----
+        // One fact for the shells, so that a paste of old content on another machine never comes as a surprise: the last
+        // copy made here didn't reach a member the person counts on, or a copy that was coming here broke off. Nothing
+        // of this goes between machines. The same rules in all four cores:
+        //   too big for bluetooth / needs the network / over the limit: this core didn't send it on that link. At once.
+        //   failed: the transfer broke.          gone: no link now, but one in the 2 minutes before the copy.
+        //     Both can come right by themselves (the link returns and the copy catches up), so they count only after
+        //     5 seconds, and stop counting when the copy does arrive.
+        //   A member not linked for longer, a secret copy, a cancelled one and the same copy again never count.
+        //   It ends with the next copy made here or arriving, when the shell says the person has looked, or 2 minutes
+        //   after the copy.
+        public sealed class NotDeliveredPeer { public string Id, Name, Why; }
+        /// Direction "out": the last copy made here. "in": a copy that was coming here, from the one machine in Peers, why "broke off".
+        public sealed class NotDeliveredInfo { public string Direction, Id, Kind; public long Size; public double At; public List<NotDeliveredPeer> Peers; }
+        sealed class UndEntry { public string Why; public double At; }
+        sealed class Und { public string Id, Kind; public long Size; public double At; public bool Seen; public readonly Dictionary<string, UndEntry> To = new Dictionary<string, UndEntry>(); }
+        sealed class UndIn { public string Id, Kind, From; public long Size; public double At; public bool Seen; }
+        Und und;
+        UndIn undIn;
+        readonly Dictionary<string, double> unlinked = new Dictionary<string, double>();    // member id -> when its last link went
+        /// A transfer that broke, or a member that just went, has this long to come right before it counts.
+        public double NotDeliveredGrace = 5;
+        static readonly HashSet<string> NotDeliveredHeals = new HashSet<string> { "failed", "gone" };
+
+        void UndAdd(string cid, string mid, string why)
+        {
+            lock (gate)
+            {
+                var u = und;
+                if (u == null || u.Id != cid || mid == MeId) return;
+                if (u.To.TryGetValue(mid, out var old) && old.Why == why) return;
+                u.To[mid] = new UndEntry { Why = why, At = T.Now() };
+                u.Seen = false;
+            }
+            Log(new D { ["what"] = "didn't go across", ["peer"] = mid, ["note"] = why });
+            UndTell(NotDeliveredHeals.Contains(why));
+        }
+
+        void UndDone(string cid, string mid)
+        {
+            bool gone;
+            lock (gate) gone = und != null && und.Id == cid && und.To.Remove(mid);
+            if (gone) UI?.StateChanged();
+        }
+
+        void UndBroke(D meta, string mid)
+        {
+            lock (gate) undIn = new UndIn { Id = meta.Str("id"), Kind = meta.Str("kind"), From = mid, Size = meta.Int("size"), At = T.Now() };
+            UndTell(true);
+        }
+
+        /// The shells draw from StateChanged: now, or when the 5 seconds are up.
+        void UndTell(bool later)
+        {
+            if (!later) { UI?.StateChanged(); return; }
+            var ms = (int)((NotDeliveredGrace + 0.05) * 1000);
+            T.Spawn(() => { Thread.Sleep(ms); UI?.StateChanged(); });
+        }
+
+        /// For the shells (the "!" in place of the paperclip, and the hover's first line): null, or where the last copy
+        /// made here didn't get to, or the machine a copy was coming from when it broke off.
+        public NotDeliveredInfo NotDelivered()
+        {
+            double t = T.Now();
+            lock (gate)
+            {
+                var u = und; var g = Group;
+                if (u != null && !u.Seen && t - u.At < Limits.CatchUp && g != null)
+                {
+                    var known = GM(g);
+                    var peers = u.To.Where(kv => known.Dict(kv.Key) != null && (!NotDeliveredHeals.Contains(kv.Value.Why) || t - kv.Value.At >= NotDeliveredGrace))
+                        .OrderBy(kv => kv.Value.At).ThenBy(kv => kv.Key, StringComparer.Ordinal)
+                        .Select(kv => new NotDeliveredPeer { Id = kv.Key, Name = NameOf(kv.Key), Why = kv.Value.Why }).ToList();
+                    if (peers.Count > 0) return new NotDeliveredInfo { Direction = "out", Id = u.Id, Kind = u.Kind, Size = u.Size, At = u.At, Peers = peers };
+                }
+                var i = undIn;
+                if (i != null && !i.Seen && t - i.At >= NotDeliveredGrace && t - i.At < Limits.CatchUp)
+                    return new NotDeliveredInfo { Direction = "in", Id = i.Id, Kind = i.Kind, Size = i.Size, At = i.At,
+                        Peers = new List<NotDeliveredPeer> { new NotDeliveredPeer { Id = i.From, Name = NameOf(i.From), Why = "broke off" } } };
+            }
+            return null;
+        }
+
+        /// The person has looked (the hover opened): the "!" goes, until there is something new to say.
+        public void NotDeliveredSeen()
+        {
+            lock (gate) { if (und != null) und.Seen = true; if (undIn != null) undIn.Seen = true; }
+            UI?.StateChanged();
         }
 
         // ---- 0.4.16: Macs that share Apple's clipboard get one copy between them ----

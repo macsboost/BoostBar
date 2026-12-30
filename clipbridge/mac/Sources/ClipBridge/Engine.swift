@@ -335,6 +335,13 @@ final class Engine {
     private func isNewest(_ key: (Int, String)) -> Bool { applied == key || also.contains("\(key.0) \(key.1)") }
     private var wrote: [String: TimeInterval] = [:]
     private(set) var lastCopy: LastCopy?
+    // December 2026: where the last copy made here didn't get to, and a copy that was coming here and broke off
+    // (see notDelivered). Under `lock`.
+    private var und: (id: String, at: TimeInterval, kind: String, size: Int, to: [String: (why: String, at: TimeInterval)], seen: Bool)?
+    private var undIn: (id: String, at: TimeInterval, from: String, kind: String, size: Int, seen: Bool)?
+    private var unlinked: [String: TimeInterval] = [:]      // member id -> when its last link went
+    /// A transfer that broke, or a member that just went, has this long to come right before it counts.
+    var notDeliveredGrace: TimeInterval = 5
     var bleRate: [String: Double] = [:]
     #if os(iOS)
     static let myOS = "ios"
@@ -1646,6 +1653,7 @@ final class Engine {
             sessions[s.peerId] = l.isEmpty ? nil : l
         }
         let down = listed && sessions[s.peerId] == nil
+        if down { unlinked[s.peerId] = now() }
         if s.kind == "bluetooth" { bleMemberDrop = Date() }
         let dead = recvs.filter { $0.value.session === s }.map { $0.key }
         lock.unlock()
@@ -2002,6 +2010,7 @@ final class Engine {
         r.tr.finished = now()
         ui?.transfer(r.tr)
         log(["what": state, "src": r.session.kind, "peer": r.session.peerId, "size": r.tr.size, "note": note])
+        if state == "failed" { undBroke(r.meta, r.session.peerId) }
     }
 
     private func finishRecv(_ tid: String) {
@@ -2013,6 +2022,7 @@ final class Engine {
             tr.state = "failed"
             ui?.transfer(tr)
             log(["what": "failed", "src": s.kind, "peer": s.peerId, "size": tr.size, "note": "hash mismatch"])
+            undBroke(r.meta, s.peerId)
             return
         }
         let what = apply(r.meta, r.buf, path: s.kind, peer: s.peerId, tr: tr)
@@ -2433,13 +2443,20 @@ final class Engine {
     private func sendCopy(_ meta: [String: Any], _ data: Data, _ base: [String: Any]) {
         let tr = Transfer(id: strv(meta["id"]), direction: "send", meta: meta)
         var plan: [([String: Any], String, [String: Any], Data)] = []
+        let cid = strv(meta["id"])
+        lock.lock(); und = (cid, now(), strv(meta["kind"]), intv(meta["size"]), [:], false); lock.unlock()
         let expected = applePlan(meta)       // Macs that Apple's clipboard should reach: mid -> the Mac it comes from
         for (mid, via) in expected { sendExpect(mid, via, meta, data) }
         for m in members() {
             let mid = strv(m["id"])
+            if route(mid) == nil, expected[mid] == nil {
+                lock.lock(); let went = unlinked[mid] ?? 0; lock.unlock()
+                if now() - went < Limits.catchUp { undAdd(cid, mid, "gone") }      // it was here a moment ago: the person counts on it
+            }
             guard let path = route(mid), expected[mid] == nil else { continue }
             guard let fp = forPath(meta, data, path), !(path == "network" && data.count > limitFor(mid, path)) else {
                 log(["what": "too big for \(path)", "peer": mid, "src": strv(base["src"]), "size": data.count])
+                undAdd(cid, mid, path == "network" ? "over the limit" : strv(meta["kind"]) == "offer" ? "needs the network" : "too big for bluetooth")
                 continue
             }
             tr.peers[mid] = PeerState(path: path, size: fp.1.count)
@@ -2470,7 +2487,7 @@ final class Engine {
             group.enter()
             spawn {
                 let s = self.sessionFor(mid, path)
-                if let s = s { self.sendToSession(s, pm, pd, tr) } else { tr.peers[mid]?.state = "failed" }
+                if let s = s { self.sendToSession(s, pm, pd, tr) } else { tr.peers[mid]?.state = "failed"; self.undAdd(cid, mid, "failed") }
                 group.leave()
             }
         }
@@ -2509,7 +2526,7 @@ final class Engine {
             let tid = C.unhex(strv(meta["id"]))
             var i = 0
             while i < data.count {
-                if peer?.state == "have" { return }
+                if peer?.state == "have" { undDone(strv(meta["id"]), s.peerId); return }
                 if let tr = tr, tr.cancelled || peer?.state == "cancelled" {
                     try s.sendJSON(["t": "cancel", "id": strv(meta["id"])])
                     peer?.state = "cancelled"
@@ -2529,6 +2546,7 @@ final class Engine {
                 peer?.done = data.count
                 peer?.state = "done"
             }
+            undDone(strv(meta["id"]), s.peerId)
             let dt = now() - t0
             if s.kind == "bluetooth", data.count >= 8192, dt > 0 {
                 let r = Double(data.count) / dt
@@ -2536,7 +2554,86 @@ final class Engine {
             }
         } catch {
             peer?.state = "failed"
+            undAdd(strv(meta["id"]), s.peerId, "failed")
         }
+    }
+
+    // MARK: December 2026: saying when a copy didn't go across
+    // One fact for the shells, so that a paste of old content on another machine never comes as a surprise: the last
+    // copy made here didn't reach a member the person counts on, or a copy that was coming here broke off. Nothing
+    // of this goes between machines. The same rules in all four cores:
+    //   too big for bluetooth / needs the network / over the limit: this core didn't send it on that link. At once.
+    //   failed: the transfer broke.          gone: no link now, but one in the 2 minutes before the copy.
+    //     Both can come right by themselves (the link returns and the copy catches up), so they count only after
+    //     5 seconds, and stop counting when the copy does arrive.
+    //   A member not linked for longer, a secret copy, a cancelled one and the same copy again never count.
+    //   It ends with the next copy made here or arriving, when the shell says the person has looked, or 2 minutes
+    //   after the copy.
+    struct NotDelivered {
+        struct Peer { let id: String, name: String, why: String }
+        let direction: String               // "out": the last copy made here. "in": a copy that was coming here
+        let id: String, kind: String, size: Int, at: TimeInterval
+        let peers: [Peer]                   // for "in": the one machine it was coming from, why "broke off"
+    }
+    static let notDeliveredHeals: Set<String> = ["failed", "gone"]
+
+    private func undAdd(_ cid: String, _ mid: String, _ why: String) {
+        lock.lock()
+        guard var u = und, u.id == cid, mid != meId, u.to[mid]?.why != why else { lock.unlock(); return }
+        u.to[mid] = (why, now())
+        u.seen = false
+        und = u
+        lock.unlock()
+        log(["what": "didn't go across", "peer": mid, "note": why])
+        undTell(later: Engine.notDeliveredHeals.contains(why))
+    }
+
+    private func undDone(_ cid: String, _ mid: String) {
+        lock.lock()
+        var gone = false
+        if var u = und, u.id == cid, u.to[mid] != nil { u.to[mid] = nil; und = u; gone = true }
+        lock.unlock()
+        if gone { ui?.stateChanged() }
+    }
+
+    private func undBroke(_ meta: [String: Any], _ mid: String) {
+        lock.lock(); undIn = (strv(meta["id"]), now(), mid, strv(meta["kind"]), intv(meta["size"]), false); lock.unlock()
+        undTell(later: true)
+    }
+
+    /// The shells draw from stateChanged: now, or when the 5 seconds are up.
+    private func undTell(later: Bool) {
+        if later {
+            DispatchQueue.global().asyncAfter(deadline: .now() + notDeliveredGrace + 0.05) { [weak self] in self?.ui?.stateChanged() }
+        } else { ui?.stateChanged() }
+    }
+
+    /// For the shells (the "!" in place of the paperclip, and the hover's first line): nil, or where the last copy made
+    /// here didn't get to, or the machine a copy was coming from when it broke off.
+    func notDelivered() -> NotDelivered? {
+        let t = now()
+        lock.lock(); defer { lock.unlock() }
+        if let u = und, !u.seen, t - u.at < Limits.catchUp, let g = group {
+            let known = gMembers(g), grace = notDeliveredGrace
+            var shown: [(id: String, why: String, at: TimeInterval)] = []
+            for (mid, e) in u.to where known[mid] != nil {
+                if !Engine.notDeliveredHeals.contains(e.why) || t - e.at >= grace { shown.append((mid, e.why, e.at)) }
+            }
+            shown.sort { $0.at != $1.at ? $0.at < $1.at : $0.id < $1.id }
+            let peers = shown.map { NotDelivered.Peer(id: $0.id, name: nameOf($0.id), why: $0.why) }
+            if !peers.isEmpty { return NotDelivered(direction: "out", id: u.id, kind: u.kind, size: u.size, at: u.at, peers: peers) }
+        }
+        if let i = undIn, !i.seen, t - i.at >= notDeliveredGrace, t - i.at < Limits.catchUp {
+            return NotDelivered(direction: "in", id: i.id, kind: i.kind, size: i.size, at: i.at,
+                                peers: [NotDelivered.Peer(id: i.from, name: nameOf(i.from), why: "broke off")])
+        }
+        return nil
+    }
+
+    /// The person has looked (the hover opened): the "!" goes, until there is something new to say.
+    func notDeliveredSeen() {
+        lock.lock(); und?.seen = true; undIn?.seen = true; lock.unlock()
+        ui?.stateChanged()
     }
 
     // MARK: 0.4.16: Macs that share Apple's clipboard get one copy between them
@@ -3232,6 +3329,8 @@ extension Engine {
         latestSource = source
         latestMore = LatestMore(seen: t, marks: marks, loose: Set(echoKeys(meta, data)), look: lk, wrote: wrote ? t : 0)
         otherHere = false
+        undIn = nil                                         // whatever was coming here and broke off is behind this copy now
+        if strv(meta["origin"]) != meId { und = nil }       // and so is a copy made here that didn't get everywhere
         copyIds[strv(meta["id"])] = t
         if copyIds.count > Engine.seenMax, let old = copyIds.min(by: { $0.value < $1.value }) { copyIds.removeValue(forKey: old.key) }
         let ts = intv(meta["ts"]) == 0 ? nowMs() : intv(meta["ts"])

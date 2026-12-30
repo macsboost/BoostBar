@@ -449,6 +449,13 @@ Watch the clipboard; on a new local copy take `ctr = max(seen) + 1`, send `start
 Bluetooth), `end`. On receipt check order `(ctr, ts, origin)`, the keep time and the SHA-256, then write. Ignore your
 own write for 1.5 s. Never overwrite a copy the user just made.
 
+Keep one fact for your screens, and send nothing for it: where the last copy made here did not get to. A member
+counts when this machine did not send to it (too big for the link, or over the limit), when the transfer broke, or
+when its link went in the 2 minutes before the copy. The last two often come right by themselves, so count them only
+after 5 seconds, and stop when the copy arrives. A member unlinked for longer does not count. Keep the same for a copy
+that was coming here and broke off. Forget both at the next copy, when the person has looked, and after 2 minutes.
+The four cores here call it `not_delivered` / `notDelivered`.
+
 ## 6. Code pairing (section 6)
 
 Invite codes, invite tags, the 0x21 to 0x27 exchange and the 6-digit number. Vectors: `invite`, `pairing`.

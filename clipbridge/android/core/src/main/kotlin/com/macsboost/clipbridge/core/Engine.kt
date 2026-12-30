@@ -170,6 +170,16 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
     private val logLines = ArrayList<Map<String, Any?>>()
     @Volatile private var whereSent: Map<String, Any?>? = null
     @Volatile var lastCopy: Map<String, Any?>? = null
+    // December 2026: where the last copy made here didn't get to, and a copy that was coming here and broke off
+    // (see notDelivered). Under `lock`.
+    private class UndEntry(val why: String, val at: Double)
+    private class Und(val id: String, val at: Double, val kind: String, val size: Long) { val to = LinkedHashMap<String, UndEntry>(); var seen = false }
+    private class UndIn(val id: String, val at: Double, val from: String, val kind: String, val size: Long) { var seen = false }
+    private var und: Und? = null
+    private var undIn: UndIn? = null
+    private val unlinked = HashMap<String, Double>()         // member id -> when its last link went
+    /** A transfer that broke, or a member that just went, has this long to come right before it counts. */
+    @Volatile var notDeliveredGrace = 5.0
     @Volatile private var closed = false
     /** A Bluetooth device this machine may connect to: which member it turned out to be, and when to try next. */
     private class BleDev(var seen: Double) { var mid: String? = null; var next = 0.0; var fails = 0; var why: String? = null }
@@ -967,7 +977,7 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
         } finally {
             var last = false
             val dead = synchronized(lock) {
-                sessions[s.peerId]?.let { if (it.remove(s) && it.isEmpty()) { sessions.remove(s.peerId); last = true } }
+                sessions[s.peerId]?.let { if (it.remove(s) && it.isEmpty()) { sessions.remove(s.peerId); last = true; unlinked[s.peerId] = Session.now() } }
                 recv.filter { it.value.session === s }.keys.toList()
             }
             if (last) peerDown(s.peerId)
@@ -1401,6 +1411,7 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
         r.tr.finished = Session.now()
         ui.transfer(r.tr)
         log(state, src = r.session.kind, peer = r.session.peerId, size = r.tr.size, note = note)
+        if (state == "failed") undBroke(r.meta, r.session.peerId)
     }
 
     private fun finishRecv(tid: String) {
@@ -1415,6 +1426,7 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
             tr.state = "failed"
             ui.transfer(tr)
             log("failed", src = s.kind, peer = s.peerId, size = tr.size, note = "hash mismatch")
+            undBroke(r.meta, s.peerId)
             return
         }
         var meta = r.meta
@@ -1483,6 +1495,8 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
                 bumpCtr(key.first)
                 latest = Latest(meta, data, Session.now(), null)
                 latestMarks = marks
+                undIn = null                                // whatever was coming here and broke off is behind this copy now
+                if (meta.str("origin") != myId) und = null  // and so is a copy made here that didn't get everywhere
                 val now = Session.now()
                 wrote[sha] = now
                 for (k in echoKeys(meta)) wrote[k] = now
@@ -1633,6 +1647,11 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
             if (paused || !enabled) { log("seen", src = source, kind = kind, size = data.size.toLong()); return "ClipBridge is paused." }
             if (data.size > sendLimit()) {
                 log("too big to send", src = source, kind = kind, size = data.size.toLong(), note = "the limit here is ${human(sendLimit())}")
+                // nobody gets it: every machine linked now is one the person counts on
+                val u = Und(C.hex(C.randomBytes(8)), now, kind, data.size.toLong())
+                for (m in members()) if (route(m.str("id")) != null) u.to[m.str("id")] = UndEntry("over the limit", now)
+                und = u; undIn = null
+                if (u.to.isNotEmpty()) thread(isDaemon = true) { ui.stateChanged() }      // not under the lock
                 return "Too big to send: ${human(data.size.toLong())}, and the limit is ${human(sendLimit())}."
             }
             val ctr = Math.max(g.long("ctr"), applied.first) + 1
@@ -1656,12 +1675,23 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
         val tr = Transfer(meta.str("id"), "send", meta)
         val plan = ArrayList<Session>()
         var tooBig = 0
+        val cid = meta.str("id")
+        synchronized(lock) { und = Und(cid, Session.now(), meta.str("kind"), data.size.toLong()); undIn = null }
         for (m in members()) {
             val mid = m.str("id")
-            val path = route(mid) ?: continue                       // the fastest path connected: network, then Bluetooth
+            val path = route(mid)                                   // the fastest path connected: network, then Bluetooth
+            if (path == null) {
+                val went = synchronized(lock) { unlinked[mid] } ?: 0.0
+                if (Session.now() - went < CATCH_UP) undAdd(cid, mid, "gone")      // it was here a moment ago: the person counts on it
+                continue
+            }
             val s = sessionFor(mid, path) ?: continue
             if (path == "bluetooth" && (data.size > LIMIT_BLUETOOTH || meta.str("kind") == "offer" ||
-                    (meta.str("kind") == "files" && data.size > Files.BLUETOOTH))) { tooBig += 1; continue }
+                    (meta.str("kind") == "files" && data.size > Files.BLUETOOTH))) {
+                tooBig += 1
+                undAdd(cid, mid, if (meta.str("kind") == "offer") "needs the network" else "too big for bluetooth")
+                continue
+            }
             tr.peers[mid] = Transfer.PeerState(path, data.size.toLong())
             plan.add(s)
         }
@@ -1711,7 +1741,7 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
             val tid = C.unhex(id)
             var i = 0
             while (i < data.size) {
-                if (peer?.state == "have") return
+                if (peer?.state == "have") { undDone(id, s.peerId); return }
                 if (tr != null && (tr.cancelled || peer?.state == "cancelled")) {
                     s.sendJson(linkedMapOf("t" to "cancel", "id" to id))
                     peer?.state = "cancelled"
@@ -1724,9 +1754,82 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
             }
             s.sendJson(linkedMapOf("t" to "end", "id" to id))
             peer?.let { if (it.state != "have") { it.done = data.size.toLong(); it.state = "done" } }
+            undDone(id, s.peerId)
         } catch (x: Exception) {
             peer?.state = "failed"
+            undAdd(id, s.peerId, "failed")
         }
+    }
+
+    // ---- December 2026: saying when a copy didn't go across ----------------------------------------------
+    // One fact for the shells, so that a paste of old content on another machine never comes as a surprise: the last
+    // copy made here didn't reach a member the person counts on, or a copy that was coming here broke off. Nothing
+    // of this goes between machines. The same rules in all four cores:
+    //   too big for bluetooth / needs the network / over the limit: this core didn't send it on that link. At once.
+    //   failed: the transfer broke.          gone: no link now, but one in the 2 minutes before the copy.
+    //     Both can come right by themselves (the link returns and the copy catches up), so they count only after
+    //     5 seconds, and stop counting when the copy does arrive.
+    //   A member not linked for longer, a secret copy, a cancelled one and the same copy again never count.
+    //   It ends with the next copy made here or arriving, when the shell says the person has looked, or 2 minutes
+    //   after the copy.
+    /** `direction` "out": the last copy made here. "in": a copy that was coming here, from the one machine in `peers`, why "broke off". */
+    class NotDelivered(val direction: String, val id: String, val kind: String, val size: Long, val at: Double, val peers: List<Peer>) {
+        class Peer(val id: String, val name: String, val why: String)
+    }
+
+    private fun undAdd(cid: String, mid: String, why: String) {
+        synchronized(lock) {
+            val u = und
+            if (u == null || u.id != cid || mid == myId || u.to[mid]?.why == why) return
+            u.to[mid] = UndEntry(why, Session.now())
+            u.seen = false
+        }
+        log("didn't go across", peer = mid, note = why)
+        undTell(why in NOT_DELIVERED_HEALS)
+    }
+
+    private fun undDone(cid: String, mid: String) {
+        val gone = synchronized(lock) { und?.let { it.id == cid && it.to.remove(mid) != null } ?: false }
+        if (gone) ui.stateChanged()
+    }
+
+    private fun undBroke(meta: Map<String, Any?>, mid: String) {
+        synchronized(lock) { undIn = UndIn(meta.str("id"), Session.now(), mid, meta.str("kind"), meta.long("size")) }
+        undTell(true)
+    }
+
+    /** The shells draw from stateChanged: now, or when the 5 seconds are up. */
+    private fun undTell(later: Boolean) {
+        if (!later) { ui.stateChanged(); return }
+        val ms = ((notDeliveredGrace + 0.05) * 1000).toLong()
+        thread(isDaemon = true, name = "cb-not-delivered") { Thread.sleep(ms); ui.stateChanged() }
+    }
+
+    /** For the shells (the "!" in place of the paperclip, and the page's first line): null, or where the last copy
+     *  made here didn't get to, or the machine a copy was coming from when it broke off. */
+    fun notDelivered(): NotDelivered? {
+        val t = Session.now()
+        synchronized(lock) {
+            val u = und
+            val g = group
+            if (u != null && !u.seen && t - u.at < CATCH_UP && g != null) {
+                val known = gMembers(g)
+                val peers = u.to.entries.filter { known.obj(it.key) != null && (it.value.why !in NOT_DELIVERED_HEALS || t - it.value.at >= notDeliveredGrace) }
+                    .sortedBy { it.value.at }
+                    .map { NotDelivered.Peer(it.key, nameOf(it.key), it.value.why) }
+                if (peers.isNotEmpty()) return NotDelivered("out", u.id, u.kind, u.size, u.at, peers)
+            }
+            val i = undIn
+            if (i != null && !i.seen && t - i.at >= notDeliveredGrace && t - i.at < CATCH_UP)
+                return NotDelivered("in", i.id, i.kind, i.size, i.at, listOf(NotDelivered.Peer(i.from, nameOf(i.from), "broke off")))
+        }
+        return null
+    }
+
+    /** The person has looked (the page opened): the "!" goes, until there is something new to say. */
+    fun notDeliveredSeen() {
+        synchronized(lock) { und?.seen = true; undIn?.seen = true }
+        ui.stateChanged()
     }
 
     // ---- copied files (PROTOCOL.md sections 9, 11 and 12) ------------------------------------------------
@@ -2192,6 +2295,7 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
         const val SPOOL_OVER = 4L * 1024 * 1024                  // pictures bigger than this arrive into a file
         const val SPEED_MAX = 16L * 1024 * 1024
         const val CATCH_UP = 120.0
+        val NOT_DELIVERED_HEALS = setOf("failed", "gone")       // reasons that can come right by themselves
         const val CHUNK = 32 * 1024
         const val CHUNK_BLUETOOTH = 2 * 1024                     // pieces of a copy over Bluetooth
         const val LIMIT_BLUETOOTH = 4L * 1024 * 1024             // the largest copy Bluetooth carries
