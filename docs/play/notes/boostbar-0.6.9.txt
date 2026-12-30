@@ -1,0 +1,5 @@
+- ClipBridge sends each copy round once: one that comes back through another clipboard sync is not sent again. Update all your machines.
+- Pairing works when several people pair at the same time.
+- See a preview of the last copy and which machine it came from.
+- The pairing radar sweeps, and a dot's color shows how a machine is connected.
+- HEIC photos are sent as they are.
