@@ -24,6 +24,10 @@ if args.contains("--selftest") {
     }
     let upd = Updates.selfTest()
     print(upd.isEmpty ? "PASS updates" : "FAIL updates: " + upd.joined(separator: ", "))
+    // December 2026: the paperclip's states and the words for a copy that didn't go across
+    let art = Art.wordsSelfTest() + Art.selfTest()
+    print(art.isEmpty ? "PASS paperclip" : "FAIL paperclip: " + art.joined(separator: ", "))
+    failed = failed || !art.isEmpty
     let bad = upd + Vectors.loopback()
     print(bad.isEmpty ? "PASS loopback" : "FAIL loopback: " + bad.joined(separator: ", "))
     exit(failed || !bad.isEmpty ? 1 : 0)
@@ -46,6 +50,7 @@ if let i = args.firstIndex(of: "--render"), i + 1 < args.count {
         ("receiving-70-time", Art.statusImage(state: "ready", bar: (0.7, "recv", "active"), time: "12s")),
         ("failed", Art.statusImage(state: "ready", bar: (0.5, "send", "failed"), time: nil)),
         ("ready-glow", Art.statusImage(state: "ready", bar: nil, time: nil, glow: true)),
+        ("didnt-go-across", Art.statusImage(state: "ready", bar: nil, time: nil, missed: true)),
     ]
     for (name, img) in shots {
         let scale: CGFloat = 4

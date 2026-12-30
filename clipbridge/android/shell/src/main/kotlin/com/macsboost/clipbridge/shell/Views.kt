@@ -115,7 +115,13 @@ class RadarView(context: Context) : View(context) {
                 m.linked == "bluetooth" -> Color.argb(alpha, 62, 194, 255)
                 else -> Color.argb(alpha, 150, 150, 150)
             }
-            canvas.drawCircle(x, y, (if (amber) 7 else 5) * dp, dot)
+            if (!amber && m.linked == "bluetooth") {
+                // December 2026: Bluetooth alone is a ring and the network a filled dot, so the difference doesn't
+                // rest on colour alone
+                dot.style = Paint.Style.STROKE; dot.strokeWidth = 2 * dp
+                canvas.drawCircle(x, y, 4 * dp, dot)
+                dot.style = Paint.Style.FILL
+            } else canvas.drawCircle(x, y, (if (amber) 7 else 5) * dp, dot)
             label.color = Color.argb(Math.min(255, alpha + 60), 255, 255, 255)
             // the name beside its dot, kept inside the view (cut short with … if it can't fit either side)
             label.textAlign = Paint.Align.LEFT

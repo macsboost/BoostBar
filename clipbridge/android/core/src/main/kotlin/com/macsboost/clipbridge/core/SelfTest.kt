@@ -171,6 +171,18 @@ object SelfTest {
         lines.add(v.toString())
         if (!v.ok) ok = false
 
+        step("the words for a copy that didn't go across, and for who is away") {
+            fun nd(dir: String, vararg p: Pair<String, String>) =
+                Engine.NotDelivered(dir, "x", "text", 6_500_000, 0.0, p.map { Engine.NotDelivered.Peer(it.first, it.first, it.second) })
+            Words.notDelivered(nd("out", "Shop PC" to "too big for bluetooth")) == "Didn't reach Shop PC: 6.2 MB is too big for Bluetooth. Put both on the same network." &&
+                Words.notDelivered(nd("out", "Shop PC" to "gone")) == "Didn't reach Shop PC: it isn't connected now. It gets the copy if it is back within 2 minutes." &&
+                Words.notDelivered(nd("out", "Shop PC" to "failed", "Den Mac" to "failed")) == "Didn't reach Shop PC, Den Mac: the transfer broke off. Copy it again." &&
+                Words.notDelivered(nd("in", "Shop PC" to "broke off")) == "A copy from Shop PC broke off before it arrived. Copy it again there." &&
+                Words.notDelivered(null) == "" &&
+                Words.linked(listOf("A", "B", "Shop PC"), listOf(true, true, false)) == "On \u00b7 2 of 3 linked \u00b7 Shop PC away" &&
+                Words.linked(listOf("A", "B", "C", "D"), listOf(true, false, false, false)) == "On \u00b7 1 of 4 linked \u00b7 B and 2 more away" &&
+                Words.linked(listOf("A"), listOf(true)) == "On \u00b7 1 of 1 linked"
+        }
         step("copy preview: facts about files, a link, and the time a paste takes") {
             val f = Preview.Files(listOf(FileEntry("a/1.jpg", 10, 0), FileEntry("a/2.jpg", 10, 0), FileEntry("b.pdf", 3000000, 0)), listOf("a"))
             val r = Preview.Files((0 until 142).map { FileEntry("Race day/p$it.jpg", 1, 0) } + FileEntry("Race day/v.mov", 5, 0) + FileEntry("Race day/x", 1, 0), listOf("Race day"))

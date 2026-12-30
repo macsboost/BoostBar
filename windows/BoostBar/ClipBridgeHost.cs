@@ -59,7 +59,10 @@ namespace BoostBar
         public Action<bool> AutoHover;
         bool autoShown;
         bool hoverOpen;
-        public bool HoverOpen { get => hoverOpen; set { hoverOpen = value; if (value) { lastFrame = clock.Elapsed.TotalSeconds; anim.Start(); } else anim.Stop(); } }
+        public bool HoverOpen { get => hoverOpen; set { if (hoverOpen != value) missedHeld = null; hoverOpen = value; if (value) { lastFrame = clock.Elapsed.TotalSeconds; anim.Start(); } else anim.Stop(); } }
+        /// December 2026: why the last copy didn't go across, kept while the hover that showed it stays open (the
+        /// engine forgets it once it has been seen).
+        string missedHeld;
 
         public bool Running => Engine != null && !quiet;
 
@@ -265,6 +268,19 @@ namespace BoostBar
                 .OrderByDescending(x => x.Finished.Value).FirstOrDefault();
         }
 
+        /// December 2026: the last copy didn't go across (Engine.NotDelivered): an amber "!" stands in the paperclip's
+        /// place until its hover has been opened.
+        public bool PieceMissed => Running && Engine.NotDelivered() != null;
+
+        /// December 2026: a transfer that has run for more than 0.3 s fills the paperclip from the bottom. Not when
+        /// Settings shows its bar beside the paperclip.
+        public Transfer PieceFill()
+        {
+            if (ProgressInBar) return null;
+            var t = PieceTransfer();
+            return t != null && t.State == "active" ? t : null;
+        }
+
         /// Bytes a second for the bar's speed: now while it runs, the average once it has ended.
         public static double PieceRate(Transfer t) => t.State == "active" ? t.Rate() : t.AvgRate();
 
@@ -284,6 +300,9 @@ namespace BoostBar
             var t = ProgressInBar ? PieceTransfer() : null;
             var shown = ShowsPiece.ToString();
             var look = shown + "|" + PieceState + "|" + PieceGlow + "|" + PieceLink + "|" + (t == null ? "" : $"{(int)(t.Fraction * 76)}|{t.Direction}|{t.State}|{(int)(PieceRate(t) / 10240)}");
+            // (the clip fills over about 28 pixels: drawn again only when it has moved by one, and this runs 10 times a second)
+            var fill = PieceFill();
+            look += "|" + PieceMissed + "|" + (fill == null ? "" : $"{(int)(fill.Fraction * 28)}|{fill.Direction}");
             if (look != lastLook)
             {
                 var layout = shown != lastShown;
@@ -338,9 +357,19 @@ namespace BoostBar
             var idle = IdleStats();
             const float radarH = 190;
             radar.Engine = Engine;
+            // December 2026: why the last copy didn't go across comes first. Read here, the "!" on the strip goes
+            // (Engine.NotDeliveredSeen); the words stay while this hover is open.
+            var nd = Engine.NotDelivered();
+            var missed = nd == null ? null : ClipArt.NotDeliveredText(nd);
+            if (hoverOpen)
+            {
+                if (missed != null) { missedHeld = missed; Engine.NotDeliveredSeen(); } else missed = missedHeld;
+            }
+            var lines = string.IsNullOrEmpty(missed) ? new List<string>() : ClipArt.Wrap(missed, SmallFont, 368);
+            lines.Add(Subtitle());
             return new HoverContent
             {
-                Title = "ClipBridge", Lines = new[] { Subtitle() }, Top = None, Bottom = None, Timespan = "", ShowsChart = false,
+                Title = "ClipBridge", Lines = lines.ToArray(), Top = None, Bottom = None, Timespan = "", ShowsChart = false,
                 CustomHeight = radarH + 10 + idle.Count * 17,
                 Custom = (g, r) =>
                 {
@@ -371,7 +400,7 @@ namespace BoostBar
             {
                 case "off": s = "No machines yet. Add one in Settings ▸ ClipBridge."; break;
                 case "paused": s = "Paused"; break;
-                default: s = $"On · {links.Count(l => l.Item3 || l.Item4)} of {links.Count} {(links.Count == 1 ? "machine" : "machines")} linked"; break;
+                default: s = ClipArt.LinkedText(links.Select(l => Tuple.Create(l.Item2, l.Item3 || l.Item4))); break;     // and who is away
             }
             var inv = Engine.InviteOpen();
             if (inv != null) s += $" · code {inv.Code.Substring(0, 4)} {inv.Code.Substring(4)}";
@@ -671,6 +700,8 @@ namespace BoostBar
                     o.Add(bad.Count == 0 ? "PASS vectors" : "FAIL vectors: " + string.Join(", ", bad)); failed |= bad.Count > 0;
                 }
                 var lb = Vectors.Loopback();
+                var art = ClipArt.SelfTest();       // December 2026: the paperclip's states and the words for a copy that didn't go across
+                o.Add(art.Count == 0 ? "PASS paperclip" : "FAIL paperclip: " + string.Join(", ", art)); failed |= art.Count > 0;
                 var pv = PreviewPainter.SelfTest();
                 o.Add(pv.Count == 0 ? "PASS previews" : "FAIL previews: " + string.Join(", ", pv)); failed |= pv.Count > 0;
                 o.Add(lb.Count == 0 ? "PASS loopback" : "FAIL loopback: " + string.Join(", ", lb)); failed |= lb.Count > 0;
