@@ -19,6 +19,8 @@ namespace ClipBridge
         public const int EagerFileCount = 500, OfferFileCount = 20000;
         public const long OfferMax = 64L * 1024 * 1024 * 1024;   // most that one paste may fetch
         public const double CatchUp = 120;    // a copy made this recently is sent to a member that (re)connects: 2 minutes from the copy
+        public const double OlderMax = 3600;  // December 2026: an older copy can still be fetched by hand for an hour (section 9b)
+        public static readonly string[] OlderKinds = { "text", "rich", "image", "files" };
         public const int ManifestMax = 64 * 1024 * 1024;     // 0.4.20: room for a list of several hundred thousand files
         public const int RichMax = 2 * 1024 * 1024;        // formatting (HTML and RTF together) beyond this is left out
         public const int RichBluetooth = 32 * 1024;        // formatted text bigger than this goes as plain text over Bluetooth
@@ -275,7 +277,7 @@ namespace ClipBridge
         public string MeId => Me.Str("id");
         readonly Dictionary<string, List<Session>> sessions = new Dictionary<string, List<Session>>();
         readonly Dictionary<string, Transfer> transfers = new Dictionary<string, Transfer>();
-        sealed class Recv { public D Meta; public MemoryStream Buf = new MemoryStream(); public Session Session; public Transfer Tr; public DateTime Started = DateTime.UtcNow; }
+        sealed class Recv { public D Meta; public MemoryStream Buf = new MemoryStream(); public Session Session; public Transfer Tr; public DateTime Started = DateTime.UtcNow; public bool Asked; }
         readonly Dictionary<string, Recv> recvs = new Dictionary<string, Recv>();
         // 0.4.15: files sent when pasted
         sealed class OfferEntry
@@ -301,6 +303,14 @@ namespace ClipBridge
         Tuple<long, string, D, byte[]> held;        // a copy the breaker holds back
         Action offerHeld; long offerHeldCtr; string offerHeldOrigin;   // ... and one made here that waits to be sent, and the newest copy here when it began to wait
         bool otherHere;                              // the clipboard here holds something that was not sent
+        // December 2026 (section 9b): copies older than 2 minutes, fetched by hand. `older`: what other members said they
+        // still hold (member id -> the note); `asked`: copy id -> the member it was asked from; `olderToldId` and
+        // `olderToldWho`: this machine's own copy that members were told about, and which members.
+        readonly Dictionary<string, D> older = new Dictionary<string, D>();
+        readonly Dictionary<string, string> asked = new Dictionary<string, string>();
+        string olderToldId; HashSet<string> olderToldWho = new HashSet<string>();
+        /// How new a copy must be to be sent by itself to a member that links: 2 minutes. A field so that the self-test can shorten it.
+        public double CatchUpSecs = Limits.CatchUp;
         const double SameSeconds = 120, LooseSeconds = 10, StaleSeconds = 1.5, SeenSeconds = 86400, AgainGap = 5;
         const double BurstSentSecs = 3, BurstPause = 30, BurstRecvSecs = 2, BurstHold = 1;
         const int SeenMax = 50, AgainMax = 3, BurstSent = 5, BurstRecv = 5;
@@ -1665,7 +1675,11 @@ namespace ClipBridge
             {
                 if (sessions.TryGetValue(s.PeerId, out var l)) { l.Remove(s); if (l.Count == 0) sessions.Remove(s.PeerId); }
                 down = !sessions.ContainsKey(s.PeerId);
-                if (down) unlinked[s.PeerId] = T.Now();
+                if (down)
+                {
+                    unlinked[s.PeerId] = T.Now();
+                    older.Remove(s.PeerId);         // it is told again when it links, if the copy is still there
+                }
                 dead = recvs.Where(kv => kv.Value.Session == s).Select(kv => kv.Key).ToList();
             }
             foreach (var tid in dead) FailRecv(tid, "connection lost");
@@ -1718,6 +1732,8 @@ namespace ClipBridge
                     }
                     break;
                 case "again": GotAgain(s, m); break;
+                case "older": GotOlder(s, m); break;        // December 2026 (section 9b)
+                case "get": T.Spawn(() => ServeGet(s, m)); break;
                 case "seen": GotSeen(m); break;
                 case "hello":
                     { var os = m.Str("os"); if (os == "mac" || os == "windows" || os == "linux" || os == "ios" || os == "android") lock (gate) PeerOs[s.PeerId] = os; }
@@ -1737,9 +1753,13 @@ namespace ClipBridge
                     D lm; byte[] ld;
                     lock (gate) { lm = latestMeta; ld = latestData; }
                     // newer, or made on the same counter while apart: the receiver keeps whichever was made later
-                    if (lm != null && T.NowMs() - lm.Int("ts") < Limits.CatchUp * 1000 && ForPath(lm, ld, s.Kind, out var hm, out var hd)
-                        && (lm.Int("ctr") > m.Int("ctr") || (lm.Int("ctr") == m.Int("ctr") && lm.Str("origin") != m.Str("origin"))))
-                        T.Spawn(() => SendToSession(s, hm, hd, null));
+                    if (lm != null && (lm.Int("ctr") > m.Int("ctr") || (lm.Int("ctr") == m.Int("ctr") && lm.Str("origin") != m.Str("origin")))
+                        && ForPath(lm, ld, s.Kind, out var hm, out var hd))
+                    {
+                        if (T.NowMs() - lm.Int("ts") < CatchUpSecs * 1000) T.Spawn(() => SendToSession(s, hm, hd, null));
+                        // December 2026 (section 9b): too old to be sent by itself; the member is told that it exists
+                        else TellOlder(s, lm, hd.Length <= LimitFor(s.PeerId, s.Kind));
+                    }
                     try { OnPeerUp?.Invoke(s.PeerId); } catch { }
                     break;
                 case "ext":                                 // another feature's small message (section 14)
@@ -1752,13 +1772,19 @@ namespace ClipBridge
                     if (m.Str("kind") == "offer") startLimit = s.Kind == "network" ? Limits.ManifestMax : 0;     // 0.4.15: network only
                     if (size > startLimit || !okKind)
                     { try { s.SendJson(new D { ["t"] = "cancel", ["id"] = id }); } catch { } return; }
-                    if (HaveIt(s, m)) return;
+                    // December 2026 (section 9b): a copy sent because it was asked for with Get
+                    bool saysAsked = m.TryGetValue("asked", out var av) && av != null && !(av is bool avb && !avb);
+                    bool wasAsked;
+                    lock (gate) wasAsked = m.Bool("asked") && asked.TryGetValue(id, out var askedOf) && askedOf == s.PeerId;
+                    if (!wasAsked && saysAsked)             // nobody here asked for it
+                    { try { s.SendJson(new D { ["t"] = "cancel", ["id"] = id }); } catch { } return; }
+                    if (!wasAsked && HaveIt(s, m)) return;
                     // The same copy offered by a second member while it still arrives from the first (catch-up from two
                     // at once): the first goes on. Replacing it mid-way made the first one's end check a half-filled copy.
                     lock (gate) { if (recvs.TryGetValue(id, out var cur) && cur.Session != s && (DateTime.UtcNow - cur.Started).TotalSeconds < 30) return; }
                     var tr = new Transfer(id, "recv", m);
                     tr.Peers[s.PeerId] = new PeerState(s.Kind);
-                    lock (gate) { recvs[id] = new Recv { Meta = m, Session = s, Tr = tr }; transfers[id] = tr; }
+                    lock (gate) { recvs[id] = new Recv { Meta = m, Session = s, Tr = tr, Asked = wasAsked }; transfers[id] = tr; }
                     tr.Sample();
                     UI?.TransferChanged(tr);
                     break;
@@ -1907,7 +1933,7 @@ namespace ClipBridge
                 UndBroke(r.Meta, s.PeerId);
                 return;
             }
-            var what = Apply(r.Meta, data, s.Kind, s.PeerId, tr);
+            var what = r.Asked ? ApplyAsked(r.Meta, data, s.Kind, s.PeerId, tr) : Apply(r.Meta, data, s.Kind, s.PeerId, tr);
             tr.State = "done";
             lock (tr.Peers) if (tr.Peers.TryGetValue(s.PeerId, out var ps)) ps.State = "done";
             UI?.TransferChanged(tr);
@@ -2055,6 +2081,7 @@ namespace ClipBridge
             latestSeen = t; latestMarks = marks; latestLoose = new HashSet<string>(Kinds.EchoKeys(meta, data)); latestLook = look; latestWrote = wroteHere ? t : 0;
             otherHere = false;
             undIn = null;                                   // whatever was coming here and broke off is behind this copy now
+            if (olderToldId != meta.Str("id")) { olderToldId = null; olderToldWho = new HashSet<string>(); }    // the older copy members were told about isn't the newest any more
             if (meta.Str("origin") != MeId) und = null;     // and so is a copy made here that didn't get everywhere
             copyIds[meta.Str("id") ?? ""] = t;
             if (copyIds.Count > SeenMax) copyIds.Remove(copyIds.OrderBy(kv => kv.Value).First().Key);
@@ -2185,6 +2212,189 @@ namespace ClipBridge
             return true;
         }
 
+        // ---- December 2026 (PROTOCOL.md section 9b): a copy older than 2 minutes, fetched by hand ----
+        // Everything that happens by itself keeps its 2 minutes. A member that links later is only told that a copy exists
+        // (kind, size, which machine, when), never its content; the person there can press Get, and only then is it sent.
+        static readonly string[] OlderFields = { "id", "ctr", "origin", "kind", "size", "ts", "chars", "words", "lines", "mime", "width", "height", "count" };
+        /// For the shells: an older copy another machine still holds. Ts in ms, Age in seconds.
+        public sealed class OlderInfo { public string Id, From, Name, Kind; public long Size, Ts; public double Age; }
+
+        D OlderNote(D meta, bool get)
+        {
+            var note = new D();
+            foreach (var k in OlderFields) if (meta.TryGetValue(k, out var v) && v != null) note[k] = v;
+            note["t"] = "older"; note["get"] = get;
+            return note;
+        }
+
+        /// This machine's own newest copy is too old to be sent by itself: say that it exists, if it is still on the
+        /// clipboard here, under an hour old, and was made after that member joined.
+        void TellOlder(Session s, D meta, bool fits)
+        {
+            long age = T.NowMs() - meta.Int("ts");
+            bool mine; long since;
+            lock (gate)
+            {
+                mine = meta.Str("origin") == MeId && !otherHere;
+                since = memberSince.TryGetValue(s.PeerId, out var ms0) ? ms0 : 0;
+            }
+            if (!mine || age >= Limits.OlderMax * 1000 || meta.Int("ts") <= since) return;
+            bool get = fits && Limits.OlderKinds.Contains(meta.Str("kind"));
+            try { s.SendJson(OlderNote(meta, get)); } catch { }
+            if (!get) return;
+            lock (gate)
+            {
+                if (olderToldId != meta.Str("id")) { olderToldId = meta.Str("id"); olderToldWho = new HashSet<string>(); }
+                olderToldWho.Add(s.PeerId);
+            }
+            Log(new D { ["what"] = "older copy", ["peer"] = s.PeerId, ["src"] = s.Kind, ["size"] = meta.Int("size"), ["kind"] = meta.Str("kind"), ["note"] = "told that it can be fetched" });
+        }
+
+        /// The clipboard here moved on to something that isn't shared: the members told about the older copy are told it
+        /// can't be fetched any more. Call without the gate.
+        void OlderGone()
+        {
+            string cid; List<string> who;
+            lock (gate)
+            {
+                cid = olderToldId; who = olderToldWho.ToList();
+                olderToldId = null; olderToldWho = new HashSet<string>();
+            }
+            if (cid == null || who.Count == 0) return;
+            T.Spawn(() =>
+            {
+                foreach (var mid in who)
+                {
+                    var path = Route(mid); var ses = path == null ? null : SessionFor(mid, path);
+                    if (ses != null) try { ses.SendJson(new D { ["t"] = "older", ["id"] = cid, ["gone"] = true }); } catch { }
+                }
+            });
+        }
+
+        void GotOlder(Session s, D m)
+        {
+            var cid = m.Str("id");
+            if (m.Bool("gone"))
+            {
+                lock (gate)
+                {
+                    if (older.TryGetValue(s.PeerId, out var had) && had.Str("id") == cid) older.Remove(s.PeerId);
+                    asked.Remove(cid);
+                }
+                UI?.StateChanged();
+                return;
+            }
+            long ctr = m.Int("ctr"), ts = m.Int("ts"), size = m.Int("size");
+            bool ok;
+            lock (gate)
+            {
+                BumpCtr(ctr);                       // its number counts even when the copy never comes
+                long ago = T.NowMs() - ts;
+                ok = m.Bool("get") && cid.Length == 16 && m.Str("origin") == s.PeerId && Limits.OlderKinds.Contains(m.Str("kind"))
+                    && ago >= 0 && ago < Limits.OlderMax * 1000 && size > 0 && size <= Limits.NetworkMax
+                    && !(latestMeta != null && latestMeta.Str("id") == cid);
+                if (!ok) older.Remove(s.PeerId);    // a newer copy there that can't be fetched: the one before it is gone
+                else
+                {
+                    var note = new D();
+                    foreach (var k in OlderFields) if (m.TryGetValue(k, out var v) && v != null) note[k] = v;
+                    older[s.PeerId] = note;
+                }
+            }
+            if (ok) Log(new D { ["what"] = "older copy", ["peer"] = s.PeerId, ["src"] = s.Kind, ["size"] = size, ["kind"] = m.Str("kind"), ["note"] = "can be fetched with Get" });
+            UI?.StateChanged();
+        }
+
+        /// For the shells: null, or the newest older copy another machine still holds and this one can fetch. Not while
+        /// this machine has a copy made after it, and only while that machine is linked.
+        public OlderInfo OlderOffer()
+        {
+            lock (gate)
+            {
+                long latTs = latestMeta != null ? latestMeta.Int("ts") : 0, now = T.NowMs();
+                string mid = null; D o = null;
+                foreach (var kv in older)
+                {
+                    long ts = kv.Value.Int("ts");
+                    if (ts > latTs && now - ts < Limits.OlderMax * 1000 && sessions.ContainsKey(kv.Key) && (o == null || ts > o.Int("ts"))) { mid = kv.Key; o = kv.Value; }
+                }
+                if (o == null) return null;
+                return new OlderInfo { Id = o.Str("id"), From = mid, Name = NameOf(mid), Kind = o.Str("kind"), Size = o.Int("size"), Ts = o.Int("ts"),
+                                       Age = Math.Max(0.0, (now - o.Int("ts")) / 1000.0) };
+            }
+        }
+
+        /// Get was pressed: ask the machine that holds the older copy for it. Returns what to tell the person.
+        public string GetOlder()
+        {
+            var o = OlderOffer();
+            if (o == null) return "That copy is no longer there.";
+            var path = Route(o.From); var ses = path == null ? null : SessionFor(o.From, path);
+            if (ses == null) return o.Name + " isn't connected now.";
+            lock (gate) asked[o.Id] = o.From;
+            Log(new D { ["what"] = "get", ["peer"] = o.From, ["src"] = ses.Kind, ["size"] = o.Size, ["kind"] = o.Kind, ["note"] = "asked for an older copy" });
+            try { ses.SendJson(new D { ["t"] = "get", ["id"] = o.Id }); } catch { }
+            return "Getting it from " + o.Name + "\u2026";
+        }
+
+        /// A member's person pressed Get for this machine's older copy: send it, if it is still the newest copy here,
+        /// still on the clipboard and under an hour old. Otherwise say it has gone.
+        void ServeGet(Session s, D m)
+        {
+            var cid = m.Str("id");
+            D lm; byte[] ld; bool ok;
+            lock (gate)
+            {
+                lm = latestMeta; ld = latestData;
+                ok = lm != null && lm.Str("id") == cid && lm.Str("origin") == MeId && !otherHere && T.NowMs() - lm.Int("ts") < Limits.OlderMax * 1000
+                    && Limits.OlderKinds.Contains(lm.Str("kind")) && !Store.Bool("paused") && Store.Bool("enabled");
+            }
+            D pm = null; byte[] pd = null;
+            bool can = ok && ForPath(lm, ld, s.Kind, out pm, out pd) && pd.Length <= LimitFor(s.PeerId, s.Kind);
+            if (!can)
+            {
+                Log(new D { ["what"] = "get refused", ["peer"] = s.PeerId, ["src"] = s.Kind, ["note"] = !ok ? "that copy is no longer here" : "too big for this link" });
+                try { s.SendJson(new D { ["t"] = "older", ["id"] = cid, ["gone"] = true }); } catch { }
+                return;
+            }
+            Log(new D { ["what"] = "get", ["peer"] = s.PeerId, ["src"] = s.Kind, ["size"] = pd.Length, ["kind"] = pm.Str("kind"), ["note"] = "sending an older copy that was asked for" });
+            try
+            {
+                s.SendJson(new D(pm) { ["t"] = "start", ["asked"] = true });
+                int step = Limits.Chunk(s.Kind); var tid = C.Unhex(pm.Str("id"));
+                for (int i = 0; i < pd.Length; i += step) s.SendChunk(tid, C.Sub(pd, i, Math.Min(step, pd.Length - i)));
+                s.SendJson(new D { ["t"] = "end", ["id"] = pm.Str("id") });
+            }
+            catch { }
+        }
+
+        /// A copy the person here asked for with Get: it goes on the clipboard whatever its age and place in the order
+        /// (they chose it). It becomes this machine's newest copy; the order's number only ever goes up.
+        string ApplyAsked(D got, byte[] data, string path, string peer, Transfer tr)
+        {
+            var meta = new D(got); meta.Remove("asked");
+            long ctr = meta.Int("ctr"); string origin = meta.Str("origin"), sha = meta.Str("sha256");
+            bool pending;
+            lock (gate)
+            {
+                asked.Remove(meta.Str("id"));
+                older.Remove(peer);
+                if (BeatsApplied(meta)) { appliedCtr = ctr; appliedOrigin = origin; }
+                BumpCtr(ctr);
+                SetLatest(meta, data, null, true);
+                wrote[sha] = T.Now();
+                foreach (var ek in Kinds.EchoKeys(meta, data)) wrote[ek] = T.Now();
+                pending = localPending > 0;
+            }
+            if (!WatchOnly && !pending)
+                lock (writeGate) Write(meta, data);
+            SetLastCopy(meta, "received", new List<string> { peer }, new List<string> { path }, tr);
+            double dur = tr != null && tr.Finished.HasValue ? tr.Finished.Value - tr.Started : 0;
+            Log(new D { ["what"] = "applied", ["src"] = path, ["peer"] = peer, ["size"] = data.Length, ["sha"] = sha.Substring(0, Math.Min(12, sha.Length)), ["ctr"] = ctr,
+                        ["secs"] = Math.Round(dur, 3), ["kind"] = meta.Str("kind"), ["note"] = "an older copy, fetched with Get" });
+            return "applied";
+        }
+
         /// A copy is announced whose bytes are this machine's newest copy already: it says so, and the body isn't sent.
         bool HaveIt(Session s, D m)
         {
@@ -2252,6 +2462,7 @@ namespace ClipBridge
             if (text == null)
             {
                 lock (gate) otherHere = true;       // something is here that ClipBridge doesn't carry
+                OlderGone();
                 FinishLocal();
                 var l = new D { ["what"] = "seen", ["src"] = source, ["note"] = "no text or picture" };
                 if (extra != null) foreach (var kv in extra) l[kv.Key] = kv.Value;
@@ -2386,7 +2597,7 @@ namespace ClipBridge
                 else if (tkey != null && wrote.TryGetValue(tkey, out var wt)) w = wt;      // the same text with or without its formatting
             }
             if (w >= 0 && (t - w < EchoSeconds || source != "this machine")) { FinishLocal(); b0["what"] = "dropped as echo"; Log(b0); return; }
-            if (secret) { lock (gate) otherHere = true; FinishLocal(); b0.Remove("sha"); b0["what"] = "skipped as secret"; Log(b0); return; }
+            if (secret) { lock (gate) otherHere = true; OlderGone(); FinishLocal(); b0.Remove("sha"); b0["what"] = "skipped as secret"; Log(b0); return; }
             if (data.Length == 0) { FinishLocal(); return; }
             if (WatchOnly || Group == null || Store.Bool("paused") || !Store.Bool("enabled")) { lock (gate) otherHere = true; FinishLocal(); b0["what"] = "seen"; Log(b0); return; }
             // December 2026 (section 9a): the group's newest copy again, or an earlier one another system carried here late
@@ -2466,6 +2677,9 @@ namespace ClipBridge
                 {
                     Log(new D { ["what"] = "too big for " + path, ["peer"] = mid, ["src"] = b0.Str("src"), ["size"] = data.Length });
                     UndAdd(cid, mid, path == "network" ? "over the limit" : meta.Str("kind") == "offer" ? "needs the network" : "too big for bluetooth");
+                    // December 2026: it still learns the copy's number, so its next copy isn't taken for old
+                    var ses = SessionFor(mid, path);
+                    if (ses != null) try { ses.SendJson(OlderNote(meta, false)); } catch { }
                     continue;
                 }
                 tr.Peers[mid] = new PeerState(path, pd.Length);

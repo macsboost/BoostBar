@@ -154,6 +154,17 @@ func clipNotDeliveredText(_ n: Engine.NotDelivered) -> String {
     return out.joined(separator: " ")
 }
 
+/// December 2026: a copy made more than 2 minutes ago on another machine can be fetched by hand (Engine.olderOffer):
+/// the hover's line for it, "Copied 6 min ago on Office PC". `age` in seconds. The same words on every system.
+func clipOlderText(name: String, age: Double) -> String {
+    "Copied \(max(1, Int(age / 60))) min ago on \(name)"
+}
+
+/// ... and the menu item that fetches it: "Get the copy from Office PC (6 min ago)".
+func clipOlderMenuText(name: String, age: Double) -> String {
+    "Get the copy from \(name) (\(max(1, Int(age / 60))) min ago)"
+}
+
 /// December 2026: the line above the radar: how many machines are linked, and who is missing ("Shop PC away",
 /// "Shop PC and Den Mac away", "Shop PC and 2 more away"). `machines` is each member's name and whether it is linked.
 func clipLinkedText(_ machines: [(name: String, linked: Bool)]) -> String {
@@ -243,6 +254,25 @@ final class ClipBridgeHost: NSObject, EngineUI {
     /// December 2026: why the last copy didn't go across, kept while the hover that showed it stays open (the engine
     /// forgets it once it has been seen).
     private var missedHeld: String?
+    /// December 2026: an older copy another machine still holds (Engine.olderOffer): the menu item that fetches it,
+    /// nil when there is none. The clipboard and the paperclip's drawing don't change because of it.
+    var olderMenuTitle: String? {
+        guard running, let o = engine?.olderOffer() else { return nil }
+        return clipOlderMenuText(name: o.name, age: o.age)
+    }
+    /// What Get answered ("Getting it from Office PC…"), shown in the hover for a few seconds.
+    private var olderSaid: (text: String, until: TimeInterval)?
+    /// Get was chosen: the engine asks that machine for the copy (it sends on a connection, so not on the main thread).
+    @objc func getOlder() {
+        guard let e = engine, running else { return }
+        spawn {
+            let said = e.getOlder()
+            DispatchQueue.main.async {
+                self.olderSaid = (said, now() + 4)
+                self.changed(layout: false)
+            }
+        }
+    }
     /// December 2026: the paperclip's hover opening and closing in ClipBridge's log, with why (the pointer, the
     /// transfer pop-up, a click), so a hover that comes and goes on its own can be told apart from one that lags.
     func noteHover(_ note: String) { engine?.log(["what": "hover", "note": note]) }
@@ -547,7 +577,11 @@ final class ClipBridgeHost: NSObject, EngineUI {
             if missed != nil { missedHeld = missed; e.notDeliveredSeen() } else { missed = missedHeld }
         }
         let first = missed.map { Self.wrapped($0, width: 368) } ?? []
-        var c = HoverContent(title: "ClipBridge", lines: first + [subtitle(e)], top: Self.none, bottom: Self.none, timespan: "")
+        // December 2026: an older copy that can be fetched by hand, or for a few seconds what Get answered
+        var older: [String] = []
+        if let said = olderSaid, now() < said.until { older = [said.text] }
+        else if let o = e.olderOffer() { older = [clipOlderText(name: o.name, age: o.age) + " \u{00B7} Get it from the menu"] }
+        var c = HoverContent(title: "ClipBridge", lines: first + [subtitle(e)] + older, top: Self.none, bottom: Self.none, timespan: "")
         c.showsChart = false
         let radarH: CGFloat = 190
         c.custom = .init(height: radarH + 10 + CGFloat(rows.count) * 17) { [weak self] r in

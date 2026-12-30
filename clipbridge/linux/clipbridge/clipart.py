@@ -156,6 +156,14 @@ def not_delivered_text(nd, human):
     return " ".join(out)
 
 
+def older_text(offer):
+    """December 2026 (section 9b): the line for a copy older than 2 minutes that another machine still holds:
+    "Copied 6 min ago on Office PC"."""
+    if not offer:
+        return ""
+    return f"Copied {max(1, int(offer.get('age', 0) // 60))} min ago on {offer.get('name', 'another machine')}"
+
+
 def linked_text(kinds):
     """The line above the radar: how many machines are linked, and who is missing. `kinds` is the engine's
     link_kinds(): (id, name, by Bluetooth, by network)."""

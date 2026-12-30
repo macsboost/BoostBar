@@ -203,6 +203,7 @@ class Stub(NullUI):
             return {"kind": "text", "text": self.pb[1]} if self.pb[0] == "text" else {"kind": "picture", "sha": hashlib.sha256(self.pb[1]).hexdigest()}
         elif d == "press": return self.press(m.get("choice"))
         elif d == "also": return self.get_aside()
+        elif d == "older": return {"said": self.e.get_older()}       # Get beside "Copied 6 min ago on Office PC"
         elif d == "opened":
             self.open()
             return self.press(m.get("choice"), auto=True) if self.pb is not None and self.seen_count != self.count else {"way": "nothing", "asked": False, "message": ""}
@@ -224,7 +225,9 @@ class Stub(NullUI):
                 self.e.latest["at"] -= m["secs"]
                 self.e.latest["seen"] -= m["secs"]
         elif d == "state":
-            return {"waiting": bool(self.incoming()), "also": bool(self.aside_now()), "links": len(self.greeted), "members": len(self.e.members())}
+            o = self.e.older_offer()
+            return {"waiting": bool(self.incoming()), "also": bool(self.aside_now()),
+                    "older": f"Copied {max(1, int(o['age'] // 60))} min ago on {o['name']}" if o else "", "links": len(self.greeted), "members": len(self.e.members())}
         elif d == "pair":
             host, port = m["address"].split(":")
             r = {}

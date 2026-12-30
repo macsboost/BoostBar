@@ -1962,6 +1962,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 .withSymbolConfiguration(.init(paletteColors: [.systemRed]))
             menu.addItem(i)
         }
+        #if !APPSTORE
+        // December 2026: a copy made more than 2 minutes ago on another machine is fetched from here
+        if let title = ClipBridgeHost.shared.olderMenuTitle {
+            let i = NSMenuItem(title: title, action: #selector(ClipBridgeHost.getOlder), keyEquivalent: "")
+            i.target = ClipBridgeHost.shared
+            menu.addItem(i)
+        }
+        #endif
         addReadouts(to: menu)
 
         // Keep awake stays one click away

@@ -180,6 +180,14 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
     private val unlinked = HashMap<String, Double>()         // member id -> when its last link went
     /** A transfer that broke, or a member that just went, has this long to come right before it counts. */
     @Volatile var notDeliveredGrace = 5.0
+    // December 2026 (PROTOCOL.md section 9b): copies older than 2 minutes, fetched by hand. `olderFrom`: what other
+    // members said they still hold (member id -> the note); `olderAsked`: copy id -> the member it was asked from;
+    // `memberSince`: when a member joined while this machine ran (ms): it is told nothing from before. Under `lock`.
+    private val olderFrom = HashMap<String, JObj>()
+    private val olderAsked = HashMap<String, String>()
+    private val memberSince = HashMap<String, Long>()
+    /** How old a copy may be and still go by itself to a member that links (2 minutes; the self-test shortens it). */
+    @Volatile var catchUp = CATCH_UP
     @Volatile private var closed = false
     /** A Bluetooth device this machine may connect to: which member it turned out to be, and when to try next. */
     private class BleDev(var seen: Double) { var mid: String? = null; var next = 0.0; var fails = 0; var why: String? = null }
@@ -189,7 +197,7 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
     class Latest(val meta: Map<String, Any?>, val data: ByteArray, val at: Double, val source: String?)
     /** A copy arriving: into memory (`buf`), or for a big picture into a file, hashed as it comes. */
     private class Recv(val meta: Map<String, Any?>, val size: Long, val buf: ByteArray?, val file: File?, val out: FileOutputStream?,
-                       val session: Session, val tr: Transfer) {
+                       val session: Session, val tr: Transfer, val asked: Boolean = false) {
         var got = 0L
         val started = Session.now()
         val digest: MessageDigest? = if (out != null) MessageDigest.getInstance("SHA-256") else null
@@ -321,6 +329,7 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
                     C.point(sp); C.point(ap)
                     mem[id] = linkedMapOf("id" to id, "sign_pub" to en.str("sign_pub"), "agree_pub" to en.str("agree_pub"),
                         "name" to en.str("name").take(64), "platform" to en.str("platform").take(16), "added" to en.long("added"))
+                    if (!memberSince.containsKey(id)) memberSince[id] = nowMs()
                     changed = true
                 } catch (x2: Exception) { }
             }
@@ -401,6 +410,7 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
         }
         val got = hs.approve(b, timeout)
         if (timeout > 10.0 && !got) return false
+        synchronized(lock) { if (!memberSince.containsKey(peer.str("id"))) memberSince[peer.str("id")] = nowMs() }
         log("member added", src = pipe.kind, note = peer.str("name"))
         broadcastMembers()
         groupChanged()
@@ -461,6 +471,7 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
                 val old = sessions.values.flatten()
                 sessions.clear()
                 for (s in old) s.close()
+                olderFrom.clear(); olderAsked.clear()
                 latest = null
                 applied = Pair(0L, "")
                 store.set("group", linkedMapOf("id" to b.str("group_id"), "secret" to secret, "members" to mem,
@@ -977,7 +988,8 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
         } finally {
             var last = false
             val dead = synchronized(lock) {
-                sessions[s.peerId]?.let { if (it.remove(s) && it.isEmpty()) { sessions.remove(s.peerId); last = true; unlinked[s.peerId] = Session.now() } }
+                sessions[s.peerId]?.let { if (it.remove(s) && it.isEmpty()) { sessions.remove(s.peerId); last = true; unlinked[s.peerId] = Session.now()
+                    olderFrom.remove(s.peerId) } }       // it is told again when it links, if the copy is still there
                 recv.filter { it.value.session === s }.keys.toList()
             }
             if (last) peerDown(s.peerId)
@@ -996,7 +1008,9 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
             val now = Session.now()
             // A phone doesn't hold a big copy for ever: once it can no longer be handed to a machine that reconnects,
             // its bytes go (what it was stays, for ordering).
-            latest?.let { if (it.data.isNotEmpty() && now - it.at > Math.max(keepSeconds().toDouble(), CATCH_UP) + 5) synchronized(lock) {
+            // December 2026 (section 9b): a small copy made here stays for the hour it can be fetched by hand.
+            latest?.let { if (it.data.isNotEmpty() && now - it.at > (if (it.meta.str("origin") == myId && it.meta.str("kind") in OLDER_KINDS &&
+                    it.data.size <= OLDER_HOLD) OLDER_MAX else Math.max(keepSeconds().toDouble(), CATCH_UP)) + 5) synchronized(lock) {
                 if (latest === it) latest = Latest(it.meta, ByteArray(0), it.at, it.source)
             } }
             for (s in allSessions()) {
@@ -1268,9 +1282,11 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
                 // only on the path copies to this member take, and never a copy too big for Bluetooth over it
                 if (route(s.peerId) != s.kind || (s.kind == "bluetooth" && (lat.data.size > LIMIT_BLUETOOTH ||
                         lat.meta.str("kind") == "offer" || (lat.meta.str("kind") == "files" && lat.data.size > Files.BLUETOOTH)))) return
-                if (nowMs() - lat.meta.long("ts") < CATCH_UP * 1000 && (lc > hc || (lc == hc && lat.meta.str("origin") != ho)))
-                    // newer, or made on the same counter while apart: the receiver keeps whichever was made later
-                    thread(isDaemon = true) { sendToSession(s, lat.meta, lat.data, null) }
+                // newer, or made on the same counter while apart: the receiver keeps whichever was made later
+                val newer = lc > hc || (lc == hc && lat.meta.str("origin") != ho)
+                if (nowMs() - lat.meta.long("ts") < catchUp * 1000) {
+                    if (newer) thread(isDaemon = true) { sendToSession(s, lat.meta, lat.data, null) }
+                } else if (newer) tellOlder(s, lat, lat.data.size <= sendLimit())     // December 2026: too old to go by itself
             }
             "ext" -> {                                             // another feature's small message (section 14)
                 val b = m["b"] as? JObj
@@ -1282,7 +1298,11 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
                 val size = m.long("size", -1)
                 val kind = m.str("kind")
                 synchronized(lock) { bumpCtr(m.long("ctr")) }      // seen, even when this machine can't take it
-                if (haveIt(s, m)) return
+                // December 2026 (section 9b): an older copy comes only when the person here asked that member for it
+                val wasAsked = m["asked"] == true && synchronized(lock) { olderAsked[id] } == s.peerId
+                if (!wasAsked && m["asked"] != null && m["asked"] != false)
+                    return s.sendJson(linkedMapOf("t" to "cancel", "id" to id))       // nobody here asked for it
+                if (!wasAsked && haveIt(s, m)) return
                 // A copy of one file is taken when it turns out to be a picture (checked when it has arrived).
                 // The same copy offered by a second member while it still arrives from the first (catch-up from two
                 // at once): the first goes on. Replacing it mid-way made the first one's end check a half-filled copy
@@ -1317,7 +1337,7 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
                 }
                 val tr = Transfer(id, "recv", m)
                 tr.peers[s.peerId] = Transfer.PeerState(s.kind, size)
-                synchronized(lock) { recv.put(id, Recv(m, size, buf, file, out, s, tr))?.drop() }
+                synchronized(lock) { recv.put(id, Recv(m, size, buf, file, out, s, tr, wasAsked))?.drop() }
                 ui.transfer(tr)
             }
             "end" -> if (synchronized(lock) { recv[m.str("id")]?.session === s }) finishRecv(m.str("id"))   // only its own
@@ -1336,6 +1356,8 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
                     }
                 }
             }
+            "older" -> gotOlder(s, m)
+            "get" -> thread(isDaemon = true) { serveGet(s, m) }
             "where" -> gotWhere(s.peerId, m)
             "ack" -> {
                 synchronized(lock) { bumpCtr(m.long("ctr")) }
@@ -1445,7 +1467,7 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
             meta = LinkedHashMap(meta).also { it["kind"] = "image"; it["mime"] = pic.first; it["size"] = pic.second.size.toLong() }
             data = pic.second
         }
-        val what = apply(meta, data, r.file, s.kind, s.peerId)
+        val what = if (r.asked) applyAsked(meta, data, r.file, s.kind, s.peerId) else apply(meta, data, r.file, s.kind, s.peerId)
         tr.state = "done"
         tr.peers[s.peerId]?.state = "done"
         ui.transfer(tr)
@@ -1682,7 +1704,7 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
             val path = route(mid)                                   // the fastest path connected: network, then Bluetooth
             if (path == null) {
                 val went = synchronized(lock) { unlinked[mid] } ?: 0.0
-                if (Session.now() - went < CATCH_UP) undAdd(cid, mid, "gone")      // it was here a moment ago: the person counts on it
+                if (Session.now() - went < catchUp) undAdd(cid, mid, "gone")      // it was here a moment ago: the person counts on it
                 continue
             }
             val s = sessionFor(mid, path) ?: continue
@@ -1690,6 +1712,8 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
                     (meta.str("kind") == "files" && data.size > Files.BLUETOOTH))) {
                 tooBig += 1
                 undAdd(cid, mid, if (meta.str("kind") == "offer") "needs the network" else "too big for bluetooth")
+                // it still learns the copy's number, so its next copy isn't taken for an old one (section 9b)
+                thread(isDaemon = true) { sendQuiet(s, olderNote(meta, false)) }
                 continue
             }
             tr.peers[mid] = Transfer.PeerState(path, data.size.toLong())
@@ -1812,7 +1836,7 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
         synchronized(lock) {
             val u = und
             val g = group
-            if (u != null && !u.seen && t - u.at < CATCH_UP && g != null) {
+            if (u != null && !u.seen && t - u.at < catchUp && g != null) {
                 val known = gMembers(g)
                 val peers = u.to.entries.filter { known.obj(it.key) != null && (it.value.why !in NOT_DELIVERED_HEALS || t - it.value.at >= notDeliveredGrace) }
                     .sortedBy { it.value.at }
@@ -1820,7 +1844,7 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
                 if (peers.isNotEmpty()) return NotDelivered("out", u.id, u.kind, u.size, u.at, peers)
             }
             val i = undIn
-            if (i != null && !i.seen && t - i.at >= notDeliveredGrace && t - i.at < CATCH_UP)
+            if (i != null && !i.seen && t - i.at >= notDeliveredGrace && t - i.at < catchUp)
                 return NotDelivered("in", i.id, i.kind, i.size, i.at, listOf(NotDelivered.Peer(i.from, nameOf(i.from), "broke off")))
         }
         return null
@@ -1830,6 +1854,159 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
     fun notDeliveredSeen() {
         synchronized(lock) { und?.seen = true; undIn?.seen = true }
         ui.stateChanged()
+    }
+
+    // ---- December 2026 (PROTOCOL.md section 9b): a copy older than 2 minutes, fetched by hand ------------------
+    // Everything that happens by itself keeps its 2 minutes. A member that links later is only told that a copy exists
+    // (kind, size, which machine, when), never its content; the person there can press Get, and only then is it sent.
+    /** For the shells: an older copy another machine still holds. `from` is the member's id, `ts` in ms, `age` in seconds. */
+    class OlderOffer(val id: String, val from: String, val name: String, val kind: String, val size: Long, val ts: Long, val age: Double)
+
+    private fun olderNote(meta: JObj, get: Boolean): Map<String, Any?> {
+        val note = linkedMapOf<String, Any?>("t" to "older")
+        for (k in OLDER_KEYS) if (meta.containsKey(k)) note[k] = meta[k]
+        note["get"] = get
+        return note
+    }
+
+    /** This machine's own newest copy is too old to be sent by itself: say that it exists, if it is under an hour old
+     *  and was made after that member joined. (A phone can't see its clipboard move on, so that isn't checked here.) */
+    private fun tellOlder(s: Session, lat: Latest, fits: Boolean) {
+        val meta = lat.meta
+        val ts = meta.long("ts")
+        val since = synchronized(lock) { memberSince[s.peerId] } ?: 0L
+        if (meta.str("origin") != myId || nowMs() - ts >= OLDER_MAX * 1000 || ts <= since) return
+        val get = fits && meta.str("kind") in OLDER_KINDS
+        sendQuiet(s, olderNote(meta, get))
+        if (get) log("older copy", src = s.kind, peer = s.peerId, size = meta.long("size"), kind = meta.str("kind"),
+            note = "told that it can be fetched")
+    }
+
+    private fun gotOlder(s: Session, m: JObj) {
+        val cid = m.str("id")
+        if (m["gone"] == true) {
+            synchronized(lock) {
+                if (olderFrom[s.peerId]?.str("id") == cid) olderFrom.remove(s.peerId)
+                olderAsked.remove(cid)
+            }
+            ui.stateChanged()
+            return
+        }
+        val ts = m.long("ts")
+        val size = m.long("size")
+        val kind = m.str("kind")
+        val age = nowMs() - ts
+        val ok: Boolean
+        synchronized(lock) {
+            bumpCtr(m.long("ctr"))                  // its number counts even when the copy never comes
+            // only what this machine would take: its kinds, and within what it accepts
+            ok = m["get"] == true && cid.length == 16 && m.str("origin") == s.peerId && kind in OLDER_KINDS &&
+                (kind != "files" || filesDir != null) && age >= 0 && age < OLDER_MAX * 1000 &&
+                size > 0 && size <= receiveLimitMb() * MB && latest?.meta?.str("id") != cid
+            if (ok) {
+                val note = LinkedHashMap<String, Any?>()
+                for (k in OLDER_KEYS) if (m.containsKey(k)) note[k] = m[k]
+                olderFrom[s.peerId] = note
+            } else olderFrom.remove(s.peerId)       // a newer copy there that can't be fetched: the one before it is gone
+        }
+        if (ok) log("older copy", src = s.kind, peer = s.peerId, size = size, kind = kind, note = "can be fetched with Get")
+        ui.stateChanged()
+    }
+
+    /** For the shells: null, or the newest older copy another machine still holds and this one can fetch. Not while
+     *  this machine has a copy made after it, and only while that machine is linked. */
+    fun olderOffer(): OlderOffer? {
+        val now = nowMs()
+        val best = synchronized(lock) {
+            val latTs = latest?.meta?.long("ts") ?: 0L
+            olderFrom.entries.filter { it.value.long("ts") > latTs && now - it.value.long("ts") < OLDER_MAX * 1000 && sessions.containsKey(it.key) }
+                .maxByOrNull { it.value.long("ts") }?.let { Pair(it.key, it.value) }
+        } ?: return null
+        val o = best.second
+        return OlderOffer(o.str("id"), best.first, nameOf(best.first), o.str("kind"), o.long("size"), o.long("ts"),
+            Math.max(0.0, (now - o.long("ts")) / 1000.0))
+    }
+
+    /** Get was pressed: ask the machine that holds the older copy for it. Returns what to tell the person. */
+    fun getOlder(): String {
+        val o = olderOffer() ?: return "That copy is no longer there."
+        val ses = route(o.from)?.let { sessionFor(o.from, it) } ?: return "${o.name} isn't connected now."
+        synchronized(lock) { olderAsked[o.id] = o.from }
+        log("get", src = ses.kind, peer = o.from, size = o.size, kind = o.kind, note = "asked for an older copy")
+        sendQuiet(ses, linkedMapOf("t" to "get", "id" to o.id))
+        return "Getting it from ${o.name}\u2026"
+    }
+
+    /** A member's person pressed Get for this machine's older copy: send it, if it is still the newest copy here and
+     *  under an hour old. Otherwise say it has gone. */
+    private fun serveGet(s: Session, m: JObj) {
+        val cid = m.str("id")
+        val lat = latest?.takeIf {
+            it.data.isNotEmpty() && it.meta.str("id") == cid && it.meta.str("origin") == myId &&
+                nowMs() - it.meta.long("ts") < OLDER_MAX * 1000 && it.meta.str("kind") in OLDER_KINDS && !paused && enabled
+        }
+        val tooBig = lat != null && (lat.data.size > sendLimit() || (s.kind == "bluetooth" && (lat.data.size > LIMIT_BLUETOOTH ||
+            (lat.meta.str("kind") == "files" && lat.data.size > Files.BLUETOOTH))))
+        if (lat == null || tooBig) {
+            log("get refused", src = s.kind, peer = s.peerId, note = if (lat == null) "that copy is no longer here" else "too big for this link")
+            sendQuiet(s, linkedMapOf("t" to "older", "id" to cid, "gone" to true))
+            return
+        }
+        val data = lat.data
+        log("get", src = s.kind, peer = s.peerId, size = data.size.toLong(), kind = lat.meta.str("kind"), note = "sending an older copy that was asked for")
+        try {
+            val start = LinkedHashMap(lat.meta)
+            start["t"] = "start"
+            start["asked"] = true
+            s.sendJson(start)
+            val tid = C.unhex(cid)
+            var i = 0
+            while (i < data.size) {
+                val n = Math.min(if (s.kind == "bluetooth") CHUNK_BLUETOOTH else CHUNK, data.size - i)
+                s.sendChunk(tid, data, i, n)
+                i += n
+            }
+            s.sendJson(linkedMapOf("t" to "end", "id" to cid))
+            undDone(cid, s.peerId)                  // it has it now
+        } catch (x: Exception) { }
+    }
+
+    /** A copy the person here asked for with Get: it goes on the clipboard whatever its age and place in the order
+     *  (they chose it). It becomes this machine's newest copy; the order's number only ever goes up. */
+    private fun applyAsked(asked: JObj, data: ByteArray, file: File?, path: String, peer: String): String {
+        val meta = LinkedHashMap<String, Any?>(asked)
+        meta.remove("asked")
+        val size = meta.long("size")
+        val key = Pair(meta.long("ctr"), meta.str("origin"))
+        val sha = meta.str("sha256")
+        val marks = copyMarks(meta, data)
+        synchronized(lock) {
+            olderAsked.remove(meta.str("id"))
+            olderFrom.remove(peer)
+            if (beatsApplied(meta)) applied = key
+            also.clear()
+            bumpCtr(key.first)
+            latest = Latest(meta, data, Session.now(), null)
+            latestMarks = marks
+            undIn = null
+            if (meta.str("origin") != myId) und = null
+            val now = Session.now()
+            wrote[sha] = now
+            for (k in echoKeys(meta)) wrote[k] = now
+        }
+        synchronized(writeLock) {
+            try {
+                if (meta.str("kind") == "files") writeFilesCopy(meta, data, file)
+                else if (file != null) clip.writeImageFile(file, meta.str("mime", "image/png"), nameOf(meta.str("origin"))) else write(meta, data)
+            } catch (x: Throwable) { log("failed", peer = peer, note = "writing the clipboard: ${x.message}") }
+        }
+        lastCopy = linkedMapOf("what" to "received", "kind" to meta.str("kind"), "size" to size,
+            "peer" to nameOf(meta.str("origin")), "at" to nowMs())
+        if (file != null && meta.str("kind") == "files") file.delete()      // unpacked: not kept
+        log("applied", src = path, peer = peer, size = size, sha = sha.take(12), ctr = key.first, kind = meta.str("kind"),
+            note = "an older copy, fetched with Get")
+        ui.stateChanged()
+        return "applied"
     }
 
     // ---- copied files (PROTOCOL.md sections 9, 11 and 12) ------------------------------------------------
@@ -2295,6 +2472,10 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
         const val SPOOL_OVER = 4L * 1024 * 1024                  // pictures bigger than this arrive into a file
         const val SPEED_MAX = 16L * 1024 * 1024
         const val CATCH_UP = 120.0
+        const val OLDER_MAX = 3600.0                             // December 2026: an older copy can be fetched by hand for an hour (section 9b)
+        val OLDER_KINDS = setOf("text", "rich", "image", "files")
+        val OLDER_KEYS = listOf("id", "ctr", "origin", "kind", "size", "ts", "chars", "words", "lines", "mime", "width", "height", "count")
+        const val OLDER_HOLD = 4L * 1024 * 1024                  // a copy made here up to this size is kept for that hour
         val NOT_DELIVERED_HEALS = setOf("failed", "gone")       // reasons that can come right by themselves
         const val CHUNK = 32 * 1024
         const val CHUNK_BLUETOOTH = 2 * 1024                     // pieces of a copy over Bluetooth
