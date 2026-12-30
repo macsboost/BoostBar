@@ -198,8 +198,31 @@ enum Vectors {
         if !wait({ said() == "out bravo: gone" }, 3) { bad.append("didn't go across isn't said the second time: " + said()) }
         a.notDeliveredSeen()
         if said() != "" { bad.append("looked at, and still said") }
-        _ = link()
+        let (s5, s6) = link()
         if !wait({ cb.text == "away again" && a.hasSession(b.meId) && b.hasSession(a.meId) }) { bad.append("linked again") }
+        // December 2026 (PROTOCOL.md section 9b): a copy older than the 2 minutes (half a second here) isn't sent when
+        // the link is back. Bravo is only told that it exists; nothing is written there until Get is pressed.
+        let window = a.catchUpWindow
+        a.catchUpWindow = 0.5; b.catchUpWindow = 0.5
+        a.resumeItself()         // this test copies often enough to trip the breaker, which would hold the copy a moment
+        unlink(s5, s6)
+        ca.text = "made a while ago"; a.clipboardChanged("made a while ago")
+        Thread.sleep(forTimeInterval: 0.8)
+        _ = link()
+        if !wait({ b.olderOffer() != nil }) { bad.append("an older copy isn't told") }
+        if let o = b.olderOffer() {
+            if o.name != "alpha" || o.kind != "text" || o.size != "made a while ago".utf8.count || o.age < 0.5 {
+                bad.append("older copy, the offer: \(o.name) \(o.kind) \(o.size) \(o.age)")
+            }
+        }
+        Thread.sleep(forTimeInterval: 0.3)
+        if cb.text == "made a while ago" { bad.append("an older copy arrived by itself") }
+        let got = b.getOlder()
+        if !got.hasPrefix("Getting it from alpha") { bad.append("get older said: " + got) }
+        if !wait({ cb.text == "made a while ago" }) { bad.append("get older didn't bring the copy") }
+        if !wait({ b.olderOffer() == nil }, 3) { bad.append("the older copy is still offered after Get") }
+        a.catchUpWindow = window; b.catchUpWindow = window
+        if !wait({ a.hasSession(b.meId) && b.hasSession(a.meId) }) { bad.append("linked after get older") }
         // an outsider with its own group is refused
         let (o, _, _) = make("outsider")
         o.createGroup()

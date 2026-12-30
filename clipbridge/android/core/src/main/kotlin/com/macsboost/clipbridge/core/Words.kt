@@ -29,6 +29,9 @@ object Words {
         return out.joinToString(" ")
     }
 
+    /** December 2026: "Copied 6 min ago on Office PC", for a copy older than 2 minutes that can be fetched with Get. */
+    fun older(name: String, ageSeconds: Double): String = "Copied ${Math.max(1L, Math.floor(ageSeconds / 60.0).toLong())} min ago on $name"
+
     /** "On · 2 of 3 linked · Shop PC away": how many machines are linked, and who is missing. */
     fun linked(names: List<String>, up: List<Boolean>): String {
         if (names.isEmpty()) return "On"

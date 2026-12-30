@@ -63,6 +63,24 @@ namespace BoostBar
         /// December 2026: why the last copy didn't go across, kept while the hover that showed it stays open (the
         /// engine forgets it once it has been seen).
         string missedHeld;
+        /// December 2026: what Get answered ("Getting it from Office PC…"), shown for a few seconds where the older
+        /// copy's line was.
+        string olderSaid; double olderSaidAt;
+
+        /// December 2026 (PROTOCOL.md section 9b): the menu's words for a copy older than 2 minutes that another
+        /// machine still holds ("Get the copy from Office PC (6 min ago)"), or null.
+        public string OlderGetText { get { var o = Running ? Engine.OlderOffer() : null; return o == null ? null : ClipArt.OlderGetText(o); } }
+
+        /// Get was chosen: the engine asks for the copy, away from the window's thread.
+        public void GetOlder()
+        {
+            var e = Engine; if (e == null) return;
+            T.Spawn(() =>
+            {
+                var said = e.GetOlder();
+                Post(() => { olderSaid = said; olderSaidAt = clock.Elapsed.TotalSeconds; Changed?.Invoke(false); });
+            });
+        }
 
         public bool Running => Engine != null && !quiet;
 
@@ -367,6 +385,15 @@ namespace BoostBar
             }
             var lines = string.IsNullOrEmpty(missed) ? new List<string>() : ClipArt.Wrap(missed, SmallFont, 368);
             lines.Add(Subtitle());
+            // December 2026: a copy older than 2 minutes that another machine still holds (the menu has Get); for a few
+            // seconds after Get, what the engine answered. The clipboard and the paperclip don't change for it.
+            if (olderSaid != null && clock.Elapsed.TotalSeconds - olderSaidAt < 6) lines.Add(olderSaid);
+            else
+            {
+                olderSaid = null;
+                var older = Engine.OlderOffer();
+                if (older != null) lines.Add(ClipArt.OlderText(older));
+            }
             return new HoverContent
             {
                 Title = "ClipBridge", Lines = lines.ToArray(), Top = None, Bottom = None, Timespan = "", ShowsChart = false,

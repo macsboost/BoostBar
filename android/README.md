@@ -16,6 +16,9 @@ print in the **Holiday Lights Check** workflow.
   **!** stands in its place, and the notification and ClipBridge setup say which machine and why. Opening ClipBridge
   setup takes the **!** away.
 - **Radar**: a machine linked by Bluetooth alone is a ring; one on the network is a filled dot.
+- **Get an older copy.** Something copied on another machine more than 2 minutes ago isn't sent by itself. ClipBridge
+  setup now says "Copied 6 min ago on Office PC" with **Get**, for up to an hour, while it is still on that machine's
+  clipboard. Nothing changes on the phone until Get is tapped.
 
 ## 0.6.10
 

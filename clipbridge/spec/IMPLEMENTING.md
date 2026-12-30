@@ -60,6 +60,11 @@ after 5 seconds, and stop when the copy arrives. A member unlinked for longer do
 that was coming here and broke off. Forget both at the next copy, when the person has looked, and after 2 minutes.
 The four cores here call it `not_delivered` / `notDelivered`.
 
+Optional, section 9b: a copy older than 2 minutes can be fetched by hand. Send `older` (facts, no content) where you
+would have caught a member up had the copy been newer; show "Copied 6 min ago on Office PC · Get"; on Get send `get`
+and write the copy that comes back with `asked`. Always raise your copy counter from an `older` you receive, even if
+you show nothing.
+
 ## 6. Code pairing (section 6)
 
 Invite codes, invite tags, the 0x21 to 0x27 exchange and the 6-digit number. Vectors: `invite`, `pairing`.

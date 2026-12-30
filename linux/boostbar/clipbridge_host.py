@@ -494,6 +494,9 @@ class ClipBridgeHost:
             said = self._looking.words(self.shell.e, human, time.time())
             if said:
                 lines.insert(0, said)
+            older = clipart.older_text(self.shell.e.older_offer())
+            if older:                        # December 2026: an older copy another machine still holds; Get is in the window
+                lines.append(older + '. Click the paperclip to get it.')
         return 'ClipBridge  ' + word, lines
 
     def draw_radar(self, cr, x, y):

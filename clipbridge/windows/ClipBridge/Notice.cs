@@ -446,6 +446,15 @@ namespace ClipBridge
             return s;
         }
 
+        /// December 2026 (PROTOCOL.md section 9b): the line for a copy older than 2 minutes that another machine still
+        /// holds: "Copied 6 min ago on Office PC". "" when there is none.
+        public static string OlderText(Engine.OlderInfo o) => o == null ? "" : "Copied " + OlderMinutes(o.Age) + " min ago on " + o.Name;
+
+        /// ... and its menu item: "Get the copy from Office PC (6 min ago)".
+        public static string OlderGetText(Engine.OlderInfo o) => o == null ? "" : "Get the copy from " + o.Name + " (" + OlderMinutes(o.Age) + " min ago)";
+
+        static long OlderMinutes(double age) => Math.Max(1, (long)Math.Floor(age / 60));
+
         /// A long line as several that fit `width` (the hover's lines are drawn on one row each).
         public static List<string> Wrap(string s, Font font, float width)
         {
@@ -498,6 +507,13 @@ namespace ClipBridge
             check(linked(new object[] { "Shop PC", false, "Den Mac", false, "Phone", true }), "On \u00b7 1 of 3 linked \u00b7 Shop PC and Den Mac away");
             check(linked(new object[] { "Shop PC", false, "Den Mac", false, "Phone", false, "Pad", true }), "On \u00b7 1 of 4 linked \u00b7 Shop PC and 2 more away");
             check(linked(new object[] { "Shop PC", false }), "On \u00b7 0 of 1 linked");
+            Func<double, Engine.OlderInfo> held = age => new Engine.OlderInfo { Id = "c", From = "m", Name = "Office PC", Kind = "text", Size = 12, Ts = 0, Age = age };
+            check(OlderText(held(389)), "Copied 6 min ago on Office PC");
+            check(OlderText(held(125)), "Copied 2 min ago on Office PC");
+            check(OlderText(held(20)), "Copied 1 min ago on Office PC");
+            check(OlderText(held(3599)), "Copied 59 min ago on Office PC");
+            check(OlderText(null), "");
+            check(OlderGetText(held(389)), "Get the copy from Office PC (6 min ago)");
 
             using (var heavy = Heavy(96, 96, 4, 0, 0, Green(false)))
             {

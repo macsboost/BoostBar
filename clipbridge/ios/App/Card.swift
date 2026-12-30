@@ -26,6 +26,14 @@ struct Card: View {
                             .accessibilityLabel("Get the copy from \(a.from)")
                     }
                 }
+                if let o = phone.engine.olderOffer() {      // December 2026: a copy made over 2 minutes ago on a computer, fetched by hand
+                    HStack {
+                        Text(Older.text(name: o.name, age: o.age)).font(.subheadline).lineLimit(1).truncationMode(.middle)
+                        Spacer()
+                        Button("Get") { spawn { _ = phone.getOlder() } }.buttonStyle(.bordered).accessibilityIdentifier("older")
+                            .accessibilityLabel("Get the copy from \(o.name)")
+                    }
+                }
                 if phase == .active, let said = phone.didntWords() {     // December 2026: a copy that didn't go across, and why
                     Label(said, systemImage: "exclamationmark.circle.fill").font(.subheadline).foregroundStyle(.orange)
                         .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("didnt")
@@ -299,6 +307,14 @@ struct RadarView: View {
             taken.append(box)
             g.draw(t, in: box)
         }
+    }
+}
+
+/// December 2026: the words for a copy made more than 2 minutes ago on another machine, which can be fetched by hand
+/// (Engine.olderOffer): "Copied 6 min ago on Office PC". `age` in seconds. The same on every system.
+enum Older {
+    static func text(name: String, age: Double) -> String {
+        "Copied \(max(1, Int(age / 60))) min ago on \(name)"
     }
 }
 

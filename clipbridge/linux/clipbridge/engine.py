@@ -39,6 +39,8 @@ EAGER_FILE_COUNT = 500
 OFFER_MAX = 64 * 1024 ** 3              # most that one paste may fetch
 OFFER_FILE_COUNT = 20000
 CATCH_UP = 120.0                        # a copy this new is sent to a member that (re)connects: 2 minutes from the copy
+OLDER_MAX = 3600.0                      # December 2026: an older copy can still be fetched by hand for an hour (section 9b)
+OLDER_KINDS = ("text", "rich", "image", "files")
 NOT_DELIVERED_GRACE = 5.0               # a transfer that broke, or a member that just went, has this long to come right
 NOT_DELIVERED_HEALS = ("failed", "gone")    # reasons that can come right by themselves; the others show at once
 EXT_MAX = 1024                          # extension message bodies (PROTOCOL.md section 14): at most this many bytes
@@ -338,6 +340,10 @@ class Engine:
         self._offer_held = None       # ... and one made here that waits to be sent
         self.apple_shares = False     # December 2026: every Mac gets a copy directly; Apple's clipboard isn't counted on
         self._other_here = False      # the clipboard here holds something that was not sent (a secret, while paused)
+        # December 2026 (section 9b): copies older than 2 minutes, fetched by hand. `_older`: what other members said
+        # they still hold (member id -> the note); `_asked`: copy id -> the member it was asked from; `_older_told`:
+        # the members this machine told about its own newest copy (copy id, set of member ids).
+        self._older, self._asked, self._older_told = {}, {}, (None, set())
         self.last_copy = None         # summary for the idle hover
         self._und = None              # December 2026: where the last copy made here didn't get to (see not_delivered)
         self._und_in = None           # and a copy that was coming here and broke off
@@ -1276,6 +1282,7 @@ class Engine:
                 down = s.peer_id not in self.sessions
                 if down:
                     self._unlinked[s.peer_id] = time.time()
+                    self._older.pop(s.peer_id, None)        # it is told again when it links, if the copy is still there
                 dead = [tid for tid, r in self._recv.items() if r["session"] is s]
             for tid in dead:
                 self._fail_recv(tid, "connection lost")
@@ -1696,6 +1703,8 @@ class Engine:
                     lat["meta"]["ctr"] > hc or (lat["meta"]["ctr"] == hc and lat["meta"]["origin"] != ho)):
                 # newer, or made on the same counter while apart: the receiver keeps whichever was made later
                 threading.Thread(target=self._send_to_session, args=(s, lm, ld, None), daemon=True).start()
+            elif lat and lm and (lat["meta"]["ctr"] > hc or (lat["meta"]["ctr"] == hc and lat["meta"]["origin"] != ho)):
+                self._tell_older(s, lat, fits=len(ld) <= self._limit_for(s.peer_id, s.kind))
             if self.on_peer_up:
                 try:
                     self.on_peer_up(s.peer_id)
@@ -1719,7 +1728,12 @@ class Engine:
             if size > limit or not ok_kind:
                 s.send_json({"t": "cancel", "id": m["id"]})
                 return
-            if self._have_it(s, m):
+            with self.lock:
+                asked = m.get("asked") is True and self._asked.get(m["id"]) == s.peer_id
+            if not asked and m.get("asked"):
+                s.send_json({"t": "cancel", "id": m["id"]})      # nobody here asked for it
+                return
+            if not asked and self._have_it(s, m):
                 return
             with self.lock:
                 cur = self._recv.get(m["id"])
@@ -1731,7 +1745,7 @@ class Engine:
             tr = Transfer(m["id"], "recv", m)
             tr.peers[s.peer_id] = {"path": s.kind, "done": 0, "state": "active"}
             with self.lock:
-                self._recv[m["id"]] = {"meta": m, "buf": bytearray(), "session": s, "tr": tr, "at": time.time()}
+                self._recv[m["id"]] = {"meta": m, "buf": bytearray(), "session": s, "tr": tr, "at": time.time(), "asked": asked}
                 self.transfers[m["id"]] = tr
             tr.sample()
             self.ui.transfer(tr)
@@ -1772,6 +1786,10 @@ class Engine:
                     tr.peers[s.peer_id]["state"] = "have"
         elif t == "again":
             self._got_again(s, m)
+        elif t == "older":
+            self._got_older(s, m)
+        elif t == "get":
+            threading.Thread(target=self._serve_get, args=(s, m), daemon=True).start()
         elif t == "seen":
             self._got_seen(s, m)
         elif t == "speed":
@@ -1887,7 +1905,10 @@ class Engine:
             self._log(what="failed", src=s.kind, peer=s.peer_id, size=tr.size, note="hash mismatch")
             self._und_broke(meta, s.peer_id)
             return
-        what = self._apply(meta, data, s.kind, s.peer_id, tr)
+        if r.get("asked"):
+            what = self._apply_asked(meta, data, s.kind, s.peer_id, tr)
+        else:
+            what = self._apply(meta, data, s.kind, s.peer_id, tr)
         tr.state = "done"
         tr.peers[s.peer_id]["state"] = "done"
         self.ui.transfer(tr)
@@ -2040,6 +2061,8 @@ class Engine:
         self._other_here = False
         self._also = set()
         self._und_in = None                     # whatever was coming here and broke off is behind this copy now
+        if self._older_told[0] != meta.get("id"):
+            self._older_told = (None, set())        # the older copy members were told about isn't the newest any more
         if meta.get("origin") != self.me["id"]:
             self._und = None                    # and so is a copy made here that didn't get everywhere
         self._ids[str(meta.get("id"))] = now
@@ -2235,6 +2258,153 @@ class Engine:
             self._log(what="the same copy again, not sent", note="it carries this group's tag")
         return known
 
+    # ---- December 2026 (section 9b): a copy older than 2 minutes, fetched by hand --------------------------------
+    # Everything that happens by itself keeps its 2 minutes. A member that links later is only told that a copy exists
+    # (kind, size, which machine, when), never its content; the person there can press Get, and only then is it sent.
+
+    def _older_note(self, meta, get=True):
+        note = {k: meta[k] for k in ("id", "ctr", "origin", "kind", "size", "ts", "chars", "words", "lines", "mime",
+                                     "width", "height", "count") if k in meta}
+        note.update(t="older", get=bool(get))
+        return note
+
+    def _tell_older(self, s, lat, fits=True):
+        """This machine's own newest copy is too old to be sent by itself: say that it exists, if it is still on the
+        clipboard here, under an hour old, and was made after that member joined."""
+        meta = lat["meta"]
+        age = now_ms() - int(meta.get("ts", 0))
+        with self.lock:
+            mine = meta.get("origin") == self.me["id"] and not self._other_here
+            since = self._member_since.get(s.peer_id, 0)
+        if not mine or age >= OLDER_MAX * 1000 or int(meta.get("ts", 0)) <= since:
+            return
+        get = fits and meta.get("kind") in OLDER_KINDS
+        self._send_quiet(s, self._older_note(meta, get=get))
+        if get:
+            with self.lock:
+                if self._older_told[0] != meta["id"]:
+                    self._older_told = (meta["id"], set())
+                self._older_told[1].add(s.peer_id)
+            self._log(what="older copy", peer=s.peer_id, src=s.kind, size=int(meta.get("size", 0)), kind=meta.get("kind"),
+                      note="told that it can be fetched")
+
+    def _older_gone(self):
+        """The clipboard here moved on to something that isn't shared: the members told about the older copy are told
+        it can't be fetched any more. Called without the lock."""
+        with self.lock:
+            cid, who = self._older_told
+            self._older_told = (None, set())
+        for mid in who:
+            path = self.route(mid)
+            ses = self.session_for(mid, path) if path else None
+            if ses is not None:
+                self._send_quiet(ses, {"t": "older", "id": cid, "gone": True})
+
+    def _got_older(self, s, m):
+        cid = str(m.get("id", ""))
+        if m.get("gone") is True:
+            with self.lock:
+                had = self._older.get(s.peer_id)
+                if had and had["id"] == cid:
+                    del self._older[s.peer_id]
+                self._asked.pop(cid, None)
+            return self.ui.state_changed()
+        try:
+            ctr, ts, size = int(m.get("ctr", 0)), int(m.get("ts", 0)), int(m.get("size", 0))
+        except (TypeError, ValueError):
+            return
+        with self.lock:
+            self._bump_ctr(ctr)                     # its number counts even when the copy never comes
+            ok = (m.get("get") is True and len(cid) == 16 and m.get("origin") == s.peer_id and m.get("kind") in OLDER_KINDS
+                  and 0 <= now_ms() - ts < OLDER_MAX * 1000 and 0 < size <= LIMIT_NETWORK_MAX
+                  and not (self.latest and self.latest["meta"].get("id") == cid))
+            if not ok:                              # a newer copy there that can't be fetched: the one before it is gone
+                self._older.pop(s.peer_id, None)
+            if ok:
+                note = {k: m[k] for k in ("id", "ctr", "origin", "kind", "size", "ts", "chars", "words", "lines", "mime",
+                                          "width", "height", "count") if k in m}
+                self._older[s.peer_id] = note
+        if ok:
+            self._log(what="older copy", peer=s.peer_id, src=s.kind, size=size, kind=m.get("kind"), note="can be fetched with Get")
+        self.ui.state_changed()
+
+    def older_offer(self):
+        """For the shells: None, or the newest older copy another machine still holds and this one can fetch:
+        {"id", "from" (member id), "name", "kind", "size", "ts" (ms), "age" (seconds)}. Not while this machine has a
+        copy made after it, and only while that machine is linked."""
+        with self.lock:
+            lat_ts = int(self.latest["meta"].get("ts", 0)) if self.latest else 0
+            offers = [(mid, o) for mid, o in self._older.items()
+                      if int(o["ts"]) > lat_ts and now_ms() - int(o["ts"]) < OLDER_MAX * 1000 and mid in self.sessions]
+            if not offers:
+                return None
+            mid, o = max(offers, key=lambda x: int(x[1]["ts"]))
+        return dict(o, **{"from": mid, "name": self.name_of(mid), "age": max(0.0, (now_ms() - int(o["ts"])) / 1000.0)})
+
+    def get_older(self):
+        """Get was pressed: ask the machine that holds the older copy for it. Returns what to tell the person."""
+        o = self.older_offer()
+        if not o:
+            return "That copy is no longer there."
+        path = self.route(o["from"])
+        ses = self.session_for(o["from"], path) if path else None
+        if ses is None:
+            return f"{o['name']} isn't connected now."
+        with self.lock:
+            self._asked[o["id"]] = o["from"]
+        self._log(what="get", peer=o["from"], src=ses.kind, size=int(o["size"]), kind=o["kind"], note="asked for an older copy")
+        self._send_quiet(ses, {"t": "get", "id": o["id"]})
+        return f"Getting it from {o['name']}\u2026"
+
+    def _serve_get(self, s, m):
+        """A member's person pressed Get for this machine's older copy: send it, if it is still the newest copy here,
+        still on the clipboard and under an hour old. Otherwise say it has gone."""
+        cid = str(m.get("id", ""))
+        with self.lock:
+            lat = self.latest
+            ok = (lat is not None and lat["meta"].get("id") == cid and lat["meta"].get("origin") == self.me["id"]
+                  and not self._other_here and now_ms() - int(lat["meta"].get("ts", 0)) < OLDER_MAX * 1000
+                  and lat["meta"].get("kind") in OLDER_KINDS and not self.store.get("paused") and self.store.get("enabled"))
+        pm, pd = self._for_path(lat["meta"], lat["data"], s.kind) if ok else (None, b"")
+        if pm is None or len(pd) > self._limit_for(s.peer_id, s.kind):
+            self._log(what="get refused", peer=s.peer_id, src=s.kind, note="that copy is no longer here" if not ok else "too big for this link")
+            return self._send_quiet(s, {"t": "older", "id": cid, "gone": True})
+        self._log(what="get", peer=s.peer_id, src=s.kind, size=len(pd), kind=pm.get("kind"), note="sending an older copy that was asked for")
+        try:
+            s.send_json(dict(pm, t="start", asked=True))
+            step, tid = CHUNK.get(s.kind, 2048), bytes.fromhex(pm["id"])
+            for i in range(0, len(pd), step):
+                s.send_chunk(tid, pd[i:i + step])
+            s.send_json({"t": "end", "id": pm["id"]})
+        except Exception:
+            pass
+
+    def _apply_asked(self, meta, data, path, peer, tr=None):
+        """A copy the person here asked for with Get: it goes on the clipboard whatever its age and place in the order
+        (they chose it). It becomes this machine's newest copy; the order's number only ever goes up."""
+        meta = {k: v for k, v in meta.items() if k != "asked"}
+        key = (int(meta["ctr"]), str(meta["origin"]))
+        sha = meta["sha256"]
+        with self.lock:
+            self._asked.pop(meta["id"], None)
+            self._older.pop(peer, None)
+            if self._beats_applied(meta):
+                self.applied = key
+            self._bump_ctr(key[0])
+            self._set_latest(meta, data, wrote=True)
+            for k in _echo_keys(meta, data) + [sha]:
+                self._wrote[k] = time.time()
+                self._applied_from[k] = (str(meta["origin"]), time.time())
+            pending = self._local_pending > 0
+        if not self.watch_only and not pending:
+            with self._write_lock:
+                self._write(meta, data)
+        self._set_last_copy(meta, "received", [peer], [path], tr)
+        dur = (tr.finished - tr.started) if tr and tr.finished else 0
+        self._log(what="applied", src=path, peer=peer, size=len(data), sha=sha[:12], ctr=key[0], secs=round(dur, 3),
+                  kind=meta.get("kind"), note="an older copy, fetched with Get")
+        return "applied"
+
     def _have_it(self, s, m):
         """A copy is announced whose bytes are this machine's newest copy already: it says so, and the body isn't sent."""
         with self.lock:
@@ -2293,6 +2463,7 @@ class Engine:
         """Called by the shell's clipboard watcher for every text change it sees. `how`: look, force, auto (see _offer)."""
         if text is None:
             self._other_here = True         # something is on the clipboard here that ClipBridge doesn't carry
+            self._older_gone()
             return self._finish_local()
         self._offer("text", text.encode("utf-8"), C.text_summary(text), secret, source, counter, **how,
                     content=text if self.show_content and not secret else None)
@@ -2498,6 +2669,7 @@ class Engine:
             return self._log(what="dropped as echo", **base)
         if secret:
             self._other_here = True
+            self._older_gone()
             self._finish_local()
             return self._log(what="skipped as secret", **dict(base, sha=None))
         if not data or self.watch_only or not self.group or self.store.get("paused") or not self.store.get("enabled"):
@@ -2592,6 +2764,9 @@ class Engine:
                 self._log(what=f"too big for {path}", peer=m["id"], **{k: base[k] for k in ("src", "size", "sha")})
                 self._und_add(meta["id"], m["id"], "over the limit" if path == "network" else
                               "needs the network" if meta.get("kind") == "offer" else "too big for bluetooth")
+                ses = self.session_for(m["id"], path)
+                if ses is not None:                 # it still learns the copy's number, so its next copy isn't taken for old
+                    self._send_quiet(ses, self._older_note(meta, get=False))
                 continue
             tr.peers[m["id"]] = {"path": path, "done": 0, "state": "active", "size": len(pd)}
             plan.append((m, path, pm, pd))

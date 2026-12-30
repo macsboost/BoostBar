@@ -144,6 +144,7 @@ final class Recv {
     let meta: [String: Any], session: Session, tr: Transfer
     var buf = Data()
     let started = Date()
+    var asked = false           // December 2026: the person here pressed Get for it (section 9b)
     init(meta: [String: Any], session: Session, tr: Transfer) { self.meta = meta; self.session = session; self.tr = tr }
 }
 
@@ -342,6 +343,17 @@ final class Engine {
     private var unlinked: [String: TimeInterval] = [:]      // member id -> when its last link went
     /// A transfer that broke, or a member that just went, has this long to come right before it counts.
     var notDeliveredGrace: TimeInterval = 5
+    // December 2026 (PROTOCOL.md section 9b): copies older than 2 minutes, fetched by hand. Under `lock`.
+    // `olderHeld`: what other members said they still hold (member id -> the note); `olderAsked`: copy id -> the
+    // member it was asked from; `olderTold`: this machine's copy that members were told about, and which members.
+    private var olderHeld: [String: [String: Any]] = [:]
+    private var olderAsked: [String: String] = [:]
+    private var olderTold: (id: String, who: Set<String>) = ("", [])
+    static let olderMax: TimeInterval = 3600        // an older copy can be fetched by hand for an hour
+    static let olderKinds: Set<String> = ["text", "rich", "image", "files"]
+    static let olderFields = ["id", "ctr", "origin", "kind", "size", "ts", "chars", "words", "lines", "mime", "width", "height", "count"]
+    /// A copy this new is sent by itself to a member that links: 2 minutes. A test makes it short.
+    var catchUpWindow: TimeInterval = Limits.catchUp
     var bleRate: [String: Double] = [:]
     #if os(iOS)
     static let myOS = "ios"
@@ -546,7 +558,7 @@ final class Engine {
             guard var l = sessions[s.peerId], l.contains(where: { $0 === s }) else { continue }
             l.removeAll { $0 === s }
             sessions[s.peerId] = l.isEmpty ? nil : l
-            if l.isEmpty { down.append(s.peerId) }
+            if l.isEmpty { down.append(s.peerId); olderHeld[s.peerId] = nil }
         }
         lock.unlock()
         down.forEach { onPeerDown?($0) }
@@ -1653,7 +1665,10 @@ final class Engine {
             sessions[s.peerId] = l.isEmpty ? nil : l
         }
         let down = listed && sessions[s.peerId] == nil
-        if down { unlinked[s.peerId] = now() }
+        if down {
+            unlinked[s.peerId] = now()
+            olderHeld[s.peerId] = nil       // it is told again when it links, if the copy is still there
+        }
         if s.kind == "bluetooth" { bleMemberDrop = Date() }
         let dead = recvs.filter { $0.value.session === s }.map { $0.key }
         lock.unlock()
@@ -1852,6 +1867,10 @@ final class Engine {
             gotAgain(s, m)
         case "seen":
             gotSeen(m)
+        case "older":                               // December 2026 (section 9b)
+            gotOlder(s, m)
+        case "get":
+            spawn { self.serveGet(s, m) }
         case "hello":
             if ["mac", "windows", "linux", "ios", "android"].contains(strv(m["os"])) { lock.lock(); peerOS[s.peerId] = strv(m["os"]); lock.unlock() }
             s.lastPing = Date()                     // 0.4.21: a first ping now, so the radar has a distance at once
@@ -1868,9 +1887,14 @@ final class Engine {
             }
             lock.lock(); let lat = latest; lock.unlock()
             // newer, or made on the same counter while apart: the receiver keeps whichever was made later
-            if let lat = lat, Double(nowMs() - intv(lat.meta["ts"])) < Limits.catchUp * 1000, let fp = forPath(lat.meta, lat.data, s.kind),
+            if let lat = lat, let fp = forPath(lat.meta, lat.data, s.kind),
                intv(lat.meta["ctr"]) > intv(m["ctr"]) || (intv(lat.meta["ctr"]) == intv(m["ctr"]) && strv(lat.meta["origin"]) != strv(m["origin"])) {
-                spawn { self.sendToSession(s, fp.0, fp.1, nil) }
+                if Double(nowMs() - intv(lat.meta["ts"])) < catchUpWindow * 1000 {
+                    spawn { self.sendToSession(s, fp.0, fp.1, nil) }
+                } else {
+                    // December 2026 (section 9b): too old to be sent by itself; it is only told that the copy exists
+                    tellOlder(s, lat.meta, fits: fp.1.count <= limitFor(s.peerId, s.kind))
+                }
             }
             onPeerUp?(s.peerId)
         case "ext":                                 // another feature's small message (section 14)
@@ -1899,7 +1923,13 @@ final class Engine {
                 try? s.sendJSON(["t": "cancel", "id": id])
                 return
             }
-            if haveIt(s, m) { return }
+            // December 2026 (section 9b): a copy the person here pressed Get for; one nobody asked for is refused
+            lock.lock(); let wasAsked = (m["asked"] as? Bool) == true && olderAsked[id] == s.peerId; lock.unlock()
+            if !wasAsked, let said = m["asked"], !(said is NSNull), (said as? Bool) != false {
+                try? s.sendJSON(["t": "cancel", "id": id])
+                return
+            }
+            if !wasAsked && haveIt(s, m) { return }
             // The same copy offered by a second member while it still arrives from the first (catch-up from two at
             // once): the first goes on. Replacing it mid-way made the first one's end check a half-filled copy.
             lock.lock()
@@ -1908,7 +1938,9 @@ final class Engine {
             let tr = Transfer(id: id, direction: "recv", meta: m)
             tr.peers[s.peerId] = PeerState(path: s.kind)
             lock.lock()
-            recvs[id] = Recv(meta: m, session: s, tr: tr)
+            let rc = Recv(meta: m, session: s, tr: tr)
+            rc.asked = wasAsked
+            recvs[id] = rc
             transfers[id] = tr
             lock.unlock()
             tr.sample()
@@ -2025,7 +2057,8 @@ final class Engine {
             undBroke(r.meta, s.peerId)
             return
         }
-        let what = apply(r.meta, r.buf, path: s.kind, peer: s.peerId, tr: tr)
+        let what = r.asked ? applyAsked(r.meta, r.buf, path: s.kind, peer: s.peerId, tr: tr)
+                           : apply(r.meta, r.buf, path: s.kind, peer: s.peerId, tr: tr)
         tr.state = "done"
         tr.peers[s.peerId]?.state = "done"
         ui?.transfer(tr)
@@ -2162,6 +2195,7 @@ final class Engine {
                           extra: [String: Any] = [:], how: How = How()) {
         guard let text = text else {
             lock.lock(); otherHere = true; lock.unlock()        // something is here that ClipBridge doesn't carry
+            olderGone()
             finishLocal()
             log(["what": "seen", "src": source, "note": "no text or picture"].merging(extra) { _, b in b })
             return
@@ -2350,6 +2384,7 @@ final class Engine {
         }
         if secret {
             lock.lock(); otherHere = true; lock.unlock()
+            olderGone()
             finishLocal()
             base.removeValue(forKey: "sha")
             log(base.merging(["what": "skipped as secret"]) { _, b in b })
@@ -2457,6 +2492,8 @@ final class Engine {
             guard let fp = forPath(meta, data, path), !(path == "network" && data.count > limitFor(mid, path)) else {
                 log(["what": "too big for \(path)", "peer": mid, "src": strv(base["src"]), "size": data.count])
                 undAdd(cid, mid, path == "network" ? "over the limit" : strv(meta["kind"]) == "offer" ? "needs the network" : "too big for bluetooth")
+                // December 2026: it still learns the copy's number, so its next copy isn't taken for an old one
+                if let ses = sessionFor(mid, path) { try? ses.sendJSON(olderNote(meta, get: false)) }
                 continue
             }
             tr.peers[mid] = PeerState(path: path, size: fp.1.count)
@@ -3331,6 +3368,7 @@ extension Engine {
         otherHere = false
         undIn = nil                                         // whatever was coming here and broke off is behind this copy now
         if strv(meta["origin"]) != meId { und = nil }       // and so is a copy made here that didn't get everywhere
+        if olderTold.id != strv(meta["id"]) { olderTold = ("", []) }    // the older copy members were told about isn't the newest any more
         copyIds[strv(meta["id"])] = t
         if copyIds.count > Engine.seenMax, let old = copyIds.min(by: { $0.value < $1.value }) { copyIds.removeValue(forKey: old.key) }
         let ts = intv(meta["ts"]) == 0 ? nowMs() : intv(meta["ts"])
@@ -3573,5 +3611,196 @@ extension Engine {
             for (k, _) in seenRemote.sorted(by: { $0.value < $1.value }).prefix(500) { seenRemote.removeValue(forKey: k) }
         }
         lock.unlock()
+    }
+}
+
+// MARK: December 2026: a copy older than 2 minutes, fetched by hand (PROTOCOL.md section 9b)
+// Everything that happens by itself keeps its 2 minutes. A member that links later is only told that a copy exists
+// (kind, size, which machine, when), never its content; the person there can press Get, and only then is it sent.
+
+/// For the shells: an older copy another machine still holds and this one can fetch. `ts` in ms, `age` in seconds.
+struct OlderOffer {
+    let id: String, from: String, name: String, kind: String
+    let size: Int, ts: Int
+    let age: TimeInterval
+}
+
+extension Engine {
+    fileprivate func olderNote(_ meta: [String: Any], get: Bool) -> [String: Any] {
+        var note: [String: Any] = [:]
+        for k in Engine.olderFields { if let v = meta[k] { note[k] = v } }
+        note["t"] = "older"
+        note["get"] = get
+        return note
+    }
+
+    /// This machine's own newest copy is too old to be sent by itself: say that it exists, if it is still on the
+    /// clipboard here, under an hour old, and was made after that member joined.
+    fileprivate func tellOlder(_ s: Session, _ meta: [String: Any], fits: Bool) {
+        let cid = strv(meta["id"]), ts = intv(meta["ts"])
+        let age = Double(nowMs() - ts)
+        lock.lock()
+        let mine = strv(meta["origin"]) == meId && !otherHere
+        let since = memberSince[s.peerId] ?? 0
+        lock.unlock()
+        if !mine || age >= Engine.olderMax * 1000 || ts <= since { return }
+        let get = fits && Engine.olderKinds.contains(strv(meta["kind"]))
+        try? s.sendJSON(olderNote(meta, get: get))
+        guard get else { return }
+        lock.lock()
+        if olderTold.id != cid { olderTold = (cid, []) }
+        olderTold.who.insert(s.peerId)
+        lock.unlock()
+        log(["what": "older copy", "peer": s.peerId, "src": s.kind, "size": intv(meta["size"]), "kind": strv(meta["kind"]),
+             "note": "told that it can be fetched"])
+    }
+
+    /// The clipboard here moved on to something that isn't shared: the members told about the older copy are told it
+    /// can't be fetched any more. Call without the lock.
+    fileprivate func olderGone() {
+        lock.lock()
+        let told = olderTold
+        olderTold = ("", [])
+        lock.unlock()
+        if told.id.isEmpty || told.who.isEmpty { return }
+        spawn {
+            for mid in told.who {
+                guard let path = self.route(mid), let ses = self.sessionFor(mid, path) else { continue }
+                try? ses.sendJSON(["t": "older", "id": told.id, "gone": true])
+            }
+        }
+    }
+
+    fileprivate func gotOlder(_ s: Session, _ m: [String: Any]) {
+        let cid = strv(m["id"])
+        if (m["gone"] as? Bool) == true {
+            lock.lock()
+            if let had = olderHeld[s.peerId], strv(had["id"]) == cid { olderHeld[s.peerId] = nil }
+            olderAsked[cid] = nil
+            lock.unlock()
+            ui?.stateChanged()
+            return
+        }
+        let ctr = intv(m["ctr"]), ts = intv(m["ts"]), size = intv(m["size"])
+        let age = Double(nowMs() - ts)
+        let kind = strv(m["kind"])
+        lock.lock()
+        bumpCtr(ctr)                                // its number counts even when the copy never comes
+        var ok = (m["get"] as? Bool) == true && cid.count == 16 && strv(m["origin"]) == s.peerId
+        if !Engine.olderKinds.contains(kind) { ok = false }
+        if age < 0 || age >= Engine.olderMax * 1000 { ok = false }
+        if size <= 0 || size > Limits.networkMax { ok = false }
+        if let l = latest, strv(l.meta["id"]) == cid { ok = false }
+        if ok {
+            var note: [String: Any] = [:]
+            for k in Engine.olderFields { if let v = m[k] { note[k] = v } }
+            olderHeld[s.peerId] = note
+        } else {
+            olderHeld[s.peerId] = nil               // a newer copy there that can't be fetched: the one before it is gone
+        }
+        lock.unlock()
+        if ok {
+            log(["what": "older copy", "peer": s.peerId, "src": s.kind, "size": size, "kind": kind, "note": "can be fetched with Get"])
+        }
+        ui?.stateChanged()
+    }
+
+    /// For the shells: nil, or the newest older copy another machine still holds and this one can fetch. Not while
+    /// this machine has a copy made after it, and only while that machine is linked.
+    func olderOffer() -> OlderOffer? {
+        lock.lock(); defer { lock.unlock() }
+        let ms = nowMs()
+        var latTs = 0
+        if let l = latest { latTs = intv(l.meta["ts"]) }
+        var best: OlderOffer?
+        for (mid, o) in olderHeld {
+            let ts = intv(o["ts"])
+            if ts <= latTs || Double(ms - ts) >= Engine.olderMax * 1000 || sessions[mid] == nil { continue }
+            if let b = best, b.ts >= ts { continue }
+            best = OlderOffer(id: strv(o["id"]), from: mid, name: nameOf(mid), kind: strv(o["kind"]), size: intv(o["size"]),
+                              ts: ts, age: max(0, Double(ms - ts) / 1000))
+        }
+        return best
+    }
+
+    /// Get was pressed: ask the machine that holds the older copy for it. Returns what to tell the person.
+    /// It sends on a connection: not for the main thread.
+    func getOlder() -> String {
+        guard let o = olderOffer() else { return "That copy is no longer there." }
+        guard let path = route(o.from), let ses = sessionFor(o.from, path) else { return "\(o.name) isn't connected now." }
+        lock.lock(); olderAsked[o.id] = o.from; lock.unlock()
+        log(["what": "get", "peer": o.from, "src": ses.kind, "size": o.size, "kind": o.kind, "note": "asked for an older copy"])
+        try? ses.sendJSON(["t": "get", "id": o.id])
+        return "Getting it from \(o.name)\u{2026}"
+    }
+
+    /// A member's person pressed Get for this machine's older copy: send it, if it is still the newest copy here, still
+    /// on the clipboard and under an hour old. Otherwise say it has gone.
+    fileprivate func serveGet(_ s: Session, _ m: [String: Any]) {
+        let cid = strv(m["id"])
+        lock.lock()
+        let lat = latest
+        var ok = false
+        if let l = lat {
+            ok = strv(l.meta["id"]) == cid && strv(l.meta["origin"]) == meId && !otherHere
+            if Double(nowMs() - intv(l.meta["ts"])) >= Engine.olderMax * 1000 { ok = false }
+            if !Engine.olderKinds.contains(strv(l.meta["kind"])) { ok = false }
+            if store.bool("paused") || !store.bool("enabled") { ok = false }
+        }
+        lock.unlock()
+        var fp: ([String: Any], Data)?
+        if ok, let l = lat { fp = forPath(l.meta, l.data, s.kind) }
+        guard let send = fp, send.1.count <= limitFor(s.peerId, s.kind) else {
+            log(["what": "get refused", "peer": s.peerId, "src": s.kind, "note": ok ? "too big for this link" : "that copy is no longer here"])
+            try? s.sendJSON(["t": "older", "id": cid, "gone": true])
+            return
+        }
+        let pm = send.0, pd = send.1
+        log(["what": "get", "peer": s.peerId, "src": s.kind, "size": pd.count, "kind": strv(pm["kind"]),
+             "note": "sending an older copy that was asked for"])
+        do {
+            var start = pm
+            start["t"] = "start"
+            start["asked"] = true
+            try s.sendJSON(start)
+            let step = Limits.chunk(s.kind)
+            let tid = C.unhex(strv(pm["id"]))
+            var i = 0
+            while i < pd.count {
+                let end = min(pd.count, i + step)
+                try s.sendChunk(tid, pd.subdata(in: i..<end))
+                i = end
+            }
+            try s.sendJSON(["t": "end", "id": strv(pm["id"])])
+        } catch {}
+    }
+
+    /// A copy the person here asked for with Get: it goes on the clipboard whatever its age and place in the order
+    /// (they chose it). It becomes this machine's newest copy; the order's number only ever goes up.
+    fileprivate func applyAsked(_ asked: [String: Any], _ data: Data, path: String, peer: String, tr: Transfer?) -> String {
+        var meta = asked
+        meta.removeValue(forKey: "asked")
+        let key = (intv(meta["ctr"]), strv(meta["origin"]))
+        let sha = strv(meta["sha256"])
+        lock.lock()
+        olderAsked[strv(meta["id"])] = nil
+        olderHeld[peer] = nil
+        if beatsApplied(meta) { applied = key }
+        bumpCtr(key.0)
+        setLatest(meta, data, source: path, look: nil, wrote: true)
+        for k in echoKeys(meta, data) + [sha] { wrote[k] = now(); appliedFrom[k] = (key.1, Date()) }
+        let pending = localPending > 0
+        lock.unlock()
+        // a copy just made on this machine is being taken in: it stays on the clipboard
+        if !watchOnly && !pending {
+            writeLock.lock()
+            write(meta, data)
+            writeLock.unlock()
+        }
+        setLastCopy(meta, "received", [peer], [path], tr)
+        let dur = tr.flatMap { t in t.finished.map { $0 - t.started } } ?? 0
+        log(["what": "applied", "src": path, "peer": peer, "size": data.count, "sha": String(sha.prefix(12)), "ctr": key.0,
+             "secs": (dur * 1000).rounded() / 1000, "kind": strv(meta["kind"]), "note": "an older copy, fetched with Get"])
+        return "applied"
     }
 }

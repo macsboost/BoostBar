@@ -456,6 +456,11 @@ after 5 seconds, and stop when the copy arrives. A member unlinked for longer do
 that was coming here and broke off. Forget both at the next copy, when the person has looked, and after 2 minutes.
 The four cores here call it `not_delivered` / `notDelivered`.
 
+Optional, section 9b: a copy older than 2 minutes can be fetched by hand. Send `older` (facts, no content) where you
+would have caught a member up had the copy been newer; show "Copied 6 min ago on Office PC · Get"; on Get send `get`
+and write the copy that comes back with `asked`. Always raise your copy counter from an `older` you receive, even if
+you show nothing.
+
 ## 6. Code pairing (section 6)
 
 Invite codes, invite tags, the 0x21 to 0x27 exchange and the 6-digit number. Vectors: `invite`, `pairing`.
@@ -720,6 +725,7 @@ same way the older one stays.
 | `cancel` | `id` | Either side stops a transfer. |
 | `ack` | `id`, `what`, `ctr` | The receiver finished (`applied`, `dropped as echo`, `dropped as old`, `dropped as repeat`). `ctr` (0.4.9) is the newest copy counter the receiver has applied; the sender raises its own counter to at least that, so its next copy is never dropped as old. |
 | `again` | `id`, `ts` | 0.5.4 (section 9a). The member that made the newest copy copied the same thing again: a receiver that still holds that copy as its newest starts the copy's time afresh (`ts` becomes now). Nothing is sent or written. At most once in 5 s and 3 times in 2 minutes for one copy. Older versions ignore it. |
+| `older` / `get` | see section 9b | December 2026: a copy older than 2 minutes is announced without its content, and sent only when the person asks. Every member raises its copy counter from the `ctr` in `older`. Older versions ignore both. |
 | `seen` | `marks` (list of strings) | 0.5.4 (section 9a), sent after `hello`: keyed marks of the copies this member has seen in the last day, at most 150, and only of copies made since the receiver joined. A phone uses them when it finds something on its clipboard, to tell an earlier copy from a new one. Kept in memory only. Older versions ignore it. |
 | `probe` / `probe_ack` | `n`, `pad`, `want` | Round trip (ping), and the Bluetooth speed estimate at connect. The receiver answers `probe_ack` with the same `n` and a `pad` of `want` bytes (at most 64 KB). Timing a large `pad` measures sending; timing a large `want` measures receiving. |
 | `speed` | `id` (16 hex), `dir` ("up" or "down"), `size` (at most 16 MB), `piece` | Speed test. "up": the tester then sends `size` bytes as pieces (`C` payloads with this `id` as the transfer id), and the receiver answers each piece with `speed_got`. "down": the receiver sends `size` bytes as pieces of `piece` bytes and the tester counts them. Speed-test pieces are never treated as copies. |
@@ -1015,6 +1021,50 @@ bytes, so two screenshots of one window that differ by a word are two copies.
 **Marks never leave memory.** They are never stored or logged. Where they go to other members (`seen`) or into
 a log line (the `sha` field), they are keyed: the first 32 (in the log 12) hex digits of
 HMAC-SHA-256(group secret, mark), so outside the group a mark can't be tested against guesses.
+
+## 9b. An older copy, fetched by hand (December 2026, still version 1)
+
+Everything that happens by itself keeps its 2 minutes: a copy older than that is never sent to a member that links,
+and never written to a clipboard unasked. This section lets a person fetch such a copy on purpose. Members without
+it ignore both messages (an unknown `t`), and nothing changes for them.
+
+| Message | Direction | Meaning |
+|---|---|---|
+| `{"t":"older","id":…,"ctr":…,"origin":…,"kind":…,"size":…,"ts":…,"get":true}` and, when the copy has them, `chars`, `words`, `lines`, `mime`, `width`, `height`, `count` | the member that made the copy → a member | A copy exists here that was not sent to you. No content. |
+| `{"t":"older","id":…,"gone":true}` | the same | That copy can no longer be fetched. |
+| `{"t":"get","id":…}` | a member → the member that made the copy | The person here asked for it. |
+
+**Telling.** After `hello`, where a member would have sent its newest copy had it been under 2 minutes old, it sends
+`older` instead when all of these hold: it made the copy itself (`origin` is its own id); the copy is under an hour
+old; it is still what this machine's clipboard holds (nothing else has been copied here since, shared or not); and
+it was made after the receiver joined the group. `get` is `true` when the copy could go on this link (kind `text`,
+`rich`, `image` or `files`, within the link's size limit) and `false` otherwise.
+
+A member also sends `older` with `"get":false` to a linked member at the moment it makes a copy it does not send
+there (too big for the link). The receiver cannot fetch it, but it learns the copy's number.
+
+**Receiving `older`.** Raise the copy counter to at least `ctr`, as for `hello` (so the next copy made here is not
+taken for an old one by the member that sent it). With `get` true, `origin` equal to the sender's id, and `ts` less
+than an hour ago: remember it as that member's offer, replacing an earlier one. With `get` false, or `gone`, forget
+that member's offer. Forget it too when the member's last session ends (it tells again when it links, if the copy
+is still there). Nothing is written, and the clipboard and the paperclip do not change.
+
+**Showing.** A screen may show the newest remembered offer, for example "Copied 6 min ago on Office PC · Get", while
+that member is linked, the copy is under an hour old, and this machine has no copy of its own made after it.
+
+**Get.** The member sends `get`. The holder answers with the copy as an ordinary transfer (`start`, pieces, `end`)
+whose `start` also carries `"asked":true`, if the copy is still its newest, still on its clipboard, under an hour
+old, and fits the link; otherwise with `older` … `gone`. It never sends an asked copy to a member that did not ask.
+
+A receiver takes a `start` with `asked` only for an id it asked that member for (anything else is answered with
+`cancel`). When the copy has arrived whole and its hash matches, it is written to the clipboard whatever its age and
+whatever its place in the order: the person chose it. It becomes this machine's newest copy. The newest applied
+`(ctr, origin)` is raised to the copy's if the copy comes after it and otherwise left as it is, so the order only
+ever moves forward. The receiver answers `ack` with `applied`.
+
+**Never.** A copy a password manager marked secret is never the newest copy, so it is never told. A member that
+joined after the copy was made is told nothing. Offers of files sent when pasted (section 11) keep their own
+15 minutes and are not told. "Keep copies for" keeps its meaning: it governs what is sent and written unasked.
 
 ## 10. Formatted text (0.4.15)
 

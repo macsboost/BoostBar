@@ -181,7 +181,9 @@ object SelfTest {
                 Words.notDelivered(null) == "" &&
                 Words.linked(listOf("A", "B", "Shop PC"), listOf(true, true, false)) == "On \u00b7 2 of 3 linked \u00b7 Shop PC away" &&
                 Words.linked(listOf("A", "B", "C", "D"), listOf(true, false, false, false)) == "On \u00b7 1 of 4 linked \u00b7 B and 2 more away" &&
-                Words.linked(listOf("A"), listOf(true)) == "On \u00b7 1 of 1 linked"
+                Words.linked(listOf("A"), listOf(true)) == "On \u00b7 1 of 1 linked" &&
+                Words.older("Office PC", 379.0) == "Copied 6 min ago on Office PC" && Words.older("Den Mac", 125.0) == "Copied 2 min ago on Den Mac" &&
+                Words.older("Den Mac", 12.0) == "Copied 1 min ago on Den Mac"
         }
         step("copy preview: facts about files, a link, and the time a paste takes") {
             val f = Preview.Files(listOf(FileEntry("a/1.jpg", 10, 0), FileEntry("a/2.jpg", 10, 0), FileEntry("b.pdf", 3000000, 0)), listOf("a"))
@@ -443,6 +445,35 @@ object SelfTest {
                 val back = wait { b.last() == "away again" && a.engine.hasSession(b.engine.myId) && b.engine.hasSession(a.engine.myId) }
                 val ok = down && early == "" && named && caught && down2 && again && looked && back
                 if (!ok) lines.add("  down $down/$down2, early '$early', named $named, caught $caught, again $again, looked $looked, back $back, now '${said()}'")
+                ok
+            }
+            step("a copy older than the 2 minutes is only told to a machine that links, and Get brings it (section 9b)") {
+                // December 2026. Alpha copies while bravo is away; bravo links after the catch-up time (2 minutes,
+                // shortened here): nothing is written there, only an offer that names alpha, until Get is pressed.
+                a.engine.catchUp = 1.0
+                b.engine.catchUp = 1.0
+                fun linked() = a.engine.hasSession(b.engine.myId) && b.engine.hasSession(a.engine.myId)
+                b.unlink()
+                val down = wait { !a.engine.hasSession(b.engine.myId) && !b.engine.hasSession(a.engine.myId) }
+                val text = "made a while ago"
+                a.engine.clipboardText(text)
+                Thread.sleep(1300)
+                val n = b.count()
+                b.link(a)
+                val told = wait { b.engine.olderOffer() != null }
+                val o = b.engine.olderOffer()
+                val named = o != null && o.name == "alpha" && o.from == a.engine.myId && o.kind == "text" && o.size == text.length.toLong() && o.age >= 1.0
+                Thread.sleep(300)
+                val untouched = b.count() == n && b.last() != text
+                val said = b.engine.getOlder()
+                val got = wait { b.last() == text } && b.count() == n + 1
+                val gone = wait(3.0) { b.engine.olderOffer() == null }
+                a.engine.catchUp = Engine.CATCH_UP
+                b.engine.catchUp = Engine.CATCH_UP
+                val back = wait { linked() }
+                val ok = down && told && named && untouched && said.startsWith("Getting it from alpha") && got && gone && back
+                if (!ok) lines.add("  down $down, told $told, named $named (${o?.name} ${o?.kind} ${o?.size} ${o?.age}), untouched $untouched, " +
+                    "said '$said', got $got, gone $gone, back $back, alpha: ${a.whats().takeLast(6)}, bravo: ${b.whats().takeLast(6)}")
                 ok
             }
             step("what was just received is not sent back as a new copy") {

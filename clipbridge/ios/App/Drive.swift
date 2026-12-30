@@ -71,6 +71,8 @@ enum Drive {
             }
         case "also":                                // the person taps Get beside "Office PC had a copy too"
             return ["got": p.getAside()]
+        case "older":                               // the person taps Get beside "Copied 6 min ago on Office PC"
+            return ["said": p.getOlder()]
         case "press":                               // the person holds the button; "choice" answers the question if it comes
             let sem = DispatchSemaphore(value: 0)
             var out: [String: Any] = [:]
@@ -124,6 +126,7 @@ enum Drive {
         case "age": p.age(Double(intv(m["secs"])))
         case "state":
             return ["waiting": p.incoming() != nil, "result": p.lastResult, "also": DispatchQueue.main.sync { p.asideNow != nil },
+                    "older": p.olderWords(),
                     "links": p.engine.linkInfo().filter { !$0.links.isEmpty }.count, "members": p.engine.members().count]
         case "pair":
             lock.lock(); pairing = "looking"; number = nil; lock.unlock()
