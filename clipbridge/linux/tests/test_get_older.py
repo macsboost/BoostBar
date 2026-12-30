@@ -133,6 +133,7 @@ def test_a_copy_too_big_for_the_link_still_passes_its_number_on(two):
         ca.user_copies(big + str(n))
         assert wait(lambda: a.latest and a.latest["data"] == (big + str(n)).encode())
         time.sleep(0.1)
+    assert wait(lambda: b.group.get("ctr", 0) >= a.applied[0]), "bravo learned the numbers of copies it wasn't sent"
     assert b.older_offer() is None, "too big for this link: nothing to get"
     cb.user_copies("bravo's next copy")
     assert wait(lambda: ca.text == "bravo's next copy"), "not dropped as old"
