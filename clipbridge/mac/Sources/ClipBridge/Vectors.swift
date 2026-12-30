@@ -171,6 +171,35 @@ enum Vectors {
         a.store.set("route_mode", "bluetooth")
         if a.route(b.meId) != nil { bad.append("bluetooth only") }
         a.store.set("route_mode", "auto")
+        // December 2026: a copy that didn't go across is said so. The link goes; a copy made in the next moments names
+        // bravo once the grace is over (5 s, shortened here); looking at it ends it; and when the link is back the
+        // copy catches up and nothing is wrong any more.
+        a.notDeliveredGrace = 0.4
+        func said() -> String { a.notDelivered().map { $0.direction + " " + $0.peers.map { $0.name + ": " + $0.why }.joined(separator: ", ") } ?? "" }
+        func unlink(_ p: QueuePipe, _ q: QueuePipe) {
+            p.close(); q.close()
+            if !wait({ !a.hasSession(b.meId) && !b.hasSession(a.meId) }) { bad.append("the link didn't end") }
+        }
+        func link() -> (QueuePipe, QueuePipe) {
+            let (p, q) = pair()
+            spawn { a.handlePipe(p, initiator: true) }
+            spawn { b.handlePipe(q, initiator: false) }
+            return (p, q)
+        }
+        unlink(s1, s2)
+        ca.text = "while bravo was away"; a.clipboardChanged("while bravo was away")
+        if said() != "" { bad.append("didn't go across, said too early: " + said()) }
+        if !wait({ said() == "out bravo: gone" }, 3) { bad.append("didn't go across isn't said: " + said()) }
+        let (s3, s4) = link()
+        if !wait({ cb.text == "while bravo was away" }) { bad.append("catching up when the link is back") }
+        if !wait({ said() == "" }, 3) { bad.append("it arrived, and didn't go across is still said") }
+        unlink(s3, s4)
+        ca.text = "away again"; a.clipboardChanged("away again")
+        if !wait({ said() == "out bravo: gone" }, 3) { bad.append("didn't go across isn't said the second time: " + said()) }
+        a.notDeliveredSeen()
+        if said() != "" { bad.append("looked at, and still said") }
+        _ = link()
+        if !wait({ cb.text == "away again" && a.hasSession(b.meId) && b.hasSession(a.meId) }) { bad.append("linked again") }
         // an outsider with its own group is refused
         let (o, _, _) = make("outsider")
         o.createGroup()

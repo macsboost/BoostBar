@@ -206,6 +206,37 @@ namespace ClipBridge
                 a.Store.Set("route_mode", "bluetooth");
                 if (a.Route(b.MeId) != null) bad.Add("bluetooth only");
                 a.Store.Set("route_mode", "auto");
+                // December 2026: a copy that didn't go across is said so. The link goes; a copy made in the next moments
+                // names bravo once the grace is over (5 s, shortened here); looking at it ends it; and when the link is
+                // back the copy catches up and nothing is wrong any more.
+                a.NotDeliveredGrace = 0.4;
+                string Said() { var nd = a.NotDelivered(); return nd == null ? "" : nd.Direction + " " + string.Join(", ", nd.Peers.Select(who => who.Name + ": " + who.Why)); }
+                void Unlink(Tuple<QueuePipe, QueuePipe> pipes)
+                {
+                    pipes.Item1.Close(); pipes.Item2.Close();
+                    if (!Wait(() => !a.HasSession(b.MeId) && !b.HasSession(a.MeId))) bad.Add("the link didn't end");
+                }
+                Tuple<QueuePipe, QueuePipe> Link()
+                {
+                    var made = Pair();
+                    T.Spawn(() => a.HandlePipe(made.Item1, true));
+                    T.Spawn(() => b.HandlePipe(made.Item2, false));
+                    return made;
+                }
+                Unlink(ss);
+                A.Item2.Text = "while bravo was away"; a.ClipboardChanged("while bravo was away");
+                if (Said() != "") bad.Add("didn't go across, said too early: " + Said());
+                if (!Wait(() => Said() == "out bravo: gone", 3)) bad.Add("didn't go across isn't said: " + Said());
+                var relinked = Link();
+                if (!Wait(() => B.Item2.Text == "while bravo was away")) bad.Add("catching up when the link is back");
+                if (!Wait(() => Said() == "", 3)) bad.Add("it arrived, and didn't go across is still said");
+                Unlink(relinked);
+                A.Item2.Text = "away again"; a.ClipboardChanged("away again");
+                if (!Wait(() => Said() == "out bravo: gone", 3)) bad.Add("didn't go across isn't said the second time: " + Said());
+                a.NotDeliveredSeen();
+                if (Said() != "") bad.Add("looked at, and still said");
+                Link();
+                if (!Wait(() => B.Item2.Text == "away again" && a.HasSession(b.MeId) && b.HasSession(a.MeId))) bad.Add("linked again");
                 var O = Make("outsider"); O.Item1.CreateGroup();
                 var oo = Pair();
                 T.Spawn(() => a.HandlePipe(oo.Item2, false));

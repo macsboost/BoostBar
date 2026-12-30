@@ -39,6 +39,8 @@ EAGER_FILE_COUNT = 500
 OFFER_MAX = 64 * 1024 ** 3              # most that one paste may fetch
 OFFER_FILE_COUNT = 20000
 CATCH_UP = 120.0                        # a copy this new is sent to a member that (re)connects: 2 minutes from the copy
+NOT_DELIVERED_GRACE = 5.0               # a transfer that broke, or a member that just went, has this long to come right
+NOT_DELIVERED_HEALS = ("failed", "gone")    # reasons that can come right by themselves; the others show at once
 EXT_MAX = 1024                          # extension message bodies (PROTOCOL.md section 14): at most this many bytes
 MANIFEST_MAX = 64 * 1024 * 1024         # 0.4.20: room for a list of several hundred thousand files
 RICH_MAX = 2 * 1024 * 1024              # formatting (HTML and RTF together) beyond this is left out
@@ -337,6 +339,9 @@ class Engine:
         self.apple_shares = False     # December 2026: every Mac gets a copy directly; Apple's clipboard isn't counted on
         self._other_here = False      # the clipboard here holds something that was not sent (a secret, while paused)
         self.last_copy = None         # summary for the idle hover
+        self._und = None              # December 2026: where the last copy made here didn't get to (see not_delivered)
+        self._und_in = None           # and a copy that was coming here and broke off
+        self._unlinked = {}           # member id -> when its last link went
         self.ble_rate = {}            # peer_id -> bytes/s
         self._probes = {}             # probe id -> threading.Event, for the ping
         self._speed = {}              # speed tests this machine runs: id -> state
@@ -1269,6 +1274,8 @@ class Engine:
                     if not self.sessions[s.peer_id]:
                         del self.sessions[s.peer_id]
                 down = s.peer_id not in self.sessions
+                if down:
+                    self._unlinked[s.peer_id] = time.time()
                 dead = [tid for tid, r in self._recv.items() if r["session"] is s]
             for tid in dead:
                 self._fail_recv(tid, "connection lost")
@@ -1862,6 +1869,8 @@ class Engine:
             tr.state, tr.finished = state, time.time()
             self.ui.transfer(tr)
             self._log(what=state, src=r["session"].kind, peer=r["session"].peer_id, size=tr.size, note=note)
+            if state == "failed":
+                self._und_broke(r["meta"], r["session"].peer_id)
 
     def _finish_recv(self, tid):
         with self.lock:
@@ -1876,6 +1885,7 @@ class Engine:
             tr.state = "failed"
             self.ui.transfer(tr)
             self._log(what="failed", src=s.kind, peer=s.peer_id, size=tr.size, note="hash mismatch")
+            self._und_broke(meta, s.peer_id)
             return
         what = self._apply(meta, data, s.kind, s.peer_id, tr)
         tr.state = "done"
@@ -2029,6 +2039,9 @@ class Engine:
                        "loose": set(_echo_keys(meta, data)), "look": look, "wrote": now if wrote else 0}
         self._other_here = False
         self._also = set()
+        self._und_in = None                     # whatever was coming here and broke off is behind this copy now
+        if meta.get("origin") != self.me["id"]:
+            self._und = None                    # and so is a copy made here that didn't get everywhere
         self._ids[str(meta.get("id"))] = now
         if len(self._ids) > SEEN_MAX:
             del self._ids[min(self._ids, key=self._ids.get)]
@@ -2562,16 +2575,22 @@ class Engine:
     def _send_copy(self, meta, data, base):
         tr = Transfer(meta["id"], "send", meta)
         plan = []
+        self._und = {"id": meta["id"], "at": time.time(), "kind": meta.get("kind"), "size": meta.get("size", 0),
+                     "to": {}, "seen": False}
         expected = self._apple_plan(meta)       # Macs that Apple's clipboard should reach: mid -> the Mac it comes from
         for mid, via in expected.items():
             self._send_expect(mid, via, meta, data)
         for m in self.members():
             path = self.route(m["id"])
+            if path is None and m["id"] not in expected and time.time() - self._unlinked.get(m["id"], 0) < CATCH_UP:
+                self._und_add(meta["id"], m["id"], "gone")       # it was here a moment ago: the person counts on it
             if path is None or m["id"] in expected:
                 continue
             pm, pd = self._for_path(meta, data, path)
             if pm is None or (path == "network" and len(data) > self._limit_for(m["id"], path)):
                 self._log(what=f"too big for {path}", peer=m["id"], **{k: base[k] for k in ("src", "size", "sha")})
+                self._und_add(meta["id"], m["id"], "over the limit" if path == "network" else
+                              "needs the network" if meta.get("kind") == "offer" else "too big for bluetooth")
                 continue
             tr.peers[m["id"]] = {"path": path, "done": 0, "state": "active", "size": len(pd)}
             plan.append((m, path, pm, pd))
@@ -2625,6 +2644,7 @@ class Engine:
             tid = bytes.fromhex(meta["id"])
             for i in range(0, len(data), step):
                 if peer and peer["state"] == "have":
+                    self._und_done(meta["id"], s.peer_id)
                     return
                 if tr and (tr.cancelled or peer["state"] == "cancelled"):
                     s.send_json({"t": "cancel", "id": meta["id"]})
@@ -2638,6 +2658,7 @@ class Engine:
             s.send_json({"t": "end", "id": meta["id"]})
             if peer and peer["state"] != "have":
                 peer["done"], peer["state"] = len(data), "done"
+            self._und_done(meta["id"], s.peer_id)
             dt = time.time() - t0
             if s.kind == "bluetooth" and len(data) >= 8192 and dt > 0:
                 old = self.ble_rate.get(s.peer_id)
@@ -2646,6 +2667,79 @@ class Engine:
         except Exception:
             if peer:
                 peer["state"] = "failed"
+            self._und_add(meta["id"], s.peer_id, "failed")
+
+    # ---- December 2026: saying when a copy didn't go across ---------------------------------------------------------
+    # One fact for the shells, so that a paste of old content on another machine never comes as a surprise: the last
+    # copy made here didn't reach a member the person counts on, or a copy that was coming here broke off. Nothing
+    # of this goes between machines. The same rules in all four cores:
+    #   too big for bluetooth / needs the network / over the limit: this core didn't send it on that link. At once.
+    #   failed: the transfer broke.          gone: no link now, but one in the 2 minutes before the copy.
+    #     Both can come right by themselves (the link returns and the copy catches up), so they count only after
+    #     5 seconds, and stop counting when the copy does arrive.
+    #   A member not linked for longer, a secret copy, a cancelled one and the same copy again never count.
+    #   It ends with the next copy made here or arriving, when the shell says the person has looked, or 2 minutes
+    #   after the copy.
+    def _und_add(self, cid, mid, why):
+        with self.lock:
+            u = self._und
+            if not u or u["id"] != cid or mid == self.me["id"]:
+                return
+            old = u["to"].get(mid)
+            if old and old["why"] == why:
+                return
+            u["to"][mid] = {"why": why, "at": time.time()}
+            u["seen"] = False
+        self._log(what="didn't go across", peer=mid, note=why)
+        self._und_tell(why in NOT_DELIVERED_HEALS)
+
+    def _und_done(self, cid, mid):
+        with self.lock:
+            u = self._und
+            gone = bool(u and u["id"] == cid and u["to"].pop(mid, None))
+        if gone:
+            self.ui.state_changed()
+
+    def _und_broke(self, meta, mid):
+        with self.lock:
+            self._und_in = {"id": meta.get("id"), "at": time.time(), "from": mid, "kind": meta.get("kind"),
+                            "size": int(meta.get("size", 0) or 0), "seen": False}
+        self._und_tell(True)
+
+    def _und_tell(self, later):
+        """The shells draw from state_changed: now, or when the 5 seconds are up."""
+        if later:
+            t = threading.Timer(NOT_DELIVERED_GRACE + 0.05, self.ui.state_changed)
+            t.daemon = True
+            t.start()
+        else:
+            self.ui.state_changed()
+
+    def not_delivered(self):
+        """For the shells (the "!" in place of the paperclip, and the hover's first line): None, or
+        {"direction": "out", "id", "kind", "size", "at", "peers": [{"id", "name", "why"}]} for the last copy made
+        here, or the same with "direction": "in" and the one machine a copy was coming from, why "broke off"."""
+        now = time.time()
+        with self.lock:
+            u, i = self._und, self._und_in
+            g = self.group
+            if u and not u["seen"] and now - u["at"] < CATCH_UP and g:
+                peers = [{"id": mid, "name": self.name_of(mid), "why": e["why"]} for mid, e in u["to"].items()
+                         if mid in g["members"] and (e["why"] not in NOT_DELIVERED_HEALS or now - e["at"] >= NOT_DELIVERED_GRACE)]
+                if peers:
+                    return {"direction": "out", "id": u["id"], "kind": u["kind"], "size": u["size"], "at": u["at"], "peers": peers}
+            if i and not i["seen"] and NOT_DELIVERED_GRACE <= now - i["at"] < CATCH_UP:
+                return {"direction": "in", "id": i["id"], "kind": i["kind"], "size": i["size"], "at": i["at"],
+                        "peers": [{"id": i["from"], "name": self.name_of(i["from"]), "why": "broke off"}]}
+        return None
+
+    def not_delivered_seen(self):
+        """The person has looked (the hover opened): the "!" goes, until there is something new to say."""
+        with self.lock:
+            for x in (self._und, self._und_in):
+                if x:
+                    x["seen"] = True
+        self.ui.state_changed()
 
     # ---- 0.4.16: Macs that share Apple's clipboard get one copy between them ------------------------------------
     def _pair_key(self, a, b):
