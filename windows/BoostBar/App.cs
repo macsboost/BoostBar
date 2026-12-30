@@ -1181,6 +1181,9 @@ namespace BoostBar
             menu.Items.Add(Item("About BoostBar " + Updater.CurrentVersion + "…", ShowAbout));
             foreach (var a in Alerts.Active)
                 menu.Items.Add(new ToolStripMenuItem("⚠  " + a.Message, null, (s, e) => SettingsForm.ShowShared("Alerts")) { ForeColor = Color.Firebrick });
+            // December 2026: ClipBridge: a copy older than 2 minutes that another machine still holds can be fetched here
+            var olderCopy = ClipBridgeHost.Shared.OlderGetText;
+            if (olderCopy != null) menu.Items.Add(Item(olderCopy, ClipBridgeHost.Shared.GetOlder));
             AddReadouts();
             menu.Items.Add(new ToolStripSeparator());
             var head = new ToolStripMenuItem("KEEP AWAKE") { Enabled = false };

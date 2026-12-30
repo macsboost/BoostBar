@@ -112,6 +112,10 @@ open class ClipBridgeActivity : Activity(), Bridge.Listener {
     private lateinit var opened: TextView            // what opening the page did with the phone's copy, for 2 minutes
     private var openedSaid: String? = null
     private var openedAt = 0L
+    private lateinit var olderRow: LinearLayout      // December 2026: a copy older than 2 minutes on another machine, and Get
+    private lateinit var olderText: TextView
+    private lateinit var olderGet: Button
+    private var olderGetAt = 0L
     private lateinit var onOpen: Button
     private lateinit var machines: LinearLayout
     private lateinit var advancedButton: Button
@@ -171,6 +175,13 @@ open class ClipBridgeActivity : Activity(), Bridge.Listener {
         col.addView(copy, margins(MATCH, dp(190), top = dp(10)))
         opened = label("", 14f).apply { visibility = View.GONE; accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }
         col.addView(opened, margins(MATCH, WRAP, top = dp(6)))
+        // "Copied 6 min ago on Office PC" and Get: shown while another machine holds a copy too old to come by itself
+        olderRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; visibility = View.GONE }
+        olderText = label("", 14f)
+        olderGet = button("Get") { getOlder() }
+        olderRow.addView(olderText, margins(0, WRAP, 1f))
+        olderRow.addView(olderGet, margins(WRAP, WRAP, left = dp(8)))
+        col.addView(olderRow, margins(MATCH, WRAP, top = dp(6)))
         machines = card()
         col.addView(machines, margins(MATCH, WRAP, top = dp(10)))
         col.addView(button("Pair", primary = true) { startActivity(Intent(this, PairActivity::class.java)) }, margins(MATCH, WRAP, top = dp(16)))
@@ -265,7 +276,7 @@ open class ClipBridgeActivity : Activity(), Bridge.Listener {
         if (intent?.getBooleanExtra("selftest", false) == true) selfTest(false)
     }
 
-    private val look = object : Runnable { override fun run() { showCopy(); showOpened(); Bridge.main.postDelayed(this, 1000) } }
+    private val look = object : Runnable { override fun run() { showCopy(); showOpened(); showOlder(); Bridge.main.postDelayed(this, 1000) } }
     private var didntSaid: String? = null          // December 2026: why the last copy didn't go across, for 2 minutes
     private var didntAt = 0L
 
@@ -322,10 +333,32 @@ open class ClipBridgeActivity : Activity(), Bridge.Listener {
         opened.text = when {
             didnt != null -> didnt
             said == null -> ""
+            said.startsWith("Getting it from") && System.currentTimeMillis() - openedAt >= 6_000 -> ""       // Get's words: a few seconds
             said.startsWith("Sending to") && lc != null && lc.str("what") == "sent" && lc.long("at") >= openedAt -> "What you copied went to ${lc.str("peer")}."
             else -> said
         }
         opened.visibility = if (opened.text.isEmpty()) View.GONE else View.VISIBLE
+    }
+
+    /** December 2026 (PROTOCOL.md section 9b): a copy older than 2 minutes that another machine still holds is named
+     *  under the radar, with Get. Nothing is fetched, and the clipboard isn't touched, until Get is pressed. */
+    private fun showOlder() {
+        val o = if (demo) null else try { Bridge.engine?.olderOffer() } catch (x: Exception) { null }
+        if (o != null) {
+            val words = com.macsboost.clipbridge.core.Words.older(o.name, o.age)
+            if (olderText.text.toString() != words) olderText.text = words
+            olderGet.isEnabled = System.currentTimeMillis() - olderGetAt > 3000      // one press asks once
+        }
+        olderRow.visibility = if (o != null) View.VISIBLE else View.GONE
+    }
+
+    private fun getOlder() {
+        olderGetAt = System.currentTimeMillis()
+        olderGet.isEnabled = false
+        Bridge.io {
+            val said = it.getOlder()
+            Bridge.main.post { openedSaid = said; openedAt = System.currentTimeMillis(); showOpened(); showOlder() }
+        }
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {

@@ -66,3 +66,9 @@ def test_looking_takes_the_mark_away_and_keeps_the_words():
     assert first.startswith("Didn't reach Shop PC") and e.seen == 1
     assert look.words(e, human, 102.0) == first          # still looking
     assert look.words(e, human, 110.0) == ""             # looked away for more than 3 s
+
+
+def test_the_line_for_an_older_copy():
+    assert clipart.older_text({"age": 372.0, "name": "Office PC"}) == "Copied 6 min ago on Office PC"
+    assert clipart.older_text({"age": 20.0, "name": "Office PC"}) == "Copied 1 min ago on Office PC"
+    assert clipart.older_text(None) == ""

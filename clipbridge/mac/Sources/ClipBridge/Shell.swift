@@ -47,6 +47,18 @@ func clipNotDeliveredText(_ n: Engine.NotDelivered) -> String {
     return out.joined(separator: " ")
 }
 
+/// December 2026: a copy made more than 2 minutes ago on another machine can be fetched by hand (Engine.olderOffer):
+/// the hover's line for it, "Copied 6 min ago on Office PC". `age` in seconds. The same words on every system
+/// (BoostBar's shell and the iPhone app have the same function).
+func clipOlderText(name: String, age: Double) -> String {
+    "Copied \(max(1, Int(age / 60))) min ago on \(name)"
+}
+
+/// ... and the menu item that fetches it: "Get the copy from Office PC (6 min ago)".
+func clipOlderMenuText(name: String, age: Double) -> String {
+    "Get the copy from \(name) (\(max(1, Int(age / 60))) min ago)"
+}
+
 /// December 2026: the line above the radar: how many machines are linked, and who is missing ("Shop PC away",
 /// "Shop PC and Den Mac away", "Shop PC and 2 more away"). `machines` is each member's name and whether it is linked.
 func clipLinkedText(_ machines: [(name: String, linked: Bool)]) -> String {
@@ -259,6 +271,13 @@ enum Art {
         check(clipLinkedText([("Shop PC", false), ("Den Mac", false), ("Phone", true)]), "On \u{00B7} 1 of 3 linked \u{00B7} Shop PC and Den Mac away")
         check(clipLinkedText([("Shop PC", false), ("Den Mac", false), ("Phone", false), ("Pad", true)]), "On \u{00B7} 1 of 4 linked \u{00B7} Shop PC and 2 more away")
         check(clipLinkedText([("Shop PC", false)]), "On \u{00B7} 0 of 1 linked")
+        // an older copy that can be fetched by hand: whole minutes, never less than 1
+        check(clipOlderText(name: "Office PC", age: 6 * 60 + 40), "Copied 6 min ago on Office PC")
+        check(clipOlderText(name: "Office PC", age: 125), "Copied 2 min ago on Office PC")
+        check(clipOlderText(name: "Den Mac", age: 20), "Copied 1 min ago on Den Mac")
+        check(clipOlderText(name: "Den Mac", age: 3599), "Copied 59 min ago on Den Mac")
+        check(clipOlderMenuText(name: "Office PC", age: 6 * 60 + 40), "Get the copy from Office PC (6 min ago)")
+        check(clipOlderMenuText(name: "Den Mac", age: 0), "Get the copy from Den Mac (1 min ago)")
         return bad
     }
 }
@@ -677,16 +696,53 @@ final class HoverView: NSView {
         missed = out
     }
 
+    // December 2026: a copy made more than 2 minutes ago on another machine (Engine.olderOffer): a line under the one
+    // about the links, with a Get button (reachable while the panel is kept open; the menu has the same). For a few
+    // seconds after Get, what the engine answered stands there. The clipboard and the paperclip don't change.
+    private var olderLine: String?
+    private var olderCanGet = false
+    private var olderSaid: (text: String, until: TimeInterval)?
+    private var getRect = NSRect.zero
+    private static let olderRow: CGFloat = 18
+    private var olderH: CGFloat { olderLine == nil ? 0 : Self.olderRow }
+
+    private func readOlder() {
+        olderCanGet = false
+        if let said = olderSaid, now() < said.until { olderLine = said.text; return }
+        olderSaid = nil
+        guard let o = shell?.engine.olderOffer() else { olderLine = nil; return }
+        olderLine = clipOlderText(name: o.name, age: o.age)
+        olderCanGet = true
+    }
+
+    /// What Get answered ("Getting it from Office PC…"), shown for a few seconds. Main thread.
+    func say(_ text: String) { olderSaid = (text, now() + 4); needsDisplay = true }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func mouseDown(with event: NSEvent) {
+        let p = convert(event.locationInWindow, from: nil)
+        guard olderCanGet, getRect.insetBy(dx: -4, dy: -4).contains(p), let e = shell?.engine else {
+            super.mouseDown(with: event)
+            return
+        }
+        olderCanGet = false
+        spawn {                                 // the engine sends on a connection: not on the main thread
+            let said = e.getOlder()
+            DispatchQueue.main.async { self.say(said) }
+        }
+    }
+
     var wantedSize: NSSize {
         if transfer != nil { return NSSize(width: Self.compactWidth, height: 104) }
         readMissed()
+        readOlder()
         let rows = CGFloat(stats().count)
         return NSSize(width: Self.width, height: 14 + 20 + 18 + 8 + Self.radarH + 10 + rows * 17 + 12 + (pinned ? 16 : 0)
-                                                 + CGFloat(missed.count) * Self.missedRow)
+                                                 + CGFloat(missed.count) * Self.missedRow + olderH)
     }
 
     private var radarRect: NSRect {
-        NSRect(x: 16, y: 14 + 20 + 18 + 8 + CGFloat(missed.count) * Self.missedRow, width: bounds.width - 32, height: Self.radarH)
+        NSRect(x: 16, y: 14 + 20 + 18 + 8 + CGFloat(missed.count) * Self.missedRow + olderH, width: bounds.width - 32, height: Self.radarH)
     }
 
     override func viewDidMoveToWindow() {
@@ -711,6 +767,24 @@ final class HoverView: NSView {
             ty += Self.missedRow
         }
         (subtitle() as NSString).draw(at: NSPoint(x: 16, y: ty), withAttributes: [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: dim])
+        getRect = .zero
+        if let line = olderLine {                       // December 2026: an older copy, and its Get button
+            let oy = ty + 16
+            let la: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: white.withAlphaComponent(0.9)]
+            (line as NSString).draw(at: NSPoint(x: 16, y: oy), withAttributes: la)
+            if olderCanGet {
+                let lw = (line as NSString).size(withAttributes: la).width
+                let g = NSRect(x: 16 + lw + 8, y: oy - 1, width: 34, height: 16)
+                white.withAlphaComponent(0.5).setStroke()
+                let box = NSBezierPath(roundedRect: g.insetBy(dx: 0.5, dy: 0.5), xRadius: 4, yRadius: 4)
+                box.lineWidth = 1
+                box.stroke()
+                let ga: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 11, weight: .medium), .foregroundColor: white]
+                let gs = ("Get" as NSString).size(withAttributes: ga)
+                ("Get" as NSString).draw(at: NSPoint(x: g.midX - gs.width / 2, y: g.midY - gs.height / 2), withAttributes: ga)
+                getRect = g
+            }
+        }
         let r = radarRect
         radar.engine = shell?.engine
         if radar.frame != r { radar.frame = r }
@@ -1076,6 +1150,8 @@ final class Shell: NSObject, EngineUI, NSMenuDelegate {
         }
         // 0.4.21: four things here; every setting is in the Settings window (a tab of its own in BoostBar)
         if e.networkOff { out.append(mi("Local Network Is Off: Open Settings…", #selector(openLocalNetwork))) }
+        // December 2026: a copy made more than 2 minutes ago on another machine is fetched from here
+        if let o = e.olderOffer() { out.append(mi(clipOlderMenuText(name: o.name, age: o.age), #selector(getOlder))) }
         out.append(mi("Pause ClipBridge", #selector(togglePause), on: e.store.bool("paused")))
         out.append(mi("Add a Machine…", #selector(pairByHolding)))
         out.append(mi("ClipBridge Settings…", #selector(openSettings)))
@@ -1098,6 +1174,15 @@ final class Shell: NSObject, EngineUI, NSMenuDelegate {
     }
 
     @objc private func openLocalNetwork() { LocalNetwork.open() }
+    /// December 2026: Get was chosen for an older copy. The engine sends on a connection, so not on the main thread;
+    /// what it answers shows in the hover for a few seconds.
+    @objc private func getOlder() {
+        let e = engine
+        spawn {
+            let said = e.getOlder()
+            DispatchQueue.main.async { self.hover.say(said); self.dirty = true }
+        }
+    }
     @objc private func setPasteNotice(_ s: NSMenuItem) { engine.store.set("paste_notice", (s.representedObject as? String) ?? "every") }
     @objc private func toggleFormatting() { engine.store.set("plain_only", !engine.plainOnly) }
     @objc private func toggleUnlimited() { engine.store.set("unlimited_files", !engine.unlimitedFiles) }

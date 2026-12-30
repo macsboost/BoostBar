@@ -536,9 +536,15 @@ final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUser
         look?.who = c.from
         DispatchQueue.main.async { self.arrived = look; self.arrivals += 1; self.aside = nil; if self.offered?.state == .waiting { self.offered = nil } }
         let i = OtherCopy(id: c.id, origin: c.origin, from: c.from, at: c.ts, clip: clip)
-        lock.lock(); incomingNow = i; let front = inFront, acting = busy > 0; lock.unlock()
+        lock.lock()
+        incomingNow = i
+        let front = inFront, acting = busy > 0
+        var wanted = false                          // December 2026: the copy Get on the card asked that machine for
+        if let w = olderWanted, w.from == c.origin, Date().timeIntervalSince(w.at) < 60 { wanted = true; olderWanted = nil }
+        lock.unlock()
         note("arrived", "\(clip.words), from \(c.from), copied \(String(format: "%.1f", now() - c.ts)) s ago")
         tellPaperclip()
+        if wanted { put(i, "Get on the card"); return }     // the person chose it: it goes on the clipboard
         if acting { return }                        // the running action decides
         offer(i, front ? "the app is on screen" : "the app is in the background")
         if !front { notice(i) }
@@ -782,6 +788,20 @@ final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUser
 
     // MARK: EngineUI
     func stateChanged() { spawn { self.tellPaperclip() }; DispatchQueue.main.async { self.tick += 1 } }
+
+    /// December 2026 (PROTOCOL.md section 9b): Get beside "Copied 6 min ago on Office PC": that machine is asked for
+    /// its copy, and when it arrives it goes on the clipboard. Returns what the core answered, which also shows on the
+    /// page. It sends on a connection: not for the main thread.
+    private var olderWanted: (from: String, at: Date)?      // under `lock`
+    @discardableResult
+    func getOlder() -> String {
+        if let o = engine.olderOffer() { lock.lock(); olderWanted = (o.from, Date()); lock.unlock() }
+        let said = engine.getOlder()
+        show(said)
+        return said
+    }
+    /// The card's line for it, or "" when no machine holds an older copy.
+    func olderWords() -> String { engine.olderOffer().map { Older.text(name: $0.name, age: $0.age) } ?? "" }
 
     /// December 2026: why the last copy didn't go across, for the card. The card showing it is the person looking, so
     /// the core is told; the words stay for 2 minutes, or until this phone sends or gets something newer.

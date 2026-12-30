@@ -235,8 +235,26 @@ namespace ClipBridge
                 if (!Wait(() => Said() == "out bravo: gone", 3)) bad.Add("didn't go across isn't said the second time: " + Said());
                 a.NotDeliveredSeen();
                 if (Said() != "") bad.Add("looked at, and still said");
-                Link();
+                var again = Link();
                 if (!Wait(() => B.Item2.Text == "away again" && a.HasSession(b.MeId) && b.HasSession(a.MeId))) bad.Add("linked again");
+                // December 2026 (PROTOCOL.md section 9b): a copy older than the 2 minutes (half a second here) isn't sent
+                // when the link comes back. Bravo is only told that it exists, and Get brings it.
+                a.CatchUpSecs = 0.5; b.CatchUpSecs = 0.5;
+                Unlink(again);
+                A.Item2.Text = "made a while ago"; a.ClipboardChanged("made a while ago");
+                Thread.Sleep(800);
+                Link();
+                if (!Wait(() => b.OlderOffer() != null && a.HasSession(b.MeId) && b.HasSession(a.MeId))) bad.Add("an older copy isn't told");
+                var oo9 = b.OlderOffer();
+                if (oo9 != null && (oo9.Name != "alpha" || oo9.Kind != "text" || oo9.From != a.MeId || oo9.Size != 16 || oo9.Age < 0.5)) bad.Add("older copy: " + oo9.Name + " " + oo9.Kind + " " + oo9.Size);
+                Thread.Sleep(300);
+                if (B.Item2.Text == "made a while ago") bad.Add("an older copy arrived by itself");
+                var told = b.GetOlder();
+                if (!told.StartsWith("Getting it from alpha")) bad.Add("get older: " + told);
+                if (!Wait(() => B.Item2.Text == "made a while ago")) bad.Add("Get didn't bring the older copy");
+                if (!Wait(() => b.OlderOffer() == null, 3)) bad.Add("the older copy is still offered after Get");
+                a.CatchUpSecs = Limits.CatchUp; b.CatchUpSecs = Limits.CatchUp;
+                a.NotDeliveredSeen();
                 var O = Make("outsider"); O.Item1.CreateGroup();
                 var oo = Pair();
                 T.Spawn(() => a.HandlePipe(oo.Item2, false));

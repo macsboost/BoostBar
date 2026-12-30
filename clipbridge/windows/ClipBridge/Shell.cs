@@ -940,13 +940,19 @@ namespace ClipBridge
                 if (text != null) { missedHeld = text; e.NotDeliveredSeen(); } else text = missedHeld;
             }
             missed = string.IsNullOrEmpty(text) ? new List<string>() : ClipArt.Wrap(text, LineFont, W - 32);
+            olderLine = Shell.OlderLine();
         }
+
+        // December 2026 (PROTOCOL.md section 9b): under the line about the links, a copy older than 2 minutes that
+        // another machine still holds ("Copied 6 min ago on Office PC"; the paperclip's menu has Get).
+        string olderLine;
+        const int OlderRow = 16;
 
         public Size Wanted()
         {
             if (Current() != null) return new Size((int)(CompactW * S), (int)(104 * S));
             ReadMissed();
-            return new Size((int)(W * S), (int)((14 + 20 + 18 + 8 + RadarH + 10 + Stats(null).Count * 17 + 12 + (Pinned ? 16 : 0) + missed.Count * MissedRow) * S));
+            return new Size((int)(W * S), (int)((14 + 20 + 18 + 8 + RadarH + 10 + Stats(null).Count * 17 + 12 + (Pinned ? 16 : 0) + missed.Count * MissedRow + (olderLine != null ? OlderRow : 0)) * S));
         }
 
         /// Sizes and rounds the panel; it stays centred on `anchorX`, its bottom edge at `bottom` (it grows upward).
@@ -1046,6 +1052,12 @@ namespace ClipBridge
             using (var b = new SolidBrush(Color.FromArgb(230, 255, 255, 255)))
                 foreach (var line in missed) { g.DrawString(line, LineFont, b, 16, ty); ty += MissedRow; }
             using (var b = new SolidBrush(Color.FromArgb(153, 255, 255, 255))) g.DrawString(Subtitle(null), LineFont, b, 16, ty);
+            if (olderLine != null)
+            {
+                ty += OlderRow;
+                var fmt = new StringFormat(StringFormatFlags.NoWrap) { Trimming = StringTrimming.EllipsisCharacter };
+                using (var b = new SolidBrush(Color.FromArgb(153, 255, 255, 255))) g.DrawString(olderLine, LineFont, b, new RectangleF(16, ty, Wd - 32, 16), fmt);
+            }
             var r = new RectangleF(16, ty + 26, Wd - 32, RadarH);
             radar.Engine = Shell.Engine;
             var shown = Shell.ShownCopy();                    // Dec 28, 2026: a copy that arrived in the last 2 minutes
@@ -1187,6 +1199,30 @@ namespace ClipBridge
 
         // ---- engine callbacks (any thread) ---------------------------------------------------------------
         public void StateChanged() => dirty = true;
+
+        // December 2026 (PROTOCOL.md section 9b): a copy older than 2 minutes that another machine still holds. The hover
+        // has its line and the menu has Get; the clipboard and the paperclip don't change for it.
+        string olderSaid; double olderSaidAt;
+
+        /// The hover's line: "Copied 6 min ago on Office PC", for a few seconds after Get what the engine answered, or null.
+        public string OlderLine()
+        {
+            if (olderSaid != null && T.Now() - olderSaidAt < 6) return olderSaid;
+            olderSaid = null;
+            var o = Engine.OlderOffer();
+            return o == null ? null : ClipArt.OlderText(o);
+        }
+
+        /// Get was chosen: the engine asks for the copy, away from the window's thread.
+        void GetOlder()
+        {
+            var e = Engine;
+            T.Spawn(() =>
+            {
+                var said = e.GetOlder();
+                Post(() => { olderSaid = said; olderSaidAt = T.Now(); dirty = true; });
+            });
+        }
         public void TransferChanged(Transfer t) => dirty = true;
         public void RemovedFromGroup() => Post(() => Info("This PC was removed from the group."));
         public void Log(D line) => Post(() => AppendLog(line));
@@ -1282,6 +1318,11 @@ namespace ClipBridge
                 ? $"ClipBridge: {(show.Direction == "send" ? "sending" : "receiving")} {show.Fraction * 100:0}%" + (level >= 3 && left.HasValue ? $", {left.Value:0} s left" : "")
                 : "ClipBridge: " + st;
             if (nd != null && st != "paused") tip = ClipArt.NotDeliveredText(nd);      // why, first (the panel has all of it)
+            else if (!(show != null && show.State == "active"))
+            {
+                var older = Engine.OlderOffer();            // December 2026: an older copy another machine still holds
+                if (older != null) tip += "\n" + ClipArt.OlderText(older);
+            }
             icon.Text = tip.Length > 63 ? tip.Substring(0, 63) : tip;
             bool want = hovering || hover.Pinned || (level >= 4 && active != null && T.Now() - active.Started > 0.3);
             if (want && !(icon.ContextMenuStrip?.Visible ?? false))
@@ -1317,6 +1358,9 @@ namespace ClipBridge
             var nd = Engine.NotDelivered();
             if (nd != null) { Add(m.Items, ClipArt.NotDeliveredText(nd), null); Engine.NotDeliveredSeen(); }
             foreach (var l in Lines().Take(3)) Add(m.Items, l, null);
+            // December 2026: a copy older than 2 minutes that another machine still holds can be fetched here
+            var older = Engine.OlderOffer();
+            if (older != null) Add(m.Items, ClipArt.OlderGetText(older), GetOlder);
             m.Items.Add(new ToolStripSeparator());
             Add(m.Items, "Pause ClipBridge", () => { Engine.Store.Set("paused", !Engine.Store.Bool("paused")); dirty = true; }, Engine.Store.Bool("paused"));
             Add(m.Items, "Add a machine...", PairByHolding);

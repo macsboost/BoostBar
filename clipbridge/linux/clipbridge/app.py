@@ -1106,6 +1106,17 @@ class Shell:
         self.get.set_no_show_all(True)
         self.get.connect("clicked", lambda b: self.clip.get_files())
         box.pack_start(self.get, False, False, 0)
+        # December 2026 (section 9b): a copy older than 2 minutes that another machine still holds. Nothing is
+        # fetched, and the clipboard doesn't change, until Get is pressed.
+        self.older_row = Gtk.Box(spacing=8)
+        self.older_row.set_no_show_all(True)
+        self.older_text = Gtk.Label(xalign=0)
+        self.older_get = Gtk.Button(label="Get")
+        self.older_get.connect("clicked", self._get_older)
+        self.older_row.pack_start(self.older_text, True, True, 0)
+        self.older_row.pack_start(self.older_get, False, False, 0)
+        box.pack_start(self.older_row, False, False, 0)
+        self._older_said = ("", 0.0)                    # what Get answered, shown for 5 seconds
 
         def card(title, *items):
             f = Gtk.Frame()
@@ -1334,7 +1345,25 @@ class Shell:
             head += f"\n{self.ble.note}"
         self.status.set_text(head)
         self.get.set_visible(bool(self.clip and self.clip.pending))
+        self._refresh_older()
         self._refresh_machines()
+
+    def _refresh_older(self):
+        offer = self.e.older_offer()
+        said, at = self._older_said
+        answer = said if time.time() - at < 5.0 else ""
+        self.older_text.set_text(answer or clipart.older_text(offer))
+        self.older_get.set_visible(bool(offer) and not answer)
+        self.older_text.show()
+        self.older_row.set_visible(bool(offer) or bool(answer))
+
+    def _get_older(self, *_):
+        def work():
+            said = self.e.get_older()
+            self._older_said = (said, time.time())
+            self._dirty = True
+            GLib.timeout_add(5200, lambda: setattr(self, "_dirty", True) and False)
+        threading.Thread(target=work, daemon=True).start()
 
     def _draw_chart(self, area, ctx):
         tr = self.e.active_transfer()
