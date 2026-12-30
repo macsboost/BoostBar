@@ -239,6 +239,44 @@ def selftest():
     expect(dbus_api.check_payload({'v': 1}) != [], 'check_payload catches a bad payload')
     expect('<signal name="Readings">' in dbus_api.XML and all(a.isidentifier() for a in dbus_api.ACTIONS), 'D-Bus interface XML')
 
+    # December 2026: the paperclip's states, drawn on the 24-point grid, and the words that go with them
+    try:
+        import cairo
+        from . import clipbridge_host
+        clipbridge_host._import()
+        from clipbridge import clipart
+
+        def alphas(fn, size=48):
+            surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, size, size)
+            cr = cairo.Context(surf)
+            cr.scale(size / 24.0, size / 24.0)
+            fn(cr)
+            surf.flush()
+            data, stride = surf.get_data(), surf.get_stride()
+            return lambda gx, gy: data[int(gy * size / 24.0) * stride + int(gx * size / 24.0) * 4 + 3]
+        white, dim, grn = (1, 1, 1, 1), (1, 1, 1, 0.45), clipart.green() + (1,)
+        wire = alphas(lambda cr: clipart.wire(cr, white))
+        heavy = alphas(lambda cr: clipart.ready(cr, grn))
+        half = alphas(lambda cr: clipart.filling(cr, dim, grn, 0.5))
+        bang = alphas(lambda cr: clipart.bang(cr, clipart.amber() + (1,)))
+        expect(wire(8, 12) > 200 and wire(9.4, 12) == 0 and wire(12, 12) == 0, 'the wire clip: a line, open between the loops')
+        expect(heavy(8, 12) > 200 and heavy(9.4, 12) > 200 and heavy(14.8, 12) > 200, 'the heavy clip is filled between the loops')
+        expect(heavy(10.5, 12) == 0 and heavy(13.5, 12) == 0 and heavy(12, 12) > 200, 'the heavy clip: the inner loop is a see-through line')
+        expect(all(heavy(x, y) == 0 for x in (5.5, 18.5) for y in (4, 12, 20)) and heavy(12, 1) == 0 and heavy(12, 22.6) == 0,
+               'the heavy clip stays in the 8-wide slot')
+        expect(half(9.4, 17) > 200 and half(9.4, 9) == 0 and 60 < half(8, 9) < 160, 'half a transfer: heavy below, the dim wire above')
+        expect(bang(12, 9) > 200 and bang(12, 19) > 200 and bang(12, 16.3) == 0 and bang(8, 12) == 0 and bang(16, 12) == 0,
+               'the "!": a line and a dot in the middle of the slot')
+        nd = {'direction': 'out', 'size': 6500000, 'peers': [{'id': 'a', 'name': 'Shop PC', 'why': 'too big for bluetooth'}]}
+        expect(clipart.not_delivered_text(nd, lambda n: '6.2 MB') ==
+               "Didn't reach Shop PC: 6.2 MB is too big for Bluetooth. Put both on the same network.", 'the words for a copy too big for Bluetooth')
+        expect(clipart.state(True, nd, (0.5, 'send'), True) == 'paused' and clipart.state(False, nd, (0.5, 'send'), True) == 'bang'
+               and clipart.state(False, None, (0.5, 'send'), True) == 'filling' and clipart.state(False, None, None, True) == 'ready'
+               and clipart.state(False, None, (0.5, 'send'), True, True) == 'ready' and clipart.state(False, None, None, False) == 'wire',
+               'which paperclip shows when several apply')
+    except Exception as e:
+        expect(False, 'the paperclip states raised %r' % e)
+
     # one real reading of this computer: nothing may throw
     ms = [monitors.CPU(), monitors.Memory(), monitors.Network(), monitors.Disk(), monitors.Battery(), monitors.Thermal(), monitors.GPU()]
     try:
@@ -369,6 +407,22 @@ def snapshot(out):
         if k == 3:
             transfer_bar(cr, x, 13, 0.45, 2.4e6, False)
     surf.write_to_png(os.path.join(out, 'clip_states.png'))
+    # December 2026: the heavy green clip, a copy half received, half sent, and the "!"
+    from clipbridge import clipart
+    surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, 4 * 40 * 6, 26 * 6)
+    cr = cairo.Context(surf)
+    cr.set_source_rgb(0.13, 0.13, 0.13)
+    cr.paint()
+    cr.scale(6, 6)
+    ink, dim = (0.92, 0.92, 0.92, 1), (0.92, 0.92, 0.92, 0.45)
+    for k, fn in enumerate([lambda c: clipart.ready(c, clipart.green() + (1,)), lambda c: clipart.filling(c, dim, clipart.green() + (1,), 0.5),
+                            lambda c: clipart.filling(c, dim, ink, 0.5), lambda c: clipart.bang(c, clipart.amber() + (1,))]):
+        cr.save()
+        cr.translate(k * 40 + 20 - 5, 13 - 9)
+        cr.scale(18 / 24.0, 18 / 24.0)
+        fn(cr)
+        cr.restore()
+    surf.write_to_png(os.path.join(out, 'clip_states_new.png'))
     # the holiday lights, each bulb kind, over a desktop-ish background
     for bulb, palette, pattern in (('c9', 'classic', 'steady'), ('mini', 'candy', 'chase'), ('globe', 'warm', 'flicker')):
         e = lights.LightsEngine()

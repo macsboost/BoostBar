@@ -18,6 +18,48 @@ func ago(_ t: TimeInterval) -> String {
     return when
 }
 
+/// December 2026: the hover's first line when the last copy didn't go across: the reason, and what to do. Machines
+/// with the same reason share a sentence; two reasons at most, then "and N more". The same words on every system
+/// (BoostBar's shell has the same function).
+func clipNotDeliveredText(_ n: Engine.NotDelivered) -> String {
+    guard let first = n.peers.first else { return "" }
+    if n.direction == "in" { return "A copy from \(first.name) broke off before it arrived. Copy it again there." }
+    let size = human(Double(n.size))
+    var order: [String] = []
+    for p in n.peers where !order.contains(p.why) { order.append(p.why) }
+    var out: [String] = []
+    for why in order.prefix(2) {
+        let who = n.peers.filter { $0.why == why }.map { $0.name }
+        let many = who.count > 1
+        let tail: String
+        switch why {
+        case "too big for bluetooth": tail = "\(size) is too big for Bluetooth. Put both on the same network."
+        case "needs the network": tail = "files this size need the network. Put both on the same network."
+        case "over the limit": tail = "\(size) is over the copy limit. Raise it in ClipBridge's settings."
+        case "failed": tail = "the transfer broke off. Copy it again."
+        case "gone": tail = many ? "they aren't connected now. They get the copy if they are back within 2 minutes."
+            : "it isn't connected now. It gets the copy if it is back within 2 minutes."
+        default: tail = why + "."
+        }
+        out.append("Didn't reach \(who.joined(separator: ", ")): \(tail)")
+    }
+    if order.count > 2 { out.append("and \(order.count - 2) more") }
+    return out.joined(separator: " ")
+}
+
+/// December 2026: the line above the radar: how many machines are linked, and who is missing ("Shop PC away",
+/// "Shop PC and Den Mac away", "Shop PC and 2 more away"). `machines` is each member's name and whether it is linked.
+func clipLinkedText(_ machines: [(name: String, linked: Bool)]) -> String {
+    if machines.isEmpty { return "On" }
+    let up = machines.filter { $0.linked }.count
+    let away = machines.filter { !$0.linked }.map { $0.name }
+    var s = "On \u{00B7} \(up) of \(machines.count) linked"
+    if !away.isEmpty && up > 0 {
+        s += " \u{00B7} " + (away.count <= 2 ? away.joined(separator: " and ") : "\(away[0]) and \(away.count - 1) more") + " away"
+    }
+    return s
+}
+
 enum Art {
     /// The paperclip, standing upright, in an 18-point box at `origin` (drawn on a 24-point grid).
     static func paperclip(at origin: NSPoint, color: NSColor, slashed: Bool) {
@@ -51,33 +93,173 @@ enum Art {
         }
     }
 
-    /// Status item image: paperclip, then (during a transfer) the bar and optional time left.
-    static func statusImage(state: String, bar: (fraction: Double, direction: String, state: String)?, time: String?, glow: Bool = false) -> NSImage {
-        let barW: CGFloat = bar == nil ? 0 : 30
+    // December 2026: the paperclip's other drawings, in the same box and on the same grid as the wire above.
+    // Green is "paste works now"; amber is "the last copy didn't go across". Each has a tone for a light menu bar.
+    static func green(light: Bool) -> NSColor {
+        light ? NSColor(srgbRed: 31 / 255, green: 157 / 255, blue: 58 / 255, alpha: 1) : NSColor(srgbRed: 48 / 255, green: 209 / 255, blue: 88 / 255, alpha: 1)
+    }
+    static func amber(light: Bool) -> NSColor {
+        light ? NSColor(srgbRed: 194 / 255, green: 94 / 255, blue: 0, alpha: 1) : NSColor(srgbRed: 1, green: 159 / 255, blue: 10 / 255, alpha: 1)
+    }
+
+    /// The heavy clip: the outline filled, the inner loop left open (see-through, not painted in the bar's colour).
+    /// With `upTo` under 1 only that much of it shows, from the bottom (a transfer filling the clip).
+    static func ready(at origin: NSPoint, color: NSColor, upTo fraction: CGFloat = 1) {
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+        let f = max(0, min(1, fraction))
+        let cg = color.cgColor
+        ctx.saveGState()
+        ctx.translateBy(x: origin.x, y: origin.y)
+        ctx.scaleBy(x: 18.0 / 24.0, y: 18.0 / 24.0)
+        ctx.translateBy(x: 0, y: -0.9)
+        ctx.clip(to: CGRect(x: 0, y: 0, width: 24, height: 3.6 + 18.55 * f))     // the ink spans y 3.6 to 22.15
+        ctx.setAlpha(cg.alpha)                        // the fill and its outline overlap: drawn solid, faded as one
+        ctx.beginTransparencyLayer(auxiliaryInfo: nil)
+        let solid = cg.copy(alpha: 1) ?? cg
+        let p = CGMutablePath()                       // the outer loop, closed across the top of the slot
+        p.move(to: CGPoint(x: 8, y: 17))
+        p.addLine(to: CGPoint(x: 8, y: 8.5))
+        p.addArc(center: CGPoint(x: 12, y: 8.5), radius: 4, startAngle: .pi, endAngle: 0, clockwise: false)
+        p.addLine(to: CGPoint(x: 16, y: 18.5))
+        p.addArc(center: CGPoint(x: 13.25, y: 18.5), radius: 2.75, startAngle: 0, endAngle: .pi, clockwise: false)
+        p.addLine(to: CGPoint(x: 10.5, y: 17))
+        p.closeSubpath()
+        ctx.addPath(p)
+        ctx.setFillColor(solid)
+        ctx.setStrokeColor(solid)
+        ctx.setLineWidth(1.8)
+        ctx.setLineCap(.round)
+        ctx.setLineJoin(.round)
+        ctx.drawPath(using: .fillStroke)
+        let cut = CGMutablePath()                     // the inner loop, taken out again
+        cut.move(to: CGPoint(x: 10.5, y: 16.3))
+        cut.addLine(to: CGPoint(x: 10.5, y: 9.5))
+        cut.addArc(center: CGPoint(x: 12, y: 9.5), radius: 1.5, startAngle: .pi, endAngle: 0, clockwise: false)
+        cut.addLine(to: CGPoint(x: 13.5, y: 16))
+        ctx.addPath(cut)
+        ctx.setBlendMode(.destinationOut)
+        ctx.setStrokeColor(CGColor(gray: 0, alpha: 1))
+        ctx.setLineWidth(1.5)
+        ctx.strokePath()
+        ctx.endTransparencyLayer()
+        ctx.restoreGState()
+    }
+
+    /// The "!" that stands in the clip's place, as tall as the clip, when the last copy didn't go across.
+    static func bang(at origin: NSPoint, color: NSColor) {
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+        ctx.saveGState()
+        ctx.translateBy(x: origin.x, y: origin.y)
+        ctx.scaleBy(x: 18.0 / 24.0, y: 18.0 / 24.0)
+        ctx.translateBy(x: 0, y: -0.9)
+        ctx.setStrokeColor(color.cgColor)
+        ctx.setFillColor(color.cgColor)
+        ctx.setLineWidth(4)
+        ctx.setLineCap(.round)
+        ctx.move(to: CGPoint(x: 12, y: 20))
+        ctx.addLine(to: CGPoint(x: 12, y: 11))
+        ctx.strokePath()
+        ctx.fillEllipse(in: CGRect(x: 9.75, y: 3.65, width: 4.5, height: 4.5))
+        ctx.restoreGState()
+    }
+
+    /// Status item image: the paperclip, then (during a transfer) the optional time left.
+    /// December 2026: the first of these shows. Paused: dim, with the slash. `missed` (the last copy didn't go
+    /// across): an amber "!" in the clip's place. A running transfer (`bar`): the dim clip fills from the bottom, green
+    /// for one coming here and the bar's ink for one going out; this replaces the bar that stood beside the clip.
+    /// `glow` (a copy ready to paste): the heavy green clip. Then linked or not, as before.
+    static func statusImage(state: String, bar: (fraction: Double, direction: String, state: String)?, time: String?, glow: Bool = false,
+                            missed: Bool = false) -> NSImage {
         let font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular)
         let timeW: CGFloat = time.map { ($0 as NSString).size(withAttributes: [.font: font]).width + 4 } ?? 0
-        let size = NSSize(width: 20 + barW + timeW, height: 18)
+        let size = NSSize(width: 20 + timeW, height: 18)
         return NSImage(size: size, flipped: false) { _ in
-            let base = NSColor.labelColor
-            // 0.4.20: the paperclip itself turns green while the clipboard holds a copy from another machine
-            let clip = glow ? NSColor.systemGreen : base
-            paperclip(at: NSPoint(x: 1, y: 0), color: state == "ready" || glow ? clip : clip.withAlphaComponent(0.45), slashed: state == "paused")
-            if let b = bar {
-                let r = NSRect(x: 21, y: 5, width: 26, height: 8)
-                (b.state == "failed" || b.state == "cancelled" ? NSColor.systemRed : base.withAlphaComponent(0.6)).setStroke()
-                let frame = NSBezierPath(roundedRect: r, xRadius: 2, yRadius: 2)
-                frame.lineWidth = 1
-                frame.stroke()
-                let w = (r.width - 3) * CGFloat(max(0, min(1, b.fraction)))
-                let x = b.direction == "send" ? r.minX + 1.5 : r.maxX - 1.5 - w
-                (b.state == "failed" || b.state == "cancelled" ? NSColor.systemRed : NSColor.controlAccentColor).setFill()
-                NSBezierPath(roundedRect: NSRect(x: x, y: r.minY + 1.5, width: w, height: r.height - 3), xRadius: 1, yRadius: 1).fill()
+            let base = NSColor.labelColor, dim = NSColor.labelColor.withAlphaComponent(0.45)
+            let light = NSAppearance.currentDrawing().bestMatch(from: [.aqua, .darkAqua]) != .darkAqua
+            let at = NSPoint(x: 1, y: 0)
+            if state == "paused" {
+                paperclip(at: at, color: dim, slashed: true)
+            } else if missed {
+                bang(at: at, color: amber(light: light))
+            } else if let b = bar, b.state == "active" {
+                paperclip(at: at, color: dim, slashed: false)
+                ready(at: at, color: b.direction == "send" ? base : green(light: light), upTo: CGFloat(b.fraction))
+            } else if glow {
+                ready(at: at, color: green(light: light))
+            } else {
+                paperclip(at: at, color: state == "ready" ? base : dim, slashed: false)
             }
             if let t = time {
-                (t as NSString).draw(at: NSPoint(x: 21 + barW + 2, y: 2), withAttributes: [.font: font, .foregroundColor: base])
+                (t as NSString).draw(at: NSPoint(x: 21, y: 2), withAttributes: [.font: font, .foregroundColor: base])
             }
             return true
         }
+    }
+
+    /// December 2026, for `--selftest`: each state draws, the heavy clip's inner loop is see-through, and the "!"
+    /// has nothing of the clip's left side. Points are on the clip's 24-point grid, y down.
+    static func selfTest() -> [String] {
+        var bad: [String] = []
+        let scale: CGFloat = 4
+        func alpha(_ img: NSImage, _ gx: CGFloat, _ gy: CGFloat) -> CGFloat {
+            guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(img.size.width * scale), pixelsHigh: Int(img.size.height * scale),
+                                             bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+                                             bytesPerRow: 0, bitsPerPixel: 0) else { return -1 }
+            rep.size = img.size
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+            img.draw(in: NSRect(origin: .zero, size: img.size))
+            NSGraphicsContext.restoreGraphicsState()
+            // the clip's box starts 1 point in; the grid is 0.75 point a unit; the bitmap's rows count from the top
+            let x = Int((1 + gx * 0.75) * scale), y = Int(gy * 0.75 * scale)
+            return rep.colorAt(x: x, y: y)?.alphaComponent ?? -1
+        }
+        let wire = statusImage(state: "ready", bar: nil, time: nil)
+        if alpha(wire, 8, 12) < 0.5 { bad.append("icon: the wire's left side") }
+        if alpha(wire, 12, 12) > 0.05 { bad.append("icon: the wire is open inside") }
+        let heavy = statusImage(state: "ready", bar: nil, time: nil, glow: true)
+        if alpha(heavy, 8, 12) < 0.5 || alpha(heavy, 12, 12) < 0.5 { bad.append("icon: the heavy clip is filled") }
+        let l = alpha(heavy, 10.5, 12), r = alpha(heavy, 13.5, 12)
+        if l < 0 || l > 0.05 || r < 0 || r > 0.05 { bad.append("icon: the heavy clip's inner loop is see-through") }
+        let bang = statusImage(state: "ready", bar: nil, time: nil, glow: true, missed: true)
+        if alpha(bang, 8, 12) != 0 { bad.append("icon: the ! has nothing of the clip") }
+        if alpha(bang, 12, 10) < 0.5 || alpha(bang, 12, 19) < 0.5 { bad.append("icon: the !") }
+        let half = statusImage(state: "ready", bar: (0.5, "recv", "active"), time: nil)
+        if alpha(half, 12, 18) < 0.5 || alpha(half, 12, 10) > 0.05 { bad.append("icon: half filled") }
+        for img in [statusImage(state: "alone", bar: nil, time: nil), statusImage(state: "paused", bar: nil, time: nil, glow: true, missed: true),
+                    statusImage(state: "ready", bar: (1, "send", "active"), time: "12s"), statusImage(state: "ready", bar: (0.5, "send", "failed"), time: nil)] {
+            if alpha(img, 8, 12) < 0.2 { bad.append("icon: a state's clip") }
+        }
+        return bad
+    }
+
+    /// December 2026, for `--selftest`: the words for a copy that didn't go across, and the line above the radar.
+    static func wordsSelfTest() -> [String] {
+        var bad: [String] = []
+        func said(_ why: [(String, String)], _ size: Int, _ direction: String = "out") -> String {
+            clipNotDeliveredText(Engine.NotDelivered(direction: direction, id: "c", kind: "files", size: size, at: 0,
+                                                     peers: why.map { Engine.NotDelivered.Peer(id: $0.0, name: $0.0, why: $0.1) }))
+        }
+        func check(_ got: String, _ want: String) { if got != want { bad.append("words: " + got) } }
+        let mb62 = 6_501_171, mb300 = 300 * 1_048_576
+        check(said([("Shop PC", "too big for bluetooth")], mb62), "Didn't reach Shop PC: 6.2 MB is too big for Bluetooth. Put both on the same network.")
+        check(said([("Shop PC", "needs the network")], mb62), "Didn't reach Shop PC: files this size need the network. Put both on the same network.")
+        check(said([("Shop PC", "over the limit")], mb300), "Didn't reach Shop PC: \(human(Double(mb300))) is over the copy limit. Raise it in ClipBridge's settings.")
+        check(said([("Shop PC", "failed")], mb62), "Didn't reach Shop PC: the transfer broke off. Copy it again.")
+        check(said([("Shop PC", "gone")], mb62), "Didn't reach Shop PC: it isn't connected now. It gets the copy if it is back within 2 minutes.")
+        check(said([("Shop PC", "broke off")], mb62, "in"), "A copy from Shop PC broke off before it arrived. Copy it again there.")
+        check(said([("Shop PC", "failed"), ("Den Mac", "gone"), ("Phone", "failed")], mb62),
+              "Didn't reach Shop PC, Phone: the transfer broke off. Copy it again. Didn't reach Den Mac: it isn't connected now. It gets the copy if it is back within 2 minutes.")
+        check(said([("A", "failed"), ("B", "gone"), ("C", "over the limit"), ("D", "needs the network")], mb62).hasSuffix(" and 2 more") ? "ok" : "no", "ok")
+        check(said([("A", "gone"), ("B", "gone")], mb62), "Didn't reach A, B: they aren't connected now. They get the copy if they are back within 2 minutes.")
+        check(said([], mb62), "")
+        check(clipLinkedText([]), "On")
+        check(clipLinkedText([("Shop PC", true), ("Den Mac", true)]), "On \u{00B7} 2 of 2 linked")
+        check(clipLinkedText([("Shop PC", false), ("Den Mac", true), ("Phone", true)]), "On \u{00B7} 2 of 3 linked \u{00B7} Shop PC away")
+        check(clipLinkedText([("Shop PC", false), ("Den Mac", false), ("Phone", true)]), "On \u{00B7} 1 of 3 linked \u{00B7} Shop PC and Den Mac away")
+        check(clipLinkedText([("Shop PC", false), ("Den Mac", false), ("Phone", false), ("Pad", true)]), "On \u{00B7} 1 of 4 linked \u{00B7} Shop PC and 2 more away")
+        check(clipLinkedText([("Shop PC", false)]), "On \u{00B7} 0 of 1 linked")
+        return bad
     }
 }
 
@@ -194,7 +376,9 @@ final class RadarView: NSView {
         }
     }
 
-    private struct Blip { let key: String, label: String, a: CGFloat, r: CGFloat, color: NSColor, cap: CGFloat, away: Bool }
+    /// `ring` (December 2026): linked by Bluetooth alone. Drawn as a ring, the network as a filled dot, so the
+    /// difference doesn't rest on colour alone.
+    private struct Blip { let key: String, label: String, a: CGFloat, r: CGFloat, color: NSColor, cap: CGFloat, away: Bool, ring: Bool }
 
     private func blips() -> [Blip] {
         guard let e = engine else { return [] }
@@ -203,7 +387,8 @@ final class RadarView: NSView {
             for c in b.key.utf8 { h = (h ^ UInt32(c)) &* 16777619 }
             let color = b.kind != "member" ? Self.amber : b.link == "bluetooth" ? Self.blue : Self.green
             return Blip(key: b.key, label: b.label, a: CGFloat(h % 3600) / 3600 * 2 * .pi, r: b.radius, color: color,
-                        cap: pairing && b.kind == "member" ? 0.22 : 1, away: b.link == nil)
+                        cap: pairing && b.kind == "member" ? 0.22 : 1, away: b.link == nil,
+                        ring: b.kind == "member" && b.link == "bluetooth")
         }
     }
 
@@ -350,8 +535,15 @@ final class RadarView: NSView {
                 b.color.withAlphaComponent(0.3 * max(0, 1 - CGFloat(Date().timeIntervalSince(old.at)) / Self.turn)).setFill()
                 NSBezierPath(ovalIn: NSRect(x: q.x - 3, y: q.y - 3, width: 6, height: 6)).fill()
             }
-            (b.away ? NSColor.white : b.color).withAlphaComponent(k).setFill()
-            NSBezierPath(ovalIn: NSRect(x: p.x - 4.5, y: p.y - 4.5, width: 9, height: 9)).fill()
+            if b.ring && !b.away {
+                b.color.withAlphaComponent(k).setStroke()
+                let o = NSBezierPath(ovalIn: NSRect(x: p.x - 3.6, y: p.y - 3.6, width: 7.2, height: 7.2))
+                o.lineWidth = 1.8
+                o.stroke()
+            } else {
+                (b.away ? NSColor.white : b.color).withAlphaComponent(k).setFill()
+                NSBezierPath(ovalIn: NSRect(x: p.x - 4.5, y: p.y - 4.5, width: 9, height: 9)).fill()
+            }
             if !b.away && age < 0.4 && b.cap == 1 {                       // a ring flares as the beam passes
                 let g = 4.5 + CGFloat(age) * 22
                 b.color.withAlphaComponent(0.5 * (1 - CGFloat(age) / 0.4)).setStroke()
@@ -417,9 +609,7 @@ final class HoverView: NSView {
         switch e.status() {
         case "off": s = "Off: no machines yet. Add one in Settings."
         case "paused": s = "Paused"
-        default:
-            let up = info.filter { !$0.links.isEmpty }.count
-            s = "On \u{00B7} \(up) of \(info.count) \(info.count == 1 ? "machine" : "machines") linked"
+        default: s = clipLinkedText(info.map { (name: $0.name, linked: !$0.links.isEmpty) })     // and who is away
         }
         if e.networkOff { s = "Local Network is off for ClipBridge" }
         if let inv = e.inviteOpen() { s += " \u{00B7} code \(inv.code.prefix(4)) \(inv.code.suffix(4))" }
@@ -459,13 +649,45 @@ final class HoverView: NSView {
         return d < 60 ? "just now" : d < 3600 ? "\(Int(d / 60)) min ago" : "\(Int(d / 3600)) h ago"
     }
 
-    var wantedSize: NSSize {
-        if transfer != nil { return NSSize(width: Self.compactWidth, height: 104) }
-        let rows = CGFloat(stats().count)
-        return NSSize(width: Self.width, height: 14 + 20 + 18 + 8 + Self.radarH + 10 + rows * 17 + 12 + (pinned ? 16 : 0))
+    // December 2026: why the last copy didn't go across comes first, above the line about the links. Read here by
+    // the person (the pointer on the paperclip, or the panel kept open), the "!" in the bar goes
+    // (Engine.notDeliveredSeen); the words stay until the panel closes.
+    private var missedHeld: String?
+    private var missed: [String] = []
+    private static let missedRow: CGFloat = 15
+    func forgetMissed() { missedHeld = nil; missed = [] }
+
+    private func readMissed() {
+        guard let sh = shell else { missed = []; return }
+        var text = sh.engine.notDelivered().map { clipNotDeliveredText($0) }
+        if sh.looking {
+            if text != nil { missedHeld = text; sh.engine.notDeliveredSeen() } else { text = missedHeld }
+        }
+        guard let t = text, !t.isEmpty else { missed = []; return }
+        let at: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 11)]
+        var out: [String] = [], line = ""
+        for word in t.split(separator: " ").map({ String($0) }) {
+            let next = line.isEmpty ? word : line + " " + word
+            if !line.isEmpty && (next as NSString).size(withAttributes: at).width > Self.width - 32 {
+                out.append(line)
+                line = word
+            } else { line = next }
+        }
+        if !line.isEmpty { out.append(line) }
+        missed = out
     }
 
-    private var radarRect: NSRect { NSRect(x: 16, y: 14 + 20 + 18 + 8, width: bounds.width - 32, height: Self.radarH) }
+    var wantedSize: NSSize {
+        if transfer != nil { return NSSize(width: Self.compactWidth, height: 104) }
+        readMissed()
+        let rows = CGFloat(stats().count)
+        return NSSize(width: Self.width, height: 14 + 20 + 18 + 8 + Self.radarH + 10 + rows * 17 + 12 + (pinned ? 16 : 0)
+                                                 + CGFloat(missed.count) * Self.missedRow)
+    }
+
+    private var radarRect: NSRect {
+        NSRect(x: 16, y: 14 + 20 + 18 + 8 + CGFloat(missed.count) * Self.missedRow, width: bounds.width - 32, height: Self.radarH)
+    }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
@@ -483,7 +705,12 @@ final class HoverView: NSView {
         let white = NSColor.white, dim = NSColor.white.withAlphaComponent(0.6)
         if let t = transfer { radar.isHidden = true; drawCompact(t); return }
         (title() as NSString).draw(at: NSPoint(x: 16, y: 12), withAttributes: [.font: NSFont.systemFont(ofSize: 13, weight: .semibold), .foregroundColor: white])
-        (subtitle() as NSString).draw(at: NSPoint(x: 16, y: 34), withAttributes: [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: dim])
+        var ty: CGFloat = 34
+        for line in missed {
+            (line as NSString).draw(at: NSPoint(x: 16, y: ty), withAttributes: [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: white.withAlphaComponent(0.9)])
+            ty += Self.missedRow
+        }
+        (subtitle() as NSString).draw(at: NSPoint(x: 16, y: ty), withAttributes: [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: dim])
         let r = radarRect
         radar.engine = shell?.engine
         if radar.frame != r { radar.frame = r }
@@ -715,6 +942,9 @@ final class Shell: NSObject, EngineUI, NSMenuDelegate {
     }
 
     private var glowing = false
+    private var lastImage = ""
+    /// The person is looking at the hover panel (not one a transfer opened by itself).
+    var looking: Bool { hovering || hover.pinned }
 
     private func tick() {
         noticeTick()
@@ -732,11 +962,19 @@ final class Shell: NSObject, EngineUI, NSMenuDelegate {
         var time: String?
         if level >= 3, let t = show, t.state == "active", let left = t.secondsLeft() { time = "\(Int(left))s" }
         let state = st == "off" ? "alone" : st
-        item.button?.image = Art.statusImage(state: state, bar: show.map { ($0.fraction, $0.direction, $0.state) }, time: time, glow: glowing)
-        item.button?.setAccessibilityLabel(accessibility(show))
+        // December 2026: the "!" when the last copy didn't go across; a transfer fills the clip (over about 28
+        // pixels: the image is made again only when that has moved by one, and this runs 10 times a second)
+        let missed = engine.notDelivered() != nil
+        let fill = show.map { "\(Int($0.fraction * 28))|\($0.direction)|\($0.state)" } ?? ""
+        let key = "\(state)|\(glowing)|\(missed)|\(time ?? "")|" + fill
+        if key != lastImage {
+            lastImage = key
+            item.button?.image = Art.statusImage(state: state, bar: show.map { ($0.fraction, $0.direction, $0.state) }, time: time, glow: glowing, missed: missed)
+        }
+        item.button?.setAccessibilityLabel(missed ? "ClipBridge, the last copy didn't go across" : accessibility(show))
         // hover panel
         let wantPanel = hovering || hover.pinned || (level >= 4 && active != nil && now() - (active?.started ?? 0) > 0.3)
-        if wantPanel { autoShown = !hovering; showPanel() } else if panel.isVisible { panel.orderOut(nil) }
+        if wantPanel { autoShown = !hovering; showPanel() } else if panel.isVisible { panel.orderOut(nil); hover.forgetMissed() }
         if let inv = engine.inviteOpen() {
             note("Invite code\n\(inv.code.prefix(4)) \(inv.code.suffix(4))\n\(Int(inv.until - now())) s left. Type it on the other machine.", key: "invite")
         } else if noteKey == "invite" {
@@ -819,6 +1057,8 @@ final class Shell: NSObject, EngineUI, NSMenuDelegate {
     func clipBridgeMenuItems() -> [NSMenuItem] {
         let e = engine
         var out: [NSMenuItem] = [header("ClipBridge")]
+        // December 2026: why the last copy didn't go across, first
+        if let n = e.notDelivered() { out.append(mi(clipNotDeliveredText(n), nil, indent: 1)) }
         let info = e.linkInfo()
         switch e.status() {
         case "off": out.append(mi("Off: no group yet", nil, indent: 1))
@@ -846,8 +1086,10 @@ final class Shell: NSObject, EngineUI, NSMenuDelegate {
         if menu === self.menu { let e = engine; spawn { e.nudge("the menu was opened") } }
         hovering = false
         panel.orderOut(nil)
+        hover.forgetMissed()
         menu.removeAllItems()
         clipBridgeMenuItems().forEach { menu.addItem($0) }
+        if menu === self.menu { engine.notDeliveredSeen() }     // read in the menu: the "!" goes
         menu.addItem(.separator())
         if let v = updates.newer { menu.addItem(mi("ClipBridge \(v) is available…", #selector(openUpdate))) }
         menu.addItem(mi("About ClipBridge", #selector(openAbout)))
@@ -1598,7 +1840,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
                       selected: { ($0 as! String) == e.routeMode }) { [weak self] v in self?.e.store.set("route_mode", v as! String); self?.shell?.refresh() },
                 check("Reachable from other networks", e.reachableEnabled) { [weak self] on in self?.e.setReachable(on); self?.shell?.refresh() }]),
             card("Menu bar", [
-                popup("Show in the menu bar", [("Nothing", 1), ("Paperclip and progress bar", 2), ("Paperclip, bar and time left", 3), ("Also open the panel during transfers", 4)],
+                popup("Show in the menu bar", [("Nothing", 1), ("Paperclip and progress", 2), ("Paperclip, progress and time left", 3), ("Also open the panel during transfers", 4)],
                       selected: { ($0 as! Int) == max(1, intv(e.store.get("display_level"))) }) { [weak self] v in self?.shell?.setLevel(v as! Int) }]),
             card("Troubleshooting", [
                 row([button("Show Log…") { [weak self] in self?.shell?.showLog() }, button("Export Log…") { [weak self] in self?.shell?.exportLog() }]),

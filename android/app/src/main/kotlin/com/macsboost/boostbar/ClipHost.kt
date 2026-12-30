@@ -146,10 +146,14 @@ object ClipHost : Bridge.Listener, Hub.Listener, ShellHost {
             e.paused -> 2
             else -> 1
         }
+        Hub.readings.clipBang = e != null && on(Hub.app) && e.notDelivered() != null    // December 2026
     }
 
     override fun transfer(t: Transfer) {
-        Hub.readings.clipProgress = if (t.state == "active") t.fraction.toFloat() else -1f
+        // December 2026: the clip fills only for a copy that has been moving for over 0.3 s
+        val shown = t.state == "active" && com.macsboost.clipbridge.core.Session.now() - t.started > 0.3
+        Hub.readings.clipProgress = if (shown) t.fraction.toFloat() else -1f
+        Hub.readings.clipSending = t.direction == "send"
         if (t.state != "active") Hub.main.postDelayed({ Hub.readings.clipProgress = -1f }, 400)
     }
 }

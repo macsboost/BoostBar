@@ -122,6 +122,9 @@ namespace BoostBar
         /// How the other machines are linked: "network" (the clip rests white), "bluetooth" alone (blue), or null; and
         /// the transfer's speed (bytes a second) under its bar.
         public string ClipLink; public double ClipRate;
+        /// December 2026: the last copy didn't go across (an amber "!" stands in the clip's place); and a transfer
+        /// filling the clip from the bottom (null: none, or its bar is shown beside the clip), with its direction.
+        public bool ClipMissed; public double? ClipFill; public string ClipFillDirection = "send";
         const float ClipBarWidth = 38, ClipBarGap = 3;
         public RectangleF ClipRect;
         public RectangleF LightSwitchRect, SnowSwitchRect;
@@ -1033,28 +1036,26 @@ namespace BoostBar
         /// is linked by the network, blue when the only links are Bluetooth, dim with none, green while a copy from
         /// another machine is ready to paste. With progress in the bar on, a transfer's bar sits to its right, filling
         /// left to right, with the speed under it.
+        ///
+        /// December 2026: the first of these shows. Paused: dim, with the slash. The last copy didn't go across: an
+        /// amber "!" in the clip's place. A transfer: the dim clip fills from the bottom, green for one coming here and
+        /// the bar's ink for one going out. A copy ready to paste: the heavy green clip. Then the link, as before.
         void DrawClip(Graphics g, RectangleF r, Color ink)
         {
-            var color = ClipGlow ? Palette.SystemGreen
-                : ClipState != "ready" ? Color.FromArgb((int)(ink.A * 0.45), ink)
+            var dim = Color.FromArgb((int)(ink.A * 0.45), ink);
+            float top = (BandHeight - 18) / 2f;
+            bool paused = ClipState == "paused", missed = !paused && ClipMissed;
+            bool filling = !paused && !missed && ClipFill.HasValue, heavy = !paused && !missed && !filling && ClipGlow;
+            var color = paused || filling || ClipState != "ready" ? dim
                 : ClipLink == "bluetooth" ? Color.FromArgb(62, 194, 255) : ink;
             var st = g.Save();
-            g.TranslateTransform(r.X - 5, (BandHeight - 18) / 2f);
+            g.TranslateTransform(r.X - 5, top);
             g.ScaleTransform(18f / 24f, 18f / 24f);
-            g.TranslateTransform(0, 0.9f);                       // the clip spans 2.75 to 19.5 on the grid: centre it in the box
-            using (var pen = new Pen(color, 1.8f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
-            using (var path = new GraphicsPath())
-            {
-                path.AddLine(8, 7, 8, 15.5f);                     // the long outer loop, then the inner one
-                path.AddArc(8, 11.5f, 8, 8, 180, -180);
-                path.AddLine(16, 15.5f, 16, 5.5f);
-                path.AddArc(10.5f, 2.75f, 5.5f, 5.5f, 0, -180);
-                path.AddLine(10.5f, 5.5f, 10.5f, 14.5f);
-                path.AddArc(10.5f, 13f, 3, 3, 180, -180);
-                path.AddLine(13.5f, 14.5f, 13.5f, 8);
-                g.DrawPath(pen, path);
-            }
+            if (missed) global::ClipBridge.ClipArt.Bang(g, global::ClipBridge.ClipArt.Amber(LightBar));
+            else if (!heavy) global::ClipBridge.ClipArt.Wire(g, color);
             g.Restore(st);
+            if (filling) DrawHeavyClip(g, r.X - 5, top, ClipFillDirection == "send" ? ink : global::ClipBridge.ClipArt.Green(LightBar), ClipFill.Value);
+            else if (heavy) DrawHeavyClip(g, r.X - 5, top, global::ClipBridge.ClipArt.Green(LightBar), 1);
             if (ClipState == "paused")
                 using (var pen = new Pen(Color.FromArgb(255, 59, 48), 1.6f))
                     g.DrawLine(pen, r.X - 1, (BandHeight - 18) / 2f + 16, r.X + 9, (BandHeight - 18) / 2f + 2);
@@ -1073,6 +1074,35 @@ namespace BoostBar
                 var sz = g.MeasureString(speed, ClipSpeedFont, PointF.Empty, Typo);
                 g.DrawString(speed, ClipSpeedFont, b, f.X + (f.Width - sz.Width) / 2, BandHeight / 2f, Typo);
             }
+        }
+
+        /// The heavy clip (ClipArt.Heavy) is drawn on a bitmap of its own, since its inner loop is see-through, and
+        /// kept until its colour, size, fill or place between two pixels changes. (x, y) is the clip's 18-point box.
+        Bitmap heavyClip; string heavyClipKey = "";
+        void DrawHeavyClip(Graphics g, float x, float y, Color c, double fraction)
+        {
+            float[] m;
+            using (var t = g.Transform) m = t.Elements;          // the strip's zoom, and where it starts, in pixels
+            float zoom = m[0] > 0 ? m[0] : 1;
+            float px = x * zoom + m[4], py = y * (m[3] > 0 ? m[3] : zoom) + m[5];
+            int ix = (int)Math.Floor(px), iy = (int)Math.Floor(py);
+            int qx = (int)((px - ix) * 8), qy = (int)((py - iy) * 8);          // where it sits between two pixels, in eighths
+            float unit = zoom * 18f / 24f;                       // pixels per grid unit
+            int size = (int)Math.Ceiling(18 * zoom) + 2;
+            int rows = (int)Math.Round(Math.Max(0, Math.Min(1, fraction)) * 18.55 * unit);   // the fill, in whole pixel rows
+            var key = c.ToArgb() + "|" + zoom + "|" + qx + "|" + qy + "|" + rows;
+            if (heavyClip == null || key != heavyClipKey)
+            {
+                heavyClip?.Dispose();
+                heavyClip = global::ClipBridge.ClipArt.Heavy(size, size, unit, qx / 8f, qy / 8f, c, fraction >= 1 ? 1 : rows / (18.55 * unit));
+                heavyClipKey = key;
+            }
+            var st = g.Save();
+            g.ResetTransform();
+            g.InterpolationMode = InterpolationMode.NearestNeighbor;
+            g.PixelOffsetMode = PixelOffsetMode.Half;
+            g.DrawImage(heavyClip, new Rectangle(ix, iy, size, size));
+            g.Restore(st);
         }
 
         static readonly Font ClipSpeedFont = new Font("Segoe UI Semibold", 8f, GraphicsUnit.Pixel);

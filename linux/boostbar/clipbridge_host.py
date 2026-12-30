@@ -153,6 +153,7 @@ class ClipBridgeHost:
         self.error = None
         self.lock = None
         self.radar = None
+        self._looking = None                 # December 2026: the words for a copy that didn't go across (clipart.Looking)
         self.dir = None
         self.auto_shown = False         # the hover was opened by a transfer, not the pointer
         self.apply()
@@ -339,24 +340,51 @@ class ClipBridgeHost:
         kinds = self.shell.e.link_kinds()               # (id, name, by Bluetooth, by network)
         return 'network' if any(k[3] for k in kinds) else 'bluetooth' if any(k[2] for k in kinds) else None
 
+    def filling(self):
+        """December 2026: (fraction, direction) of a transfer that fills the clip itself: one that has run for over
+        0.3 s, while Settings doesn't show progress beside the clip."""
+        if not self.running or self.p['clipbridge_progress_in_bar']:
+            return None
+        tr = self.shell.e.active_transfer()
+        if tr is None or time.time() - tr.started < 0.3:
+            return None
+        return (tr.fraction, tr.direction)
+
+    def clip_state(self):
+        """December 2026: which paperclip shows (clipart.state): paused, the "!", filling, ready, or the wire."""
+        from clipbridge import clipart
+        if not self.running:
+            return 'wire'
+        green = bool(self.shell.clip and self.shell.clip.holds_remote)
+        return clipart.state(self.status() == 'paused', self.shell.e.not_delivered(), self.filling(), green)
+
     def draw(self, cr, x, y, w, h):
         """The paperclip at the left of its piece, upright and 18 points tall like the Mac's: white while another
-        machine is linked by the network, blue when the only links are Bluetooth, dim with none, green while a copy
-        from another machine is ready to paste. With progress in the bar on, a transfer's bar beside it, filling left
-        to right, with the speed under it."""
+        machine is linked by the network, blue when the only links are Bluetooth, dim with none. December 2026: the
+        heavy green clip while a copy from another machine is ready to paste, filling from the bottom while a copy
+        moves, and an amber "!" in its place when the last copy didn't go across. With progress in the bar on, a
+        transfer's bar beside it, filling left to right, with the speed under it."""
         st = self.status()
         tr = self.transfer()
-        green = bool(self.running and self.shell.clip and self.shell.clip.holds_remote)
-        if green:
-            rgba = (0.20, 0.78, 0.35, 1)
-        elif st != 'ready':
-            rgba = (0.92, 0.92, 0.92, 0.45)
-        elif self.link() == 'bluetooth':
-            rgba = (0.24, 0.76, 1.0, 1)
-        else:
-            rgba = (0.92, 0.92, 0.92, 1)
+        ink, dim = (0.92, 0.92, 0.92, 1), (0.92, 0.92, 0.92, 0.45)
         mid = y + h / 2
-        paperclip(cr, x, mid - 9, rgba, slashed=st == 'paused')
+        look = self.clip_state()
+        if look in ('bang', 'filling', 'ready'):
+            from clipbridge import clipart
+            cr.save()
+            cr.translate(x - 5, mid - 9)            # the same 18-point box as paperclip()
+            cr.scale(18 / 24.0, 18 / 24.0)
+            if look == 'bang':
+                clipart.bang(cr, clipart.amber() + (1,))
+            elif look == 'ready':
+                clipart.ready(cr, clipart.green() + (1,))
+            else:
+                fr, direction = self.filling()
+                clipart.filling(cr, dim, (clipart.green() + (1,)) if direction == 'recv' else ink, fr)
+            cr.restore()
+        else:
+            rgba = dim if st != 'ready' else (0.24, 0.76, 1.0, 1) if self.link() == 'bluetooth' else ink
+            paperclip(cr, x, mid - 9, rgba, slashed=st == 'paused')
         if tr is not None:
             state = getattr(tr, 'state', '')
             rate = tr.rate() if state == 'active' else tr.avg_rate()
@@ -445,12 +473,28 @@ class ClipBridgeHost:
         return {'off': 'No machines yet. Press Pair in Settings > ClipBridge.',
                 'paused': 'Paused: copies stay on this machine.',
                 'alone': 'On. No other machine is reachable right now.',
-                'ready': 'On. Copy here, paste on your other machines.'}[e.status()]
+                'ready': self._linked() + '. Copy here, paste on your other machines.'}[e.status()]
+
+    def _linked(self):
+        """December 2026, words first: "On · 2 of 3 linked · Shop PC away"."""
+        from clipbridge import clipart
+        return clipart.linked_text(self.shell.e.link_kinds())
 
     def hover(self):
         """(title, lines) for BoostBar's hover; the radar goes under them while it runs."""
         word = {'off': 'off', 'paused': 'paused', 'alone': 'on', 'ready': 'on'}[self.status()]
-        return 'ClipBridge  ' + word, [self.headline()]
+        lines = [self.headline()]
+        if self.running:
+            # December 2026: when the last copy didn't go across, the first line says why and what to do; looking
+            # at it takes the "!" away
+            from clipbridge import clipart
+            from clipbridge.app import human
+            if self._looking is None:
+                self._looking = clipart.Looking()
+            said = self._looking.words(self.shell.e, human, time.time())
+            if said:
+                lines.insert(0, said)
+        return 'ClipBridge  ' + word, lines
 
     def draw_radar(self, cr, x, y):
         if self.radar is None or not self.running:

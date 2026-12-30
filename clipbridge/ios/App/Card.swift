@@ -26,6 +26,10 @@ struct Card: View {
                             .accessibilityLabel("Get the copy from \(a.from)")
                     }
                 }
+                if phase == .active, let said = phone.didntWords() {     // December 2026: a copy that didn't go across, and why
+                    Label(said, systemImage: "exclamationmark.circle.fill").font(.subheadline).foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("didnt")
+                }
                 if let r = phone.ready, Date().timeIntervalSince(r.at) < Limits.offerWindow {
                     Text("Ready: \(r.title)").font(.headline).accessibilityIdentifier("ready")
                     Text("Keep ClipBridge open and paste on your computer.").font(.subheadline).foregroundStyle(.secondary)
@@ -295,5 +299,34 @@ struct RadarView: View {
             taken.append(box)
             g.draw(t, in: box)
         }
+    }
+}
+
+/// December 2026: the words for a copy that didn't go across, the same on every system: the reason, and what to do.
+enum DidntGo {
+    static func text(_ nd: Engine.NotDelivered?) -> String {
+        guard let nd = nd, let first = nd.peers.first else { return "" }
+        if nd.direction == "in" { return "A copy from \(first.name) broke off before it arrived. Copy it again there." }
+        let size = human(Double(nd.size))
+        var order: [String] = []
+        for p in nd.peers where !order.contains(p.why) { order.append(p.why) }
+        var out: [String] = []
+        for w in order.prefix(2) {
+            let who = nd.peers.filter { $0.why == w }.map { $0.name }
+            let many = who.count > 1
+            let tail: String
+            switch w {
+            case "too big for bluetooth": tail = "\(size) is too big for Bluetooth. Put both on the same network."
+            case "needs the network": tail = "files this size need the network. Put both on the same network."
+            case "over the limit": tail = "\(size) is over the copy limit. Raise it in ClipBridge's settings."
+            case "failed": tail = "the transfer broke off. Copy it again."
+            case "gone": tail = many ? "they aren't connected now. They get the copy if they are back within 2 minutes."
+                                     : "it isn't connected now. It gets the copy if it is back within 2 minutes."
+            default: tail = w + "."
+            }
+            out.append("Didn't reach \(who.joined(separator: ", ")): \(tail)")
+        }
+        if order.count > 2 { out.append("and \(order.count - 2) more") }
+        return out.joined(separator: " ")
     }
 }

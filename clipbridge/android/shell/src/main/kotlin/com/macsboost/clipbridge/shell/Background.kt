@@ -113,6 +113,7 @@ class BridgeService : Service() {
             Bridge.networkNote != null -> Bridge.networkNote!!
             e.paused -> "Paused"
             e.group == null || members.isEmpty() -> "Not in a group yet: open ClipBridge to add a machine"
+            e.notDelivered() != null -> com.macsboost.clipbridge.core.Words.notDelivered(e.notDelivered())   // December 2026
             notice != null -> notice
             linked == 0 -> "None of your ${members.size} other ${if (members.size == 1) "machine is" else "machines are"} reachable"
             else -> "Linked to " + members.filter { e.hasSession(it.str("id")) }.joinToString(", ") { it.str("name") }

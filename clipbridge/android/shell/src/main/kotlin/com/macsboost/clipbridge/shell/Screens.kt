@@ -265,7 +265,9 @@ open class ClipBridgeActivity : Activity(), Bridge.Listener {
         if (intent?.getBooleanExtra("selftest", false) == true) selfTest(false)
     }
 
-    private val look = object : Runnable { override fun run() { showCopy(); Bridge.main.postDelayed(this, 1000) } }
+    private val look = object : Runnable { override fun run() { showCopy(); showOpened(); Bridge.main.postDelayed(this, 1000) } }
+    private var didntSaid: String? = null          // December 2026: why the last copy didn't go across, for 2 minutes
+    private var didntAt = 0L
 
     private fun showCopy() {
         val p = if (demo) DEMO_COPY else Bridge.preview?.takeIf { it.fresh }
@@ -309,7 +311,16 @@ open class ClipBridgeActivity : Activity(), Bridge.Listener {
     private fun showOpened() {
         val said = openedSaid?.takeIf { System.currentTimeMillis() - openedAt < 120_000 }
         val lc = Bridge.engine?.lastCopy
+        // December 2026: a copy that didn't go across is said here, with why and what to do. Showing it is the person
+        // looking, so the "!" in the bar goes; the words stay for 2 minutes, or until the page sends something newer.
+        val nd = try { Bridge.engine?.notDelivered() } catch (x: Exception) { null }
+        if (nd != null) {
+            didntSaid = com.macsboost.clipbridge.core.Words.notDelivered(nd); didntAt = System.currentTimeMillis()
+            Bridge.io { it.notDeliveredSeen() }
+        }
+        val didnt = didntSaid?.takeIf { System.currentTimeMillis() - didntAt < 120_000 && didntAt >= openedAt }
         opened.text = when {
+            didnt != null -> didnt
             said == null -> ""
             said.startsWith("Sending to") && lc != null && lc.str("what") == "sent" && lc.long("at") >= openedAt -> "What you copied went to ${lc.str("peer")}."
             else -> said

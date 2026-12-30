@@ -25,44 +25,58 @@ namespace ClipBridge
             return d < 60 ? $"just now, {when}" : d < 3600 ? $"{(int)(d / 60)} min ago, {when}" : when;
         }
 
-        /// The paperclip in a `size` square. `bar` (0..1) draws the transfer bar along the bottom.
-        public static Bitmap Paperclip(int size, string state, double? bar, string direction, bool failed, Color ink, bool glow = false)
+        /// The paperclip in a `size` square. December 2026: it stands upright, as everywhere else (it leaned 35
+        /// degrees), and its states are ClipArt's; the first of these shows. Paused: dim, with the slash. `missed` (the
+        /// last copy didn't go across): an amber "!" in the clip's place. `bar` (0..1, a running transfer): the dim clip
+        /// fills from the bottom, green for one coming here and the ink for one going out; this replaces the little bar
+        /// that was drawn under the clip. `glow` (a copy ready to paste): the heavy green clip. Then linked or not.
+        public static Bitmap Paperclip(int size, string state, double? bar, string direction, bool failed, Color ink, bool glow = false, bool missed = false)
         {
             var bmp = new Bitmap(size, size);
             using (var g = Graphics.FromImage(bmp))
             {
                 g.SmoothingMode = SmoothingMode.AntiAlias;
-                if (glow) ink = Color.FromArgb(60, 210, 90);     // 0.4.20: the paperclip turns green while a copy from another machine is on the clipboard
+                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
                 float s = size / 24f;
-                g.ScaleTransform(s, s);
-                var col = Color.FromArgb(state == "ready" || glow ? 255 : 115, ink);
+                var dim = Color.FromArgb(115, ink);
+                bool paused = state == "paused", bang = !paused && missed;
+                bool filling = !paused && !bang && bar.HasValue && !failed, heavy = !paused && !bang && !filling && glow;
                 var st = g.Save();
-                g.TranslateTransform(12, bar.HasValue ? 10f : 11.5f);
-                g.RotateTransform(35);
-                g.TranslateTransform(-12, -11);
-                using (var pen = new Pen(col, 1.9f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
-                using (var path = new GraphicsPath())
-                {
-                    path.AddLine(8, 7, 8, 15.5f);
-                    path.AddArc(8, 11.5f, 8, 8, 180, -180);
-                    path.AddLine(16, 15.5f, 16, 5.5f);
-                    path.AddArc(10.5f, 2.75f, 5.5f, 5.5f, 0, -180);
-                    path.AddLine(10.5f, 5.5f, 10.5f, 14.5f);
-                    path.AddArc(10.5f, 13f, 3, 3, 180, -180);
-                    path.AddLine(13.5f, 14.5f, 13.5f, 8);
-                    g.DrawPath(pen, path);
-                }
+                g.ScaleTransform(s, s);
+                if (bang) ClipArt.Bang(g, ClipArt.Amber(false));
+                else if (!heavy) ClipArt.Wire(g, paused || filling || state != "ready" ? dim : ink);
+                if (paused) using (var pen = new Pen(Color.FromArgb(240, 80, 80), 2f)) g.DrawLine(pen, 4, 20, 20, 3);
                 g.Restore(st);
-                if (state == "paused") using (var pen = new Pen(Color.FromArgb(240, 80, 80), 2f)) g.DrawLine(pen, 4, 20, 20, 3);
-                if (bar.HasValue)
-                {
-                    using (var back = new SolidBrush(Color.FromArgb(90, ink))) g.FillRectangle(back, 1, 20, 22, 3.5f);
-                    float w = 22 * (float)Math.Max(0, Math.Min(1, bar.Value));
-                    using (var fill = new SolidBrush(failed ? Color.FromArgb(240, 80, 80) : Color.FromArgb(64, 190, 255)))
-                        g.FillRectangle(fill, direction == "send" ? 1 : 23 - w, 20, w, 3.5f);
-                }
+                if (filling || heavy)
+                    using (var top = ClipArt.Heavy(size, size, s, 0, 0, filling && direction == "send" ? ink : ClipArt.Green(false), filling ? bar.Value : 1))
+                    {
+                        g.InterpolationMode = InterpolationMode.NearestNeighbor;
+                        g.PixelOffsetMode = PixelOffsetMode.Half;
+                        g.DrawImage(top, new Rectangle(0, 0, size, size));
+                    }
             }
             return bmp;
+        }
+
+        /// December 2026, for the self-test: every state of the tray's paperclip draws, the "!" has nothing of the
+        /// clip's left side, and the heavy clip's inner loop is see-through. Points are on the 24-point grid, at 96 pixels.
+        public static List<string> SelfTest()
+        {
+            var bad = new List<string>();
+            Func<Bitmap, double, double, int> a = (b, gx, gy) => { using (b) return b.GetPixel((int)(gx * 4), (int)(gy * 4)).A; };
+            if (a(Paperclip(96, "ready", null, "send", false, Color.White), 8, 12) < 128) bad.Add("tray: linked");
+            if (a(Paperclip(96, "alone", null, "send", false, Color.White), 8, 12) < 60) bad.Add("tray: not connected");
+            if (a(Paperclip(96, "paused", 0.5, "recv", false, Color.White, true, true), 8, 12) < 60) bad.Add("tray: paused comes first");
+            if (a(Paperclip(96, "ready", 0.5, "recv", false, Color.White, true, true), 8, 12) != 0) bad.Add("tray: the ! has nothing of the clip");
+            if (a(Paperclip(96, "ready", null, "send", false, Color.White, false, true), 12, 10) < 128) bad.Add("tray: the !");
+            if (a(Paperclip(96, "ready", null, "send", false, Color.White, true), 10.5, 12) != 0) bad.Add("tray: the heavy clip's inner loop is see-through");
+            if (a(Paperclip(96, "ready", null, "send", false, Color.White, true), 12, 12) < 128) bad.Add("tray: the heavy clip is filled");
+            if (a(Paperclip(96, "ready", 0.5, "recv", false, Color.White), 12, 18) < 128) bad.Add("tray: receiving, half filled");
+            if (a(Paperclip(96, "ready", 0.5, "send", false, Color.White), 12, 10) != 0) bad.Add("tray: sending, the upper half is still the wire");
+            if (a(Paperclip(96, "ready", 1, "send", false, Color.White), 12, 12) < 128) bad.Add("tray: sending, full");
+            if (a(Paperclip(96, "ready", 0.5, "send", true, Color.White), 12, 18) != 0) bad.Add("tray: a stopped transfer doesn't fill");
+            using (var small = Paperclip(16, "ready", 0.3, "recv", false, Color.White, true)) if (small.Width != 16) bad.Add("tray: small");
+            return bad;
         }
     }
 
@@ -693,7 +707,9 @@ namespace ClipBridge
         readonly Dictionary<string, double> lit = new Dictionary<string, double>();
         double angle;
 
-        sealed class Blip { public string Key, Label; public double A, R, Cap; public Color Color; public bool Away; }
+        /// Ring (December 2026): linked by Bluetooth alone. Drawn as a ring, the network as a filled dot, so the
+        /// difference doesn't rest on colour alone.
+        sealed class Blip { public string Key, Label; public double A, R, Cap; public Color Color; public bool Away, Ring; }
 
         List<Blip> Blips()
         {
@@ -704,7 +720,8 @@ namespace ClipBridge
                 uint h = 2166136261; foreach (var c in Encoding.UTF8.GetBytes(b.Key)) h = (h ^ c) * 16777619;
                 o.Add(new Blip { Key = b.Key, Label = b.Label, A = (h % 3600) / 3600.0 * 2 * Math.PI, R = b.Radius,
                                  Color = b.Kind != "member" ? Amber : b.Link == "bluetooth" ? Blue : Green,
-                                 Cap = Pairing && b.Kind == "member" ? 0.22 : 1, Away = b.Link == null });
+                                 Cap = Pairing && b.Kind == "member" ? 0.22 : 1, Away = b.Link == null,
+                                 Ring = b.Kind == "member" && b.Link == "bluetooth" });
             }
             return o;
         }
@@ -823,7 +840,8 @@ namespace ClipBridge
                     float qx = cx + R * (float)(was.Key * Math.Cos(bl.A)), qy = cy + R * (float)(was.Key * Math.Sin(bl.A));
                     using (var gb = new SolidBrush(Color.FromArgb((int)(76 * Math.Max(0, 1 - (now - was.Value) / Turn)), bl.Color))) g.FillEllipse(gb, qx - 3, qy - 3, 6, 6);
                 }
-                using (var b = new SolidBrush(Color.FromArgb((int)(255 * k), bl.Away ? Color.White : bl.Color))) g.FillEllipse(b, x - 4.5f, y - 4.5f, 9, 9);
+                if (bl.Ring && !bl.Away) using (var p = new Pen(Color.FromArgb((int)(255 * k), bl.Color), 1.8f)) g.DrawEllipse(p, x - 3.6f, y - 3.6f, 7.2f, 7.2f);
+                else using (var b = new SolidBrush(Color.FromArgb((int)(255 * k), bl.Away ? Color.White : bl.Color))) g.FillEllipse(b, x - 4.5f, y - 4.5f, 9, 9);
                 if (!bl.Away && age < 0.4 && bl.Cap >= 1)
                 {
                     float gr = 4.5f + (float)age * 22;
@@ -904,10 +922,31 @@ namespace ClipBridge
                 .OrderByDescending(x => x.Finished.Value).FirstOrDefault();
         }
 
+        // December 2026: why the last copy didn't go across comes first, above the line about the links. Read here
+        // by the person (the pointer on the paperclip, or the panel kept open), the "!" in the tray goes
+        // (Engine.NotDeliveredSeen); the words stay until the panel closes.
+        string missedHeld;
+        List<string> missed = new List<string>();
+        const int MissedRow = 15;
+        public void ForgetMissed() { missedHeld = null; missed = new List<string>(); }
+
+        void ReadMissed()
+        {
+            var e = Shell.Engine;
+            var nd = e.NotDelivered();
+            var text = nd == null ? null : ClipArt.NotDeliveredText(nd);
+            if (Shell.Looking)
+            {
+                if (text != null) { missedHeld = text; e.NotDeliveredSeen(); } else text = missedHeld;
+            }
+            missed = string.IsNullOrEmpty(text) ? new List<string>() : ClipArt.Wrap(text, LineFont, W - 32);
+        }
+
         public Size Wanted()
         {
             if (Current() != null) return new Size((int)(CompactW * S), (int)(104 * S));
-            return new Size((int)(W * S), (int)((14 + 20 + 18 + 8 + RadarH + 10 + Stats(null).Count * 17 + 12 + (Pinned ? 16 : 0)) * S));
+            ReadMissed();
+            return new Size((int)(W * S), (int)((14 + 20 + 18 + 8 + RadarH + 10 + Stats(null).Count * 17 + 12 + (Pinned ? 16 : 0) + missed.Count * MissedRow) * S));
         }
 
         /// Sizes and rounds the panel; it stays centred on `anchorX`, its bottom edge at `bottom` (it grows upward).
@@ -942,7 +981,7 @@ namespace ClipBridge
             {
                 case "off": s = "Off: no machines yet. Add one in Settings."; break;
                 case "paused": s = "Paused"; break;
-                default: s = $"On \u00b7 {links.Count(l => l.Item3 || l.Item4)} of {links.Count} {(links.Count == 1 ? "machine" : "machines")} linked"; break;
+                default: s = ClipArt.LinkedText(links.Select(l => Tuple.Create(l.Item2, l.Item3 || l.Item4))); break;     // and who is away
             }
             var inv = e.InviteOpen();
             if (inv != null) s += $" \u00b7 code {inv.Code.Substring(0, 4)} {inv.Code.Substring(4)}";
@@ -1003,8 +1042,11 @@ namespace ClipBridge
             var t = Current();
             if (t != null) { PaintCompact(g, t, Wd); return; }
             using (var b = new SolidBrush(Color.White)) g.DrawString(Title(null), TitleFont, b, 16, 12);
-            using (var b = new SolidBrush(Color.FromArgb(153, 255, 255, 255))) g.DrawString(Subtitle(null), LineFont, b, 16, 34);
-            var r = new RectangleF(16, 60, Wd - 32, RadarH);
+            float ty = 34;
+            using (var b = new SolidBrush(Color.FromArgb(230, 255, 255, 255)))
+                foreach (var line in missed) { g.DrawString(line, LineFont, b, 16, ty); ty += MissedRow; }
+            using (var b = new SolidBrush(Color.FromArgb(153, 255, 255, 255))) g.DrawString(Subtitle(null), LineFont, b, 16, ty);
+            var r = new RectangleF(16, ty + 26, Wd - 32, RadarH);
             radar.Engine = Shell.Engine;
             var shown = Shell.ShownCopy();                    // Dec 28, 2026: a copy that arrived in the last 2 minutes
             if (shown != null) PreviewPainter.Paint(g, shown, r, Shell.Engine); else radar.Paint(g, r);
@@ -1105,7 +1147,7 @@ namespace ClipBridge
         volatile bool dirty = true;
         double lastHover; string lastIconKey = ""; IntPtr lastHicon = IntPtr.Zero;
         Form logForm; TextBox logBox; Form note; Label noteLabel; string noteKey = "";
-        static readonly string[] Levels = { "Nothing in the tray", "Paperclip and bar", "Paperclip, bar and time left", "Also open the chart by itself" };
+        static readonly string[] Levels = { "Nothing in the tray", "Paperclip and progress", "Paperclip, progress and time left", "Also open the chart by itself" };
         [DllImport("user32.dll")] static extern bool DestroyIcon(IntPtr h);
 
         public Shell(Store store, string dir)
@@ -1220,11 +1262,15 @@ namespace ClipBridge
             var state = st == "off" ? "alone" : st;
             var left = show != null && show.State == "active" ? show.SecondsLeft() : null;
             bool glow = clip.HoldsRemote;
-            string key = state + "|" + glow + "|" + (show == null ? "" : $"{(int)(show.Fraction * 22)}{show.Direction}{show.State}");
+            // December 2026: the "!" when the last copy didn't go across; a running transfer fills the clip (over about
+            // 25 pixels: the icon is made again only when that has moved by one, and this runs 10 times a second)
+            var nd = Engine.NotDelivered();
+            var fill = show != null && show.State == "active" ? show.Fraction : (double?)null;
+            string key = state + "|" + glow + "|" + (nd != null) + "|" + (fill == null ? "" : $"{(int)(fill.Value * 25)}{show.Direction}");
             if (key != lastIconKey)
             {
                 lastIconKey = key;
-                using (var bmp = Art.Paperclip(32, state, show?.Fraction, show?.Direction ?? "send", show != null && (show.State == "failed" || show.State == "cancelled"), Color.White, glow))
+                using (var bmp = Art.Paperclip(32, state, fill, show?.Direction ?? "send", false, Color.White, glow, nd != null))
                 {
                     var h = bmp.GetHicon();
                     icon.Icon = Icon.FromHandle(h);
@@ -1235,6 +1281,7 @@ namespace ClipBridge
             var tip = show != null && show.State == "active"
                 ? $"ClipBridge: {(show.Direction == "send" ? "sending" : "receiving")} {show.Fraction * 100:0}%" + (level >= 3 && left.HasValue ? $", {left.Value:0} s left" : "")
                 : "ClipBridge: " + st;
+            if (nd != null && st != "paused") tip = ClipArt.NotDeliveredText(nd);      // why, first (the panel has all of it)
             icon.Text = tip.Length > 63 ? tip.Substring(0, 63) : tip;
             bool want = hovering || hover.Pinned || (level >= 4 && active != null && T.Now() - active.Started > 0.3);
             if (want && !(icon.ContextMenuStrip?.Visible ?? false))
@@ -1247,7 +1294,7 @@ namespace ClipBridge
                 if (!hover.Visible) hover.Show();
                 hover.Invalidate();
             }
-            else if (hover.Visible) { hover.Hide(); hoverAnchor = null; }
+            else if (hover.Visible) { hover.Hide(); hoverAnchor = null; hover.ForgetMissed(); }
             var inv = Engine.InviteOpen();
             if (inv != null) Note($"Invite code\n\n{inv.Code.Substring(0, 4)} {inv.Code.Substring(4)}\n\n{(int)(inv.Until - T.Now())} s left. Type it on the other machine.", "invite");
             else if (noteKey == "invite") CloseNote();
@@ -1256,7 +1303,7 @@ namespace ClipBridge
         // ---- menu ----------------------------------------------------------------------------------------
         void BuildMenu()
         {
-            hover.Hide(); lastHover = 0;
+            hover.Hide(); lastHover = 0; hover.ForgetMissed();
             var m = icon.ContextMenuStrip; m.Items.Clear();
             ToolStripMenuItem Add(ToolStripItemCollection c, string title, Action a, bool on = false)
             {
@@ -1266,6 +1313,9 @@ namespace ClipBridge
                 return it;
             }
             // 0.4.21: four things here; every setting is in the Settings window (a tab of its own in BoostBar)
+            // December 2026: why the last copy didn't go across, first; read here, the "!" in the tray goes
+            var nd = Engine.NotDelivered();
+            if (nd != null) { Add(m.Items, ClipArt.NotDeliveredText(nd), null); Engine.NotDeliveredSeen(); }
             foreach (var l in Lines().Take(3)) Add(m.Items, l, null);
             m.Items.Add(new ToolStripSeparator());
             Add(m.Items, "Pause ClipBridge", () => { Engine.Store.Set("paused", !Engine.Store.Bool("paused")); dirty = true; }, Engine.Store.Bool("paused"));
@@ -1301,6 +1351,8 @@ namespace ClipBridge
         public void Refresh() => dirty = true;
         public string BleNote => ble?.Note ?? "";
         public static string[] LevelNames => Levels;
+        /// The person is looking at the hover panel (not one a transfer opened by itself).
+        public bool Looking => T.Now() - lastHover < 1.5 || hover.Pinned;
 
         /// 0.4.21: the pairing screen for pairing by holding keys.
         public void PairByHolding()

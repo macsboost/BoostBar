@@ -34,6 +34,9 @@ namespace ClipBridge
                     var lb = Vectors.Loopback();
                     var up = Updates.SelfTest();
                     o.Add(up.Count == 0 ? "PASS updates" : "FAIL updates: " + string.Join(", ", up)); failed |= up.Count > 0;
+                    // December 2026: the paperclip's states and the words for a copy that didn't go across
+                    var art = ClipArt.SelfTest(); art.AddRange(Art.SelfTest());
+                    o.Add(art.Count == 0 ? "PASS paperclip" : "FAIL paperclip: " + string.Join(", ", art)); failed |= art.Count > 0;
                     var pv = PreviewPainter.SelfTest();
                     o.Add(pv.Count == 0 ? "PASS previews" : "FAIL previews: " + string.Join(", ", pv)); failed |= pv.Count > 0;
                     o.Add(lb.Count == 0 ? "PASS loopback" : "FAIL loopback: " + string.Join(", ", lb)); failed |= lb.Count > 0;
@@ -61,8 +64,8 @@ namespace ClipBridge
                     Tuple.Create("paused", "paused", (double?)null, "send", false), Tuple.Create("sending-40", "ready", (double?)0.4, "send", false),
                     Tuple.Create("receiving-70", "ready", (double?)0.7, "recv", false), Tuple.Create("failed", "ready", (double?)0.5, "send", true),
                 };
-                foreach (var s in shots)
-                    using (var clip = Art.Paperclip(128, s.Item2, s.Item3, s.Item4, s.Item5, Color.White))
+                foreach (var s in shots.Concat(new[] { Tuple.Create("ready-glow", "ready", (double?)null, "send", false), Tuple.Create("didnt-go-across", "ready", (double?)null, "send", false) }))
+                    using (var clip = Art.Paperclip(128, s.Item2, s.Item3, s.Item4, s.Item5, Color.White, s.Item1 == "ready-glow", s.Item1 == "didnt-go-across"))
                     using (var bmp = new Bitmap(128, 128))
                     using (var g = Graphics.FromImage(bmp))
                     {

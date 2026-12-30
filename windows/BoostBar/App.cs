@@ -826,6 +826,11 @@ namespace BoostBar
             strip.ClipRate = t == null ? 0 : ClipBridgeHost.PieceRate(t);
             strip.ClipDirection = t?.Direction ?? "send";
             strip.ClipFailed = t != null && (t.State == "failed" || t.State == "cancelled");
+            // December 2026: the "!" when the last copy didn't go across; a running transfer fills the clip unless its bar is shown
+            strip.ClipMissed = cb.PieceMissed;
+            var fill = cb.PieceFill();
+            strip.ClipFill = fill?.Fraction;
+            strip.ClipFillDirection = fill?.Direction ?? "send";
         }
 
         void HideHover()

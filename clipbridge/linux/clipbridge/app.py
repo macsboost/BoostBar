@@ -14,6 +14,7 @@ from gi.repository import Gdk, GdkPixbuf, GLib, Gtk  # noqa: E402
 import cairo  # noqa: E402
 
 from . import about  # noqa: E402
+from . import clipart  # noqa: E402
 from . import crypto as C  # noqa: E402
 from . import lazyfiles, preview, preview_draw  # noqa: E402
 from .engine import (OFFER_WINDOW, Engine, describe, human, parse_manifest,  # noqa: E402
@@ -51,53 +52,38 @@ def ago(t):
     return when
 
 
-def draw_paperclip(ctx, size, state, fraction=None, direction="send", green=False):
-    """state: ready | alone | paused. fraction: None, or 0..1 for the transfer bar under the clip. green: the clipboard
-    holds a copy from another machine (0.4.20)."""
+def draw_paperclip(ctx, size, state, fraction=None, direction="send", green=False, bang=False):
+    """state: ready | alone | paused. December 2026: the clip stands upright, as in BoostBar (it was tilted 35
+    degrees), and shows a transfer by filling from the bottom (the bar under it is gone). fraction: None, or 0..1 of
+    a transfer. green: the clipboard holds a copy from another machine. bang: the last copy didn't go across."""
     s = size / 24.0
     ctx.scale(s, s)
-    alpha = 1.0 if green else {"ready": 1.0, "alone": 0.45, "paused": 0.45}.get(state, 1.0)
-    if green:
-        ctx.set_source_rgba(0.24, 0.82, 0.35, alpha)
+    ink, dim = (0.92, 0.92, 0.92, 1.0), (0.92, 0.92, 0.92, 0.45)
+    look = clipart.state(state == "paused", bang, None if fraction is None else (fraction, direction), green)
+    if look == "bang":
+        clipart.bang(ctx, clipart.amber() + (1.0,))
+    elif look == "filling":
+        clipart.filling(ctx, dim, (clipart.green() + (1.0,)) if direction == "recv" else ink, fraction)
+    elif look == "ready":
+        clipart.ready(ctx, clipart.green() + (1.0,))
     else:
-        ctx.set_source_rgba(0.92, 0.92, 0.92, alpha)
-    ctx.set_line_width(1.8)
-    ctx.set_line_cap(cairo.LINE_CAP_ROUND)
-    ctx.save()
-    ctx.translate(12, 10.5)
-    ctx.rotate(math.radians(35))
-    ctx.translate(-12, -11)
-    ctx.move_to(8, 7)
-    ctx.line_to(8, 15.5)
-    ctx.arc_negative(12, 15.5, 4, math.pi, 0)
-    ctx.line_to(16, 5.5)
-    ctx.arc_negative(13.25, 5.5, 2.75, 0, math.pi)
-    ctx.line_to(10.5, 14.5)
-    ctx.arc_negative(12, 14.5, 1.5, math.pi, 0)
-    ctx.line_to(13.5, 8)
-    ctx.stroke()
-    ctx.restore()
+        clipart.wire(ctx, ink if state == "ready" else dim)
     if state == "paused":
         ctx.set_source_rgba(0.95, 0.3, 0.3, 1)
-        ctx.move_to(4, 20)
-        ctx.line_to(20, 3)
+        ctx.set_line_width(1.8)
+        ctx.set_line_cap(cairo.LINE_CAP_ROUND)
+        ctx.move_to(7, 20)
+        ctx.line_to(17, 4)
         ctx.stroke()
-    if fraction is not None:
-        ctx.set_source_rgba(1, 1, 1, 0.25)
-        ctx.rectangle(2, 21, 20, 2.5)
-        ctx.fill()
-        ctx.set_source_rgba(0.25, 0.75, 1.0, 1)
-        w = 20 * max(0.0, min(1.0, fraction))
-        ctx.rectangle(2 if direction == "send" else 22 - w, 21, w, 2.5)
-        ctx.fill()
 
 
-def icon_file(cache, state, step=None, direction="send", green=False):
-    name = f"clip-{state}" + ("-green" if green else "") + (f"-{direction}-{step}" if step is not None else "")
+def icon_file(cache, state, step=None, direction="send", green=False, bang=False):
+    name = "clip2-" + ("bang" if bang and state != "paused" else state + ("-green" if green else "") +
+                       (f"-{direction}-{step}" if step is not None else ""))
     path = os.path.join(cache, name + ".png")
     if not os.path.exists(path):
         surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, 48, 48)
-        draw_paperclip(cairo.Context(surf), 48, state, None if step is None else step / 10.0, direction, green)
+        draw_paperclip(cairo.Context(surf), 48, state, None if step is None else step / 10.0, direction, green, bang)
         surf.write_to_png(path)
     return path
 
@@ -425,8 +411,15 @@ class Radar(Gtk.DrawingArea):
                 cr.arc(cx + R * gr * math.cos(a), cy + R * gr * math.sin(a), 3, 0, 2 * math.pi)
                 cr.fill()
             cr.set_source_rgba(*((1, 1, 1) if away else col), k)
-            cr.arc(x, y, 4.5, 0, 2 * math.pi)
-            cr.fill()
+            if not away and col == self.BLUE:
+                # December 2026: Bluetooth alone is a ring and the network a filled dot, so the difference
+                # doesn't rest on colour alone
+                cr.set_line_width(1.8)
+                cr.arc(x, y, 3.6, 0, 2 * math.pi)
+                cr.stroke()
+            else:
+                cr.arc(x, y, 4.5, 0, 2 * math.pi)
+                cr.fill()
             if not away and age < 0.4 and cap == 1.0:
                 cr.set_source_rgba(*col, 0.5 * (1 - age / 0.4))
                 cr.arc(x, y, 4.5 + age * 22, 0, 2 * math.pi)
@@ -1068,6 +1061,7 @@ class Shell:
         self.lan, self.ble = transports(self.e)
         self._dirty = True
         self._last_icon = None
+        self._looking = clipart.Looking()       # December 2026: the words for a copy that didn't go across
         self._build_window()
         self._build_tray()
         GLib.timeout_add(100, self._tick)
@@ -1276,8 +1270,8 @@ class Shell:
     # ---- refresh -----------------------------------------------------------------------------------------
     def _tick(self):
         tr = self.e.active_transfer()
-        green = bool(self.clip and self.clip.holds_remote)
-        if green != getattr(self, "_green", False):
+        green = (bool(self.clip and self.clip.holds_remote), bool(self.e.not_delivered()), bool(self._looking.text))
+        if green != getattr(self, "_green", None):
             self._green = green
             self._dirty = True
         if tr or self._dirty:
@@ -1308,8 +1302,9 @@ class Shell:
                 self.ind.set_status(AppIndicator.IndicatorStatus.ACTIVE)
                 state = {"ready": "ready", "alone": "alone", "paused": "paused"}[st]
                 green = bool(self.clip and self.clip.holds_remote)
-                icon = (icon_file(self.cache, state, int(show.fraction * 10), show.direction, green) if show
-                        else icon_file(self.cache, state, green=green))
+                bang = bool(e.not_delivered())           # December 2026: the last copy didn't go across
+                icon = (icon_file(self.cache, state, int(show.fraction * 10), show.direction, green, bang) if show
+                        else icon_file(self.cache, state, green=green, bang=bang))
                 if icon != self._last_icon:
                     self._last_icon = icon
                     self.ind.set_icon_full(icon, "ClipBridge")
@@ -1323,7 +1318,13 @@ class Shell:
                 self.win.hide()
         head = {"off": "On, no machines yet. Press Pair to add one.",
                 "paused": "Paused: copies stay on this machine.", "alone": "On. No other machine is reachable right now.",
-                "ready": "On."}[st]
+                "ready": clipart.linked_text(e.link_kinds()) + "."}[st]
+        if self.win.get_visible():
+            # December 2026: when the last copy didn't go across, the first line says why and what to do; the "!"
+            # goes once the window has shown it
+            said = self._looking.words(e, human, time.time())
+            if said:
+                head = said + "\n" + head
         inv = e.invite_open()
         if inv:
             head += f"\nInvite code: {inv['code'][:4]} {inv['code'][4:]}   ({int(inv['until'] - time.time())} s left)"

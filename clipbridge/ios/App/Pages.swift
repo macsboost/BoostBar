@@ -74,10 +74,13 @@ struct MainPage: View {
     /// December 2026: one line that always says whether this phone is connected, and to what.
     @ViewBuilder private var link: some View {
         let up = phone.engine.linkInfo().filter { !$0.links.isEmpty }.map { $0.name }
+        // December 2026, words first: who is missing is said too
+        let away = phone.engine.linkInfo().filter { $0.links.isEmpty }.map { $0.name }
+        let missing = away.isEmpty ? "" : " \u{00B7} " + (away.count <= 2 ? away.joined(separator: " and ") : "\(away[0]) and \(away.count - 1) more") + " away"
         HStack(spacing: 8) {
             Circle().fill(up.isEmpty ? Color.gray : Color.green).frame(width: 10, height: 10)
             Text(!phone.paired ? "Not paired yet" : up.isEmpty ? (pages.working ? "Looking for your machines\u{2026}" : "Not connected")
-                                                              : "Connected: " + up.joined(separator: ", "))
+                                                              : "Connected: " + up.joined(separator: ", ") + missing)
                 .foregroundStyle(up.isEmpty ? .secondary : .primary).lineLimit(1).truncationMode(.tail)
         }
         .accessibilityElement(children: .combine).accessibilityIdentifier("linked")

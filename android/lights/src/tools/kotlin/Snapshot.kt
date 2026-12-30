@@ -50,7 +50,7 @@ class AwtPainter(private val g: Graphics2D) : Painter {
     }
 }
 
-fun picture(file: File, pc: Pieces, cfg: LightsConfig, kind: String, gx: Float = 0f, fx: String = "", online: Int = 0, clip: Int = 0, progress: Float = -1f) {
+fun picture(file: File, pc: Pieces, cfg: LightsConfig, kind: String, gx: Float = 0f, fx: String = "", online: Int = 0, clip: Int = 0, progress: Float = -1f, bang: Boolean = false, sending: Boolean = false) {
     val W = 824; val H = 1784; val dp = 2f
     val img = BufferedImage(W, H, BufferedImage.TYPE_INT_ARGB)
     val g = img.createGraphics()
@@ -71,7 +71,7 @@ fun picture(file: File, pc: Pieces, cfg: LightsConfig, kind: String, gx: Float =
     val s = Scene(5)
     s.look(cfg)
     s.layout(W, H, dp, 84f, 90f, pc)
-    val r = Readings(); r.cores = floatArrayOf(.35f, .7f, .2f, .92f, .55f, .15f, .8f, .4f); r.online = online; r.clip = clip; r.clipOn = clip != 0; r.clipProgress = progress
+    val r = Readings(); r.cores = floatArrayOf(.35f, .7f, .2f, .92f, .55f, .15f, .8f, .4f); r.online = online; r.clip = clip; r.clipOn = clip != 0; r.clipProgress = progress; r.clipBang = bang; r.clipSending = sending
     for (i in 0 until 30) r.pushRates(20000 + 60000 * Math.abs(Math.sin(i * 0.7)), 150000 + 900000 * Math.abs(Math.sin(i * 0.37)))
     r.lookX = 0.4f; r.lookY = 0.3f
     s.cpuIn = r.cores; s.readingsSeen = r; s.eyes.month = 12
@@ -92,6 +92,8 @@ fun main(a: Array<String>) {
     picture(File(dir, "home-off.png"), cfg.home, LightsConfig().also { it.power = false }, "home")
     picture(File(dir, "home-charging.png"), cfg.home, cfg, "home", fx = "plug")
     picture(File(dir, "home-clip.png"), cfg.home.copy().also { it.clip = true; it.lights = 1 }, cfg, "home", clip = 1, progress = 0.6f)
+    picture(File(dir, "home-clip-sending.png"), cfg.home.copy().also { it.clip = true; it.lights = 1 }, cfg, "home", clip = 1, progress = 0.6f, sending = true)
+    picture(File(dir, "home-clip-bang.png"), cfg.home.copy().also { it.clip = true; it.lights = 1 }, cfg, "home", clip = 1, bang = true)
     picture(File(dir, "home-clip-paused.png"), cfg.home.copy().also { it.clip = true; it.lights = 1 }, cfg, "home", clip = 2)
     for ((name, size) in listOf("home-bar-small.png" to 0.6, "home-bar-large.png" to 1.8)) {
         val big = LightsConfig.fromMap(cfg.toMap()); big.barSize = size
