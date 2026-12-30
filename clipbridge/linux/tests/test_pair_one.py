@@ -193,3 +193,72 @@ def test_the_exchange_gives_both_the_same_number_and_binds_the_screens():
     # the screen ids are part of it: a different pair of screens gives another number even with the same keys
     assert C.sha256(P._one_th(sid_j, sid_v, b"c" * 32, b"e" * 65, b"n" * 16, b"s" * 65, b"E" * 65, b"N" * 16, b"S" * 65)) != \
         C.sha256(P._one_th(sid_v, sid_j, b"c" * 32, b"e" * 65, b"n" * 16, b"s" * 65, b"E" * 65, b"N" * 16, b"S" * 65))
+
+
+def test_a_call_that_hangs_up_leaves_the_screen_open_and_turns_pair_off():
+    """From the security review: anyone on the network can call and hang up. That may cost a try and Pair, but it must
+    not close the pairing screen, and no number is shown."""
+    ms = machines("h-a", "h-b")
+    (a, _, _, la), (b, _, _, _) = ms
+    try:
+        pa, pb = Person(a).opens(), Person(b).opens()
+        assert wait(lambda: a.hold_one() and b.hold_one())
+        addr = a.hold["peers"][b.hold["sid"]]["addr"]
+        pipe = la.dial(addr)                            # a stranger, using alpha's screen id from its beacon
+        pipe.send(b"\x4a" + bytes([0]) + a.hold["sid"] + b.hold["sid"])
+        assert pipe.recv(5) == b"\x4b"
+        pipe.close()
+        assert wait(lambda: pb.out, 10)
+        assert pb.out[0] == "miss" and "number key" in pb.out[1], pb.out
+        assert pb.seen is None, "no number was shown"
+        assert b.hold is not None and b.hold["tries"] == 19, "the screen stays open; the try is counted"
+        assert b.hold_one() is None, "Pair is off for that machine: the keys only"
+        pipe = la.dial(addr)
+        pipe.send(b"\x4a" + bytes([0]) + a.hold["sid"] + b.hold["sid"])
+        assert pipe.recv(5) == b"\x44", "and it isn't answered again"
+    finally:
+        close(ms)
+
+
+def test_a_bare_27_from_the_path_does_not_count():
+    """From the security review: in section 6b the joiner's "received" is sealed with its key."""
+    tmp = tempfile.mkdtemp()
+    sj, sv = Store(os.path.join(tmp, "j.json"), "j", "linux"), Store(os.path.join(tmp, "v.json"), "v", "linux")
+    wires = {}
+    a = P.QueuePipe(lambda f: wires["b"].feed(f), "network")
+    b = P.QueuePipe(lambda f: wires["a"].feed(f), "network")
+    wires["a"], wires["b"] = a, b
+    sid_j, sid_v = os.urandom(7), os.urandom(7)
+    box = {}
+    hv = P.OneInviter(b, sid_j, sid_v, sv.me, sv.sign)
+    t = threading.Thread(target=lambda: box.__setitem__("v", hv.start()), daemon=True)
+    t.start()
+    hj = P.OneJoiner(a, sid_j, sid_v, sj.me, sj.sign)
+    hj.start()
+    t.join(5)
+    b.feed(b"\x27")                                     # someone on the path says "received" for the joiner
+    assert hv.approve({"group_id": "g", "secret": "s", "members": [], "removed": {}}, timeout=1) is False
+    # the real one counts
+    t = threading.Thread(target=lambda: box.__setitem__("ok", hv.approve({"group_id": "g", "secret": "s", "members": [], "removed": {}}, timeout=3)), daemon=True)
+    t.start()
+    assert a.recv(3)[0] == 0x25                         # the first bundle
+    assert hj.finish(3)["group_id"] == "g"              # reads the second, answers sealed
+    t.join(5)
+    assert box["ok"] is True
+
+
+def test_pair_is_not_answered_over_bluetooth():
+    ms = machines("r-a", "r-b")
+    (a, _, _, _), (b, _, _, _) = ms
+    try:
+        Person(a).opens(); pb = Person(b).opens()
+        assert wait(lambda: a.hold_one() and b.hold_one())
+        wires = {}
+        x = P.QueuePipe(lambda f: wires["y"].feed(f), "bluetooth")
+        y = P.QueuePipe(lambda f: wires["x"].feed(f), "bluetooth")
+        wires["x"], wires["y"] = x, y
+        threading.Thread(target=b.handle_one_call, args=(y, b"\x4a" + bytes([0]) + a.hold["sid"] + b.hold["sid"]), daemon=True).start()
+        assert x.recv(3) == b"\x44"
+        assert pb.seen is None and b.hold["tries"] == 20
+    finally:
+        close(ms)

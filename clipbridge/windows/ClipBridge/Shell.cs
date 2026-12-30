@@ -1510,6 +1510,10 @@ namespace ClipBridge
         readonly FlowLayoutPanel asking = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, Visible = false };
         Action<bool> respond;
         Button yesButton;
+        /// December 2026: with one machine ready, Pair goes straight to the number. It can't take the keyboard focus, so a
+        /// number key still held never presses it.
+        sealed class QuietButton : Button { public QuietButton() { SetStyle(ControlStyles.Selectable, false); TabStop = false; } }
+        readonly Button pairButton = new QuietButton { Text = "Pair", AutoSize = true, UseVisualStyleBackColor = true, Visible = false };
         readonly Hold.Tracker tracker = new Hold.Tracker();
         readonly Stopwatch clock = Stopwatch.StartNew();
         readonly Timer timer = new Timer { Interval = 500 };
@@ -1536,11 +1540,14 @@ namespace ClipBridge
             }
             Add(new Label { Text = "Open Add a machine on both machines and put them side by side." }, "Segoe UI Semibold", 19, 6);
             // December 2026: one line and the radar; the number keys are drawn on the phone only.
-            Add(new Label { Text = "Press the same number key on both at the same moment, one finger on each. Hold a second or two, then let go of both together. Then check that both show the same number." }, "Segoe UI", 16, 14);
+            Add(new Label { Text = "With one other machine ready, press Pair on either one. With several, press the same number key on both at the same moment, hold a second or two, and let go of both together. Then check that both show the same number." }, "Segoe UI", 16, 14);
             radar.Size = new Size(wide, P(260)); radar.Margin = new Padding(0, 0, 0, P(12)); radar.Zoom = z;
             radar.Painter.Engine = e; radar.Painter.Pairing = true;   // what's in range: pairing screens and codes in amber, members white
             flow.Controls.Add(radar);
             Add(ready, "Segoe UI Semibold", 16, 4);
+            pairButton.MinimumSize = new Size(P(150), P(36)); pairButton.Font = F("Segoe UI", 15); pairButton.Margin = new Padding(0, P(4), 0, P(8));
+            pairButton.Click += (s, a) => PairPressed();
+            flow.Controls.Add(pairButton);
             Add(code, "Segoe UI Semibold", 22, 4); code.Visible = false;
             Add(result, "Segoe UI Semibold", 17, 12); result.ForeColor = Color.FromArgb(0, 84, 160);
             result.MinimumSize = new Size(wide, P(26));
@@ -1562,6 +1569,7 @@ namespace ClipBridge
             int need = flow.GetPreferredSize(Size.Empty).Height;
             if (need > room) radar.Height = Math.Max(P(130), radar.Height - (need - room));
             engine?.OpenHold();
+            engine?.HoldListen(DoneLater, AskLater);             // December 2026: Pair pressed on the other machine shows the number here
             Application.AddMessageFilter(this);
             timer.Tick += (s, a) => Tick(); timer.Start(); Tick();
             FormClosed += (s, a) => { Answer(false); Application.RemoveMessageFilter(this); timer.Stop(); engine?.CloseHold(); changed(); };
@@ -1590,7 +1598,11 @@ namespace ClipBridge
             if (engine == null) return;
             if (engine.HoldIdle) { Close(); return; }          // left open with nothing pressed
             int n = engine.HoldReady().Count;
-            var t = n == 0 ? "Waiting for the other machine to open its pairing screen..." : n == 1 ? "1 other machine is ready." : $"{n} other machines are ready. Only the one you press together with counts.";
+            bool one = engine.HoldOne() != null;                 // December 2026: Pair, while exactly one machine is ready
+            var t = n == 0 ? "Waiting for the other machine to open its pairing screen..." : one ? "1 other machine is ready. Press Pair, here or there."
+                : n == 1 ? "1 other machine is ready." : $"{n} other machines are ready. Only the one you press together with counts.";
+            bool show = one && respond == null;
+            if (pairButton.Visible != show) pairButton.Visible = show;
             var inv = engine.InviteOpen();
             if (inv != null) t = "Type this code on the other machine.";
             ShowCodeLine(inv == null ? null : inv.Code.Substring(0, 4) + " " + inv.Code.Substring(4), inv == null ? 0 : (int)(inv.Until - T.Now()));
@@ -1617,17 +1629,33 @@ namespace ClipBridge
             return true;                                         // swallowed
         }
 
+        /// The engine's answers come on its own threads: the result, and the number to ask about.
+        void DoneLater(string r, string note) { try { BeginInvoke((Action)(() => Done(r, note))); } catch { } }
+        void AskLater(D peer, string sas, Action<bool> answer)
+        {
+            try { BeginInvoke((Action)(() => { if (IsDisposed) answer(false); else Ask(sas, peer.Str("name"), answer); })); } catch { answer(false); }
+        }
+
         void Release(int[] keys, int ms)
         {
             result.Text = "Pairing...";
-            engine.HoldRelease(keys, ms, (r, note) => { try { BeginInvoke((Action)(() => Done(r, note))); } catch { } },
-                (peer, sas, answer) => { try { BeginInvoke((Action)(() => { if (IsDisposed) answer(false); else Ask(sas, peer.Str("name"), answer); })); } catch { answer(false); } });
+            engine.HoldRelease(keys, ms, DoneLater, AskLater);
+        }
+
+        /// December 2026: Pair was pressed here, with one other machine ready.
+        void PairPressed()
+        {
+            if (engine == null) return;
+            pairButton.Visible = false;
+            result.Text = "Pairing...";
+            engine.HoldPairOne(DoneLater, AskLater);
         }
 
         /// Both people compare the number, and neither machine pairs before its own person says yes.
         void Ask(string sas, string name, Action<bool> answer)
         {
             respond = answer;
+            pairButton.Visible = false;
             var note = engine?.HoldNote() ?? "";
             result.Text = (name == "" ? "The other machine" : name) + " must show this same number now. If it doesn't, press They don't." + (note == "" ? "" : " " + note);
             yesButton.Enabled = false;                           // not pressed by habit

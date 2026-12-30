@@ -396,7 +396,7 @@ class OneJoiner:
         if not f or f[0] != 0x25:
             raise ProtoError("declined")
         bundle = json.loads(C.open_(self.kV, 1, f[1:]))
-        self.pipe.send(b"\x27")
+        self.pipe.send(b"\x27" + C.seal(self.kJ, 1, b""))       # sealed here: only the joiner itself can say "received"
         return bundle
 
 
@@ -427,6 +427,16 @@ class OneInviter(PairingInviter):
         self.pipe.send(b"\x24" + C.seal(self.kV, 0, json.dumps(me, separators=(",", ":")).encode()))
         self.sas = C.sas(th, spJ, spV)
         return self.sas
+
+    def approve(self, bundle: dict, timeout=10) -> bool:
+        """As in section 6, but the joiner's answer must be sealed with its key: a bare 27 from someone on the path
+        doesn't count."""
+        self.pipe.send(b"\x25" + C.seal(self.kV, 1, json.dumps(bundle, separators=(",", ":")).encode()))
+        try:
+            f = self.pipe.recv(timeout)
+            return bool(f) and f[0] == 0x27 and C.open_(self.kJ, 1, f[1:]) == b""
+        except Exception:
+            return False
 
 
 def check_entry(e: dict, signed: bytes) -> dict:

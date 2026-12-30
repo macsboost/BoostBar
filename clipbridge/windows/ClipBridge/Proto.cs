@@ -276,6 +276,14 @@ namespace ClipBridge
             return new Session(pipe, pid, kSend, kRecv, initiator);
         }
 
+        // December 2026 (section 6b): pairing when only one machine is ready. No key is pressed, so there is no invite key:
+        // the 6-digit number alone has to prove the machine, and everything it is made from, both signing keys included,
+        // is fixed before the joiner opens its commitment.
+        public static byte[] OneCommit(byte[] ePub, byte[] n, byte[] signPub) => C.Sha256(C.Cat(C.U("CB1 one commit"), ePub, n, signPub));
+
+        public static byte[] OneTh(byte[] sidJ, byte[] sidV, byte[] commit, byte[] eV, byte[] nV, byte[] spV, byte[] eJ, byte[] nJ, byte[] spJ) =>
+            C.Sha256(C.Cat(C.U("CB1 pairing one"), sidJ, sidV, commit, eV, nV, spV, eJ, nJ, spJ));
+
         /// Validates a member entry received during pairing and returns it without the signature.
         public static Dictionary<string, object> CheckEntry(Dictionary<string, object> e, byte[] signed)
         {
@@ -292,14 +300,14 @@ namespace ClipBridge
         }
     }
 
-    sealed class PairingJoiner
+    class PairingJoiner
     {
-        readonly Pipe pipe; readonly byte[] ikey; readonly Dictionary<string, object> me; readonly Key sign;
-        byte[] kV;
+        protected readonly Pipe pipe; readonly byte[] ikey; protected readonly Dictionary<string, object> me; protected readonly Key sign;
+        protected byte[] kV;
         public string Sas = ""; public Dictionary<string, object> Peer;
         public PairingJoiner(Pipe pipe, byte[] ikey, Dictionary<string, object> me, Key sign) { this.pipe = pipe; this.ikey = ikey; this.me = me; this.sign = sign; }
 
-        public string Start()
+        public virtual string Start()
         {
             var e = new Key(); var n = C.Random(16);
             var commit = C.Sha256(C.Cat(e.Pub, n));
@@ -317,7 +325,7 @@ namespace ClipBridge
             return Sas;
         }
 
-        public Dictionary<string, object> Finish(double timeout = 180)
+        public virtual Dictionary<string, object> Finish(double timeout = 180)
         {
             var f = pipe.Recv(timeout);
             if (f.Length < 1 || f[0] != 0x25) throw new ProtoError("declined");
@@ -327,14 +335,14 @@ namespace ClipBridge
         }
     }
 
-    sealed class PairingInviter
+    class PairingInviter
     {
-        readonly Pipe pipe; readonly byte[] ikey; readonly Dictionary<string, object> me; readonly Key sign;
-        byte[] kV;
+        protected readonly Pipe pipe; readonly byte[] ikey; protected readonly Dictionary<string, object> me; protected readonly Key sign;
+        protected byte[] kV;
         public string Sas = ""; public Dictionary<string, object> Peer;
         public PairingInviter(Pipe pipe, byte[] ikey, Dictionary<string, object> me, Key sign) { this.pipe = pipe; this.ikey = ikey; this.me = me; this.sign = sign; }
 
-        public string Start()
+        public virtual string Start()
         {
             var r = Handshake.Expect(pipe, 0x21, 64);
             byte[] commit = C.Sub(r, 0, 32), proof = C.Sub(r, 32, 32);
@@ -355,11 +363,99 @@ namespace ClipBridge
         }
 
         /// Send the group. True once the joiner says it has it (in one-key pairing, only after its person confirms).
-        public bool Approve(Dictionary<string, object> bundle, double timeout = 10)
+        public virtual bool Approve(Dictionary<string, object> bundle, double timeout = 10)
         {
             try { pipe.Send(C.Cat(new byte[] { 0x25 }, C.Seal(kV, 1, J.Bytes(bundle)))); Handshake.Expect(pipe, 0x27, 0, timeout); return true; } catch { return false; }
         }
 
         public void Decline() { try { pipe.Send(new byte[] { 0x26 }); } catch { } }
+    }
+
+    /// December 2026: joiner side of section 6b (Pair with one machine ready). Start(), show Sas, then Finish() as in section 6.
+    sealed class OneJoiner : PairingJoiner
+    {
+        readonly byte[] sidJ, sidV;
+        byte[] kJ;
+        public OneJoiner(Pipe pipe, byte[] sidJ, byte[] sidV, Dictionary<string, object> me, Key sign) : base(pipe, new byte[0], me, sign) { this.sidJ = sidJ; this.sidV = sidV; }
+
+        public override string Start()
+        {
+            var e = new Key(); var n = C.Random(16);
+            var spJ = C.Unb64(me.Str("sign_pub"));
+            if (spJ == null || spJ.Length != 65) throw new ProtoError("bad identity");
+            var commit = Handshake.OneCommit(e.Pub, n, spJ);
+            pipe.Send(C.Cat(new byte[] { 0x4c }, commit));
+            var r = Handshake.Expect(pipe, 0x4d, 65 + 16 + 65);
+            byte[] eV = C.Sub(r, 0, 65), nV = C.Sub(r, 65, 16), spV = C.Sub(r, 81, 65);
+            pipe.Send(C.Cat(new byte[] { 0x4e }, e.Pub, n, spJ));
+            var th = Handshake.OneTh(sidJ, sidV, commit, eV, nV, spV, e.Pub, n, spJ);
+            var k = C.Hkdf(e.Dh(eV), new byte[32], th, 64);
+            kJ = C.Sub(k, 0, 32); kV = C.Sub(k, 32, 32);
+            var mine = new Dictionary<string, object>(me) { ["sig"] = C.B64(sign.Sign(C.Cat(C.U("CB1 one J"), th))) };
+            pipe.Send(C.Cat(new byte[] { 0x24 }, C.Seal(kJ, 0, J.Bytes(mine))));
+            var peer = Handshake.CheckEntry(J.Parse(C.Open(kV, 0, Handshake.Expect(pipe, 0x24))), C.Cat(C.U("CB1 one V"), th));
+            // the identity it signs with must be the one it showed in 4D, before it could know our nonce
+            if (!C.Eq(C.Unb64(peer.Str("sign_pub")), spV)) throw new ProtoError("not the identity it showed first");
+            Peer = peer;
+            Sas = C.Sas(th, spJ, spV);
+            return Sas;
+        }
+
+        /// As in section 6, but "received" (27) is sealed with the joiner's key, so only the joiner itself can say it. A
+        /// send that fails makes the join fail.
+        public override Dictionary<string, object> Finish(double timeout = 180)
+        {
+            var f = pipe.Recv(timeout);
+            if (f.Length < 1 || f[0] != 0x25) throw new ProtoError("declined");
+            var bundle = J.Parse(C.Open(kV, 1, C.Sub(f, 1)));
+            pipe.Send(C.Cat(new byte[] { 0x27 }, C.Seal(kJ, 1, new byte[0])));
+            return bundle;
+        }
+    }
+
+    /// December 2026: inviter side of section 6b. Start(), show Sas and Peer, then Approve(bundle) or Decline() as in section 6.
+    sealed class OneInviter : PairingInviter
+    {
+        readonly byte[] sidJ, sidV;
+        byte[] kJ;
+        public OneInviter(Pipe pipe, byte[] sidJ, byte[] sidV, Dictionary<string, object> me, Key sign) : base(pipe, new byte[0], me, sign) { this.sidJ = sidJ; this.sidV = sidV; }
+
+        public override string Start()
+        {
+            var commit = Handshake.Expect(pipe, 0x4c, 32);
+            var e = new Key(); var n = C.Random(16);
+            var spV = C.Unb64(me.Str("sign_pub"));
+            if (spV == null || spV.Length != 65) throw new ProtoError("bad identity");
+            pipe.Send(C.Cat(new byte[] { 0x4d }, e.Pub, n, spV));
+            var r = Handshake.Expect(pipe, 0x4e, 65 + 16 + 65);
+            byte[] eJ = C.Sub(r, 0, 65), nJ = C.Sub(r, 65, 16), spJ = C.Sub(r, 81, 65);
+            if (!C.Eq(Handshake.OneCommit(eJ, nJ, spJ), commit)) throw new ProtoError("commit mismatch");
+            var th = Handshake.OneTh(sidJ, sidV, commit, e.Pub, n, spV, eJ, nJ, spJ);
+            var k = C.Hkdf(e.Dh(eJ), new byte[32], th, 64);
+            kJ = C.Sub(k, 0, 32); kV = C.Sub(k, 32, 32);
+            var peer = Handshake.CheckEntry(J.Parse(C.Open(kJ, 0, Handshake.Expect(pipe, 0x24))), C.Cat(C.U("CB1 one J"), th));
+            // the identity it signs with must be the one inside its commitment
+            if (!C.Eq(C.Unb64(peer.Str("sign_pub")), spJ)) throw new ProtoError("not the identity it committed to");
+            Peer = peer;
+            var mine = new Dictionary<string, object>(me) { ["sig"] = C.B64(sign.Sign(C.Cat(C.U("CB1 one V"), th))) };
+            pipe.Send(C.Cat(new byte[] { 0x24 }, C.Seal(kV, 0, J.Bytes(mine))));
+            Sas = C.Sas(th, spJ, spV);
+            return Sas;
+        }
+
+        /// As in section 6, but the joiner's answer must be sealed with its key: a bare 27 from someone on the path, no
+        /// answer or anything else is "not received".
+        public override bool Approve(Dictionary<string, object> bundle, double timeout = 10)
+        {
+            try
+            {
+                pipe.Send(C.Cat(new byte[] { 0x25 }, C.Seal(kV, 1, J.Bytes(bundle))));
+                var f = pipe.Recv(timeout);
+                if (f == null || f.Length < 1 || f[0] != 0x27) return false;
+                var body = C.Open(kJ, 1, C.Sub(f, 1));
+                return body != null && body.Length == 0;
+            }
+            catch { return false; }
+        }
     }
 }

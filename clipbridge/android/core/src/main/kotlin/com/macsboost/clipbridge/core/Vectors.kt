@@ -14,7 +14,7 @@ object Vectors {
     /** Top-level entries of v1.json this check covers. An entry it does not know is a failure, so a vector added to
      *  the standard can't be skipped without anyone noticing. */
     private val KNOWN = setOf("version", "keys", "hkdf", "dh", "member_id", "tags", "invite", "aead", "sign", "session",
-        "pairing", "sealed", "http", "summary", "hold", "hold_one")
+        "pairing", "sealed", "http", "summary", "hold", "hold_one", "pair_one")
 
     fun check(json: String): Result {
         val checked = ArrayList<String>()
@@ -96,6 +96,17 @@ object Vectors {
             eq("pair kJ", C.hex(pk.copyOfRange(0, 32)), p.str("kJ"))
             eq("pair kV", C.hex(pk.copyOfRange(32, 64)), p.str("kV"))
             eq("pair sas", C.sas(pth, k["signA"]!!.pub, k["signB"]!!.pub), p.str("sas"))
+            // December 2026 (section 6b): joiner = signA with ephI and nI, inviter = signB with ephR and nR
+            val po = v.obj("pair_one")!!
+            val oc = Proto.oneCommit(eI.pub, nI, k["signA"]!!.pub)
+            eq("pair one commit", C.hex(oc), po.str("commit"))
+            val oth = Proto.oneTh(h(po.str("sidJ")), h(po.str("sidV")), oc, eR.pub, nR, k["signB"]!!.pub, eI.pub, nI, k["signA"]!!.pub)
+            eq("pair one th", C.hex(oth), po.str("th"))
+            val ok1 = C.hkdf(eI.dh(eR.pub), ByteArray(32), oth, 64)
+            eq("pair one kJ", C.hex(ok1.copyOfRange(0, 32)), po.str("kJ"))
+            eq("pair one kV", C.hex(ok1.copyOfRange(32, 64)), po.str("kV"))
+            eq("pair one sas", C.sas(oth, k["signA"]!!.pub, k["signB"]!!.pub), po.str("sas"))
+            eq("pair one signed", C.hex(C.ascii("CB1 one J") + oth) + C.hex(C.ascii("CB1 one V") + oth), po.str("signed_J") + po.str("signed_V"))
             val sl = v.obj("sealed")!!
             eq("seal_to", C.hex(C.sealTo(k["agreeA"]!!, idA, k["agreeB"]!!.pub, idB, h(sl.str("plain")), k[sl.str("eph")]!!)), sl.str("boxed"))
             eq("open_from", tryOr("open_from") { C.hex(C.openFrom(k["agreeB"]!!, idB, k["agreeA"]!!.pub, idA, h(sl.str("boxed")))) }, sl.str("plain"))

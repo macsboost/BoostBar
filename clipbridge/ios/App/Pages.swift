@@ -220,6 +220,7 @@ struct PairPage: View {
     @State private var busy = false
     @State private var refused = false              // They Don't was pressed here
     @State private var ready = 0
+    @State private var one = false                  // December 2026: one machine is ready, so Pair is offered (PROTOCOL.md section 6b)
     @State private var before = 0                   // copies that had arrived when the pairing was made
     @State private var look = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()      // (kept: made anew with every redraw it might never fire)
 
@@ -238,6 +239,7 @@ struct PairPage: View {
             .onAppear {
                 phone.pairing = true
                 phone.startBluetooth(); phone.engine.openHold()
+                listenForPair()
                 phone.lookAround { phone.engine.hold != nil }
             }
             .onDisappear {
@@ -247,6 +249,7 @@ struct PairPage: View {
             }
             .onReceive(look) { _ in
                 ready = phone.engine.holdReady().count
+                one = phone.engine.holdOne() != nil
                 if phone.engine.holdIdle, !busy, number == nil, page == .looking { dismiss() }
             }
         }
@@ -258,6 +261,7 @@ struct PairPage: View {
             if let n = number {
                 Section("\(n.peer) must show this same number now") {
                     Text(n.sas).font(.system(size: 44, weight: .bold, design: .monospaced)).frame(maxWidth: .infinity).accessibilityIdentifier("number")
+                    Text("If it doesn't, press They Don't.")
                     let note = phone.engine.holdNote()
                     if !note.isEmpty { Text(note) }
                     Button("They Match") { page = .confirming(n.peer); n.answer(true); number = nil }.disabled(!sure).accessibilityIdentifier("match")
@@ -269,16 +273,21 @@ struct PairPage: View {
                 Section {
                     RadarView(pairing: true).frame(height: 230).listRowInsets(EdgeInsets())
                     if phone.engine.networkOff { NetworkOff() }
-                    Text(ready == 0 ? "Looking for your computer…" : ready == 1 ? "1 machine is ready" : "\(ready) machines are ready. Only the one you press together with counts.")
+                    Text(ready == 0 ? "Looking for your computer…" : one ? "1 other machine is ready. Press Pair, here or there." : ready == 1 ? "1 machine is ready" : "\(ready) machines are ready. Only the one you press together with counts.")
                         .font(.headline).accessibilityIdentifier("ready")
                 } header: { Text("Open Pair on the computer too") }
                 Section {
+                    // December 2026: with one machine ready, Pair goes straight to the number. Not while a number key is down.
+                    if one && ready > 0 {
+                        Button { pairOne() } label: { Text("Pair").frame(maxWidth: .infinity) }
+                            .buttonStyle(.borderedProminent).controlSize(.large).disabled(pressed != nil).accessibilityIdentifier("pairone")
+                    }
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 5), spacing: 8) {
                         ForEach(1...10, id: \.self) { i in key(i) }
                     }
                     if !state.isEmpty && !useCode { Text(state).accessibilityIdentifier("pairstate") }
                 } footer: {
-                    Text("Press the same number on both at the same moment. Hold a second or two, then let go together. On the computer, use the top row of numbers.")
+                    Text("With one other machine ready, press Pair on either one. With several, press the same number key on both at the same moment, hold a second or two, and let go of both together. Then check that both show the same number. On the computer, use the top row of numbers.")
                 }
             }
             if number == nil, page == .looking {
@@ -331,7 +340,7 @@ struct PairPage: View {
 
     private func start() {
         page = .looking; state = ""; code = ""; number = nil
-        if phone.engine.hold == nil { phone.engine.openHold(); phone.lookAround { phone.engine.hold != nil } }
+        if phone.engine.hold == nil { phone.engine.openHold(); listenForPair(); phone.lookAround { phone.engine.hold != nil } }
     }
 
     private func finished(_ who: String) {
@@ -363,20 +372,35 @@ struct PairPage: View {
 
     private func held(_ keys: [Int], _ ms: Int) {
         state = "Checking…"; refused = false
-        phone.engine.holdRelease(keys: keys, ms: ms, ask: { peer, sas, respond in show(peer, sas, respond) }) { result, why in
-            DispatchQueue.main.async {
-                number = nil
-                switch result {
-                case "paired": finished(why)
-                case "closed": failed(why)
-                default: page = .looking; state = why           // the keys missed each other: press again
-                }
+        phone.engine.holdRelease(keys: keys, ms: ms, ask: { peer, sas, respond in show(peer, sas, respond) }) { result, why in ended(result, why) }
+    }
+
+    /// How a try ended, for a key release and for Pair alike (the engine calls from another thread).
+    private func ended(_ result: String, _ why: String) {
+        DispatchQueue.main.async {
+            number = nil
+            switch result {
+            case "paired": finished(why)
+            case "closed": failed(why)
+            default: page = .looking; state = why               // the keys missed each other: press again
             }
         }
     }
 
+    /// December 2026: says how this page shows a number when Pair is pressed on the other machine.
+    private func listenForPair() {
+        phone.engine.holdListen(ask: { peer, sas, respond in show(peer, sas, respond) }) { result, why in ended(result, why) }
+    }
+
+    /// December 2026: Pair was pressed here, with one machine ready.
+    private func pairOne() {
+        one = false; state = "Pairing…"; refused = false
+        phone.engine.holdPairOne(ask: { peer, sas, respond in show(peer, sas, respond) }) { result, why in ended(result, why) }
+    }
+
     private func show(_ peer: [String: Any], _ sas: String, _ respond: @escaping (Bool) -> Void) {
         DispatchQueue.main.async {
+            refused = false                         // (a number asked for from the other machine starts afresh too)
             number = (strv(peer["name"]), sas, respond); state = ""; sure = false
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) { sure = true }
         }

@@ -229,12 +229,19 @@ namespace ClipBridge
     {
         public sealed class Peer { public string Ip; public int Port; public byte Flag; public byte[] Sid; public double At; public bool Ble; public double? Rssi; }
         /// A machine that pressed with us and whose key and hold match ours: its connection, ready for the numbers.
-        public sealed class Fit { public Pipe Pipe; public byte[] IKey, Send, Recv; public string Role; public byte Flag; public bool Old; }
+        public sealed class Fit
+        {
+            public Pipe Pipe; public byte[] IKey, Send, Recv; public string Role; public byte Flag; public bool Old;
+            public byte[][] One;         // December 2026 (section 6b): the two screen ids (joiner's, inviter's) when Pair was pressed; no invite key then
+        }
         public sealed class Attempt      // Out, Fits and Open are read and changed under a lock on the attempt itself
         {
             public byte[][] Cands; public double Down, Up, Wait = Hold.LaterSecs; public byte[] Near; public Action<D, string, Action<bool>> Ask;
             public volatile bool Open = true; public readonly Dictionary<string, string> Out = new Dictionary<string, string>();
             public readonly List<Fit> Fits = new List<Fit>(); public volatile Fit Chosen;
+            // December 2026 (section 6b), Pair with one machine ready: the other machine's screen id, whether our own call is
+            // still out, whether the other machine's call took its place, and who to tell if it did.
+            public byte[] One; public volatile bool Calling, Taken; public Action<string, string> Done;
         }
         static readonly System.Diagnostics.Stopwatch watch = System.Diagnostics.Stopwatch.StartNew();
         public static double Clock() => watch.Elapsed.TotalSeconds;
@@ -246,6 +253,10 @@ namespace ClipBridge
         public volatile Attempt Current;
         public volatile bool Busy;
         public string Pair, Role;
+        // December 2026 (section 6b): how the pairing screen shows a number when the other machine's person presses Pair
+        public volatile Tuple<Action<string, string>, Action<D, string, Action<bool>>> Listen;
+        public readonly HashSet<string> OneOff = new HashSet<string>();     // screen ids Pair failed with: the keys only (under a lock on Peers)
+        public readonly object OneLock = new object();     // starting a try (Busy and Current change together) happens under this
         public readonly Dictionary<string, double> Codes = new Dictionary<string, double>();   // machines showing an invite code
     }
 
@@ -1230,7 +1241,11 @@ namespace ClipBridge
                 if (near.Ip == null) att.Wait = Hold.WaitSecs + Hold.BleExtra;
                 att.Near = near.Sid;
             }
-            h.Current = att; h.Busy = true;
+            lock (h.OneLock)
+            {
+                if (h.Busy) { h.Pair = null; h.Role = null; return; }     // December 2026: Pair from the other machine got in first
+                h.Current = att; h.Busy = true;
+            }
             InviteDidChange();                                  // Bluetooth: advertise and scan for the pair's id
             T.Spawn(() => HoldRound(h, att, ready, done));
         }
@@ -1435,7 +1450,7 @@ namespace ClipBridge
 
         string HoldJoined(HoldState.Fit f, HoldState.Attempt att)
         {
-            if (!JoinWithPipe(f.Pipe, f.IKey, (a, b) => { }, (sas, who) => AskNumber(att.Ask, who, sas))) throw new ProtoError("joining failed");
+            if (!JoinWithPipe(f.Pipe, f.IKey, (a, b) => { }, (sas, who) => AskNumber(att.Ask, who, sas), f.One)) throw new ProtoError("joining failed");
             var names = Members().Select(m => m.Str("name")).Where(n => n != "").ToList();
             return names.Count == 0 ? "the other machine" : string.Join(", ", names);
         }
@@ -1443,7 +1458,9 @@ namespace ClipBridge
         string HoldAdmitted(HoldState.Fit f, HoldState.Attempt att)
         {
             if (Group == null) CreateGroup();
-            var hs = new PairingInviter(f.Pipe, f.IKey, Me, Store.Sign);
+            PairingInviter hs;
+            if (f.One != null) hs = new OneInviter(f.Pipe, f.One[0], f.One[1], Me, Store.Sign);     // December 2026 (section 6b)
+            else hs = new PairingInviter(f.Pipe, f.IKey, Me, Store.Sign);
             hs.Start();
             if (!AskNumber(att.Ask, hs.Peer, hs.Sas)) { hs.Decline(); throw new ProtoError("the numbers were not confirmed here"); }
             bool joined;
@@ -1455,6 +1472,198 @@ namespace ClipBridge
             }
             f.Pipe.Close();
             return hs.Peer.Str("name") == "" ? "the other machine" : hs.Peer.Str("name");
+        }
+
+        // ---- December 2026 (section 6b): only one machine is ready: Pair, then the number ----
+        // With exactly one other machine on its pairing screen, and that on both screens, the person presses Pair on either
+        // one. Both show the 6-digit number at once and both people must say it matches; the key press, which only ever
+        // served to pick the right machine out of several, is skipped. Over the network only: a machine seen by Bluetooth
+        // alone keeps the keys.
+
+        /// A second machine became ready while Pair was under way.
+        sealed class Crowd : Exception { }
+
+        /// The pairing screen says how it shows a number when the OTHER machine's person presses Pair: `ask(peer, number,
+        /// respond)` and `done(result, note)` as for HoldRelease. Without this, Pair from the other machine is refused and
+        /// its page shows the keys.
+        public void HoldListen(Action<string, string> done, Action<D, string, Action<bool>> ask)
+        {
+            var h = HoldOpen;
+            if (h != null) h.Listen = Tuple.Create(done, ask);
+        }
+
+        /// The one machine Pair would pair with, or null: exactly one other machine is ready, it was seen on the network,
+        /// and nothing is being tried.
+        public HoldState.Peer HoldOne()
+        {
+            var h = HoldOpen;
+            if (h == null || h.Busy) return null;
+            var ready = HoldReady();
+            if (ready.Count != 1 || ready[0].Ip == null || WrongBy(h, ready[0].Sid) >= Hold.PeerTries) return null;
+            if (OneOffFor(h, ready[0].Sid)) return null;         // Pair failed with it before: the keys only
+            return ready[0];
+        }
+
+        static bool OneOffFor(HoldState h, byte[] sid) { lock (h.Peers) return h.OneOff.Contains(C.Hex(sid)); }
+
+        void OneFinish(HoldState h, Action<string, string> done, string result, string why, string note = null)
+        {
+            h.Busy = false; h.Current = null;
+            h.Pair = null; h.Role = null;
+            h.Used = HoldState.Clock();
+            InviteDidChange();
+            if (result != "paired") Log(new D { ["what"] = "hold pairing", ["note"] = why });
+            if ((result == "paired" || result == "closed") && HoldOpen == h) CloseHold();
+            if (done != null) done(result, note ?? why);
+        }
+
+        /// Both sides, once Pair was asked and answered: the number, both people, and the group.
+        void OnePair(HoldState h, HoldState.Attempt att, Pipe pipe, HoldState.Peer peer, Action<string, string> done)
+        {
+            var role = HoldRole(h, peer.Flag, peer.Sid);
+            var sids = role == "J" ? new[] { h.Sid, peer.Sid } : new[] { peer.Sid, h.Sid };
+            var f = new HoldState.Fit { Pipe = pipe, Role = role, Flag = peer.Flag, One = sids };
+            att.Chosen = f;
+            bool sawCrowd = false, sawNumber = false;        // sawNumber: this machine's person was shown a number
+            var ask = att.Ask;
+            if (ask != null)
+                att.Ask = (who, sas, respond) =>
+                {
+                    // a second machine may have become ready while the exchange ran: then no number is shown
+                    if (HoldReady().Count != 1) { sawCrowd = true; respond(false); return; }
+                    sawNumber = true;
+                    ask(who, sas, respond);
+                };
+            string name = null; Exception failed = null;
+            try
+            {
+                if (role == null || HoldReady().Count != 1) throw new Crowd();
+                name = role == "J" ? HoldJoined(f, att) : HoldAdmitted(f, att);
+            }
+            catch (Exception e) { failed = e; }
+            if (failed == null) { OneFinish(h, done, "paired", name); return; }
+            pipe.Close();
+            const string keys = " Press the same number key on both instead.";
+            if (failed is Crowd || (sawCrowd && !sawNumber))
+            {
+                OneFinish(h, done, "miss", "a second machine became ready", "Another machine is ready too." + keys);
+                return;
+            }
+            // a run that ends without both people confirming counts as a wrong attempt against that screen id, and Pair is
+            // off for it on this pairing screen: the keys only
+            bool spent; var k = C.Hex(peer.Sid);
+            lock (h.Peers) { h.Wrong.TryGetValue(k, out var n); h.Wrong[k] = n + 1; h.Tries--; h.OneOff.Add(k); spent = h.Tries <= 0; }
+            if (!sawNumber && !spent)
+            {
+                // nothing was shown here, so nothing was refused by a person: the screen stays open (anyone on the network
+                // can make a call fail)
+                OneFinish(h, done, "miss", "Pair failed before a number: " + failed.Message, "Pair didn't work." + keys);
+                return;
+            }
+            OneFinish(h, done, "closed", failed.Message, "Not paired: the numbers were not confirmed on both machines. Open the pairing screen again to start over.");
+        }
+
+        /// Pair was pressed here. `done(result, note)` and `ask(peer, number, respond)` as for HoldRelease.
+        public void HoldPairOne(Action<string, string> done, Action<D, string, Action<bool>> ask)
+        {
+            var h = HoldOpen;
+            if (h == null) { done("refused", "The pairing screen is closed."); return; }
+            HoldState.Peer peer; HoldState.Attempt att = null;
+            lock (h.OneLock)
+            {
+                if (h.Busy) return;
+                peer = HoldOne();
+                if (peer != null)
+                {
+                    h.Used = HoldState.Clock();
+                    att = new HoldState.Attempt { Ask = ask, Done = done, Open = false, One = peer.Sid, Calling = true };
+                    h.Current = att; h.Busy = true;
+                }
+            }
+            if (peer == null || att == null) { done("refused", "Press the same number key on both machines instead."); return; }
+            InviteDidChange();
+            var callAtt = att;
+            T.Spawn(() => OneCall(h, callAtt, peer, done));
+        }
+
+        void OneCall(HoldState h, HoldState.Attempt att, HoldState.Peer peer, Action<string, string> done)
+        {
+            const string keys = "The other machine didn't answer Pair. Press the same number key on both instead.";
+            Pipe pipe = null; var end = HoldState.Clock() + Hold.WaitSecs;
+            while (pipe == null && HoldState.Clock() < end && !att.Taken)
+            {
+                foreach (var t in Transports.OfType<Lan>().ToList()) { pipe = t.Dial(peer.Ip, peer.Port); if (pipe != null) break; }
+                if (pipe == null) Thread.Sleep(300);
+            }
+            if (att.Taken) { if (pipe != null) pipe.Close(); return; }       // the other person pressed Pair too, and theirs goes ahead
+            if (pipe == null) { OneFinish(h, done, "miss", "could not connect for Pair", keys); return; }
+            byte[] r;
+            try { pipe.Send(C.Cat(new byte[] { 0x4a, HoldFlag() }, h.Sid, peer.Sid)); r = pipe.Recv(5); }
+            catch { r = new byte[0]; }                                        // closed without a word: a version that doesn't know Pair
+            bool taken;
+            if (r == null || r.Length != 1 || r[0] != 0x4b)
+            {
+                pipe.Close();
+                // Pair may have been pressed on both at the same moment: then the larger screen id's call goes ahead, and it
+                // reaches this machine within a moment of refusing ours
+                var until = HoldState.Clock() + 2.0;
+                while (Compare(h.Sid, peer.Sid) < 0 && !att.Taken && HoldState.Clock() < until) Thread.Sleep(20);
+                lock (h.OneLock) { att.Calling = false; taken = att.Taken; }
+                if (taken) return;
+                OneFinish(h, done, "miss", "Pair was not answered", keys);
+                return;
+            }
+            lock (h.OneLock) { att.Calling = false; taken = att.Taken; }
+            if (taken) { pipe.Close(); return; }                              // (their call was taken while ours was being answered)
+            OnePair(h, att, pipe, peer, done);
+        }
+
+        /// A pipe whose first frame is 0x4a: the other machine's person pressed Pair, and says this is the only machine it
+        /// sees. Answered only when this one sees only that machine too.
+        public void HandleOneCall(Pipe pipe, byte[] first)
+        {
+            Action no = () => { try { pipe.Send(new byte[] { 0x44 }); } catch { } pipe.Close(); };
+            var h = HoldOpen;
+            if (h == null || first.Length != 16 || pipe.Kind != "network") { no(); return; }       // 16 bytes, and over the network only
+            var flag = (byte)(first[1] != 0 ? 1 : 0); var sid = C.Sub(first, 2, 7);
+            if (!C.Eq(C.Sub(first, 9, 7), h.Sid) || HoldRole(h, flag, sid) == null || WrongBy(h, sid) >= Hold.PeerTries || OneOffFor(h, sid)) { no(); return; }
+            HoldState.Peer peer = null; HoldState.Attempt att = null; Action<string, string> done = null;
+            lock (h.OneLock)
+            {
+                var ready = HoldReady();
+                // else: not the only machine seen here, or not in a group the way its beacon says
+                if (ready.Count == 1 && C.Eq(ready[0].Sid, sid) && ready[0].Flag == flag)
+                {
+                    Action<D, string, Action<bool>> ask = null; bool go = false;
+                    var cur = h.Current;
+                    if (h.Busy)
+                    {
+                        // Pair was pressed on both at the same moment: the larger screen id's call goes ahead
+                        if (cur != null && cur.One != null && C.Eq(cur.One, sid) && cur.Calling && !cur.Taken && Compare(h.Sid, sid) < 0)
+                        {
+                            cur.Taken = true;
+                            done = cur.Done; ask = cur.Ask; go = true;
+                        }
+                    }
+                    else
+                    {
+                        var listen = h.Listen;                            // without it this screen can't show a number unasked
+                        if (listen != null) { done = listen.Item1; ask = listen.Item2; go = true; }
+                    }
+                    if (go)
+                    {
+                        peer = ready[0];
+                        att = new HoldState.Attempt { Ask = ask, Open = false, One = sid };
+                        h.Current = att; h.Busy = true;
+                        h.Used = HoldState.Clock();
+                    }
+                }
+            }
+            if (att == null) { no(); return; }
+            InviteDidChange();
+            try { pipe.Send(new byte[] { 0x4b }); }
+            catch { pipe.Close(); OneFinish(h, done, "miss", "the caller went away"); return; }
+            OnePair(h, att, pipe, peer, done);
         }
 
         static int Compare(byte[] a, byte[] b)
@@ -1543,9 +1752,12 @@ namespace ClipBridge
         }
 
         /// Joiner side. `onSas` lets the shell show the number. Blocks until decided.
-        public bool JoinWithPipe(Pipe pipe, byte[] ikey, Action<string, D> onSas, Func<string, D, bool> confirm = null)
+        /// `one`: the two screen ids (joiner's, inviter's) for section 6b, where there is no invite key.
+        public bool JoinWithPipe(Pipe pipe, byte[] ikey, Action<string, D> onSas, Func<string, D, bool> confirm = null, byte[][] one = null)
         {
-            var hs = new PairingJoiner(pipe, ikey, Me, Store.Sign);
+            PairingJoiner hs;
+            if (one != null) hs = new OneJoiner(pipe, one[0], one[1], Me, Store.Sign);
+            else hs = new PairingJoiner(pipe, ikey, Me, Store.Sign);
             try
             {
                 var sas = hs.Start();
@@ -1598,6 +1810,7 @@ namespace ClipBridge
                 var replay = new ReplayPipe(pipe, first);
                 if (first.Length > 0 && first[0] == 0x21) { HandlePairingPipe(replay); return true; }
                 if (first.Length > 0 && first[0] == 0x41) { HandleHoldPipe(replay); return true; }     // pairing by holding a key, up to 0.5.2
+                if (first.Length > 0 && first[0] == 0x4a) { HandleOneCall(pipe, first); return true; }       // December 2026: Pair with one machine ready (section 6b)
                 if (first.Length > 0 && first[0] == 0x45) { HandleHoldCall(pipe, first); return true; }      // and since
                 pipe = replay;
             }

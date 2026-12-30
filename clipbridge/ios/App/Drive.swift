@@ -145,6 +145,19 @@ enum Drive {
                 if ok { p.engine.callMembers() }
                 lock.lock(); pairing = ok ? "paired" : "not paired"; number = nil; lock.unlock()
             }
+        case "pairone":                             // December 2026: the person presses Pair, with one machine ready
+            lock.lock(); pairing = "looking"; number = nil; lock.unlock()
+            if p.engine.hold == nil { p.engine.openHold(); p.lookAround { p.engine.hold != nil } }
+            spawn {
+                let end = Date().addingTimeInterval(10)             // the other machine's pairing screen has to be seen first
+                while p.engine.holdOne() == nil && Date() < end { Thread.sleep(forTimeInterval: 0.1) }
+                p.engine.holdPairOne(ask: { _, sas, respond in
+                    lock.lock(); number = (sas, respond); lock.unlock()
+                }) { result, _ in
+                    if result == "paired" { p.engine.callMembers() }
+                    lock.lock(); pairing = result == "paired" ? "paired" : "not paired"; number = nil; lock.unlock()
+                }
+            }
         case "pairing": lock.lock(); defer { lock.unlock() }; return ["state": pairing, "number": number?.sas ?? ""]
         case "match": lock.lock(); let n = number; lock.unlock(); n?.answer((m["yes"] as? Bool) ?? false)
         case "log": return ["lines": p.engine.logSnapshot().suffix(intv(m["last"])).map { l in l.filter { JSONSerialization.isValidJSONObject([$0.value]) } }]

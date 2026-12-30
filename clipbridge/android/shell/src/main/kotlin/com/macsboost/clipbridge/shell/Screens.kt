@@ -582,6 +582,7 @@ class PairActivity : Activity(), Bridge.Listener {
     private lateinit var code: TextView
     private lateinit var showCode: Button
     private lateinit var typeCode: Button
+    private lateinit var pairOne: Button             // December 2026: shown while exactly one machine is ready
     private var unlocked = false
     private var open = false
     private var askedBluetooth = false
@@ -607,6 +608,9 @@ class PairActivity : Activity(), Bridge.Listener {
         code = label("", 22f, bold = true).apply { typeface = Typeface.MONOSPACE }
         showCode = button("Show a Code") { Bridge.io { e -> if (e.inviteOpen() == null) e.startInvite() else e.cancelInvite() } }
         typeCode = button("Type a Code…") { askCode() }
+        // December 2026: with one machine ready, Pair goes straight to the number. It never takes the keyboard's
+        // focus, so a number key still held on a real keyboard can't press it.
+        pairOne = button("Pair", primary = true) { pressedPair() }.apply { isFocusable = false; visibility = View.GONE }
         keyboard.onKeyDown = { scan, t -> if (open) tracker.keyDown(scan, t) }
         keyboard.onKeyUp = { scan, t -> if (open) tracker.keyUp(scan, t)?.let { released(it.first, it.second) } }
         keyboard.onCancel = { tracker.reset() }
@@ -665,9 +669,11 @@ class PairActivity : Activity(), Bridge.Listener {
         return if (o.isEmpty()) "" else "Also in the group: " + o.joinToString(", ")
     }
 
-    /** Upright: the radar above the number keys. Sideways: the radar beside them. */
+    /** Upright: the radar above the number keys. Sideways: the radar beside them. Pair (shown with one machine ready)
+     *  sits right above the keys when upright, and under the radar when sideways: the keys never change size under a
+     *  finger when it comes or goes. */
     private fun arrange() {
-        for (v in listOf<View>(radar, keyboard, status, btNote, result, code, showCode, typeCode)) (v.parent as? ViewGroup)?.removeView(v)
+        for (v in listOf<View>(radar, keyboard, status, btNote, result, code, showCode, typeCode, pairOne)) (v.parent as? ViewGroup)?.removeView(v)
         val wide = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
         val buttons = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         buttons.addView(showCode, margins(0, WRAP, 1f))
@@ -677,6 +683,7 @@ class PairActivity : Activity(), Bridge.Listener {
         info.addView(status, margins(MATCH, WRAP, top = dp(4)))
         info.addView(btNote, margins(MATCH, WRAP, top = dp(4)))
         info.addView(radar, margins(MATCH, 0, 1f, top = dp(8)))
+        if (wide) info.addView(pairOne, margins(MATCH, WRAP, top = dp(4)))
         info.addView(result)
         info.addView(code)
         info.addView(buttons, margins(MATCH, WRAP, top = dp(4)))
@@ -688,6 +695,7 @@ class PairActivity : Activity(), Bridge.Listener {
         } else {
             root.orientation = LinearLayout.VERTICAL
             root.addView(info, margins(MATCH, 0, 1f))
+            root.addView(pairOne, margins(MATCH, WRAP, top = dp(8)))
             root.addView(keyboard, margins(MATCH, WRAP, top = dp(8)))
         }
         setContentView(root.clearOfBars())
@@ -710,7 +718,8 @@ class PairActivity : Activity(), Bridge.Listener {
         open = true
         tracker.reset()
         hardDown.clear()
-        Bridge.io { it.openHold() }
+        // December 2026: and say how this page shows a number when the other machine's person presses Pair
+        Bridge.io { it.openHold(); it.holdListen(::askNumber, ::holdDone) }
         Bridge.main.removeCallbacks(tick)
         Bridge.main.post(tick)
         // Bluetooth is how machines side by side find each other with no network between them.
@@ -749,16 +758,25 @@ class PairActivity : Activity(), Bridge.Listener {
 
     private fun released(keys: List<Int>, ms: Long) {
         result.text = if (ms < Hold.MIN_MS) "" else "Checking…"
-        Bridge.io { e ->
-            e.holdRelease(keys, ms, ::askNumber) { r, note ->
-                runOnUiThread {
-                    asking?.dismiss()
-                    when (r) {
-                        "paired" -> ending(true, "Paired with $note", others(note))
-                        "closed" -> ending(false, "Not paired", note)
-                        else -> result.text = note
-                    }
-                }
+        Bridge.io { e -> e.holdRelease(keys, ms, ::askNumber, ::holdDone) }
+    }
+
+    /** December 2026: Pair was pressed here, with one machine ready: straight to the number (PROTOCOL.md section 6b). */
+    private fun pressedPair() {
+        if (!open || asking?.isShowing == true) return
+        pairOne.visibility = View.GONE
+        result.text = "Pairing…"
+        Bridge.io { e -> e.holdPairOne(::askNumber, ::holdDone) }
+    }
+
+    /** How a try ended, for a key release and for Pair alike (pressed here or on the other machine). */
+    private fun holdDone(r: String, note: String) {
+        runOnUiThread {
+            asking?.dismiss()
+            when (r) {
+                "paired" -> ending(true, "Paired with $note", others(note))
+                "closed" -> ending(false, "Not paired", note)
+                else -> result.text = note
             }
         }
     }
@@ -793,6 +811,9 @@ class PairActivity : Activity(), Bridge.Listener {
         if (open && e.holdIdle()) { finish(); return }       // left open with nothing pressed
         radar.items = e.radar(true)
         val n = e.holdReady().size
+        // December 2026: Pair shows only while exactly one machine is ready and no number is being asked
+        val one = if (open) e.holdOne() else null
+        pairOne.visibility = if (one != null && asking?.isShowing != true) View.VISIBLE else View.GONE
         // Bluetooth's state on its own line, only when it matters (tap: Android's Bluetooth settings)
         val bt = Bridge.ble?.note?.takeIf { it != "On" && it != "Starting" }
         btNote.text = if (bt != null && n == 0) "Bluetooth: ${bt.trimEnd('.')}. Your network still works; tap to open Bluetooth settings." else ""
@@ -800,8 +821,9 @@ class PairActivity : Activity(), Bridge.Listener {
         status.text = when {
             !open || e.hold == null -> "Opening…"
             n == 0 -> "Press Pair on the other machine and put it next to this phone. Waiting for it…"
+            one != null -> "1 other machine is ready. Press Pair, here or there. Then check that both show the same number."
             else -> (if (n == 1) "1 other machine is ready." else "$n other machines are ready. Only the one you press together with counts.") +
-                " Press the same number here and on the other machine at the same moment, one finger on each. Hold a second or two, then let go of both together. On a computer, use the top row of numbers, not the keypad at the side."
+                " With one other machine ready, press Pair on either one. With several, press the same number key on both at the same moment, hold a second or two, and let go of both together. Then check that both show the same number. On a computer, use the top row of numbers, not the keypad at the side."
         }
         val inv = e.inviteOpen()
         if (inv != null) {

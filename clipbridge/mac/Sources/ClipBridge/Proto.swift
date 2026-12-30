@@ -367,11 +367,11 @@ func checkEntry(_ e: [String: Any], signed: Data) throws -> [String: Any] {
             "added": intv(e["added"])]
 }
 
-final class PairingJoiner {
+class PairingJoiner {            // December 2026: no longer final, for OneJoiner below
     let pipe: Pipe, ikey: Data, me: [String: Any], sign: C.Key
     var sas = ""
     var peer: [String: Any] = [:]
-    private var kV = Data()
+    fileprivate var kV = Data()
 
     init(_ pipe: Pipe, _ ikey: Data, _ me: [String: Any], _ sign: C.Key) {
         self.pipe = pipe; self.ikey = ikey; self.me = me; self.sign = sign
@@ -406,11 +406,11 @@ final class PairingJoiner {
     }
 }
 
-final class PairingInviter {
+class PairingInviter {           // December 2026: no longer final, for OneInviter below
     let pipe: Pipe, ikey: Data, me: [String: Any], sign: C.Key
     var sas = ""
     var peer: [String: Any] = [:]
-    private var kV = Data()
+    fileprivate var kV = Data()
 
     init(_ pipe: Pipe, _ ikey: Data, _ me: [String: Any], _ sign: C.Key) {
         self.pipe = pipe; self.ikey = ikey; self.me = me; self.sign = sign
@@ -447,4 +447,110 @@ final class PairingInviter {
     }
 
     func decline() { try? pipe.send(Data([0x26])) }
+}
+
+// December 2026 (section 6b): pairing when only one machine is ready.
+// No key is pressed, so there is no invite key: anyone on the network can take part. The 6-digit number alone has to
+// prove the machine, and for that everything it is made from, both signing keys included, is fixed BEFORE the joiner
+// opens its commitment. A machine in the middle then has one blind guess in a million per attempt.
+
+func oneCommit(_ ePub: Data, _ n: Data, _ signPub: Data) -> Data {
+    C.sha256(Data("CB1 one commit".utf8) + ePub + n + signPub)
+}
+
+func oneTh(_ sidJ: Data, _ sidV: Data, _ commit: Data, _ eV: Data, _ nV: Data, _ spV: Data, _ eJ: Data, _ nJ: Data, _ spJ: Data) -> Data {
+    C.sha256(Data("CB1 pairing one".utf8) + sidJ + sidV + commit + eV + nV + spV + eJ + nJ + spJ)
+}
+
+/// Joiner side of section 6b. start(), show the number, then finish() (as in section 6) which blocks until the
+/// inviter approves.
+final class OneJoiner: PairingJoiner {
+    let sidJ: Data, sidV: Data
+    private var kJ = Data()
+
+    init(_ pipe: Pipe, sidJ: Data, sidV: Data, _ me: [String: Any], _ sign: C.Key) {
+        self.sidJ = sidJ; self.sidV = sidV
+        super.init(pipe, Data(), me, sign)
+    }
+
+    override func start() throws -> String {
+        let e = C.Key(), n = C.random(16)
+        guard let spJ = C.unb64(strv(me["sign_pub"])) else { throw ProtoError("bad identity") }
+        let commit = oneCommit(e.pub, n, spJ)
+        try pipe.send(Data([0x4c]) + commit)
+        let r = try expect(pipe, 0x4d, 65 + 16 + 65)
+        let eV = r.subdata(in: 0..<65), nV = r.subdata(in: 65..<81), spV = r.subdata(in: 81..<146)
+        try pipe.send(Data([0x4e]) + e.pub + n + spJ)
+        let th = oneTh(sidJ, sidV, commit, eV, nV, spV, e.pub, n, spJ)
+        let k = C.hkdf(try e.dh(eV), salt: Data(count: 32), info: th, 64)
+        kJ = k.subdata(in: 0..<32)
+        kV = k.subdata(in: 32..<64)
+        var mine = me
+        mine["sig"] = C.b64(sign.sign(Data("CB1 one J".utf8) + th))
+        try pipe.send(Data([0x24]) + C.seal(kJ, 0, jsonData(mine)))
+        let p = try jsonDict(try C.open(kV, 0, try expect(pipe, 0x24)))
+        let entry = try checkEntry(p, signed: Data("CB1 one V".utf8) + th)
+        // the entry must be signed by the key shown in 4D, before this side's nonce was known
+        guard let shown = C.unb64(strv(entry["sign_pub"])), shown == spV else { throw ProtoError("not the identity it showed first") }
+        peer = entry
+        sas = C.sas(th, spJ, spV)
+        return sas
+    }
+
+    /// As in section 6, but "received" is sealed with this side's key: only the joiner itself can say it. A 27 that
+    /// can't be sent makes the join fail.
+    override func finish(timeout: TimeInterval = 180) throws -> [String: Any] {
+        let f = Data(try pipe.recv(timeout))
+        guard f.first == 0x25 else { throw ProtoError("declined") }
+        let bundle = try jsonDict(try C.open(kV, 1, Data(f.dropFirst())))
+        try pipe.send(Data([0x27]) + C.seal(kJ, 1, Data()))
+        return bundle
+    }
+}
+
+/// Inviter side of section 6b. start(), show the number and the peer, then approve(bundle) or decline() as in section 6.
+final class OneInviter: PairingInviter {
+    let sidJ: Data, sidV: Data
+    private var kJ = Data()
+
+    init(_ pipe: Pipe, sidJ: Data, sidV: Data, _ me: [String: Any], _ sign: C.Key) {
+        self.sidJ = sidJ; self.sidV = sidV
+        super.init(pipe, Data(), me, sign)
+    }
+
+    override func start() throws -> String {
+        let commit = try expect(pipe, 0x4c, 32)
+        let e = C.Key(), n = C.random(16)
+        guard let spV = C.unb64(strv(me["sign_pub"])) else { throw ProtoError("bad identity") }
+        try pipe.send(Data([0x4d]) + e.pub + n + spV)
+        let r = try expect(pipe, 0x4e, 65 + 16 + 65)
+        let eJ = r.subdata(in: 0..<65), nJ = r.subdata(in: 65..<81), spJ = r.subdata(in: 81..<146)
+        guard oneCommit(eJ, nJ, spJ) == commit else { throw ProtoError("commit mismatch") }
+        let th = oneTh(sidJ, sidV, commit, e.pub, n, spV, eJ, nJ, spJ)
+        let k = C.hkdf(try e.dh(eJ), salt: Data(count: 32), info: th, 64)
+        kJ = k.subdata(in: 0..<32)
+        kV = k.subdata(in: 32..<64)
+        let p = try jsonDict(try C.open(kJ, 0, try expect(pipe, 0x24)))
+        let entry = try checkEntry(p, signed: Data("CB1 one J".utf8) + th)
+        // the entry must be signed by the key inside the commitment
+        guard let shown = C.unb64(strv(entry["sign_pub"])), shown == spJ else { throw ProtoError("not the identity it committed to") }
+        peer = entry
+        var mine = me
+        mine["sig"] = C.b64(sign.sign(Data("CB1 one V".utf8) + th))
+        try pipe.send(Data([0x24]) + C.seal(kV, 0, jsonData(mine)))
+        sas = C.sas(th, spJ, spV)
+        return sas
+    }
+
+    /// As in section 6, but the joiner's answer must be sealed with its key: a bare 27 from someone on the path
+    /// doesn't count. A timeout or anything else is "not received".
+    @discardableResult
+    override func approve(_ bundle: [String: Any], timeout: TimeInterval = 10) -> Bool {
+        guard kJ.count == 32, let boxed = try? C.seal(kV, 1, jsonData(bundle)) else { return false }
+        try? pipe.send(Data([0x25]) + boxed)
+        guard let a = try? pipe.recv(timeout) else { return false }
+        let f = Data(a)
+        guard f.first == 0x27, let plain = try? C.open(kJ, 1, Data(f.dropFirst())) else { return false }
+        return plain.isEmpty
+    }
 }

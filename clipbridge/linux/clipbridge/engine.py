@@ -1035,6 +1035,8 @@ class Engine:
         ready = self.hold_ready()
         if len(ready) != 1 or not ready[0].get("addr") or h["wrong"].get(ready[0]["sid"], 0) >= H.PEER_TRIES:
             return None
+        if ready[0]["sid"] in h.get("one_off", ()):     # Pair failed with it before a number was shown: the keys only
+            return None
         return ready[0]
 
     def _one_finish(self, h, done, result, why, note=""):
@@ -1054,17 +1056,35 @@ class Engine:
         role = self._hold_role(h, peer["flag"], peer["sid"])
         sids = (h["sid"], peer["sid"]) if role == "J" else (peer["sid"], h["sid"])
         f = att["fit"] = {"pipe": pipe, "role": role, "flag": peer["flag"], "one": sids}
-        try:
+        shown = []                                      # set once this machine's person was shown a number
+        ask = att["ask"]
+
+        def asking(p, sas, respond):
+            # a second machine may have become ready while the exchange ran: then no number is shown
             if len(self.hold_ready()) != 1:
+                shown.append("crowd")
+                return respond(False)
+            shown.append("number")
+            ask(p, sas, respond)
+        att["ask"] = asking if ask is not None else None
+        try:
+            if role is None or len(self.hold_ready()) != 1:
                 raise _Crowd()
             name = self._hold_joined(f, att) if role == "J" else self._hold_admitted(f, att)
-        except _Crowd:
-            pipe.close()
-            return self._one_finish(h, done, "miss", "a second machine became ready", "Another machine is ready too. Press the same number key on both instead.")
         except Exception as e:
             pipe.close()
-            h["wrong"][peer["sid"]] = h["wrong"].get(peer["sid"], 0) + 1
-            h["tries"] -= 1
+            keys = " Press the same number key on both instead."
+            if isinstance(e, _Crowd) or shown == ["crowd"]:
+                return self._one_finish(h, done, "miss", "a second machine became ready", "Another machine is ready too." + keys)
+            with self.lock:
+                h["wrong"][peer["sid"]] = h["wrong"].get(peer["sid"], 0) + 1
+                h["tries"] -= 1
+                h.setdefault("one_off", set()).add(peer["sid"])
+                spent = h["tries"] <= 0
+            if "number" not in shown and not spent:
+                # nothing was shown here, so nothing was refused by a person: the screen stays open (anyone on the
+                # network can make a call fail), and Pair is off for that machine
+                return self._one_finish(h, done, "miss", "Pair failed before a number: " + str(e), "Pair didn't work." + keys)
             return self._one_finish(h, done, "closed", str(e), "Not paired: the numbers were not confirmed on both machines. "
                                                                 "Open the pairing screen again to start over.")
         self._one_finish(h, done, "paired", name)
@@ -1074,14 +1094,16 @@ class Engine:
         h = self.hold
         if h is None:
             return done("refused", "The pairing screen is closed.")
-        if h["busy"]:
-            return
-        peer = self.hold_one()
+        with self.lock:                                 # one try at a time: checked and taken together
+            if h["busy"]:
+                return
+            peer = self.hold_one()
+            if peer is not None:
+                att = {"ask": ask, "done": done, "open": False, "out": {}, "fits": [], "one": peer["sid"], "calling": True, "taken": False}
+                h["attempt"], h["busy"] = att, True
+                h["used"] = time.monotonic()
         if peer is None:
             return done("refused", "Press the same number key on both machines instead.")
-        h["used"] = time.monotonic()
-        att = {"ask": ask, "done": done, "open": False, "out": {}, "fits": [], "one": peer["sid"], "calling": True, "taken": False}
-        h["attempt"], h["busy"] = att, True
         self._invite_changed()
         threading.Thread(target=self._one_call, args=(h, att, peer, done), daemon=True).start()
 
@@ -1130,29 +1152,31 @@ class Engine:
         h = self.hold
         peer = None
         try:
-            if len(first) != 16:
-                raise P.ProtoError("bad Pair call")
+            if len(first) != 16 or getattr(pipe, "kind", "network") != "network":
+                raise P.ProtoError("bad Pair call")         # 16 bytes, and over the network only
             flag, sid, me = first[1], first[2:9], first[9:16]
-            if h is None or me != h["sid"] or self._hold_role(h, flag, sid) is None or h["wrong"].get(sid, 0) >= H.PEER_TRIES:
+            if h is None or me != h["sid"] or self._hold_role(h, flag, sid) is None or h["wrong"].get(sid, 0) >= H.PEER_TRIES \
+                    or sid in h.get("one_off", ()):
                 raise P.ProtoError("not for this pairing screen")
             ready = self.hold_ready()
-            if len(ready) != 1 or ready[0]["sid"] != sid:
+            if len(ready) != 1 or ready[0]["sid"] != sid or ready[0]["flag"] != flag:
                 raise P.ProtoError("not the only machine seen here")
             peer = ready[0]
-            att = h.get("attempt")
-            if h["busy"]:
-                # Pair was pressed on both at the same moment: the larger screen id's call goes ahead
-                if not (att and att.get("one") == sid and att.get("calling") and h["sid"] < sid):
-                    raise P.ProtoError("busy")
-                att["taken"] = True
-                done, ask = att.get("done"), att["ask"]
-            else:
-                if not h.get("listen"):
-                    raise P.ProtoError("this screen can't show a number unasked")
-                done, ask = h["listen"]
-            att = {"ask": ask, "open": False, "out": {}, "fits": [], "one": sid, "calling": False, "taken": False}
-            h["attempt"], h["busy"] = att, True
-            h["used"] = time.monotonic()
+            with self.lock:                             # one try at a time: checked and taken together
+                att = h.get("attempt")
+                if h["busy"]:
+                    # Pair was pressed on both at the same moment: the larger screen id's call goes ahead
+                    if not (att and att.get("one") == sid and att.get("calling") and not att.get("taken") and h["sid"] < sid):
+                        raise P.ProtoError("busy")
+                    att["taken"] = True
+                    done, ask = att.get("done"), att["ask"]
+                else:
+                    if not h.get("listen"):
+                        raise P.ProtoError("this screen can't show a number unasked")
+                    done, ask = h["listen"]
+                att = {"ask": ask, "open": False, "out": {}, "fits": [], "one": sid, "calling": False, "taken": False}
+                h["attempt"], h["busy"] = att, True
+                h["used"] = time.monotonic()
         except Exception:
             try:
                 pipe.send(b"\x44")

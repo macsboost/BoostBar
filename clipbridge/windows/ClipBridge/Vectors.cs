@@ -66,6 +66,17 @@ namespace ClipBridge
             Eq("pair kJ", C.Hex(C.Sub(pk, 0, 32)), p.Str("kJ"));
             Eq("pair kV", C.Hex(C.Sub(pk, 32, 32)), p.Str("kV"));
             Eq("pair sas", C.Sas(pth, sA.Pub, sB.Pub), p.Str("sas"));
+            // December 2026 (section 6b): Pair with one machine ready
+            var po = v.Dict("pair_one");
+            var oc = Handshake.OneCommit(eI.Pub, nI, sA.Pub);
+            Eq("pair one commit", C.Hex(oc), po.Str("commit"));
+            var oth = Handshake.OneTh(H(po.Str("sidJ")), H(po.Str("sidV")), oc, eR.Pub, nR, sB.Pub, eI.Pub, nI, sA.Pub);
+            Eq("pair one th", C.Hex(oth), po.Str("th"));
+            var okm = C.Hkdf(shared, new byte[32], oth, 64);
+            Eq("pair one kJ", C.Hex(C.Sub(okm, 0, 32)), po.Str("kJ"));
+            Eq("pair one kV", C.Hex(C.Sub(okm, 32, 32)), po.Str("kV"));
+            Eq("pair one sas", C.Sas(oth, sA.Pub, sB.Pub), po.Str("sas"));
+            Eq("pair one signed", C.Hex(C.Cat(C.U("CB1 one J"), oth)) + C.Hex(C.Cat(C.U("CB1 one V"), oth)), po.Str("signed_J") + po.Str("signed_V"));
             var sl = v.Dict("sealed");
             Eq("seal_to", Try(() => C.SealTo(aA, idA, aB.Pub, idB, H(sl.Str("plain")), eS)), sl.Str("boxed"));
             Eq("open_from", Try(() => C.OpenFrom(aB, idB, aA.Pub, idA, H(sl.Str("boxed")))), sl.Str("plain"));
@@ -153,6 +164,166 @@ namespace ClipBridge
             Check("the same key", ok.Item1, "paired paired");
             if (ok.Item2.Length != 6 || ok.Item2 != ok.Item3) bad.Add("one key: the numbers differ");
             if (p.Members().Count != 1 || q.Members().Count != 1) bad.Add("one key: not in one group");
+        }
+
+        /// December 2026 (PROTOCOL.md section 6b): Pair with one machine ready, between two fresh engines on ::1. A "no" on
+        /// either machine lets nobody in and closes both pairing screens; two yeses to the same number pair them.
+        static void PairOne(Engine p, Engine q, List<string> bad)
+        {
+            var lp = new Lan(p, loopbackOnly: true, ipv4: false); var lq = new Lan(q, loopbackOnly: true, ipv4: false);
+            Tuple<string, string, string> Press(bool yesP, bool yesQ)
+            {
+                var l = new object(); string rp = "", rq = "", np = "", nq = "";
+                if (p.HoldOpen == null) p.OpenHold();
+                if (q.HoldOpen == null) q.OpenHold();
+                Action<string, string> doneP = (r, n) => { lock (l) rp = r; }, doneQ = (r, n) => { lock (l) rq = r; };
+                Action<D, string, Action<bool>> askP = (who, n, answer) => { lock (l) np = n; answer(yesP); }, askQ = (who, n, answer) => { lock (l) nq = n; answer(yesQ); };
+                p.HoldListen(doneP, askP); q.HoldListen(doneQ, askQ);
+                p.HoldSeen(0, q.HoldOpen.Sid, "::1", lq.TcpPort); q.HoldSeen(0, p.HoldOpen.Sid, "::1", lp.TcpPort);
+                if (p.HoldOne() == null || q.HoldOne() == null) bad.Add("pair: the one ready machine isn't offered");
+                p.HoldPairOne(doneP, askP);                      // one press, on one machine
+                var end = DateTime.UtcNow.AddSeconds(20);
+                while (DateTime.UtcNow < end) { lock (l) if (rp != "" && rq != "") break; Thread.Sleep(20); }
+                lock (l) return Tuple.Create(rp + " " + rq, np, nq);
+            }
+            void Check(string what, string got, string want) { if (got != want) bad.Add("pair, " + what + ": " + got); }
+            // A stranger calls q's pairing screen with p's screen id, is answered, and hangs up: no number, the screen stays
+            // open with one try fewer, Pair is off for that machine, and it isn't answered again.
+            try
+            {
+                p.OpenHold(); q.OpenHold();
+                var sl = new object(); string sr = "", sn = "";
+                q.HoldListen((r, n) => { lock (sl) sr = r; }, (who, n, answer) => { lock (sl) sn = n; answer(true); });
+                q.HoldSeen(0, p.HoldOpen.Sid, "::1", lp.TcpPort);
+                var hq = q.HoldOpen;
+                var call = C.Cat(new byte[] { 0x4a, 0 }, p.HoldOpen.Sid, hq.Sid);
+                var stranger = lp.Dial("::1", lq.TcpPort);
+                if (stranger == null) bad.Add("pair, stranger: no connection");
+                else
+                {
+                    stranger.Send(call);
+                    var said = stranger.Recv(5);
+                    stranger.Close();
+                    if (said.Length != 1 || said[0] != 0x4b) bad.Add("pair, stranger: not answered");
+                    var until = DateTime.UtcNow.AddSeconds(20);
+                    while (DateTime.UtcNow < until) { lock (sl) if (sr != "") break; Thread.Sleep(20); }
+                    lock (sl) if (sr != "miss" || sn != "") bad.Add("pair, stranger hangs up: " + sr + " " + sn);
+                    if (q.HoldOpen != hq || hq.Tries != Hold.Tries - 1) bad.Add("pair, stranger: the screen closed, or the try wasn't counted");
+                    q.HoldSeen(0, p.HoldOpen.Sid, "::1", lp.TcpPort);
+                    if (q.HoldReady().Count != 1 || q.HoldOne() != null) bad.Add("pair, stranger: Pair is still offered");
+                    var again = lp.Dial("::1", lq.TcpPort);
+                    if (again == null) bad.Add("pair, stranger: no second connection");
+                    else
+                    {
+                        again.Send(call);
+                        var said2 = again.Recv(5);
+                        again.Close();
+                        if (said2.Length != 1 || said2[0] != 0x44) bad.Add("pair, stranger: answered a second time");
+                    }
+                }
+            }
+            catch (Exception ex) { bad.Add("pair, stranger: " + ex.Message); }
+            p.CloseHold(); q.CloseHold();
+            Check("no here", Press(false, true).Item1, "closed closed");
+            if (p.HoldOpen != null || q.HoldOpen != null) bad.Add("pair: a pairing screen stayed open after a no");
+            Check("no there", Press(true, false).Item1, "closed closed");
+            if (p.Members().Count != 0 || q.Members().Count != 0) bad.Add("pair: someone got in after a no");
+            var ok = Press(true, true);
+            Check("both say yes", ok.Item1, "paired paired");
+            if (ok.Item2.Length != 6 || ok.Item2 != ok.Item3) bad.Add("pair: the numbers differ");
+            if (p.Members().Count != 1 || q.Members().Count != 1 || p.Group == null || q.Group == null || p.Group.Str("id") != q.Group.Str("id")) bad.Add("pair: not in one group");
+            p.CloseHold(); q.CloseHold();
+        }
+
+        /// December 2026: the exchange of section 6b by itself, over an in-memory pipe. Both ends get the same number, and an
+        /// end that signs with another identity than the one it showed first (4D) or committed to (4E) is refused.
+        static void OneExchange(List<string> bad, string tmp)
+        {
+            Tuple<QueuePipe, QueuePipe> Wire()
+            {
+                QueuePipe x = null, y = null;
+                x = new QueuePipe("network", f => y.Feed(f)); y = new QueuePipe("network", f => x.Feed(f));
+                return Tuple.Create(x, y);
+            }
+            var sj = new Store(Path.Combine(tmp, "one-j"), "one-j", "windows"); var sv = new Store(Path.Combine(tmp, "one-v"), "one-v", "windows");
+            var other = new Store(Path.Combine(tmp, "one-other"), "one-other", "windows");
+            byte[] sidJ = C.Random(7), sidV = C.Random(7);
+            var w = Wire(); string numV = "", errV = "", numJ = "", errJ = "";
+            var over = new ManualResetEventSlim();
+            var hv = new OneInviter(w.Item2, sidJ, sidV, sv.Me, sv.Sign); var hj = new OneJoiner(w.Item1, sidJ, sidV, sj.Me, sj.Sign);
+            T.Spawn(() =>
+            {
+                try { numV = hv.Start(); }
+                catch (Exception ex) { errV = ex.Message; w.Item2.Close(); }
+                over.Set();
+            });
+            try { numJ = hj.Start(); }
+            catch (Exception ex) { errJ = ex.Message; w.Item1.Close(); }
+            over.Wait(TimeSpan.FromSeconds(20));
+            if (errJ != "" || errV != "" || numJ.Length != 6 || numJ != numV) bad.Add("pair exchange: " + numJ + " " + numV + " " + errJ + " " + errV);
+            if (errJ == "" && errV == "")
+            {
+                // "received" (27) is sealed with the joiner's key: a bare 27 from someone on the path doesn't count
+                var bundle = new D { ["group_id"] = "g", ["secret"] = "s", ["members"] = new List<object>(), ["removed"] = new D() };
+                w.Item2.Feed(new byte[] { 0x27 });
+                if (hv.Approve(bundle, 1)) bad.Add("pair exchange: a bare 27 counted as received");
+                bool real = false; var approved = new ManualResetEventSlim();
+                T.Spawn(() => { real = hv.Approve(bundle, 3); approved.Set(); });
+                try
+                {
+                    var before = w.Item1.Recv(3);                 // the first bundle
+                    if (before.Length < 1 || before[0] != 0x25) bad.Add("pair exchange: no bundle");
+                    if (hj.Finish(3).Str("group_id") != "g") bad.Add("pair exchange: the bundle");      // reads the second, answers sealed
+                }
+                catch (Exception ex) { bad.Add("pair exchange: finish: " + ex.Message); }
+                approved.Wait(TimeSpan.FromSeconds(5));
+                if (!real) bad.Add("pair exchange: the sealed 27 didn't count");
+            }
+            if (C.Eq(Handshake.OneTh(sidJ, sidV, new byte[32], new byte[65], new byte[16], new byte[65], new byte[65], new byte[16], new byte[65]),
+                     Handshake.OneTh(sidV, sidJ, new byte[32], new byte[65], new byte[16], new byte[65], new byte[65], new byte[16], new byte[65])))
+                bad.Add("pair exchange: the screen ids are not part of the number");
+            // V shows one signing key in 4D, then sends the (well signed) entry of another identity: J must refuse it
+            var wv = Wire(); string jSaid = "";
+            T.Spawn(() =>
+            {
+                try
+                {
+                    var commit = Handshake.Expect(wv.Item2, 0x4c, 32);
+                    var eph = new Key(); var nonce = C.Random(16);
+                    wv.Item2.Send(C.Cat(new byte[] { 0x4d }, eph.Pub, nonce, sv.Sign.Pub));
+                    var r = Handshake.Expect(wv.Item2, 0x4e, 65 + 16 + 65);
+                    byte[] eJ = C.Sub(r, 0, 65), nJ = C.Sub(r, 65, 16), spJ = C.Sub(r, 81, 65);
+                    var th = Handshake.OneTh(sidJ, sidV, commit, eph.Pub, nonce, sv.Sign.Pub, eJ, nJ, spJ);
+                    var k = C.Hkdf(eph.Dh(eJ), new byte[32], th, 64);
+                    Handshake.Expect(wv.Item2, 0x24);
+                    var mine = new D(other.Me) { ["sig"] = C.B64(other.Sign.Sign(C.Cat(C.U("CB1 one V"), th))) };
+                    wv.Item2.Send(C.Cat(new byte[] { 0x24 }, C.Seal(C.Sub(k, 32, 32), 0, J.Bytes(mine))));
+                }
+                catch { wv.Item2.Close(); }
+            });
+            try { new OneJoiner(wv.Item1, sidJ, sidV, sj.Me, sj.Sign).Start(); jSaid = "accepted"; } catch (Exception ex) { jSaid = ex.Message; }
+            if (jSaid != "not the identity it showed first") bad.Add("pair exchange: another identity than the one in 4D: " + jSaid);
+            // J commits to one signing key, then sends the (well signed) entry of another identity: V must refuse it
+            var wj = Wire(); string vSaid = "";
+            T.Spawn(() =>
+            {
+                try
+                {
+                    var eph = new Key(); var nonce = C.Random(16);
+                    var commit = Handshake.OneCommit(eph.Pub, nonce, sj.Sign.Pub);
+                    wj.Item1.Send(C.Cat(new byte[] { 0x4c }, commit));
+                    var r = Handshake.Expect(wj.Item1, 0x4d, 65 + 16 + 65);
+                    byte[] eV = C.Sub(r, 0, 65), nV = C.Sub(r, 65, 16), spV = C.Sub(r, 81, 65);
+                    wj.Item1.Send(C.Cat(new byte[] { 0x4e }, eph.Pub, nonce, sj.Sign.Pub));
+                    var th = Handshake.OneTh(sidJ, sidV, commit, eV, nV, spV, eph.Pub, nonce, sj.Sign.Pub);
+                    var k = C.Hkdf(eph.Dh(eV), new byte[32], th, 64);
+                    var mine = new D(other.Me) { ["sig"] = C.B64(other.Sign.Sign(C.Cat(C.U("CB1 one J"), th))) };
+                    wj.Item1.Send(C.Cat(new byte[] { 0x24 }, C.Seal(C.Sub(k, 0, 32), 0, J.Bytes(mine))));
+                }
+                catch { wj.Item1.Close(); }
+            });
+            try { new OneInviter(wj.Item2, sidJ, sidV, sv.Me, sv.Sign).Start(); vSaid = "accepted"; } catch (Exception ex) { vSaid = ex.Message; }
+            if (vSaid != "not the identity it committed to") bad.Add("pair exchange: another identity than the one in 4E: " + vSaid);
         }
 
         /// Two engines in one process over in-memory pipes: pair, copy both ways, refuse an outsider.
@@ -293,7 +464,11 @@ namespace ClipBridge
                     }
                 }
                 else bad.Add("IPv6: this machine has none");
-                OneKey(Make("one-p").Item1, Make("one-q").Item1, bad);
+                Engine keyP = Make("one-p").Item1, keyQ = Make("one-q").Item1;
+                OneKey(keyP, keyQ, bad);
+                keyP.CloseHold(); keyQ.CloseHold();               // whatever happened: they must not look ready to the next step
+                OneExchange(bad, tmp);
+                PairOne(Make("pair-p").Item1, Make("pair-q").Item1, bad);
             }
             catch (Exception e) { bad.Add("exception: " + e.Message); }
             try { Directory.Delete(tmp, true); } catch { }

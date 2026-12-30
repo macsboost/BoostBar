@@ -240,13 +240,24 @@ extension Transport { func dial(_ ip: String, _ port: UInt16) -> Pipe? { nil } }
 final class HoldState {
     struct Peer { var ip: String?; var port: UInt16; let flag: UInt8; let sid: Data; var at: TimeInterval; var ble: Bool; var rssi: Double? }
     /// A machine that pressed with us and whose key and hold match ours: its connection, ready for the numbers.
-    struct Fit { let pipe: Pipe, ikey: Data, role: String, flag: UInt8, send: Data, recv: Data, old: Bool }
+    struct Fit {
+        let pipe: Pipe, ikey: Data, role: String, flag: UInt8, send: Data, recv: Data, old: Bool
+        var one: (Data, Data)? = nil            // December 2026 (section 6b): the screen ids (joiner's, inviter's); no invite key
+    }
     final class Attempt {
-        let cands: [Data], down: TimeInterval, up: TimeInterval, ask: Engine.AskNumber?
+        let cands: [Data], down: TimeInterval, up: TimeInterval
+        var ask: Engine.AskNumber?                        // (var since December 2026: Pair wraps it, section 6b)
         let cond = NSCondition()                          // guards the four below
         var open = true, out: [Data: String] = [:], fits: [Fit] = [], fit: Fit?
         var wait = Hold.laterSecs, near: Data?
         init(_ c: [Data], ms: Int, ask: Engine.AskNumber?) { cands = c; up = HoldState.clock(); down = up - Double(ms) / 1000; self.ask = ask }
+        // December 2026 (section 6b): Pair with one machine ready. No key: never open to the calls of a key press.
+        var one: Data?, calling = false, taken = false
+        var done: ((String, String) -> Void)?
+        init(one sid: Data, calling: Bool, ask: Engine.AskNumber?, done: ((String, String) -> Void)?) {
+            cands = []; up = HoldState.clock(); down = up; self.ask = ask
+            open = false; one = sid; self.calling = calling; self.done = done
+        }
         var isOpen: Bool { cond.lock(); defer { cond.unlock() }; return open }
     }
     static func clock() -> TimeInterval { ProcessInfo.processInfo.systemUptime }
@@ -258,6 +269,10 @@ final class HoldState {
     var busy = false
     var pair: String?, role: String?
     var codes: [Data: TimeInterval] = [:]       // machines on the network showing an invite code, for the radar
+    /// December 2026: how the pairing screen shows a number when the other machine's person presses Pair.
+    var listen: (done: (String, String) -> Void, ask: Engine.AskNumber)?
+    /// December 2026: machines Pair failed with before a number was shown: the keys only, from then on.
+    var oneOff: Set<Data> = []
 }
 
 /// 0.4.21: one machine on the radar. kind: "member" (dim on the pairing screen), "ready" (another pairing screen),
@@ -1369,7 +1384,7 @@ final class Engine {
     }
 
     private func holdJoined(_ f: HoldState.Fit, _ att: HoldState.Attempt) throws -> String {
-        guard joinWithPipe(f.pipe, ikey: f.ikey, onSas: { _, _ in }, confirm: { sas, who in self.askNumber(att.ask, who, sas) }) else {
+        guard joinWithPipe(f.pipe, ikey: f.ikey, onSas: { _, _ in }, confirm: { sas, who in self.askNumber(att.ask, who, sas) }, one: f.one) else {
             throw ProtoError("joining failed")
         }
         let names = members().map { strv($0["name"]) }.filter { !$0.isEmpty }
@@ -1378,7 +1393,12 @@ final class Engine {
 
     private func holdAdmitted(_ f: HoldState.Fit, _ att: HoldState.Attempt) throws -> String {
         if group == nil { createGroup() }
-        let hs = PairingInviter(f.pipe, f.ikey, me, store.sign)
+        let hs: PairingInviter
+        if let one = f.one {                    // December 2026 (section 6b)
+            hs = OneInviter(f.pipe, sidJ: one.0, sidV: one.1, me, store.sign)
+        } else {
+            hs = PairingInviter(f.pipe, f.ikey, me, store.sign)
+        }
         _ = try hs.start()
         guard askNumber(att.ask, hs.peer, hs.sas) else {
             hs.decline()
@@ -1391,6 +1411,184 @@ final class Engine {
         f.pipe.close()
         let name = strv(hs.peer["name"])
         return name.isEmpty ? "the other machine" : name
+    }
+
+    // MARK: December 2026 (section 6b): only one machine is ready: Pair, then the number
+    // With exactly one other machine on its pairing screen, and that on both screens, the person presses Pair on
+    // either one. Both show the 6-digit number at once and both people must say it matches; the key press, which
+    // only ever served to pick the right machine out of several, is skipped. Over the network only: a machine seen
+    // by Bluetooth alone keeps the keys.
+
+    /// The pairing screen says how it shows a number when the OTHER machine's person presses Pair: `ask` and `done` as
+    /// for holdRelease. Without this, Pair from the other machine is refused and its page shows the keys.
+    func holdListen(ask: @escaping AskNumber, done: @escaping (String, String) -> Void) {
+        hold?.listen = (done: done, ask: ask)
+    }
+
+    /// The one machine Pair would pair with, or nil: exactly one other machine is ready, it was seen on the network,
+    /// and nothing is being tried.
+    func holdOne() -> HoldState.Peer? {
+        guard let h = hold, !h.busy else { return nil }
+        let ready = holdReady()
+        guard ready.count == 1, ready[0].ip != nil else { return nil }
+        // (off as well for a machine Pair failed with before a number was shown: the keys only)
+        lock.lock(); let ignored = h.wrong[ready[0].sid, default: 0] >= Hold.peerTries || h.oneOff.contains(ready[0].sid); lock.unlock()
+        return ignored ? nil : ready[0]
+    }
+
+    private func oneFinish(_ h: HoldState, _ done: ((String, String) -> Void)?, _ result: String, _ why: String, _ note: String? = nil) {
+        h.busy = false; h.attempt = nil
+        h.pair = nil; h.role = nil
+        h.used = HoldState.clock()
+        inviteDidChange()
+        if result != "paired" { log(["what": "hold pairing", "note": why]) }
+        if (result == "paired" || result == "closed") && hold === h { closeHold() }
+        done?(result, note ?? why)
+    }
+
+    /// A second machine became ready while Pair was under way.
+    private struct Crowd: Error {}
+
+    /// Both sides, once Pair was asked and answered: the number, both people, and the group.
+    private func onePair(_ h: HoldState, _ att: HoldState.Attempt, _ pipe: Pipe, _ peer: HoldState.Peer, _ done: ((String, String) -> Void)?) {
+        let role = holdRole(h, peer.flag, peer.sid)
+        let sids = role == "J" ? (h.sid, peer.sid) : (peer.sid, h.sid)
+        let f = HoldState.Fit(pipe: pipe, ikey: Data(), role: role ?? "", flag: peer.flag, send: Data(), recv: Data(), old: false, one: sids)
+        att.fit = f
+        final class Shown { let l = NSLock(); var number = false, crowd = false }     // what this machine's person was shown
+        let shown = Shown()
+        if let ask = att.ask {
+            att.ask = { [weak self] p, sas, respond in
+                // a second machine may have become ready while the exchange ran: then no number is shown
+                guard let self, self.holdReady().count == 1 else {
+                    shown.l.lock(); shown.crowd = true; shown.l.unlock()
+                    return respond(false)
+                }
+                shown.l.lock(); shown.number = true; shown.l.unlock()
+                ask(p, sas, respond)
+            }
+        }
+        do {
+            guard role != nil, holdReady().count == 1 else { throw Crowd() }
+            let name = try (role == "J" ? holdJoined(f, att) : holdAdmitted(f, att))
+            oneFinish(h, done, "paired", name)
+        } catch {
+            pipe.close()
+            let keys = " Press the same number key on both instead."
+            shown.l.lock(); let number = shown.number, crowd = shown.crowd; shown.l.unlock()
+            if error is Crowd || (crowd && !number) {
+                return oneFinish(h, done, "miss", "a second machine became ready", "Another machine is ready too." + keys)
+            }
+            lock.lock()
+            h.wrong[peer.sid, default: 0] += 1; h.tries -= 1
+            h.oneOff.insert(peer.sid)
+            let spent = h.tries <= 0
+            lock.unlock()
+            if !number && !spent {
+                // nothing was shown here, so nothing was refused by a person: the screen stays open (anyone on the
+                // network can make a call fail), and Pair is off for that machine
+                return oneFinish(h, done, "miss", "Pair failed before a number: \(error)", "Pair didn't work." + keys)
+            }
+            oneFinish(h, done, "closed", "\(error)", "Not paired: the numbers were not confirmed on both machines. Open the pairing screen again to start over.")
+        }
+    }
+
+    /// Pair was pressed here. `done(result, note)` and `ask` as for holdRelease.
+    func holdPairOne(ask: @escaping AskNumber, done: @escaping (String, String) -> Void) {
+        guard let h = hold else { return done("refused", "The pairing screen is closed.") }
+        lock.lock()                                         // one try at a time: checked and taken together
+        if h.busy { lock.unlock(); return }
+        guard let peer = holdOne() else {
+            lock.unlock()
+            return done("refused", "Press the same number key on both machines instead.")
+        }
+        let att = HoldState.Attempt(one: peer.sid, calling: true, ask: ask, done: done)
+        h.attempt = att; h.busy = true
+        h.used = HoldState.clock()
+        lock.unlock()
+        inviteDidChange()
+        spawn { self.oneCall(h, att, peer, done) }
+    }
+
+    private func oneCall(_ h: HoldState, _ att: HoldState.Attempt, _ peer: HoldState.Peer, _ done: @escaping (String, String) -> Void) {
+        let keys = "The other machine didn't answer Pair. Press the same number key on both instead."
+        var found: Pipe?
+        var end = HoldState.clock() + Hold.waitSecs
+        while found == nil && HoldState.clock() < end && !att.taken {
+            if let ip = peer.ip {
+                for t in transports {
+                    if let p = t.dial(ip, peer.port) { found = p; break }
+                }
+            }
+            if found == nil { Thread.sleep(forTimeInterval: 0.3) }
+        }
+        if att.taken {                                      // the other person pressed Pair too, and theirs goes ahead
+            found?.close()
+            return
+        }
+        guard let pipe = found else { return oneFinish(h, done, "miss", "could not connect for Pair", keys) }
+        var r = Data()                                      // stays empty when closed without a word: a version that doesn't know Pair
+        if (try? pipe.send(Data([0x4a, holdFlag()]) + h.sid + peer.sid)) != nil, let a = try? pipe.recv(5) { r = Data(a) }
+        if r != Data([0x4b]) {
+            pipe.close()
+            // Pair may have been pressed on both at the same moment: then the larger screen id's call goes ahead, and
+            // it reaches this machine within a moment of refusing ours
+            end = HoldState.clock() + 2.0
+            while h.sid.lexicographicallyPrecedes(peer.sid) && !att.taken && HoldState.clock() < end {
+                Thread.sleep(forTimeInterval: 0.02)
+            }
+            att.calling = false
+            if att.taken { return }
+            return oneFinish(h, done, "miss", "Pair was not answered", keys)
+        }
+        att.calling = false
+        if att.taken {                                      // (their call was taken while ours was being answered)
+            pipe.close()
+            return
+        }
+        onePair(h, att, pipe, peer, done)
+    }
+
+    /// A pipe whose first frame is 0x4a: the other machine's person pressed Pair, and says this is the only machine it
+    /// sees. Answered only when this one sees only that machine too.
+    func handleOneCall(_ pipe: Pipe, _ firstIn: Data) {
+        let first = Data(firstIn)
+        func no() { try? pipe.send(Data([0x44])); pipe.close() }
+        guard first.count == 16, pipe.kind == "network", let h = hold else { return no() }     // 16 bytes, and over the network only
+        let flag = first[1], sid = first.subdata(in: 2..<9)
+        lock.lock(); let ignored = h.wrong[sid, default: 0] >= Hold.peerTries || h.oneOff.contains(sid); lock.unlock()
+        guard first.subdata(in: 9..<16) == h.sid, holdRole(h, flag, sid) != nil, !ignored else { return no() }
+        let ready = holdReady()
+        // the only machine seen here, and in a group or not as its beacon says
+        guard ready.count == 1, ready[0].sid == sid, ready[0].flag == flag else { return no() }
+        let peer = ready[0]
+        let done: ((String, String) -> Void)?, ask: AskNumber?
+        lock.lock()                                         // one try at a time: checked and taken together
+        if h.busy {
+            // Pair was pressed on both at the same moment: the larger screen id's call goes ahead
+            guard let mine = h.attempt, mine.one == sid, mine.calling, !mine.taken, h.sid.lexicographicallyPrecedes(sid) else {
+                lock.unlock()
+                return no()
+            }
+            mine.taken = true
+            done = mine.done; ask = mine.ask
+        } else {
+            guard let l = h.listen else {                   // this screen can't show a number unasked
+                lock.unlock()
+                return no()
+            }
+            done = l.done; ask = l.ask
+        }
+        let att = HoldState.Attempt(one: sid, calling: false, ask: ask, done: nil)
+        h.attempt = att; h.busy = true
+        h.used = HoldState.clock()
+        lock.unlock()
+        inviteDidChange()
+        guard (try? pipe.send(Data([0x4b]))) != nil else {
+            pipe.close()
+            return oneFinish(h, done, "miss", "the caller went away")
+        }
+        onePair(h, att, pipe, peer, done)
     }
 
     /// One-key pairing: whether this machine's person says the other machine shows the same number.
@@ -1512,10 +1710,16 @@ final class Engine {
     }
 
     /// Joiner side. `onSas` lets the shell show the number. Blocks until decided. With `confirm` (one-key pairing)
-    /// nothing is joined unless it returns true.
+    /// nothing is joined unless it returns true. `one`: the two screen ids (joiner's, inviter's) for section 6b,
+    /// where there is no invite key.
     func joinWithPipe(_ pipe: Pipe, ikey: Data, onSas: (String, [String: Any]) -> Void,
-                      confirm: ((String, [String: Any]) -> Bool)? = nil) -> Bool {
-        let hs = PairingJoiner(pipe, ikey, me, store.sign)
+                      confirm: ((String, [String: Any]) -> Bool)? = nil, one: (Data, Data)? = nil) -> Bool {
+        let hs: PairingJoiner
+        if let one {
+            hs = OneJoiner(pipe, sidJ: one.0, sidV: one.1, me, store.sign)
+        } else {
+            hs = PairingJoiner(pipe, ikey, me, store.sign)
+        }
         defer { pipe.close() }
         do {
             let sas = try hs.start()
@@ -1578,6 +1782,7 @@ final class Engine {
             let replay = ReplayPipe(pipe, first: first)
             if first.first == 0x21 { handlePairingPipe(replay); return true }
             if first.first == 0x41 { handleHoldPipe(replay); return true }      // pairing by holding a key, up to 0.5.2
+            if first.first == 0x4a { handleOneCall(pipe, first); return true }  // December 2026: Pair with one machine ready (section 6b)
             if first.first == 0x45 { handleHoldCall(pipe, first); return true } // and since
             pipe = replay
         }

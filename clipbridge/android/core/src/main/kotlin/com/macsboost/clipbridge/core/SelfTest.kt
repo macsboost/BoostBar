@@ -608,6 +608,76 @@ object SelfTest {
                 }
             } finally { d.engine.close(); e.engine.close() }
 
+            // December 2026 (section 6b): with one machine ready, Pair goes straight to the number. Fresh machines,
+            // over the same in-memory pipes. Returns what each page was told at the end, and the number each showed.
+            fun pairOne(x: Node, y: Node, yesX: Boolean, yesY: Boolean): List<String?> {
+                var rx: String? = null; var ry: String? = null; var nx: String? = null; var ny: String? = null
+                val hx = x.engine.openHold(); val hy = y.engine.openHold()
+                val askX: AskNumber = { _, n, answer -> nx = n; answer(yesX) }
+                val askY: AskNumber = { _, n, answer -> ny = n; answer(yesY) }
+                x.engine.holdListen(askX) { r, _ -> rx = r }
+                y.engine.holdListen(askY) { r, _ -> ry = r }
+                x.engine.holdSeen(y.engine.holdFlag(), hy.sid, Pair("mem", 1), null)
+                y.engine.holdSeen(x.engine.holdFlag(), hx.sid, Pair("mem", 1), null)
+                if (x.engine.holdOne() == null || y.engine.holdOne() == null) return listOf("no one", "no one", null, null)
+                x.engine.holdPairOne(askX) { r, _ -> rx = r }        // one press, on one machine
+                wait(15.0) { rx != null && ry != null }
+                return listOf(rx, ry, nx, ny)
+            }
+            val j = Node("juliet"); val k = Node("kilo")
+            try {
+                j.reach(k); k.reach(j)
+                step("Pair with one machine ready: the same number on both, and both saying yes pairs them") {
+                    val r = pairOne(j, k, true, true)
+                    r[0] == "paired" && r[1] == "paired" && r[2] != null && r[2] == r[3] && r[2]?.length == 6 &&
+                        j.engine.group != null && j.engine.group?.str("id") == k.engine.group?.str("id") &&
+                        j.engine.members().map { it.str("name") } == listOf("kilo") &&
+                        k.engine.members().map { it.str("name") } == listOf("juliet") && j.engine.hold == null && k.engine.hold == null
+                }
+            } finally { j.engine.close(); k.engine.close() }
+            val l = Node("lima"); val m = Node("mike")
+            try {
+                l.reach(m); m.reach(l)
+                step("Pair with one machine ready: nobody is let in when either person says the numbers differ") {
+                    var fine = true
+                    for (no in listOf(0, 1, 0, 1)) {                  // the no on the machine that pressed, then on the other
+                        val r = pairOne(l, m, no != 0, no != 1)
+                        fine = fine && r[0] == "closed" && r[1] == "closed" && r[2] != null && r[2] == r[3] &&
+                            l.engine.members().isEmpty() && m.engine.members().isEmpty() && l.engine.hold == null && m.engine.hold == null
+                    }
+                    fine
+                }
+            } finally { l.engine.close(); m.engine.close() }
+            // Anyone on the network can call and hang up: that may cost a try and Pair, but never the pairing screen
+            val no = Node("november"); val os = Node("oscar"); val pa = Node("papa")
+            try {
+                val wire = pa.reach(os)                              // papa is the stranger
+                step("Pair with one machine ready: a call that hangs up leaves the screen open and turns Pair off") {
+                    val hn = no.engine.openHold(); val ho = os.engine.openHold()
+                    var res: String? = null; var note = ""; var num: String? = null
+                    os.engine.holdListen({ _, n, answer -> num = n; answer(true) }) { r, n -> res = r; note = n }
+                    no.engine.holdSeen(0, ho.sid, Pair("mem", 1), null)
+                    os.engine.holdSeen(0, hn.sid, Pair("mem", 1), null)
+                    val had = os.engine.holdOne() != null
+                    val call = byteArrayOf(0x4a, 0) + hn.sid + ho.sid   // november's screen id, as in its beacon
+                    val p1 = wire.dial("", 0)!!
+                    p1.send(call)
+                    val a1 = p1.recv(5.0)
+                    p1.close()
+                    wait(10.0) { res != null }
+                    val p2 = wire.dial("", 0)!!
+                    p2.send(call)
+                    val a2 = p2.recv(5.0)
+                    p2.close()
+                    val open = os.engine.hold === ho
+                    val tries = ho.tries
+                    val one = os.engine.holdOne()
+                    os.engine.closeHold(); no.engine.closeHold()
+                    had && a1.contentEquals(byteArrayOf(0x4b)) && res == "miss" && note.contains("number key") && num == null &&
+                        open && tries == Hold.TRIES - 1 && one == null && a2.contentEquals(byteArrayOf(0x44)) && os.engine.members().isEmpty()
+                }
+            } finally { no.engine.close(); os.engine.close(); pa.engine.close() }
+
             // Two machines that reach each other only over Bluetooth (in memory, framed as on the radio)
             val f = Node("foxtrot"); val g = Node("golf")
             try {

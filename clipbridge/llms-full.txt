@@ -903,7 +903,9 @@ only: a machine seen by Bluetooth alone keeps the keys.
 ```
 A -> B   4A ‖ A in a group (1) ‖ screen id of A (7) ‖ screen id of B (7)      Pair was pressed on A
 B -> A   4B                                     B's pairing screen is open, it sees exactly one ready machine, that is
-                                                A, the two can pair (section 6a), and nothing is being tried on B
+                                                A with the same "in a group" flag as in its beacon, the two can pair
+                                                (section 6a), nothing is being tried on B, and the connection is a
+                                                network one
          44                                     otherwise
 ```
 
@@ -921,9 +923,10 @@ V -> J   24 ‖ seal(kV, 0, entry of V + {"sig": sign("CB1 one V" ‖ th)})     
 number = u32be(SHA-256("CB1 sas" ‖ th ‖ sign_pub_J ‖ sign_pub_V)[0..4]) mod 1,000,000
 ```
 
-then 25, 26 and 27 exactly as in section 6a after its number: V sends 25 only after its own person says the numbers
-match, J answers 27 only after its own person does, each has 120 s, and a no or no answer on either side pairs nobody
-and closes both pairing screens.
+then 25, 26 and 27 as in section 6a after its number: V sends 25 only after its own person says the numbers match, J
+answers 27 only after its own person does, each has 120 s, and a no or no answer on either side pairs nobody and
+closes both pairing screens. One difference: here 27 is `27 ‖ seal(kJ, 1, "")`, and V counts no other 27, so that
+nobody on the path can say "received" for J or have V keep a J whose person said no.
 
 **Why the exchange differs from section 6.** No key was pressed, so there is no invite key and anyone on the network
 can take part: the number alone has to prove the machine. So everything the number is made from, the two signing keys
@@ -935,10 +938,14 @@ attempt, and every attempt needs both people to press They Match.
 Rules:
 - A machine that sent 4A and then receives 4A from the same machine (Pair pressed on both at once): the call from the
   larger screen id goes ahead; the other machine abandons its own.
-- If a second machine becomes ready on either side before the number is shown, nothing is paired and the page shows
-  the keys of section 6a.
+- If a second machine becomes ready on either side before the number is shown (checked when the call is answered and
+  again at the moment the number would be shown), nothing is paired, no number is shown, and the page shows the keys
+  of section 6a.
 - A run that ends without both people confirming counts as a wrong attempt against that screen id, with section 6a's
-  limits (5 from one screen id, 20 in all).
+  limits (5 from one screen id, 20 in all). If it ended before this machine showed a number (anyone on the network can
+  call and hang up), the pairing screen stays open and Pair is off for that screen id from then on: the page shows the
+  keys, and a 4A from it is answered 44. Only a number that was shown and not confirmed closes the screen.
+- One try at a time: a machine decides and marks "busy" in one step, so two calls arriving together can't both run.
 - The page must keep saying, with the number: "<name> must show this same number now. If it doesn't, press They
   Don't." A stranger could be the only machine seen; its number then appears on a machine the person isn't looking at.
 - Versions without this section close a connection that starts with 4A without a word; the calling page then says to

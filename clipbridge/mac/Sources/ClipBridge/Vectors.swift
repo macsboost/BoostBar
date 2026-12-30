@@ -85,6 +85,17 @@ enum Vectors {
         eq("pair kJ", C.hex(pk.subdata(in: 0..<32)), p["kJ"])
         eq("pair kV", C.hex(pk.subdata(in: 32..<64)), p["kV"])
         eq("pair sas", C.sas(pth, sA.pub, sB.pub), p["sas"])
+        // December 2026 (section 6b): Pair with one machine ready
+        let po = d(v["pair_one"])
+        let oc = oneCommit(eI.pub, nI, sA.pub)
+        eq("pair one commit", C.hex(oc), po["commit"])
+        let oth = oneTh(H(po["sidJ"]), H(po["sidV"]), oc, eR.pub, nR, sB.pub, eI.pub, nI, sA.pub)
+        eq("pair one th", C.hex(oth), po["th"])
+        let ok1 = C.hkdf(shared, salt: Data(count: 32), info: oth, 64)
+        eq("pair one kJ", C.hex(ok1.subdata(in: 0..<32)), po["kJ"])
+        eq("pair one kV", C.hex(ok1.subdata(in: 32..<64)), po["kV"])
+        eq("pair one sas", C.sas(oth, sA.pub, sB.pub), po["sas"])
+        eq("pair one signed", C.hex(Data("CB1 one J".utf8) + oth) + C.hex(Data("CB1 one V".utf8) + oth), strv(po["signed_J"]) + strv(po["signed_V"]))
         let sl = d(v["sealed"])
         eq("seal_to", C.hex((try? C.sealTo(aA, idA, aB.pub, idB, H(sl["plain"]), eph: eS)) ?? Data()), sl["boxed"])
         eq("open_from", C.hex((try? C.openFrom(aB, idB, aA.pub, idA, H(sl["boxed"]))) ?? Data()), sl["plain"])
@@ -259,6 +270,7 @@ enum Vectors {
             bad.append("IPv6 pairing over ::1")
         }
         bad += oneKey(make("one-p").0, make("one-q").0)
+        bad += pairOne((1...8).map { make("pair-\($0)").0 })
         try? FileManager.default.removeItem(at: tmp)
         return bad
     }
@@ -302,6 +314,72 @@ enum Vectors {
         check("the same key", ok.0, "paired paired")
         if ok.1.n[0].count != 6 || ok.1.n[0] != ok.1.n[1] { bad.append("one key: the numbers differ") }
         if p.members().count != 1 || q.members().count != 1 { bad.append("one key: not in one group") }
+        return bad
+    }
+
+    /// December 2026 (PROTOCOL.md section 6b): with one machine ready, Pair on one goes straight to the number. Fresh
+    /// engines on ::1 each time: two yeses to the same number pair them, and a "no" on either machine lets nobody in.
+    private static func pairOne(_ e: [Engine]) -> [String] {
+        final class Seen { let l = NSLock(); var r = ["", ""], n = ["", ""]
+            func set(_ f: (Seen) -> Void) { l.lock(); f(self); l.unlock() }
+            var both: Bool { l.lock(); defer { l.unlock() }; return !r[0].isEmpty && !r[1].isEmpty } }
+        func press(_ p: Engine, _ q: Engine, _ yesP: Bool = true, _ yesQ: Bool = true) -> (String, Seen) {
+            let s = Seen()
+            let lp = Lan(engine: p, loopbackOnly: true, ipv4: false), lq = Lan(engine: q, loopbackOnly: true, ipv4: false)
+            keep.append(lp); keep.append(lq)
+            p.openHold(); q.openHold()
+            guard let hp = p.hold, let hq = q.hold else { return ("not open", s) }
+            p.holdListen(ask: { _, n, respond in s.set { $0.n[0] = n }; respond(yesP) }) { r, _ in s.set { $0.r[0] = r } }
+            q.holdListen(ask: { _, n, respond in s.set { $0.n[1] = n }; respond(yesQ) }) { r, _ in s.set { $0.r[1] = r } }
+            p.holdSeen(flag: 0, sid: hq.sid, ip: "::1", port: lq.tcpPort)
+            q.holdSeen(flag: 0, sid: hp.sid, ip: "::1", port: lp.tcpPort)
+            if p.holdOne() == nil || q.holdOne() == nil { return ("no Pair offered", s) }
+            p.holdPairOne(ask: { _, n, respond in s.set { $0.n[0] = n }; respond(yesP) }) { r, _ in s.set { $0.r[0] = r } }
+            let end = Date().addingTimeInterval(20)
+            while !s.both && Date() < end { Thread.sleep(forTimeInterval: 0.02) }
+            return (s.r.joined(separator: " "), s)
+        }
+        var bad: [String] = []
+        guard e.count == 8 else { return ["pair one: engines"] }
+        func check(_ what: String, _ got: String, _ want: String) { if got != want { bad.append("pair one, \(what): \(got)") } }
+        let ok = press(e[0], e[1])
+        check("both say yes", ok.0, "paired paired")
+        if ok.1.n[0].count != 6 || ok.1.n[0] != ok.1.n[1] { bad.append("pair one: the numbers differ") }
+        let ga = strv(e[0].group?["id"]), gb = strv(e[1].group?["id"])
+        if ga.isEmpty || ga != gb || e[0].members().count != 1 || e[1].members().count != 1 { bad.append("pair one: not in one group") }
+        check("no here", press(e[2], e[3], false, true).0, "closed closed")
+        check("no there", press(e[4], e[5], true, false).0, "closed closed")
+        if e[2...5].contains(where: { !$0.members().isEmpty }) { bad.append("pair one: someone got in after a no") }
+        if e[2...5].contains(where: { $0.hold != nil }) { bad.append("pair one: a pairing screen stayed open after a no") }
+        // Anyone on the network can call and hang up: that costs a try and Pair for that machine, but the pairing screen
+        // stays open and no number is shown. The stranger uses the first machine's screen id, as its beacon gives it.
+        let a = e[6], b = e[7], s = Seen()
+        let la = Lan(engine: a, loopbackOnly: true, ipv4: false), lb = Lan(engine: b, loopbackOnly: true, ipv4: false)
+        keep.append(la); keep.append(lb)
+        a.openHold(); b.openHold()
+        if let ha = a.hold, let hb = b.hold {
+            b.holdListen(ask: { _, n, respond in s.set { $0.n[1] = n }; respond(true) }) { r, _ in s.set { $0.r[1] = r } }
+            let call = Data([0x4a, 0]) + ha.sid + hb.sid
+            b.holdSeen(flag: 0, sid: ha.sid, ip: "::1", port: la.tcpPort)
+            if let pipe = la.dial("::1", lb.tcpPort) {
+                let got = (try? pipe.send(call)) != nil ? (try? pipe.recv(5)).map { Data($0) } : nil
+                pipe.close()
+                if got != Data([0x4b]) { bad.append("pair one, a call that hangs up: not answered") }
+                let end = Date().addingTimeInterval(20)
+                while s.r[1].isEmpty && Date() < end { Thread.sleep(forTimeInterval: 0.02) }
+                check("a call that hangs up", s.r[1], "miss")
+                if !s.n[1].isEmpty { bad.append("pair one: a number shown for a call that hung up") }
+                if b.hold !== hb || hb.tries != Hold.tries - 1 { bad.append("pair one: a call that hung up closed the screen, or cost no try") }
+                b.holdSeen(flag: 0, sid: ha.sid, ip: "::1", port: la.tcpPort)
+                if b.holdOne() != nil { bad.append("pair one: Pair still offered after a call that hung up") }
+                if let again = la.dial("::1", lb.tcpPort) {
+                    let said = (try? again.send(call)) != nil ? (try? again.recv(5)).map { Data($0) } : nil
+                    again.close()
+                    if said != Data([0x44]) { bad.append("pair one: a second call from it was answered") }
+                } else { bad.append("pair one: the second call didn't connect") }
+            } else { bad.append("pair one: the stranger didn't connect") }
+        } else { bad.append("pair one: not open") }
+        a.closeHold(); b.closeHold()
         return bad
     }
 

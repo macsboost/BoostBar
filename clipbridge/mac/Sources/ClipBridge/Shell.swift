@@ -1609,7 +1609,14 @@ final class HoldWindow: NSObject, NSWindowDelegate {
     private let number = NSTextField(labelWithString: "")
     private var asking = NSStackView()
     private let yes = NSButton()
+    /// December 2026: with one machine ready, Pair goes straight to the number (PROTOCOL.md section 6b).
+    private let pair = NSButton()
     private var respond: ((Bool) -> Void)?
+    @objc private func pairOne() {
+        pair.isHidden = true
+        result.stringValue = "Pairing…"
+        engine.holdPairOne(ask: asker(), done: finisher())
+    }
     @objc private func numberYes() { answer(true) }
     @objc private func numberNo() { answer(false) }
     private let tracker = Hold.Tracker()
@@ -1636,7 +1643,7 @@ final class HoldWindow: NSObject, NSWindowDelegate {
         let head = NSTextField(wrappingLabelWithString: "Open Add a Machine on both machines and put them side by side.")
         head.font = .boldSystemFont(ofSize: 16)
         // December 2026: one line and the radar; the number keys are drawn on the phone only.
-        let steps = NSTextField(wrappingLabelWithString: "Press the same number key on both at the same moment, one finger on each. Hold a second or two, then let go of both together. Then check that both show the same number.")
+        let steps = NSTextField(wrappingLabelWithString: "With one other machine ready, press Pair on either one. With several, press the same number key on both at the same moment, hold a second or two, and let go of both together. Then check that both show the same number.")
         steps.font = .systemFont(ofSize: 14)
         ready.font = .systemFont(ofSize: 14, weight: .medium)
         code.font = .systemFont(ofSize: 20, weight: .semibold)
@@ -1646,7 +1653,9 @@ final class HoldWindow: NSObject, NSWindowDelegate {
         number.isHidden = true
         yes.title = "They Match"; yes.bezelStyle = .rounded; yes.target = self; yes.action = #selector(numberYes)
         let no = NSButton(title: "They Don't", target: self, action: #selector(numberNo))
-        for b in [yes, no] { b.refusesFirstResponder = true }       // a key still held must not press one
+        pair.title = "Pair"; pair.bezelStyle = .rounded; pair.target = self; pair.action = #selector(pairOne)
+        pair.isHidden = true
+        for b in [yes, no, pair] { b.refusesFirstResponder = true } // a key still held must not press one
         asking = NSStackView(views: [yes, no])
         asking.isHidden = true
         let other = NSTextField(labelWithString: "Not side by side? Use a code instead:")
@@ -1668,7 +1677,7 @@ final class HoldWindow: NSObject, NSWindowDelegate {
                                      radar.trailingAnchor.constraint(equalTo: radarBox.trailingAnchor, constant: -8),
                                      radar.topAnchor.constraint(equalTo: radarBox.topAnchor, constant: 8),
                                      radar.bottomAnchor.constraint(equalTo: radarBox.bottomAnchor, constant: -8)])
-        let stack = NSStackView(views: [head, steps, radarBox, ready, code, result, number, asking, other, codes])
+        let stack = NSStackView(views: [head, steps, radarBox, ready, pair, code, result, number, asking, other, codes])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 12
@@ -1682,6 +1691,7 @@ final class HoldWindow: NSObject, NSWindowDelegate {
                                      result.widthAnchor.constraint(equalToConstant: 460)])
         win.contentView = v
         engine.openHold()
+        engine.holdListen(ask: asker(), done: finisher())   // December 2026: Pair pressed on the other machine
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self] ev in
             guard let self, ev.window === self.win else { return ev }
             let code = Hold.scan(mac: ev.keyCode)
@@ -1705,8 +1715,11 @@ final class HoldWindow: NSObject, NSWindowDelegate {
     private func tick() {
         if engine.holdIdle { win.close(); return }          // left open with nothing pressed
         let n = engine.holdReady().count
+        let one = engine.holdOne() != nil
         var t = n == 0 ? "Waiting for the other machine to open its pairing screen…"
+            : one ? "1 other machine is ready. Press Pair, here or there."
             : n == 1 ? "1 other machine is ready." : "\(n) other machines are ready. Only the one you press together with counts."
+        pair.isHidden = !one || respond != nil
         if let inv = engine.inviteOpen() {
             t = "Type this code on the other machine."
             code.stringValue = "Your code: \(inv.code.prefix(4)) \(inv.code.suffix(4))   (\(Int(inv.until - now())) s left)"
@@ -1717,13 +1730,23 @@ final class HoldWindow: NSObject, NSWindowDelegate {
 
     private func release(_ keys: [Int], _ ms: Int) {
         result.stringValue = "Pairing…"
-        let ask: Engine.AskNumber = { [weak self] peer, sas, respond in
+        engine.holdRelease(keys: keys, ms: ms, ask: asker(), done: finisher())
+    }
+
+    /// Shows the number, for a key release and for Pair alike (the engine calls from another thread).
+    private func asker() -> Engine.AskNumber {
+        return { [weak self] peer, sas, respond in
             DispatchQueue.main.async {
                 guard let self, self.isOpen else { return respond(false) }
+                self.pair.isHidden = true
                 self.showNumber(sas, from: strv(peer["name"]), respond)
             }
         }
-        engine.holdRelease(keys: keys, ms: ms, ask: ask) { [weak self] r, note in
+    }
+
+    /// How a try ended, for a key release and for Pair alike.
+    private func finisher() -> (String, String) -> Void {
+        return { [weak self] r, note in
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.respond = nil
