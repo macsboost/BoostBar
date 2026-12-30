@@ -92,6 +92,9 @@ final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUser
     @Published var offered: Offered?                // files a computer has for this phone, fetched when Get Files is pressed
     @Published var ready: (title: String, at: Date)?        // large files of this phone's, sent when pasted on a computer
     @Published var refused: Int?                    // the clipboard's change count the person said Don't Allow for
+    /// Dec 29, 2026: a computer's copy that this phone's copy went across over: the card offers it with Get. `count` is the
+    /// clipboard's change count then: the line goes when anything else is copied here.
+    @Published var aside: (copy: OtherCopy, at: Date, count: Int)?
     var fromNotice = false                          // opened from "Copy from Office PC": that only gets
     var pairing = false                             // the pairing page is open
     var lastSent = false                            // opening the app just sent something
@@ -191,6 +194,7 @@ final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUser
             engine.leaveGroup()
             engine.store.set("addrs", nil)
             if let i = incoming() { handled(i) }    // a copy still waiting from one of them
+            DispatchQueue.main.async { self.aside = nil }
             note("forgot all", "the phone left the group")
             show("All machines were forgotten.")
             stateChanged()
@@ -305,7 +309,7 @@ final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUser
     }
 
     /// Green: the computer's copy, without asking and without reading the phone's clipboard, so iOS has nothing to ask
-    /// either. White: Copy Across. If a computer turns out to have a new copy too, it goes green and the person decides.
+    /// either. White: Copy Across, which sends the phone's copy when it has a new one (the last copy wins).
     func paperclipTapped(green: Bool) async -> String {
         let route = "the paperclip, \(green ? "green" : "white")"
         var said: String
@@ -530,7 +534,7 @@ final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUser
         var look = p
         if look == nil, case .text(let s) = clip { look = CopyPreview(.text(TextFacts(s)), who: "") }
         look?.who = c.from
-        DispatchQueue.main.async { self.arrived = look; self.arrivals += 1; if self.offered?.state == .waiting { self.offered = nil } }
+        DispatchQueue.main.async { self.arrived = look; self.arrivals += 1; self.aside = nil; if self.offered?.state == .waiting { self.offered = nil } }
         let i = OtherCopy(id: c.id, origin: c.origin, from: c.from, at: c.ts, clip: clip)
         lock.lock(); incomingNow = i; let front = inFront, acting = busy > 0; lock.unlock()
         note("arrived", "\(clip.words), from \(c.from), copied \(String(format: "%.1f", now() - c.ts)) s ago")
@@ -541,7 +545,7 @@ final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUser
     }
 
     /// A copy that came by itself, with no button pressed: it goes on the clipboard, unless that would wipe out
-    /// something just copied on the phone. Then it waits, and Copy Across asks which one.
+    /// something just copied on the phone. Then it waits: Copy on the card takes it, Copy Across sends the phone's.
     private func offer(_ i: OtherCopy, _ why: String) {
         if touched() {
             if engine.osOf(i.origin) == "mac" {     // most likely the same copy, by way of Universal Clipboard: don't bother anyone
@@ -549,7 +553,7 @@ final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUser
                 return
             }
             note("waiting", "the copy from \(i.from): the phone has something newer than ClipBridge last saw")
-            show("\(i.from) has a new copy, and so does this phone. Copy Across to choose.")
+            show("\(i.from) has a copy too. Copy on the card gets it; Copy Across sends this phone's.")
         } else { put(i, why) }
     }
 
@@ -620,7 +624,7 @@ final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUser
         return got
     }
 
-    private func onMain<T>(_ f: @escaping () -> T) -> T { Thread.isMainThread ? f() : DispatchQueue.main.sync(execute: f) }
+    func onMain<T>(_ f: @escaping () -> T) -> T { Thread.isMainThread ? f() : DispatchQueue.main.sync(execute: f) }
 
     static var stateName: String {
         switch UIApplication.shared.applicationState {
@@ -768,6 +772,7 @@ final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUser
         lock.lock()
         if let i = incomingNow { incomingNow = OtherCopy(id: i.id, origin: i.origin, from: i.from, at: i.at - secs, clip: i.clip) }
         lock.unlock()
+        onMain { if let a = self.aside { self.aside = (a.copy, a.at.addingTimeInterval(-secs), a.count) } }
         if let w = Paperclip.waiting, incomingNow == nil {       // one the paperclip found by itself
             Paperclip.waiting = WaitingCopy(id: w.id, origin: w.origin, from: w.from, at: w.at - secs)
         }

@@ -9,7 +9,14 @@ The patterns are the desktop's: `lights/…/Engine.kt` is a line-for-line port o
 `Sources/BoostBar/Lights.swift`, and the self-test checks all nine against the numbers the Mac and Windows builds
 print in the **Holiday Lights Check** workflow.
 
-## What is in this version (0.6.9)
+## What is in this version (0.6.10)
+
+- **Opening ClipBridge sends what you copied.** Copy something in any app and open ClipBridge setup: it goes to your
+  other machines, with nothing to tap, and the page says where it went. The last copy wins. A copy from another
+  machine, and one that was sent before, are left alone. **Advanced → Sending** has the switch. Opening BoostBar for
+  the lights or the bar sends nothing.
+
+## 0.6.9
 
 - **One copy goes round once**: a copy that comes back by another road (Phone Link, another machine's clipboard sync)
   is recognised and not sent or written again.

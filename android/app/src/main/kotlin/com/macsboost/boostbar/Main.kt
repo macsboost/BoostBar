@@ -686,7 +686,7 @@ class MainActivity : Activity(), Hub.Listener {
             note(when {
                 e == null || e.group == null -> "On. No machines yet: add one to start."
                 e.paused -> "Paused: nothing is sent or received."
-                else -> "On, with $others other ${if (others == 1) "machine" else "machines"}. Tap the paperclip in the bar to send what you copied."
+                else -> "On, with $others other ${if (others == 1) "machine" else "machines"}. To send what you copied, open ClipBridge setup or tap the paperclip in the bar."
             })
             val alone = e == null || e.group == null
             // not in a group yet: the next step is adding a machine, so that button is the big glaring one

@@ -22,6 +22,7 @@ class Stub(NullUI):
     def boot(self):
         """The app starts: only what it stored is left."""
         self.waiting, self.coming, self.greeted, self.sends, self.busy, self.front = None, None, set(), {}, 0, False
+        self.aside = None                         # a computer's copy the phone's went across over: (copy, when, the clipboard's count)
         self.e = Engine(Store(os.path.join(self.folder, "phone.json"), "iPhone", "ios"), self, self)
         self.e.my_os = "ios"
         self.e.on_peer_up = lambda i: self.greeted.add(i)
@@ -68,6 +69,7 @@ class Stub(NullUI):
         if meta["origin"] == self.e.me["id"] or meta["id"] == self.handled:
             return
         self.waiting = {"id": meta["id"], "at": meta["ts"] / 1000, "clip": clip, "from": self.e.name_of(meta["origin"])}
+        self.aside = None
         if not self.busy:
             self.offer(self.waiting)
 
@@ -141,19 +143,23 @@ class Stub(NullUI):
                 self.saw(self.pb); self.done(t)
                 return {"way": "nothing", "asked": False, "message": "Already on both"}
             theirs, new = self.incoming(), self.pb is not None and self.pb != self.seen
-            # both new: the computer's copy wins (December 2026); opening doesn't send a copy that went round before
-            way = {(0, 1): "get", (1, 0): "send", (1, 1): "get", (0, 0): "nothing"}[(int(new), int(bool(theirs)))]
+            # the last copy wins (December 29, 2026): the phone's, when it has something new. Opening doesn't send what
+            # is the group's newest copy already; a computer's copy still comes then
             asked = False
-            if way == "send" and auto and self.known(self.pb):
+            if new and auto and self.known(self.pb):
+                new = False
                 self.saw(self.pb)
-                return {"way": "nothing", "asked": False, "message": "Already on your machines"}
+                if not theirs:
+                    return {"way": "nothing", "asked": False, "message": "Already on your machines"}
+            way = "send" if new else "get" if theirs else "nothing"
             if way == "get":
                 self.put(theirs)
             elif way == "send":
                 self.push(self.pb)
                 self.saw(self.pb)
-                if theirs:
+                if theirs:                    # set aside for Get
                     self.done(theirs)
+                    self.aside = (theirs, time.time(), self.count)
             return {"way": way, "asked": asked, "message": {"send": f"Sent to {len(self.greeted)}", "nothing": "Nothing new to copy"}.get(way, "")}
         finally:
             self.busy -= 1
@@ -163,7 +169,18 @@ class Stub(NullUI):
         d = clip[1].encode() if clip[0] == "text" else clip[1]
         meta = {"kind": "text" if clip[0] == "text" else "image", "sha256": hashlib.sha256(d).hexdigest()}
         if clip[0] != "text": meta["width"], meta["height"] = png_size(d)
-        return self.e._not_new(meta, d, png_look(d) if clip[0] != "text" else None, "this machine", True)
+        # (nothing here comes with Apple's mark, so only the group's newest copy counts)
+        return self.e._not_new(meta, d, png_look(d) if clip[0] != "text" else None, "this machine", True, newest_only=True)
+
+    def aside_now(self):
+        a = self.aside
+        return a[0] if a and time.time() - a[1] < CATCH_UP and a[2] == self.count else None
+
+    def get_aside(self):
+        w = self.aside_now()
+        if w: self.set(w["clip"]); self.saw(w["clip"])
+        self.aside = None
+        return {"got": bool(w)}
 
     def push(self, clip):
         self.sends = {}
@@ -185,6 +202,7 @@ class Stub(NullUI):
             if self.pb is None: return {"kind": "nothing"}
             return {"kind": "text", "text": self.pb[1]} if self.pb[0] == "text" else {"kind": "picture", "sha": hashlib.sha256(self.pb[1]).hexdigest()}
         elif d == "press": return self.press(m.get("choice"))
+        elif d == "also": return self.get_aside()
         elif d == "opened":
             self.open()
             return self.press(m.get("choice"), auto=True) if self.pb is not None and self.seen_count != self.count else {"way": "nothing", "asked": False, "message": ""}
@@ -200,12 +218,13 @@ class Stub(NullUI):
             if self.front: self.call()
         elif d == "age":
             if self.waiting: self.waiting["at"] -= m["secs"]
+            if self.aside: self.aside = (self.aside[0], self.aside[1] - m["secs"], self.aside[2])
             if self.e.latest:
                 self.e.latest["meta"]["ts"] -= int(m["secs"] * 1000)
                 self.e.latest["at"] -= m["secs"]
                 self.e.latest["seen"] -= m["secs"]
         elif d == "state":
-            return {"waiting": bool(self.incoming()), "links": len(self.greeted), "members": len(self.e.members())}
+            return {"waiting": bool(self.incoming()), "also": bool(self.aside_now()), "links": len(self.greeted), "members": len(self.e.members())}
         elif d == "pair":
             host, port = m["address"].split(":")
             r = {}

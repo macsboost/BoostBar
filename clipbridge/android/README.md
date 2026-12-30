@@ -13,7 +13,7 @@ Free for noncommercial use; commercial use needs a licence from macsboost incorp
 | | |
 |---|---|
 | Receive | In the background. A copy made on another machine is written to the phone's clipboard, ready to paste: text, formatted text (as text with its HTML) and pictures (PNG, JPEG, GIF). |
-| Send | By one tap, because Android 10 and later let only the app in front (or the keyboard) read the clipboard: the **Send clipboard** Quick Settings tile, the **Send clipboard** action on the ClipBridge notification, **Share → Send with ClipBridge** (text or a picture), **ClipBridge** in the menu for selected text, or the button in the app. |
+| Send | By opening ClipBridge, which sends what was copied on the phone, or by one tap without opening it. Android 10 and later let only the app in front (or the keyboard) read the clipboard: the **Send clipboard** Quick Settings tile, the **Send clipboard** action on the ClipBridge notification, **Share → Send with ClipBridge** (text or a picture), **ClipBridge** in the menu for selected text, or the button in the app. |
 | Add a machine | **One key and a number**: the app draws the ten number keys; hold the same number on the phone and on the computer's top row (not the numeric keypad, which the standard does not count) for a second or two, let go together, then check that both show the same 6-digit number and answer on both. With a radar of what is in range. Or **Show a Code** / **Type a Code** with the 6-digit number check. |
 | The paperclip | Off until turned on (**Advanced → Paperclip**, and offered once after the first pairing). It floats over other apps: tap to send the clipboard, hold to open ClipBridge, drag to move. Slashed when paused, a ring while a copy moves. It needs Android's *Display over other apps*. |
 | Files and folders | Up to 8 MB goes at once; bigger copies are offered and sent when pasted. Save to Downloads keeps a copy with its folders. |
@@ -22,7 +22,10 @@ Free for noncommercial use; commercial use needs a licence from macsboost incorp
 
 ## How Android differs from the desktop apps
 
-- **Sending is never automatic.** A desktop app watches the clipboard; Android does not let a background app read it.
+- **Sending needs ClipBridge in front.** A desktop app watches the clipboard; Android does not let a background app
+  read it. So opening ClipBridge sends what was copied on the phone (December 29, 2026; a switch under Advanced turns
+  it off), and the tile, the notification action, the paperclip and the share sheet send without opening it. A copy
+  is sent once: Android marks each copy with the time it was made, and one ClipBridge has looked at isn't sent again.
 - **An arriving copy always replaces the phone's clipboard.** The rule "never overwrite a copy the user just made"
   needs a look at the clipboard first, which Android does not allow from the background.
 - **Only ten of the 48 pairing keys are drawn.** With one key that costs nothing that matters, because the 6-digit

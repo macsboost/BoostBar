@@ -8,15 +8,17 @@ Free for noncommercial use; see [NOTICE.md](NOTICE.md).
 
 ## What it does
 - **Pairs** with a computer by its code and a 6-digit number both show, or by holding one number key on both.
-- **Copy Across**: one press, whichever way the copy needs to go.
+- **Copy Across**: one press, whichever way the copy needs to go. The last copy wins, and what is on the phone's
+  clipboard is taken for the last thing copied (iOS doesn't say when it was).
 
   | Phone's clipboard | A computer's copy under 2 minutes old | |
   |---|---|---|
   | unchanged | yes | gets it |
   | changed | no | sends the phone's |
-  | changed | yes | asks which one |
+  | changed | yes | sends the phone's. For 2 minutes the card says "Office PC had a copy too", with **Get** |
   | unchanged | no | nothing |
 
+- **Opening the app** does the same with nothing to press, except that the group's newest copy isn't sent a second time.
 - **On screen**, a computer's copy arrives by itself, unless that would wipe out something just copied on the phone.
 - **Removes** a machine (the red minus beside it, or a swipe to the left), which takes it out of the group everywhere, and **forgets all** of them: the phone leaves the group, and the computers keep each other.
 - **Wi-Fi first, Bluetooth as a helper**, for pairing and for text and pictures up to 4 MB. Nothing depends on Bluetooth.
