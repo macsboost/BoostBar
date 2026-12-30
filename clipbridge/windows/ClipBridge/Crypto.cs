@@ -236,9 +236,12 @@ namespace ClipBridge
                     pbTag = ht.AddrOfPinnedObject(), cbTag = tag.Length,
                 };
                 var output = new byte[input.Length];
+                // An empty text (the sealed "received" of key pairing, 0.5.5): CNG gets real buffers with a length of 0,
+                // never the address of an empty array.
+                byte[] src = input.Length == 0 ? new byte[1] : input, dst = output.Length == 0 ? new byte[1] : output;
                 uint st = encrypt
-                    ? BCryptEncrypt(hKey, input, input.Length, ref info, IntPtr.Zero, 0, output, output.Length, out _, 0)
-                    : BCryptDecrypt(hKey, input, input.Length, ref info, IntPtr.Zero, 0, output, output.Length, out _, 0);
+                    ? BCryptEncrypt(hKey, src, input.Length, ref info, IntPtr.Zero, 0, dst, output.Length, out _, 0)
+                    : BCryptDecrypt(hKey, src, input.Length, ref info, IntPtr.Zero, 0, dst, output.Length, out _, 0);
                 if (st != 0) throw new CryptographicException(encrypt ? "seal failed" : "bad seal");
                 return output;
             }

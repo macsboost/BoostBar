@@ -914,7 +914,9 @@ def test_pairing_two_fit():
 
 
 def test_pairing_with_an_older_version():
-    """0.4.23 to 0.5.2 know only the older exchange: still paired, with the number, when nobody else is about."""
+    """December 2026: the number in key pairing is made so that neither side can steer it, and the earlier exchanges,
+    where it could be steered, are no longer used. With an older version on the other machine nobody is paired by a
+    key, and the page says why."""
     from clipbridge import hold as H
     tmp = tempfile.mkdtemp()
     for older_calls in (True, False):
@@ -925,14 +927,103 @@ def test_pairing_with_an_older_version():
                 a.open_hold(); b.open_hold()
                 if (a.hold["sid"] > b.hold["sid"]) == older_calls: break
             assert wait(lambda: len(a.hold_ready()) == 1 and len(b.hold_ready()) == 1)
-            b._hold_ask = lambda h, att, pipe, peer: (_ for _ in ()).throw(engine_mod._OldHold())
-            b.handle_hold_call = lambda pipe, first: pipe.close()
+            b.handle_hold_call = lambda pipe, first: pipe.close()          # up to 0.5.2: 0x45 is closed without a word
             out, seen = {}, {}
-            _press(a, out, "a", 0x06, 1500, seen=seen); _press(b, out, "b", 0x06, 1600, seen=seen)
-            assert wait(lambda: len(out) == 2, 25), out
-            assert out["a"][0] == out["b"][0] == "paired" and seen["a"][1] == seen["b"][1], out
+            _press(a, out, "a", 0x06, 1500, seen=seen)
+            if older_calls:                                  # and it calls with the first exchange, 0x41
+                pipe = lb.dial(b.hold["peers"][a.hold["sid"]]["addr"])
+                pipe.send(b"\x41" + bytes(2 * H.SIZE))
+                assert pipe.recv(5) == b"\x44"
+            assert wait(lambda: "a" in out, 25), out
+            assert out["a"][0] == "miss" and "older version" in out["a"][1], out
+            assert not seen and a.group is None and a.hold is not None and a.hold["tries"] == H.TRIES
         finally:
             la.close(); lb.close()
+
+
+def _wired():
+    from clipbridge import proto as P
+    wires = {}
+    x = P.QueuePipe(lambda f: wires["y"].feed(f), "network")
+    y = P.QueuePipe(lambda f: wires["x"].feed(f), "network")
+    wires["x"], wires["y"] = x, y
+    return x, y
+
+
+def test_the_number_in_key_pairing_cannot_be_steered():
+    """Both signing keys are fixed before the joiner opens its commitment. A side that shows one key and then signs
+    with another (which is how the number could be chosen before) is caught, on either side."""
+    import json
+    from clipbridge import proto as P
+    tmp = tempfile.mkdtemp()
+    sj, sv, sx = (Store(os.path.join(tmp, n + ".json"), n, "linux") for n in ("j", "v", "x"))
+    ikey, sid_j, sid_v = os.urandom(32), os.urandom(7), os.urandom(7)
+    # honest on both sides: the same number
+    x, y = _wired()
+    box = {}
+    hv = P.KeyInviter(y, ikey, sid_j, sid_v, sv.me, sv.sign)
+    t = threading.Thread(target=lambda: box.__setitem__("v", hv.start()), daemon=True); t.start()
+    hj = P.KeyJoiner(x, ikey, sid_j, sid_v, sj.me, sj.sign)
+    assert hj.start() == (t.join(5), box["v"])[1] and len(box["v"]) == 6
+    # a bare 27 from the path doesn't count; the joiner's own does
+    y.feed(b"\x27")
+    bundle = {"group_id": "g", "secret": "s", "members": [], "removed": {}}
+    assert hv.approve(bundle, timeout=1) is False
+    t = threading.Thread(target=lambda: box.__setitem__("ok", hv.approve(bundle, timeout=3)), daemon=True); t.start()
+    assert x.recv(3)[0] == 0x25 and hj.finish(3)["group_id"] == "g"
+    t.join(5)
+    assert box["ok"] is True
+    # an inviter that holds the invite key, shows one signing key in 4D and signs with another in 24
+    x, y = _wired()
+    err = {}
+
+    def joiner():
+        try:
+            P.KeyJoiner(x, ikey, sid_j, sid_v, sj.me, sj.sign).start()
+        except Exception as e:
+            err["j"] = str(e)
+    t = threading.Thread(target=joiner, daemon=True); t.start()
+    f = y.recv(5); commit = f[1:33]
+    e, n = C.Key(), os.urandom(16)
+    y.send(b"\x4d" + e.pub + n + sv.sign.pub)
+    r = y.recv(5); eJ, nJ, spJ = r[1:66], r[66:82], r[82:]
+    th = P._key_th(sid_j, sid_v, commit, e.pub, n, sv.sign.pub, eJ, nJ, spJ)
+    k = C.hkdf(e.dh(eJ), ikey, th, 64)
+    y.recv(5)
+    me = dict(sx.me, sig=C.b64(sx.sign.sign(b"CB1 key V" + th)))                # another identity, well signed
+    y.send(b"\x24" + C.seal(k[32:], 0, json.dumps(me, separators=(",", ":")).encode()))
+    t.join(5)
+    assert err.get("j") == "not the identity it showed first"
+    # a joiner that commits to one signing key and signs with another
+    x, y = _wired()
+    hv = P.KeyInviter(y, ikey, sid_j, sid_v, sv.me, sv.sign)
+
+    def inviter():
+        try:
+            hv.start()
+        except Exception as e:
+            err["v"] = str(e)
+    t = threading.Thread(target=inviter, daemon=True); t.start()
+    e, n = C.Key(), os.urandom(16)
+    commit = P._key_commit(e.pub, n, sj.sign.pub)
+    x.send(b"\x4f" + commit + C.hmac256(ikey, b"CB1 key" + commit))
+    r = x.recv(5); eV, nV, spV = r[1:66], r[66:82], r[82:]
+    x.send(b"\x4e" + e.pub + n + sj.sign.pub)
+    th = P._key_th(sid_j, sid_v, commit, eV, nV, spV, e.pub, n, sj.sign.pub)
+    k = C.hkdf(e.dh(eV), ikey, th, 64)
+    me = dict(sx.me, sig=C.b64(sx.sign.sign(b"CB1 key J" + th)))
+    x.send(b"\x24" + C.seal(k[:32], 0, json.dumps(me, separators=(",", ":")).encode()))
+    t.join(5)
+    assert err.get("v") == "not the identity it committed to"
+    # without the invite key nothing is answered, and a caller with the earlier exchange is told apart
+    for first, why in ((b"\x4f" + bytes(64), "wrong key"), (b"\x21" + bytes(64), P.OLDER)):
+        x, y = _wired()
+        hv = P.KeyInviter(y, ikey, sid_j, sid_v, sv.me, sv.sign)
+        x.send(first)
+        try:
+            hv.start(); assert False
+        except P.ProtoError as e2:
+            assert str(e2) == why
 
 
 def test_hold_tracker():

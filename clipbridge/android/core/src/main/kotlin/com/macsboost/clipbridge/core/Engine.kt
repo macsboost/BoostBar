@@ -84,8 +84,9 @@ class HoldState {
     @Volatile var used = clock()
 
     /** A machine that pressed with us and whose key and hold match ours: its connection, ready for the numbers. */
-    class Fit(val pipe: Pipe, val ikey: ByteArray, val role: String, val flag: Int, val send: ByteArray = ByteArray(0),
-              val recv: ByteArray = ByteArray(0), val old: Boolean = false)
+    /** `sidJ`, `sidV`: the joiner's and the inviter's screen ids, always in that order. */
+    class Fit(val pipe: Pipe, val ikey: ByteArray, val role: String, val flag: Int, val send: ByteArray, val recv: ByteArray,
+              val sidJ: ByteArray, val sidV: ByteArray)
 
     /** One press. `out`, `fits` and `open` are read and changed under `gate`. */
     class Attempt(val cands: List<ByteArray>, durMs: Long, val ask: AskNumber?) {
@@ -98,6 +99,7 @@ class HoldState {
         @Volatile var fit: Fit? = null
         @Volatile var wait = Hold.LATER_SECS
         @Volatile var near: ByteArray? = null
+        @Volatile var older = false                          // a machine up to 0.5.2 called during this press (0x41)
     }
 
     companion object { fun clock(): Double = System.nanoTime() / 1e9 }
@@ -447,9 +449,11 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
     }
 
     /** Joiner side. `onSas(number, inviter's entry)` is called so the shell can show the number. Blocks until decided.
-     *  With `confirm` (one-key pairing) nothing is joined unless it returns true. */
-    fun joinWithPipe(pipe: Pipe, ikey: ByteArray, confirm: ((String, JObj) -> Boolean)? = null, onSas: (String, JObj) -> Unit): Boolean {
-        val hs = PairingJoiner(pipe, ikey, me, store.sign)
+     *  With `confirm` (one-key pairing) nothing is joined unless it returns true. `sids` (the joiner's and the inviter's
+     *  screen ids): key pairing, whose number is made so that neither side can steer it. */
+    fun joinWithPipe(pipe: Pipe, ikey: ByteArray, confirm: ((String, JObj) -> Boolean)? = null,
+                     sids: Pair<ByteArray, ByteArray>? = null, onSas: (String, JObj) -> Unit): Boolean {
+        val hs = if (sids != null) KeyJoiner(pipe, ikey, sids.first, sids.second, me, store.sign) else PairingJoiner(pipe, ikey, me, store.sign)
         try {
             val sas = hs.start()
             onSas(sas, hs.peer!!)
@@ -481,6 +485,7 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
             groupChanged()
             return true
         } catch (x: Exception) {
+            pipe.older = x.message == Proto.OLDER
             log("join failed", src = pipe.kind, note = x.message)
             return false
         } finally {
@@ -656,11 +661,12 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
         val end = att.up + maxOf(Hold.GATHER_SECS, if (att.wait > Hold.LATER_SECS) att.wait + 1 else 0.0)
         var fits: List<HoldState.Fit>
         var missed: Boolean
+        var old: Boolean
         synchronized(att.gate) {
             while (HoldState.clock() < end && !calls.all { C.hex(it.sid) in att.out })
                 att.gate.wait(((end - HoldState.clock()) * 1000).toLong().coerceIn(10, 250))
             att.open = false
-            fits = ArrayList(att.fits); missed = "miss" in att.out.values
+            fits = ArrayList(att.fits); missed = "miss" in att.out.values; old = "old" in att.out.values
         }
         val only = fits.size == 1
         val agreed = fits.map { holdVerdict(it, only, att.wait) }
@@ -670,6 +676,7 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
                 h.tries <= 0 -> finish("closed", "too many wrong attempts", "Too many wrong tries here. Use a code instead.")
                 fits.size > 1 || (only && agreed[0] == false) -> finish("miss", "more than one machine fits", "Someone nearby pressed the same key. Try another number.")
                 only || missed -> finish("miss", "no match", "Didn't match. Press the same key on both at the same moment, and let go together.")
+                old || att.older -> finish("miss", Proto.OLDER, OLDER_NOTE)
                 else -> finish("miss", "nobody pressed with us", "The other machine didn't press at the same time. Press both together.")
             }
         }
@@ -679,6 +686,7 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
             if (f.role == "J") holdJoined(f, att) else holdAdmitted(f, att)
         } catch (x: Exception) {
             f.pipe.close()
+            if (x.message == Proto.OLDER) return finish("closed", Proto.OLDER, OLDER_NOTE)
             return finish("closed", x.message ?: "failed", "Not paired: the numbers were not confirmed on both machines. Open the pairing screen again to start over.")
         }
         finish("paired", name)
@@ -718,19 +726,15 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
                 p
             }
         }
-        var pipe = connect() ?: return
+        val pipe = connect() ?: return
         var what = "gone"
         var fit: HoldState.Fit? = null
         try {
             fit = holdAsk(h, att, pipe, peer) { what = it }
         } catch (x: OldHold) {
-            // up to 0.5.2: it knows only the older exchange, and only with one machine about
-            pipe.close()
-            pipe = (if (alone) connect() else null) ?: return
-            try {
-                fit = HoldState.Fit(pipe, holdJoin(pipe, att.cands), "J", peer.flag, old = true)
-                what = "fit"
-            } catch (y: Exception) { what = "miss" }
+            // A version up to 0.5.2, which knows only the first exchange. December 2026: that exchange leads to a number
+            // the other side could steer, so it is no longer used: the page says to update, or to use a code.
+            what = "old"; fit = null
         } catch (x: Exception) { what = "gone"; fit = null }
         if (!holdOut(h, att, peer.sid, what, fit) || fit == null) pipe.close()
     }
@@ -768,7 +772,7 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
                 said("miss"); return null
             }
             said("fit")
-            return HoldState.Fit(pipe, Hold.inviteKey(k), "J", peer.flag, kj, kv)
+            return HoldState.Fit(pipe, Hold.inviteKey(k), "J", peer.flag, kj, kv, h.sid, peer.sid)
         }
         try { pipe.send(byteArrayOf(0x44)) } catch (x: Exception) { }
         said("miss")
@@ -809,7 +813,7 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
                 if (C.same(r.copyOfRange(3, 19), Hold.tag(k, "J"))) {
                     if (holdTogether(att, C.open(kj, 0, r.copyOfRange(19, 39)))) {
                         pipe.send(byteArrayOf(0x48) + C.seal(kv, 0, holdAge(att)))
-                        fit = HoldState.Fit(pipe, Hold.inviteKey(k), "V", flag, kv, kj)
+                        fit = HoldState.Fit(pipe, Hold.inviteKey(k), "V", flag, kv, kj, sid, h.sid)
                         what = "fit"
                     } else pipe.send(byteArrayOf(0x44))
                 }
@@ -821,7 +825,6 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
     /** Tells the other side whether it is the only one that fits here, and hears the same. True when both say so, false when
      *  either has more than one, null when it is gone (or found the moment didn't match). */
     private fun holdVerdict(f: HoldState.Fit, only: Boolean, wait: Double): Boolean? {
-        if (f.old) return if (only) true else null
         return try {
             f.pipe.send(byteArrayOf(0x49) + C.seal(f.send, 1, byteArrayOf(if (only) 1 else 2)))
             val r = f.pipe.recv(wait + Hold.GATHER_SECS + 2)
@@ -831,14 +834,15 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
     }
 
     private fun holdJoined(f: HoldState.Fit, att: HoldState.Attempt): String {
-        if (!joinWithPipe(f.pipe, f.ikey, { sas, who -> askNumber(att.ask, who, sas) }) { _, _ -> }) throw ProtoError("joining failed")
+        if (!joinWithPipe(f.pipe, f.ikey, { sas, who -> askNumber(att.ask, who, sas) }, Pair(f.sidJ, f.sidV)) { _, _ -> })
+            throw ProtoError(if (f.pipe.older) Proto.OLDER else "joining failed")
         val names = members().map { it.str("name") }.filter { it.isNotEmpty() }
         return if (names.isEmpty()) "the other machine" else names.joinToString(", ")
     }
 
     private fun holdAdmitted(f: HoldState.Fit, att: HoldState.Attempt): String {
         if (group == null) createGroup()
-        val hs = PairingInviter(f.pipe, f.ikey, me, store.sign)
+        val hs = KeyInviter(f.pipe, f.ikey, f.sidJ, f.sidV, me, store.sign)
         hs.start()
         if (!askNumber(att.ask, hs.peer!!, hs.sas!!)) { hs.decline(); throw ProtoError("the numbers were not confirmed here") }
         // The joiner answers once its person confirms. A connection it already closed is a no as well.
@@ -861,55 +865,13 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
         return answer.get() ?: false
     }
 
-    /** The exchange of 0.4.23 to 0.5.2, with one machine about: no check of when the key went down. */
-    private fun holdJoin(pipe: Pipe, cands: List<ByteArray>): ByteArray {
-        val mine = cands.map { Hold.Speke(it) }
-        pipe.send(byteArrayOf(0x41) + mine[0].pub + mine[1].pub)
-        val r = Proto.expect(pipe, 0x42, 2 * Hold.SIZE + 64)
-        val their = listOf(r.copyOfRange(0, Hold.SIZE), r.copyOfRange(Hold.SIZE, 2 * Hold.SIZE))
-        val tr = mine[0].pub + mine[1].pub + their[0] + their[1]
-        for (i in 0..1) for (j in 0..1) {
-            val k = Hold.key(tr, i, j, mine[i].shared(their[j]))
-            val at = 2 * Hold.SIZE + (2 * i + j) * 16
-            if (C.same(Hold.tag(k, "V"), r.copyOfRange(at, at + 16))) {
-                pipe.send(byteArrayOf(0x43, i.toByte(), j.toByte()) + Hold.tag(k, "J"))
-                return Hold.inviteKey(k)
-            }
-        }
-        try { pipe.send(byteArrayOf(0x44)) } catch (x: Exception) { }
-        throw ProtoError("the keys or the timing didn't match")
-    }
-
-    /** The same older exchange, called by a machine up to 0.5.2: a pipe whose first frame is 0x41. It doesn't say who it is, so
-     *  it is answered only while one other machine is about. */
+    /** A pipe whose first frame is 0x41: a machine up to 0.5.2, which knows only the first exchange. December 2026: it is
+     *  no longer answered (its number could be steered by the other side); that machine's page shows a miss, and this
+     *  one's says to update it or use a code. */
     private fun handleHoldPipe(pipe: Pipe) {
-        val h = hold
-        val end = HoldState.clock() + Hold.WAIT_SECS + Hold.BLE_EXTRA
-        while (h != null && h.attempt == null && HoldState.clock() < end && hold === h) Thread.sleep(50)   // our own key may come up a moment after theirs
-        val att = h?.attempt
-        val ready = holdReady()
-        if (h == null || att == null || !att.open || ready.size != 1 || holdRole(h, ready[0].flag, ready[0].sid) != "V") { pipe.close(); return }
-        var fit: HoldState.Fit? = null
-        try {
-            val r = Proto.expect(pipe, 0x41, 2 * Hold.SIZE)
-            val their = listOf(r.copyOfRange(0, Hold.SIZE), r.copyOfRange(Hold.SIZE, 2 * Hold.SIZE))
-            val mine = att.cands.map { Hold.Speke(it) }
-            val tr = their[0] + their[1] + mine[0].pub + mine[1].pub
-            val ks = HashMap<Int, ByteArray>()
-            var tags = ByteArray(0)
-            for (i in 0..1) for (j in 0..1) {
-                val k = Hold.key(tr, i, j, mine[j].shared(their[i]))
-                ks[2 * i + j] = k
-                tags += Hold.tag(k, "V")
-            }
-            pipe.send(byteArrayOf(0x42) + mine[0].pub + mine[1].pub + tags)
-            val a = pipe.recv(HS_TIMEOUT)
-            if (a.size == 19 && a[0] == 0x43.toByte() && a[1].toInt() in 0..1 && a[2].toInt() in 0..1) {
-                val k = ks[2 * a[1] + a[2]]!!
-                if (C.same(a.copyOfRange(3, 19), Hold.tag(k, "J"))) fit = HoldState.Fit(pipe, Hold.inviteKey(k), "V", ready[0].flag, old = true)
-            }
-        } catch (x: Exception) { }
-        if (!holdOut(h, att, ready[0].sid, if (fit == null) "miss" else "fit", fit) || fit == null) pipe.close()
+        hold?.attempt?.older = true
+        try { pipe.send(byteArrayOf(0x44)) } catch (x: Exception) { }
+        pipe.close()
     }
 
     // ---- sessions (PROTOCOL.md section 5) ------------------------------------------------------------------
@@ -2472,6 +2434,7 @@ class Engine(val store: Store, private val clip: Clip, private val ui: Ui = obje
         const val SPOOL_OVER = 4L * 1024 * 1024                  // pictures bigger than this arrive into a file
         const val SPEED_MAX = 16L * 1024 * 1024
         const val CATCH_UP = 120.0
+        const val OLDER_NOTE = "The other machine has an older version of ClipBridge. Update it, or pair with a code."
         const val OLDER_MAX = 3600.0                             // December 2026: an older copy can be fetched by hand for an hour (section 9b)
         val OLDER_KINDS = setOf("text", "rich", "image", "files")
         val OLDER_KEYS = listOf("id", "ctr", "origin", "kind", "size", "ts", "chars", "words", "lines", "mime", "width", "height", "count")

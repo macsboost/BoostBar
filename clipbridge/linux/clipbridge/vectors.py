@@ -65,6 +65,16 @@ def build() -> dict:
     pk = C.hkdf(eI.dh(eR.pub), ik, pth, 64)
     v["pairing"] = {"commit": commit.hex(), "proof": C.hmac256(ik, b"CB1 pair" + commit).hex(), "th": pth.hex(),
                     "kJ": pk[:32].hex(), "kV": pk[32:].hex(), "sas": C.sas(pth, sA.pub, sB.pub)}
+    # December 2026 (0.5.5): the number after a key press. A joins B; both signing keys are fixed before the joiner
+    # opens its commitment
+    from . import proto as Pr
+    sidJ, sidV = C.sha256(b"sid J")[:7], C.sha256(b"sid V")[:7]
+    kc = Pr._key_commit(eI.pub, nI, sA.pub)
+    kth = Pr._key_th(sidJ, sidV, kc, eR.pub, nR, sB.pub, eI.pub, nI, sA.pub)
+    kk = C.hkdf(eI.dh(eR.pub), ik, kth, 64)
+    v["pair_key"] = {"sidJ": sidJ.hex(), "sidV": sidV.hex(), "commit": kc.hex(), "proof": C.hmac256(ik, b"CB1 key" + kc).hex(),
+                     "th": kth.hex(), "kJ": kk[:32].hex(), "kV": kk[32:].hex(), "sas": C.sas(kth, sA.pub, sB.pub),
+                     "signed_J": (b"CB1 key J" + kth).hex(), "signed_V": (b"CB1 key V" + kth).hex()}
     plain = b'{"t":"copy","data":"aGk="}'
     v["sealed"] = {"from": "A", "to": "B", "eph": "ephSeal", "plain": plain.hex(),
                    "boxed": C.seal_to(aA, idA, aB.pub, idB, plain, eph=eph).hex()}
@@ -129,6 +139,18 @@ def check(v: dict) -> list:
     eq("pair kJ", pk[:32].hex(), p["kJ"])
     eq("pair kV", pk[32:].hex(), p["kV"])
     eq("pair sas", C.sas(pth, K["signA"].pub, K["signB"].pub), p["sas"])
+    from . import proto as Pr
+    pk_ = v["pair_key"]
+    kc = Pr._key_commit(K["ephI"].pub, nI, K["signA"].pub)
+    eq("pair key commit", kc.hex(), pk_["commit"])
+    eq("pair key proof", C.hmac256(ik, b"CB1 key" + kc).hex(), pk_["proof"])
+    kth = Pr._key_th(H(pk_["sidJ"]), H(pk_["sidV"]), kc, K["ephR"].pub, nR, K["signB"].pub, K["ephI"].pub, nI, K["signA"].pub)
+    eq("pair key th", kth.hex(), pk_["th"])
+    kk = C.hkdf(K["ephI"].dh(K["ephR"].pub), ik, kth, 64)
+    eq("pair key kJ", kk[:32].hex(), pk_["kJ"])
+    eq("pair key kV", kk[32:].hex(), pk_["kV"])
+    eq("pair key sas", C.sas(kth, K["signA"].pub, K["signB"].pub), pk_["sas"])
+    eq("pair key signed", (b"CB1 key J" + kth).hex() + (b"CB1 key V" + kth).hex(), pk_["signed_J"] + pk_["signed_V"])
     sl = v["sealed"]
     eq("seal_to", C.seal_to(K["agreeA"], idA, K["agreeB"].pub, idB, H(sl["plain"]), eph=K["ephSeal"]).hex(), sl["boxed"])
     try:

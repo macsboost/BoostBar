@@ -803,6 +803,8 @@ class Engine:
                 return finish("miss", "more than one machine fits", "Someone nearby pressed the same key. Try another number.")
             if fits or "miss" in out.values():
                 return finish("miss", "no match", "Didn't match. Press the same key on both at the same moment, and let go together.")
+            if "old" in out.values() or att.get("older"):
+                return finish("miss", "the other machine has an older version", "The other machine has an older version of ClipBridge. Update it, or pair with a code.")
             return finish("miss", "nobody pressed with us", "The other machine didn't press at the same time. Press both together.")
         f = att["fit"] = fits[0]
         try:
@@ -812,6 +814,8 @@ class Engine:
                 name = self._hold_admitted(f, att)
         except Exception as e:
             f["pipe"].close()
+            if str(e) == P.OLDER:
+                return finish("closed", str(e), "The other machine has an older version of ClipBridge. Update it, or pair with a code.")
             return finish("closed", str(e), "Not paired: the numbers were not confirmed on both machines. "
                                             "Open the pairing screen again to start over.")
         finish("paired", name)
@@ -871,15 +875,9 @@ class Engine:
         try:
             what, fit = self._hold_ask(h, att, pipe, peer)
         except _OldHold:
-            # up to 0.5.2: it knows only the older exchange, and only with one machine about
-            pipe.close()
-            pipe = connect() if alone else None
-            if pipe is None:
-                return
-            try:
-                what, fit = None, {"pipe": pipe, "ikey": self._hold_join(pipe, att["cands"]), "role": "J", "old": True, "flag": peer["flag"]}
-            except Exception:
-                what, fit = "miss", None
+            # A version up to 0.5.2, which knows only the first exchange. December 2026: that exchange leads to a number
+            # the other side could steer, so it is no longer used: the page says to update, or to use a code.
+            what, fit = "old", None
         except Exception:
             what, fit = "gone", None
         if not self._hold_out(h, att, peer["sid"], what or "fit", fit) or not fit:
@@ -920,7 +918,7 @@ class Engine:
                         pipe.send(b"\x44")
                         return "miss", None
                     return "fit", {"pipe": pipe, "ikey": H.invite_key(k), "role": "J", "send": kj, "recv": kv,
-                                   "wait": att["wait"], "flag": peer["flag"]}
+                                   "wait": att["wait"], "flag": peer["flag"], "sids": (h["sid"], peer["sid"])}
         pipe.send(b"\x44")
         return "miss", None
 
@@ -961,7 +959,7 @@ class Engine:
                 if self._together(att, C.open_(kj, 0, r[19:])):
                     pipe.send(b"\x48" + C.seal(kv, 0, self._age(att)))
                     what, fit = "fit", {"pipe": pipe, "ikey": H.invite_key(k), "role": "V", "send": kv, "recv": kj,
-                                        "wait": att["wait"], "flag": flag}
+                                        "wait": att["wait"], "flag": flag, "sids": (sid, h["sid"])}
                 else:
                     pipe.send(b"\x44")
         except Exception:
@@ -972,8 +970,6 @@ class Engine:
     def _hold_verdict(self, f, only):
         """Tells the other side whether it is the only one that fits here, and hears the same. True when both say so, False
         when either has more than one, None when it is gone (or found the moment didn't match)."""
-        if f.get("old"):
-            return True if only else None
         try:
             f["pipe"].send(b"\x49" + C.seal(f["send"], 1, b"\x01" if only else b"\x02"))
             r = f["pipe"].recv(f["wait"] + H.GATHER_SECS + 2)
@@ -984,15 +980,16 @@ class Engine:
             return None
 
     def _hold_joined(self, f, att):
-        if not self.join_with_pipe(f["pipe"], f["ikey"], lambda sas, p: None, lambda sas, p: self._ask_number(att["ask"], p, sas)):
-            raise P.ProtoError("joining failed")
+        if not self.join_with_pipe(f["pipe"], f["ikey"], lambda sas, p: None, lambda sas, p: self._ask_number(att["ask"], p, sas),
+                                   sids=f["sids"]):
+            raise P.ProtoError(P.OLDER if getattr(f["pipe"], "older", False) else "joining failed")
         names = [m.get("name") for m in (self.group or {}).get("members", {}).values() if m["id"] != self.me["id"]]
         return ", ".join(n for n in names if n) or "the other machine"
 
     def _hold_admitted(self, f, att):
         if not self.group:
             self.create_group()
-        hs = P.PairingInviter(f["pipe"], f["ikey"], self.me, self.store.sign)
+        hs = P.KeyInviter(f["pipe"], f["ikey"], f["sids"][0], f["sids"][1], self.me, self.store.sign)
         hs.start()
         if not self._ask_number(att["ask"], hs.peer, hs.sas):
             hs.decline()
@@ -1021,53 +1018,19 @@ class Engine:
         done.wait(H.CONFIRM_SECS)
         return box.get("ok", False)
 
-    def _hold_join(self, pipe, cands) -> bytes:
-        """The exchange of 0.4.23 to 0.5.2, with one machine about: no check of when the key went down."""
-        mine = [H.Speke(c) for c in cands]
-        pipe.send(b"\x41" + mine[0].pub + mine[1].pub)
-        r = P._expect(pipe, 0x42, 2 * H.SIZE + 64)
-        their = [r[:H.SIZE], r[H.SIZE:2 * H.SIZE]]
-        tags = r[2 * H.SIZE:]
-        tr = mine[0].pub + mine[1].pub + their[0] + their[1]
-        for i in range(2):
-            for j in range(2):
-                k = H.key(tr, i, j, mine[i].shared(their[j]))
-                if hmac.compare_digest(H.tag(k, b"V"), tags[(2 * i + j) * 16:(2 * i + j + 1) * 16]):
-                    pipe.send(b"\x43" + bytes([i, j]) + H.tag(k, b"J"))
-                    return H.invite_key(k)
+    def handle_hold_pipe(self, pipe):
+        """A pipe whose first frame is 0x41: a machine up to 0.5.2, which knows only the first exchange. December 2026:
+        it is no longer answered (its number could be steered by the other side); that machine's page shows a miss, and
+        this one's says to update it or use a code."""
+        h = self.hold
+        att = h and h.get("attempt")
+        if att:
+            att["older"] = True
         try:
             pipe.send(b"\x44")
         except Exception:
             pass
-        raise P.ProtoError("the keys or the timing didn't match")
-
-    def handle_hold_pipe(self, pipe):
-        """The same older exchange, called by a machine up to 0.5.2: a pipe whose first frame is 0x41. It doesn't say who it
-        is, so it is answered only while one other machine is about."""
-        h, end = self.hold, time.monotonic() + H.WAIT_SECS + H.BLE_EXTRA
-        while h is not None and h.get("attempt") is None and time.monotonic() < end and self.hold is h:
-            time.sleep(0.05)                                # our own key may come up a moment after theirs
-        att, ready = h and h.get("attempt"), self.hold_ready()
-        if not att or not att["open"] or len(ready) != 1 or self._hold_role(h, ready[0]["flag"], ready[0]["sid"]) != "V":
-            pipe.close()
-            return
-        fit = None
-        try:
-            r = P._expect(pipe, 0x41, 2 * H.SIZE)
-            their = [r[:H.SIZE], r[H.SIZE:]]
-            mine = [H.Speke(c) for c in att["cands"]]
-            tr = their[0] + their[1] + mine[0].pub + mine[1].pub
-            ks = {(i, j): H.key(tr, i, j, mine[j].shared(their[i])) for i in range(2) for j in range(2)}
-            pipe.send(b"\x42" + mine[0].pub + mine[1].pub + b"".join(H.tag(ks[(i, j)], b"V")
-                                                                       for i in range(2) for j in range(2)))
-            r = pipe.recv(P.HS_TIMEOUT)
-            if r[:1] == b"\x43" and len(r) == 19 and (r[1], r[2]) in ks \
-                    and hmac.compare_digest(r[3:], H.tag(ks[(r[1], r[2])], b"J")):
-                fit = {"pipe": pipe, "ikey": H.invite_key(ks[(r[1], r[2])]), "role": "V", "old": True, "flag": ready[0]["flag"]}
-        except Exception:
-            pass
-        if not self._hold_out(h, att, ready[0]["sid"], "fit" if fit else "miss", fit) or not fit:
-            pipe.close()
+        pipe.close()
 
     def _admit(self, hs, pipe, timeout=10) -> bool:
         with self.lock:
@@ -1122,10 +1085,11 @@ class Engine:
         finally:
             pipe.close()
 
-    def join_with_pipe(self, pipe: P.Pipe, ikey: bytes, on_sas, confirm=None) -> bool:
+    def join_with_pipe(self, pipe: P.Pipe, ikey: bytes, on_sas, confirm=None, sids=None) -> bool:
         """Joiner side. `on_sas(sas, peer)` is called so the shell can show the number. Blocks until decided.
-        With `confirm(sas, peer)` (one-key pairing) nothing is joined unless it returns True."""
-        hs = P.PairingJoiner(pipe, ikey, self.me, self.store.sign)
+        With `confirm(sas, peer)` (one-key pairing) nothing is joined unless it returns True. `sids` (the joiner's and
+        the inviter's screen ids): key pairing, whose number is made so that neither side can steer it."""
+        hs = P.KeyJoiner(pipe, ikey, sids[0], sids[1], self.me, self.store.sign) if sids else P.PairingJoiner(pipe, ikey, self.me, self.store.sign)
         try:
             sas = hs.start()
             on_sas(sas, hs.peer)
@@ -1141,6 +1105,7 @@ class Engine:
             self._group_changed()
             return True
         except Exception as e:
+            pipe.older = str(e) == P.OLDER
             self._log(what="join failed", src=pipe.kind, note=str(e))
             return False
         finally:
