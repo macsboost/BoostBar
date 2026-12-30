@@ -14,7 +14,7 @@ object Vectors {
     /** Top-level entries of v1.json this check covers. An entry it does not know is a failure, so a vector added to
      *  the standard can't be skipped without anyone noticing. */
     private val KNOWN = setOf("version", "keys", "hkdf", "dh", "member_id", "tags", "invite", "aead", "sign", "session",
-        "pairing", "sealed", "http", "summary", "hold", "hold_one")
+        "pairing", "pair_key", "sealed", "http", "summary", "hold", "hold_one")
 
     fun check(json: String): Result {
         val checked = ArrayList<String>()
@@ -96,6 +96,18 @@ object Vectors {
             eq("pair kJ", C.hex(pk.copyOfRange(0, 32)), p.str("kJ"))
             eq("pair kV", C.hex(pk.copyOfRange(32, 64)), p.str("kV"))
             eq("pair sas", C.sas(pth, k["signA"]!!.pub, k["signB"]!!.pub), p.str("sas"))
+            // key pairing (section 6a, from 0.5.5): the same roles and keys, with both signing keys fixed before the number
+            val pkv = v.obj("pair_key")!!
+            val kc = Proto.keyCommit(eI.pub, nI, k["signA"]!!.pub)
+            eq("pair key commit", C.hex(kc), pkv.str("commit"))
+            eq("pair key proof", C.hex(C.hmac256(ik, C.ascii("CB1 key"), kc)), pkv.str("proof"))
+            val kth = Proto.keyTh(h(pkv.str("sidJ")), h(pkv.str("sidV")), kc, eR.pub, nR, k["signB"]!!.pub, eI.pub, nI, k["signA"]!!.pub)
+            eq("pair key th", C.hex(kth), pkv.str("th"))
+            val kk = C.hkdf(eI.dh(eR.pub), ik, kth, 64)
+            eq("pair key kJ", C.hex(kk.copyOfRange(0, 32)), pkv.str("kJ"))
+            eq("pair key kV", C.hex(kk.copyOfRange(32, 64)), pkv.str("kV"))
+            eq("pair key sas", C.sas(kth, k["signA"]!!.pub, k["signB"]!!.pub), pkv.str("sas"))
+            eq("pair key signed", C.hex(C.ascii("CB1 key J") + kth) + C.hex(C.ascii("CB1 key V") + kth), pkv.str("signed_J") + pkv.str("signed_V"))
             val sl = v.obj("sealed")!!
             eq("seal_to", C.hex(C.sealTo(k["agreeA"]!!, idA, k["agreeB"]!!.pub, idB, h(sl.str("plain")), k[sl.str("eph")]!!)), sl.str("boxed"))
             eq("open_from", tryOr("open_from") { C.hex(C.openFrom(k["agreeB"]!!, idB, k["agreeA"]!!.pub, idA, h(sl.str("boxed")))) }, sl.str("plain"))

@@ -215,8 +215,8 @@ both machines show its 6-digit number. V sends the group (`0x25`) only after its
 it and answers `0x27` only after its own person has said so too; otherwise J closes the connection. Because each side may
 wait for a person, each waits at least 130 s for the other (V for `0x27`, J for `0x25`).
 
-Versions 0.4.23 to 0.5.2 know only `0x41` to `0x43` with exactly one other machine ready, and no check of the moment; how to
-pair with them is in PROTOCOL.md 6a.
+Versions up to 0.5.4 are not paired by a key any more (0.5.5): their number could be steered by the other side. The page
+says to update the other machine, or to pair with a code. See PROTOCOL.md 6a.
 
 Why both sides ask: with only V asking, a machine that guessed J's key could answer in V's place and bring J into the
 wrong group without J's person ever being asked.
@@ -242,8 +242,11 @@ wrong group without J's person ever being asked.
   only whether their secrets matched; a recording of the exchange cannot be tested offline.
 - **An attacker gets one guess per press, and then has to beat the number.** A machine in the middle must commit to a
   guess of the key and the hold before either side answers. One key is easy to guess, so on its own it would not be
-  enough; it finds the right machine. What proves it is the 6-digit number: the joiner commits to its key before
-  either side can steer the number, so the numbers agree by luck once in a million.
+  enough; it finds the right machine. What proves it is the 6-digit number: everything it is made from, the two
+  signing keys included, is fixed before the joiner opens its commitment, so neither side can steer it and the numbers
+  agree by luck once in a million. (Up to 0.5.4 the signing keys were exchanged afterwards, and a machine that had
+  guessed the press could choose its key to make the numbers agree. 0.5.5 closed that, and no longer pairs by a key
+  with those versions.)
 - **The odds of guessing**, for an attacker who knows that people hold for about 1 to 2.5 seconds: 1 in 11 for one of
   the ten number keys, 1 in 54 for one of the 48. That is why the number is always shown, on both machines, and never
   answered for the person. It protects only people who look at it.

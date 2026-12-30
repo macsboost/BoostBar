@@ -85,6 +85,19 @@ enum Vectors {
         eq("pair kJ", C.hex(pk.subdata(in: 0..<32)), p["kJ"])
         eq("pair kV", C.hex(pk.subdata(in: 32..<64)), p["kV"])
         eq("pair sas", C.sas(pth, sA.pub, sB.pub), p["sas"])
+        // December 2026: the number in key pairing (PROTOCOL.md section 6a)
+        let pkv = d(v["pair_key"])
+        let kc = keyCommit(eI.pub, nI, sA.pub)
+        eq("pair key commit", C.hex(kc), pkv["commit"])
+        eq("pair key proof", C.hex(C.hmac256(ik, Data("CB1 key".utf8) + kc)), pkv["proof"])
+        let kth = keyTh(H(pkv["sidJ"]), H(pkv["sidV"]), kc, eR.pub, nR, sB.pub, eI.pub, nI, sA.pub)
+        eq("pair key th", C.hex(kth), pkv["th"])
+        let kk = C.hkdf(shared, salt: ik, info: kth, 64)
+        eq("pair key kJ", C.hex(kk.subdata(in: 0..<32)), pkv["kJ"])
+        eq("pair key kV", C.hex(kk.subdata(in: 32..<64)), pkv["kV"])
+        eq("pair key sas", C.sas(kth, sA.pub, sB.pub), pkv["sas"])
+        eq("pair key signed", C.hex(Data("CB1 key J".utf8) + kth) + C.hex(Data("CB1 key V".utf8) + kth),
+           strv(pkv["signed_J"]) + strv(pkv["signed_V"]))
         let sl = d(v["sealed"])
         eq("seal_to", C.hex((try? C.sealTo(aA, idA, aB.pub, idB, H(sl["plain"]), eph: eS)) ?? Data()), sl["boxed"])
         eq("open_from", C.hex((try? C.openFrom(aB, idB, aA.pub, idA, H(sl["boxed"]))) ?? Data()), sl["plain"])
@@ -259,8 +272,128 @@ enum Vectors {
         } else {
             bad.append("IPv6 pairing over ::1")
         }
+        bad += keyNumber(tmp)
         bad += oneKey(make("one-p").0, make("one-q").0)
         try? FileManager.default.removeItem(at: tmp)
+        return bad
+    }
+
+    /// The number exchange of key pairing (PROTOCOL.md section 6a, 0.5.5) over in-memory pipes: both sides show the same
+    /// number, a bare 27 from the path doesn't count and the joiner's own does, and a side that shows one signing key and
+    /// then signs with another (which is how the number could be chosen before) is caught, on either side.
+    private static func keyNumber(_ tmp: URL) -> [String] {
+        final class Box { let l = NSLock(); var s = "", ok = false, done = false
+            func set(_ f: (Box) -> Void) { l.lock(); f(self); l.unlock() }
+            var text: String { l.lock(); defer { l.unlock() }; return s }
+            var isDone: Bool { l.lock(); defer { l.unlock() }; return done }
+            var isOk: Bool { l.lock(); defer { l.unlock() }; return ok } }
+        func wait(_ cond: () -> Bool, _ secs: Double) -> Bool {
+            let end = Date().addingTimeInterval(secs)
+            while Date() < end { if cond() { return true }; Thread.sleep(forTimeInterval: 0.02) }
+            return false
+        }
+        func pair() -> (QueuePipe, QueuePipe) {
+            var x: QueuePipe!, y: QueuePipe!
+            x = QueuePipe(kind: "network") { f in y.feed(f) }
+            y = QueuePipe(kind: "network") { f in x.feed(f) }
+            return (x, y)
+        }
+        func store(_ name: String) -> Store {
+            Store(dir: tmp.appendingPathComponent(name), name: name, platform: "mac", keychain: false)
+        }
+        var bad: [String] = []
+        let sj = store("key-j"), sv = store("key-v"), sx = store("key-x")
+        let ikey = C.random(32), sidJ = C.random(7), sidV = C.random(7)
+        // honest on both sides: the same number
+        let (x1, y1) = pair()
+        let hv = KeyInviter(y1, ikey, sidJ, sidV, sv.me, sv.sign)
+        let hj = KeyJoiner(x1, ikey, sidJ, sidV, sj.me, sj.sign)
+        let shown = Box()
+        spawn {
+            let n = (try? hv.start()) ?? "failed"
+            shown.set { $0.s = n }
+        }
+        let nj = (try? hj.start()) ?? ""
+        if !wait({ !shown.text.isEmpty }, 5) || nj.count != 6 || nj != shown.text {
+            bad.append("key number: the two numbers differ (\(nj) and \(shown.text))")
+            return bad
+        }
+        // a bare 27 from the path doesn't count; the joiner's own does
+        y1.feed(Data([0x27]))
+        let bundle: [String: Any] = ["group_id": "g", "secret": "s", "members": [[String: Any]](), "removed": [String: Any]()]
+        if hv.approve(bundle, timeout: 1) { bad.append("key number: a bare 27 counted") }
+        let got27 = Box()
+        spawn {
+            let ok = hv.approve(bundle, timeout: 3)
+            got27.set { $0.ok = ok; $0.done = true }
+        }
+        let f25 = try? x1.recv(3)
+        let joined = try? hj.finish(timeout: 3)
+        if f25?.first != 0x25 || strv(joined?["group_id"]) != "g" { bad.append("key number: the joiner didn't get the group") }
+        if !wait({ got27.isDone }, 5) || !got27.isOk { bad.append("key number: the joiner's own 27 didn't count") }
+        // an inviter that holds the invite key, shows one signing key in 4D and signs with another in 24
+        let (x2, y2) = pair()
+        let errJ = Box()
+        spawn {
+            var said = "no error"
+            do { _ = try KeyJoiner(x2, ikey, sidJ, sidV, sj.me, sj.sign).start() } catch { said = "\(error)" }
+            let w = said
+            errJ.set { $0.s = w }
+        }
+        do {
+            let f = Data(try y2.recv(5))
+            guard f.count == 65, f.first == 0x4F else { throw ProtoError("no 4F") }
+            let commit = f.subdata(in: 1..<33)
+            let e = C.Key(), n = C.random(16)
+            try y2.send(Data([0x4D]) + e.pub + n + sv.sign.pub)
+            let r = Data(try y2.recv(5))
+            guard r.count == 147, r.first == 0x4E else { throw ProtoError("no 4E") }
+            let eJ = r.subdata(in: 1..<66), nJ = r.subdata(in: 66..<82), spJ = r.subdata(in: 82..<147)
+            let th = keyTh(sidJ, sidV, commit, e.pub, n, sv.sign.pub, eJ, nJ, spJ)
+            let k = C.hkdf(try e.dh(eJ), salt: ikey, info: th, 64)
+            _ = try y2.recv(5)
+            var mine = sx.me                                                // another identity, well signed
+            mine["sig"] = C.b64(sx.sign.sign(Data("CB1 key V".utf8) + th))
+            try y2.send(Data([0x24]) + C.seal(k.subdata(in: 32..<64), 0, jsonData(mine)))
+        } catch { bad.append("key number, an inviter that changes its key: \(error)") }
+        if !wait({ !errJ.text.isEmpty }, 5) || errJ.text != "not the identity it showed first" {
+            bad.append("key number: an inviter that changed its signing key wasn't refused (\(errJ.text))")
+        }
+        // a joiner that commits to one signing key and signs with another
+        let (x3, y3) = pair()
+        let errV = Box()
+        spawn {
+            var said = "no error"
+            do { _ = try KeyInviter(y3, ikey, sidJ, sidV, sv.me, sv.sign).start() } catch { said = "\(error)" }
+            let w = said
+            errV.set { $0.s = w }
+        }
+        do {
+            let e = C.Key(), n = C.random(16)
+            let commit = keyCommit(e.pub, n, sj.sign.pub)
+            try x3.send(Data([0x4F]) + commit + C.hmac256(ikey, Data("CB1 key".utf8) + commit))
+            let r = Data(try x3.recv(5))
+            guard r.count == 147, r.first == 0x4D else { throw ProtoError("no 4D") }
+            let eV = r.subdata(in: 1..<66), nV = r.subdata(in: 66..<82), spV = r.subdata(in: 82..<147)
+            try x3.send(Data([0x4E]) + e.pub + n + sj.sign.pub)
+            let th = keyTh(sidJ, sidV, commit, eV, nV, spV, e.pub, n, sj.sign.pub)
+            let k = C.hkdf(try e.dh(eV), salt: ikey, info: th, 64)
+            var mine = sx.me
+            mine["sig"] = C.b64(sx.sign.sign(Data("CB1 key J".utf8) + th))
+            try x3.send(Data([0x24]) + C.seal(k.subdata(in: 0..<32), 0, jsonData(mine)))
+        } catch { bad.append("key number, a joiner that changes its key: \(error)") }
+        if !wait({ !errV.text.isEmpty }, 5) || errV.text != "not the identity it committed to" {
+            bad.append("key number: a joiner that changed its signing key wasn't refused (\(errV.text))")
+        }
+        // without the invite key nothing is answered, and a caller with the earlier exchange is told apart
+        let firsts: [(Data, String)] = [(Data([0x4F]) + Data(count: 64), "wrong key"), (Data([0x21]) + Data(count: 64), pairOlder)]
+        for (first, why) in firsts {
+            let (x4, y4) = pair()
+            try? x4.send(first)
+            var said = "no error"
+            do { _ = try KeyInviter(y4, ikey, sidJ, sidV, sv.me, sv.sign).start() } catch { said = "\(error)" }
+            if said != why { bad.append("key number: a first frame \(first[0]) gave \"\(said)\"") }
+        }
         return bad
     }
 
@@ -287,6 +420,33 @@ enum Vectors {
         }
         var bad: [String] = []
         func check(_ what: String, _ got: String, _ want: String) { if got != want { bad.append("one key, \(what): \(got)") } }
+        // December 2026: a machine up to 0.5.2 calls with the first exchange (0x41). It is answered 44 and nothing more:
+        // the number that exchange led to could be steered. This machine's page says the other one has an older version;
+        // no number is shown, nobody is in a group, and the pairing screen stays open.
+        if p.hold == nil { p.openHold() }
+        if q.hold == nil { q.openHold() }
+        if let hp = p.hold, let hq = q.hold {
+            p.holdSeen(flag: 0, sid: hq.sid, ip: "::1", port: lq.tcpPort)
+            q.holdSeen(flag: 0, sid: hp.sid, ip: "::1", port: lp.tcpPort)
+            let s = Seen()
+            p.holdRelease(keys: [0x06], ms: 1500, ask: { _, n, respond in s.set { $0.n[0] = n }; respond(true) }) { r, note in
+                s.set { $0.r[0] = r; $0.r[1] = note }
+            }
+            var caller: QueuePipe!, called: QueuePipe!
+            caller = QueuePipe(kind: "network") { f in called.feed(f) }
+            called = QueuePipe(kind: "network") { f in caller.feed(f) }
+            let old: QueuePipe = caller, here: QueuePipe = called
+            spawn { p.handlePipe(here, initiator: false) }
+            try? old.send(Data([0x41]) + Data(count: 2 * Hold.size))
+            if (try? old.recv(5)) != Data([0x44]) { bad.append("one key, an older version: 0x41 wasn't answered 44") }
+            let end = Date().addingTimeInterval(20)
+            while !s.both && Date() < end { Thread.sleep(forTimeInterval: 0.02) }
+            s.set {
+                if $0.r[0] != "miss" || !$0.r[1].contains("older version") { bad.append("one key, an older version: \($0.r[0]) \($0.r[1])") }
+                if $0.n != ["", ""] { bad.append("one key, an older version: a number was shown") }
+            }
+            if !p.members().isEmpty || p.hold == nil { bad.append("one key, an older version: in a group, or the pairing screen closed") }
+        } else { bad.append("one key, an older version: not open") }
         let miss = hold([0x06], [0x07])
         check("another key", miss.0, "miss miss")
         if miss.1.n != ["", ""] { bad.append("one key: a number shown on a miss") }

@@ -240,14 +240,17 @@ extension Transport { func dial(_ ip: String, _ port: UInt16) -> Pipe? { nil } }
 final class HoldState {
     struct Peer { var ip: String?; var port: UInt16; let flag: UInt8; let sid: Data; var at: TimeInterval; var ble: Bool; var rssi: Double? }
     /// A machine that pressed with us and whose key and hold match ours: its connection, ready for the numbers.
-    struct Fit { let pipe: Pipe, ikey: Data, role: String, flag: UInt8, send: Data, recv: Data, old: Bool }
+    /// `sids`: the joiner's screen id, then the inviter's.
+    struct Fit { let pipe: Pipe, ikey: Data, role: String, flag: UInt8, send: Data, recv: Data, sids: (Data, Data) }
     final class Attempt {
         let cands: [Data], down: TimeInterval, up: TimeInterval, ask: Engine.AskNumber?
-        let cond = NSCondition()                          // guards the four below
+        let cond = NSCondition()                          // guards the five below
         var open = true, out: [Data: String] = [:], fits: [Fit] = [], fit: Fit?
+        var older = false                                 // a machine up to 0.5.2 called with the first exchange (0x41)
         var wait = Hold.laterSecs, near: Data?
         init(_ c: [Data], ms: Int, ask: Engine.AskNumber?) { cands = c; up = HoldState.clock(); down = up - Double(ms) / 1000; self.ask = ask }
         var isOpen: Bool { cond.lock(); defer { cond.unlock() }; return open }
+        var isOlder: Bool { cond.lock(); defer { cond.unlock() }; return older }
     }
     static func clock() -> TimeInterval { ProcessInfo.processInfo.systemUptime }
     let sid = C.random(7)
@@ -1207,6 +1210,9 @@ final class Engine {
             if only || out.values.contains("miss") {
                 return finish("miss", "no match", "Didn't match. Press the same key on both at the same moment, and let go together.")
             }
+            if out.values.contains("old") || att.isOlder {
+                return finish("miss", pairOlder, "The other machine has an older version of ClipBridge. Update it, or pair with a code.")
+            }
             return finish("miss", "nobody pressed with us", "The other machine didn't press at the same time. Press both together.")
         }
         let f = fits[0]
@@ -1216,6 +1222,9 @@ final class Engine {
             finish("paired", name)
         } catch {
             f.pipe.close()
+            if "\(error)" == pairOlder {
+                return finish("closed", pairOlder, "The other machine has an older version of ClipBridge. Update it, or pair with a code.")
+            }
             finish("closed", "\(error)", "Not paired: the numbers were not confirmed on both machines. Open the pairing screen again to start over.")
         }
     }
@@ -1263,17 +1272,12 @@ final class Engine {
             over = true
             return got
         }
-        guard var pipe = connect() else { return }
+        guard let pipe = connect() else { return }
         var what = "gone", fit: HoldState.Fit?
         do { (what, fit) = try holdAsk(att, h, pipe, peer) } catch is OldHold {
-            // up to 0.5.2: it knows only the older exchange, and only with one machine about
-            pipe.close()
-            guard alone, let again = connect() else { return }
-            pipe = again
-            do {
-                fit = HoldState.Fit(pipe: pipe, ikey: try holdJoin(pipe, att.cands), role: "J", flag: peer.flag, send: Data(), recv: Data(), old: true)
-                what = "fit"
-            } catch { what = "miss" }
+            // A version up to 0.5.2, which knows only the first exchange. December 2026: that exchange leads to a number
+            // the other side could steer, so it is no longer used: the page says to update, or to use a code.
+            what = "old"; fit = nil
         } catch {}
         if !holdOut(h, att, peer.sid, what, fit) || fit == nil { pipe.close() }
     }
@@ -1315,7 +1319,7 @@ final class Engine {
                     try? pipe.send(Data([0x44]))
                     return ("miss", nil)
                 }
-                return ("fit", HoldState.Fit(pipe: pipe, ikey: Hold.inviteKey(k), role: "J", flag: peer.flag, send: ks.j, recv: ks.v, old: false))
+                return ("fit", HoldState.Fit(pipe: pipe, ikey: Hold.inviteKey(k), role: "J", flag: peer.flag, send: ks.j, recv: ks.v, sids: (h.sid, peer.sid)))
             }
         }
         try? pipe.send(Data([0x44]))
@@ -1348,7 +1352,7 @@ final class Engine {
                 if r.subdata(in: 3..<19) == Hold.tag(k, "J") {
                     if Self.holdTogether(att, try C.open(two.j, 0, r.subdata(in: 19..<39))) {
                         try pipe.send(Data([0x48]) + C.seal(two.v, 0, Self.holdAge(att)))
-                        fit = HoldState.Fit(pipe: pipe, ikey: Hold.inviteKey(k), role: "V", flag: flag, send: two.v, recv: two.j, old: false)
+                        fit = HoldState.Fit(pipe: pipe, ikey: Hold.inviteKey(k), role: "V", flag: flag, send: two.v, recv: two.j, sids: (sid, h.sid))
                         what = "fit"
                     } else { try pipe.send(Data([0x44])) }
                 }
@@ -1360,7 +1364,6 @@ final class Engine {
     /// Tells the other side whether it is the only one that fits here, and hears the same. True when both say so, false when
     /// either has more than one, nil when it is gone (or found the moment didn't match).
     private func holdVerdict(_ f: HoldState.Fit, _ only: Bool, _ wait: TimeInterval) -> Bool? {
-        if f.old { return only ? true : nil }
         guard let box = try? C.seal(f.send, 1, Data([only ? 1 : 2])), (try? f.pipe.send(Data([0x49]) + box)) != nil,
               let a = try? f.pipe.recv(wait + Hold.gatherSecs + 2) else { return nil }
         let r = Data(a)
@@ -1369,8 +1372,9 @@ final class Engine {
     }
 
     private func holdJoined(_ f: HoldState.Fit, _ att: HoldState.Attempt) throws -> String {
-        guard joinWithPipe(f.pipe, ikey: f.ikey, onSas: { _, _ in }, confirm: { sas, who in self.askNumber(att.ask, who, sas) }) else {
-            throw ProtoError("joining failed")
+        if let why = joinOver(f.pipe, ikey: f.ikey, sids: f.sids, onSas: { _, _ in },
+                              confirm: { sas, who in self.askNumber(att.ask, who, sas) }) {
+            throw ProtoError(why == pairOlder ? pairOlder : "joining failed")
         }
         let names = members().map { strv($0["name"]) }.filter { !$0.isEmpty }
         return names.isEmpty ? "the other machine" : names.joined(separator: ", ")
@@ -1378,7 +1382,7 @@ final class Engine {
 
     private func holdAdmitted(_ f: HoldState.Fit, _ att: HoldState.Attempt) throws -> String {
         if group == nil { createGroup() }
-        let hs = PairingInviter(f.pipe, f.ikey, me, store.sign)
+        let hs = KeyInviter(f.pipe, f.ikey, f.sids.0, f.sids.1, me, store.sign)
         _ = try hs.start()
         guard askNumber(att.ask, hs.peer, hs.sas) else {
             hs.decline()
@@ -1407,53 +1411,15 @@ final class Engine {
         return answer ?? false
     }
 
-    /// The exchange of 0.4.23 to 0.5.2, with one machine about: no check of when the key went down.
-    private func holdJoin(_ pipe: Pipe, _ cands: [Data]) throws -> Data {
-        let mine = cands.map { Hold.Speke($0) }
-        try pipe.send(Data([0x41]) + mine[0].pub + mine[1].pub)
-        let r = try expect(pipe, 0x42, 2 * Hold.size + 64)
-        let their = [r.subdata(in: r.startIndex..<r.startIndex + Hold.size),
-                     r.subdata(in: r.startIndex + Hold.size..<r.startIndex + 2 * Hold.size)]
-        let tags = r.subdata(in: r.startIndex + 2 * Hold.size..<r.endIndex)
-        let tr = mine[0].pub + mine[1].pub + their[0] + their[1]
-        for i in 0..<2 {
-            for j in 0..<2 {
-                let k = Hold.key(tr, i, j, try mine[i].shared(their[j]))
-                let at = tags.startIndex + (2 * i + j) * 16
-                if Hold.tag(k, "V") == tags.subdata(in: at..<at + 16) {
-                    try pipe.send(Data([0x43, UInt8(i), UInt8(j)]) + Hold.tag(k, "J"))
-                    return Hold.inviteKey(k)
-                }
-            }
+    /// A pipe whose first frame is 0x41: a machine up to 0.5.2, which knows only the first exchange. December 2026: it is
+    /// no longer answered (its number could be steered by the other side); that machine's page shows a miss, and this
+    /// one's says to update it or use a code.
+    func handleHoldPipe(_ pipe: Pipe) {
+        if let att = hold?.attempt {
+            att.cond.lock(); att.older = true; att.cond.unlock()
         }
         try? pipe.send(Data([0x44]))
-        throw ProtoError("the keys or the timing didn't match")
-    }
-
-    /// The same older exchange, called by a machine up to 0.5.2: a pipe whose first frame is 0x41. It doesn't say who it is,
-    /// so it is answered only while one other machine is about.
-    func handleHoldPipe(_ pipe: Pipe) {
-        let end = HoldState.clock() + Hold.waitSecs + Hold.bleExtra
-        guard let h = hold else { pipe.close(); return }
-        while h.attempt == nil && HoldState.clock() < end && hold === h { Thread.sleep(forTimeInterval: 0.05) }     // our own key may come up a moment after theirs
-        let ready = holdReady()
-        guard let att = h.attempt, att.isOpen, ready.count == 1, holdRole(h, ready[0].flag, ready[0].sid) == "V" else { pipe.close(); return }
-        var fit: HoldState.Fit?
-        do {
-            let r = try expect(pipe, 0x41, 2 * Hold.size)
-            let their = [r.subdata(in: r.startIndex..<r.startIndex + Hold.size), r.subdata(in: r.startIndex + Hold.size..<r.endIndex)]
-            let mine = att.cands.map { Hold.Speke($0) }
-            let tr = their[0] + their[1] + mine[0].pub + mine[1].pub
-            var ks: [[Data]] = [[], []]
-            var tags = Data()
-            for i in 0..<2 { for j in 0..<2 { let k = Hold.key(tr, i, j, try mine[j].shared(their[i])); ks[i].append(k); tags += Hold.tag(k, "V") } }
-            try pipe.send(Data([0x42]) + mine[0].pub + mine[1].pub + tags)
-            let c = [UInt8](try pipe.recv(hsTimeout))
-            if c.count == 19, c[0] == 0x43, c[1] < 2, c[2] < 2, Data(c[3...]) == Hold.tag(ks[Int(c[1])][Int(c[2])], "J") {
-                fit = HoldState.Fit(pipe: pipe, ikey: Hold.inviteKey(ks[Int(c[1])][Int(c[2])]), role: "V", flag: ready[0].flag, send: Data(), recv: Data(), old: true)
-            }
-        } catch {}
-        if !holdOut(h, att, ready[0].sid, fit == nil ? "miss" : "fit", fit) || fit == nil { pipe.close() }
+        pipe.close()
     }
 
     @discardableResult
@@ -1515,7 +1481,19 @@ final class Engine {
     /// nothing is joined unless it returns true.
     func joinWithPipe(_ pipe: Pipe, ikey: Data, onSas: (String, [String: Any]) -> Void,
                       confirm: ((String, [String: Any]) -> Bool)? = nil) -> Bool {
-        let hs = PairingJoiner(pipe, ikey, me, store.sign)
+        return joinOver(pipe, ikey: ikey, sids: nil, onSas: onSas, confirm: confirm) == nil
+    }
+
+    /// The same, saying why it failed: nil once joined. `sids` (the joiner's and the inviter's screen ids): key pairing,
+    /// whose number is made so that neither side can steer it; without them, pairing with a code (section 6).
+    private func joinOver(_ pipe: Pipe, ikey: Data, sids: (Data, Data)?, onSas: (String, [String: Any]) -> Void,
+                          confirm: ((String, [String: Any]) -> Bool)?) -> String? {
+        let hs: PairingJoiner
+        if let sids {
+            hs = KeyJoiner(pipe, ikey, sids.0, sids.1, me, store.sign)
+        } else {
+            hs = PairingJoiner(pipe, ikey, me, store.sign)
+        }
         defer { pipe.close() }
         do {
             let sas = try hs.start()
@@ -1530,10 +1508,10 @@ final class Engine {
             log(["what": "joined group", "src": pipe.kind, "note": strv(hs.peer["name"])])
             remember(strv(hs.peer["id"]), pipe)
             groupDidChange()
-            return true
+            return nil
         } catch {
             log(["what": "join failed", "src": pipe.kind, "note": "\(error)"])
-            return false
+            return "\(error)"
         }
     }
 
@@ -1577,7 +1555,7 @@ final class Engine {
             }
             let replay = ReplayPipe(pipe, first: first)
             if first.first == 0x21 { handlePairingPipe(replay); return true }
-            if first.first == 0x41 { handleHoldPipe(replay); return true }      // pairing by holding a key, up to 0.5.2
+            if first.first == 0x41 { handleHoldPipe(replay); return true }      // pairing by holding a key, up to 0.5.2: no longer answered
             if first.first == 0x45 { handleHoldCall(pipe, first); return true } // and since
             pipe = replay
         }

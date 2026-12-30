@@ -517,6 +517,94 @@ object SelfTest {
                 wait { c.removed && c.engine.group == null && b.engine.members().size == 1 && !b.engine.hasSession(c.engine.myId) }
             }
 
+            // December 2026 (section 6a, 0.5.5): the number exchange of key pairing, on its own over a pair of pipes
+            run {
+                fun wired(): Pair<MemPipe, MemPipe> { val x = MemPipe(); val y = MemPipe(); x.other = y; y.other = x; return Pair(x, y) }
+                val sj = Store(MemStorage(), "j", "android"); val sv = Store(MemStorage(), "v", "android"); val sx = Store(MemStorage(), "x", "android")
+                val ikey = C.randomBytes(32); val sidJ = C.randomBytes(7); val sidV = C.randomBytes(7)
+                fun entry(st: Store, signed: ByteArray): ByteArray {
+                    val m = LinkedHashMap(st.me)
+                    m["sig"] = C.b64(st.sign.sign(signed))
+                    return Json.write(m).toByteArray(Charsets.UTF_8)
+                }
+                step("key pairing: both sides show the same 6-digit number; a bare 27 does not count, the joiner's sealed one does") {
+                    val (x, y) = wired()
+                    val hv = KeyInviter(y, ikey, sidJ, sidV, sv.me, sv.sign)
+                    var numV: String? = null
+                    var t = thread(isDaemon = true) { numV = try { hv.start() } catch (z: Exception) { "inviter: ${z.message}" } }
+                    val hj = KeyJoiner(x, ikey, sidJ, sidV, sj.me, sj.sign)
+                    val numJ = hj.start()
+                    t.join(5000)
+                    val same = numJ == numV && numJ.length == 6 && numJ.all { it in '0'..'9' } &&
+                        hj.peer?.str("id") == sv.me.str("id") && hv.peer?.str("id") == sj.me.str("id")
+                    x.send(byteArrayOf(0x27))                            // "received", said by somebody on the path
+                    val bundle = linkedMapOf<String, Any?>("group_id" to "g", "secret" to "s", "members" to emptyList<Any?>(),
+                        "removed" to emptyMap<String, Any?>())
+                    val bare = hv.approve(bundle, 1.0)
+                    var real = false
+                    t = thread(isDaemon = true) { real = hv.approve(bundle, 3.0) }
+                    val first = x.recv(3.0)                              // the 25 of the first approve
+                    val got = hj.finish(3.0)
+                    t.join(5000)
+                    if (!same) lines.add("  numbers: $numJ / $numV")
+                    same && !bare && first[0] == 0x25.toByte() && got.str("group_id") == "g" && real
+                }
+                step("key pairing: an identity other than the one shown in 4D, or committed to in 4E, is refused") {
+                    // an inviter that holds the invite key, shows one signing key in 4D and signs with another in 24
+                    val (x, y) = wired()
+                    var errJ: String? = null
+                    val hj = KeyJoiner(x, ikey, sidJ, sidV, sj.me, sj.sign)
+                    var t = thread(isDaemon = true) { try { hj.start() } catch (z: Exception) { errJ = z.message } }
+                    val f = y.recv(5.0)
+                    val commit = f.copyOfRange(1, 33)
+                    val eph = C.Key.generate(); val n = C.randomBytes(16)
+                    y.send(byteArrayOf(0x4D) + eph.pub + n + sv.sign.pub)
+                    val r = y.recv(5.0)
+                    val eJ = r.copyOfRange(1, 66); val nJ = r.copyOfRange(66, 82); val spJ = r.copyOfRange(82, r.size)
+                    val th = Proto.keyTh(sidJ, sidV, commit, eph.pub, n, sv.sign.pub, eJ, nJ, spJ)
+                    val k = C.hkdf(eph.dh(eJ), ikey, th, 64)
+                    y.recv(5.0)
+                    y.send(byteArrayOf(0x24) + C.seal(k.copyOfRange(32, 64), 0, entry(sx, C.ascii("CB1 key V") + th)))     // another identity, well signed
+                    t.join(5000)
+                    // a joiner that commits to one signing key and signs with another
+                    val (x2, y2) = wired()
+                    var errV: String? = null
+                    val hv = KeyInviter(y2, ikey, sidJ, sidV, sv.me, sv.sign)
+                    t = thread(isDaemon = true) { try { hv.start() } catch (z: Exception) { errV = z.message } }
+                    val eph2 = C.Key.generate(); val n2 = C.randomBytes(16)
+                    val commit2 = Proto.keyCommit(eph2.pub, n2, sj.sign.pub)
+                    x2.send(byteArrayOf(0x4F) + commit2 + C.hmac256(ikey, C.ascii("CB1 key"), commit2))
+                    val r2 = x2.recv(5.0)
+                    val eV = r2.copyOfRange(1, 66); val nV = r2.copyOfRange(66, 82); val spV = r2.copyOfRange(82, r2.size)
+                    x2.send(byteArrayOf(0x4E) + eph2.pub + n2 + sj.sign.pub)
+                    val th2 = Proto.keyTh(sidJ, sidV, commit2, eV, nV, spV, eph2.pub, n2, sj.sign.pub)
+                    val k2 = C.hkdf(eph2.dh(eV), ikey, th2, 64)
+                    x2.send(byteArrayOf(0x24) + C.seal(k2.copyOfRange(0, 32), 0, entry(sx, C.ascii("CB1 key J") + th2)))
+                    t.join(5000)
+                    if (errJ != "not the identity it showed first" || errV != "not the identity it committed to") lines.add("  refusals: $errJ / $errV")
+                    errJ == "not the identity it showed first" && hj.peer == null && hj.sas == null &&
+                        errV == "not the identity it committed to" && hv.peer == null && hv.sas == null
+                }
+                step("key pairing: without the invite key nothing is answered, and the earlier exchange is told apart") {
+                    var fine = true
+                    for ((first, why) in listOf(Pair(byteArrayOf(0x4F) + ByteArray(64), "wrong key"), Pair(byteArrayOf(0x21) + ByteArray(64), Proto.OLDER))) {
+                        val (x, y) = wired()
+                        x.send(first)
+                        val said = try { KeyInviter(y, ikey, sidJ, sidV, sv.me, sv.sign).start(); "started" } catch (z: ProtoError) { z.message }
+                        val silent = try { x.recv(0.2); false } catch (z: Exception) { true }       // no 4D went out
+                        fine = fine && said == why && silent
+                    }
+                    // a joiner whose other side answers 4F with anything but a well-formed 4D, or hangs up: an older version
+                    for (answer in listOf(byteArrayOf(0x22) + ByteArray(81), byteArrayOf(0x4D) + ByteArray(145), null)) {
+                        val (x, y) = wired()
+                        thread(isDaemon = true) { try { y.recv(5.0); if (answer == null) y.close() else y.send(answer) } catch (z: Exception) { } }
+                        val said = try { KeyJoiner(x, ikey, sidJ, sidV, sj.me, sj.sign).start(); "started" } catch (z: ProtoError) { z.message }
+                        fine = fine && said == Proto.OLDER
+                    }
+                    fine
+                }
+            }
+
             // Key pairing between two fresh machines, over the same in-memory pipes
             val d = Node("delta"); val e = Node("echo")
             try {
@@ -607,6 +695,52 @@ object SelfTest {
                     r1 == "refused" && r2 == "refused" && tries == Hold.TRIES
                 }
             } finally { d.engine.close(); e.engine.close() }
+
+            // December 2026: a version before 0.5.5 on the other machine is not paired by a key any more (section 6a)
+            step("key pairing: with an older version on the other machine nobody is paired, and the page says to update") {
+                var fine = true
+                for (olderCalls in listOf(true, false)) {
+                    val k = Node("kilo")
+                    try {
+                        // The older machine, played by hand. It closes a call that starts with 45 without a word (up to 0.5.2).
+                        var called = 0
+                        k.engine.transports.add(object : Transport {
+                            override val kind = "network"
+                            override fun groupChanged() {}
+                            override fun inviteChanged() {}
+                            override fun close() {}
+                            override fun connect(ip: String, port: Int) {}
+                            override fun findInvite(ikey: ByteArray, timeout: Double): Pipe? = null
+                            override fun dial(ip: String, port: Int): Pipe? {
+                                val a = MemPipe(); val b = MemPipe()
+                                a.other = b; b.other = a
+                                thread(isDaemon = true) { try { if (b.recv(5.0)[0] == 0x45.toByte()) called += 1 } catch (z: Exception) { }; b.close() }
+                                return a
+                            }
+                        })
+                        k.engine.openHold()
+                        // the larger screen id lets the other one in: all zeros calls this machine, all ones is called by it
+                        k.engine.holdSeen(0, ByteArray(7) { (if (olderCalls) 0x00 else 0xff).toByte() }, Pair("mem", 1), null)
+                        var res: String? = null; var note = ""; var asked = false
+                        k.engine.holdRelease(listOf(0x06), 1500, { _, _, answer -> asked = true; answer(true) }) { r, n -> res = r; note = n }
+                        var answered = true
+                        if (olderCalls) {                                // and it calls with the first exchange, 0x41
+                            val a = MemPipe(); val b = MemPipe()
+                            a.other = b; b.other = a
+                            thread(isDaemon = true) { k.engine.handlePipe(b, false) }
+                            a.send(byteArrayOf(0x41) + ByteArray(2 * Hold.SIZE))
+                            answered = try { a.recv(5.0).contentEquals(byteArrayOf(0x44)) } catch (z: Exception) { false }
+                        }
+                        wait(25.0) { res != null }
+                        val good = res == "miss" && note.contains("older version") && answered && !asked && k.engine.group == null &&
+                            k.engine.members().isEmpty() && k.engine.hold != null && k.engine.hold?.tries == Hold.TRIES &&
+                            called == (if (olderCalls) 0 else 1)
+                        if (!good) lines.add("  older calls $olderCalls: $res, $note; answered $answered, asked $asked, called $called; log: ${k.whats()}")
+                        fine = fine && good
+                    } finally { k.engine.close() }
+                }
+                fine
+            }
 
             // Two machines that reach each other only over Bluetooth (in memory, framed as on the radio)
             val f = Node("foxtrot"); val g = Node("golf")

@@ -66,6 +66,22 @@ namespace ClipBridge
             Eq("pair kJ", C.Hex(C.Sub(pk, 0, 32)), p.Str("kJ"));
             Eq("pair kV", C.Hex(C.Sub(pk, 32, 32)), p.Str("kV"));
             Eq("pair sas", C.Sas(pth, sA.Pub, sB.Pub), p.Str("sas"));
+            // December 2026 (0.5.5): the number after a key press. A joins B; both signing keys are fixed before the joiner
+            // opens its commitment
+            var pq = v.Dict("pair_key");
+            var kc = KeyPair.Commit(eI.Pub, nI, sA.Pub);
+            Eq("pair key commit", C.Hex(kc), pq.Str("commit"));
+            Eq("pair key proof", C.Hex(C.Hmac(ik, C.Cat(C.U("CB1 key"), kc))), pq.Str("proof"));
+            var kth = KeyPair.Th(H(pq.Str("sidJ")), H(pq.Str("sidV")), kc, eR.Pub, nR, sB.Pub, eI.Pub, nI, sA.Pub);
+            Eq("pair key th", C.Hex(kth), pq.Str("th"));
+            var kk = C.Hkdf(shared, ik, kth, 64);
+            Eq("pair key kJ", C.Hex(C.Sub(kk, 0, 32)), pq.Str("kJ"));
+            Eq("pair key kV", C.Hex(C.Sub(kk, 32, 32)), pq.Str("kV"));
+            Eq("pair key sas", C.Sas(kth, sA.Pub, sB.Pub), pq.Str("sas"));
+            Eq("pair key signed", C.Hex(C.Cat(C.U("CB1 key J"), kth)) + C.Hex(C.Cat(C.U("CB1 key V"), kth)), pq.Str("signed_J") + pq.Str("signed_V"));
+            // the joiner's "received" in key pairing is an empty text, sealed: it must seal to the tag alone and open again
+            Eq("seal of nothing", Try(() => C.Open(H(a.Str("key")), ctr, C.Seal(H(a.Str("key")), ctr, new byte[0]))), "");
+            try { if (C.Seal(H(a.Str("key")), ctr, new byte[0]).Length != 16) bad.Add("seal of nothing, length"); } catch { bad.Add("seal of nothing, length"); }
             var sl = v.Dict("sealed");
             Eq("seal_to", Try(() => C.SealTo(aA, idA, aB.Pub, idB, H(sl.Str("plain")), eS)), sl.Str("boxed"));
             Eq("open_from", Try(() => C.OpenFrom(aB, idB, aA.Pub, idA, H(sl.Str("boxed")))), sl.Str("plain"));
@@ -153,6 +169,129 @@ namespace ClipBridge
             Check("the same key", ok.Item1, "paired paired");
             if (ok.Item2.Length != 6 || ok.Item2 != ok.Item3) bad.Add("one key: the numbers differ");
             if (p.Members().Count != 1 || q.Members().Count != 1) bad.Add("one key: not in one group");
+        }
+
+        /// December 2026 (0.5.5, PROTOCOL.md section 6a): the number exchange of key pairing, over in-memory pipes. Both sides
+        /// show the same number; a bare 27 doesn't count and the joiner's own does; a side that shows one signing key and
+        /// then signs with another is refused, on either side; without the invite key nothing is answered, and a caller
+        /// with the earlier exchange is told apart.
+        static void KeyNumber(string tmp, Func<Tuple<QueuePipe, QueuePipe>> pair, List<string> bad)
+        {
+            Store sj = new Store(Path.Combine(tmp, "key-j"), "key-j", "windows"), sv = new Store(Path.Combine(tmp, "key-v"), "key-v", "windows"),
+                  sx = new Store(Path.Combine(tmp, "key-x"), "key-x", "windows");
+            byte[] ikey = C.Random(32), sidJ = C.Random(7), sidV = C.Random(7);
+            // honest on both sides: the same number
+            var w = pair();
+            var hv = new KeyInviter(w.Item2, ikey, sidJ, sidV, sv.Me, sv.Sign);
+            string nv = "", nj = "";
+            var t = new Thread(() => { try { nv = hv.Start(); } catch { } }) { IsBackground = true }; t.Start();
+            var hj = new KeyJoiner(w.Item1, ikey, sidJ, sidV, sj.Me, sj.Sign);
+            try { nj = hj.Start(); } catch (Exception ex) { bad.Add("key number, joiner: " + ex.Message); }
+            t.Join(5000);
+            if (nj.Length != 6 || nj != nv) bad.Add("key number: the numbers differ");
+            else
+            {
+                // a bare 27 from the path doesn't count; the joiner's own does
+                w.Item2.Feed(new byte[] { 0x27 });
+                var bundle = new D { ["group_id"] = "g", ["secret"] = "s", ["members"] = new object[0], ["removed"] = new D() };
+                if (hv.Approve(bundle, 1)) bad.Add("key number: a bare 27 counted");
+                bool ok = false;
+                t = new Thread(() => { ok = hv.Approve(bundle, 3); }) { IsBackground = true }; t.Start();
+                try
+                {
+                    var f = w.Item1.Recv(3);
+                    if (f.Length < 1 || f[0] != 0x25) bad.Add("key number: no 25");
+                    if (hj.Finish(3).Str("group_id") != "g") bad.Add("key number: the group didn't arrive");
+                }
+                catch (Exception ex) { bad.Add("key number, finish: " + ex.Message); }
+                t.Join(5000);
+                if (!ok) bad.Add("key number: the joiner's own 27 didn't count");
+            }
+            // an inviter that holds the invite key, shows one signing key in 4D and signs with another in 24
+            var w2 = pair();
+            string errJ = "";
+            t = new Thread(() => { try { new KeyJoiner(w2.Item1, ikey, sidJ, sidV, sj.Me, sj.Sign).Start(); } catch (Exception ex) { errJ = ex.Message; } }) { IsBackground = true }; t.Start();
+            try
+            {
+                var y = w2.Item2;
+                var f = y.Recv(5); var commit = C.Sub(f, 1, 32);
+                var ek = new Key(); var n = C.Random(16);
+                y.Send(C.Cat(new byte[] { 0x4D }, ek.Pub, n, sv.Sign.Pub));
+                var r = y.Recv(5); byte[] eJ = C.Sub(r, 1, 65), nJ = C.Sub(r, 66, 16), spJ = C.Sub(r, 82);
+                var th = KeyPair.Th(sidJ, sidV, commit, ek.Pub, n, sv.Sign.Pub, eJ, nJ, spJ);
+                var k = C.Hkdf(ek.Dh(eJ), ikey, th, 64);
+                y.Recv(5);
+                var other = new D(sx.Me) { ["sig"] = C.B64(sx.Sign.Sign(C.Cat(C.U("CB1 key V"), th))) };       // another identity, well signed
+                y.Send(C.Cat(new byte[] { 0x24 }, C.Seal(C.Sub(k, 32, 32), 0, J.Bytes(other))));
+            }
+            catch (Exception ex) { bad.Add("key number, another identity after 4D: " + ex.Message); }
+            t.Join(5000);
+            if (errJ != "not the identity it showed first") bad.Add("key number: another identity than in 4D wasn't refused: " + errJ);
+            // a joiner that commits to one signing key and signs with another
+            var w3 = pair();
+            string errV = "";
+            t = new Thread(() => { try { new KeyInviter(w3.Item2, ikey, sidJ, sidV, sv.Me, sv.Sign).Start(); } catch (Exception ex) { errV = ex.Message; } }) { IsBackground = true }; t.Start();
+            try
+            {
+                var x = w3.Item1;
+                var ek = new Key(); var n = C.Random(16);
+                var commit = KeyPair.Commit(ek.Pub, n, sj.Sign.Pub);
+                x.Send(C.Cat(new byte[] { 0x4F }, commit, C.Hmac(ikey, C.Cat(C.U("CB1 key"), commit))));
+                var r = x.Recv(5); byte[] eV = C.Sub(r, 1, 65), nV = C.Sub(r, 66, 16), spV = C.Sub(r, 82);
+                x.Send(C.Cat(new byte[] { 0x4E }, ek.Pub, n, sj.Sign.Pub));
+                var th = KeyPair.Th(sidJ, sidV, commit, eV, nV, spV, ek.Pub, n, sj.Sign.Pub);
+                var k = C.Hkdf(ek.Dh(eV), ikey, th, 64);
+                var other = new D(sx.Me) { ["sig"] = C.B64(sx.Sign.Sign(C.Cat(C.U("CB1 key J"), th))) };
+                x.Send(C.Cat(new byte[] { 0x24 }, C.Seal(C.Sub(k, 0, 32), 0, J.Bytes(other))));
+            }
+            catch (Exception ex) { bad.Add("key number, another identity after 4E: " + ex.Message); }
+            t.Join(5000);
+            if (errV != "not the identity it committed to") bad.Add("key number: another identity than committed to wasn't refused: " + errV);
+            // without the invite key nothing is answered, and a caller with the earlier exchange is told apart
+            foreach (var c in new[] { Tuple.Create((byte)0x4F, "wrong key"), Tuple.Create((byte)0x21, KeyPair.Older) })
+            {
+                var w4 = pair();
+                try
+                {
+                    w4.Item1.Send(C.Cat(new byte[] { c.Item1 }, new byte[64]));
+                    new KeyInviter(w4.Item2, ikey, sidJ, sidV, sv.Me, sv.Sign).Start();
+                    bad.Add("key number: answered a first frame " + c.Item1 + " without the key");
+                }
+                catch (Exception ex) { if (ex.Message != c.Item2) bad.Add("key number, first frame " + c.Item1 + ": " + ex.Message); }
+            }
+        }
+
+        /// December 2026: a machine up to 0.5.2 (a first frame 0x41) isn't paired by a key any more. It is answered 0x44, and
+        /// this machine's press ends as a miss that says the other one has an older version: no number, nobody in a group.
+        static void OlderKey(Engine p, List<string> bad)
+        {
+            var lp = new Lan(p, loopbackOnly: true, ipv4: false);
+            p.OpenHold();
+            p.HoldSeen(0, new byte[7], "::1", 9);            // the lowest screen id there is: this machine is the one that lets it in, and calls nobody
+            var l = new object(); string res = "", note = "", shown = "";
+            p.HoldRelease(new[] { 0x06 }, 1500, (r, n) => { lock (l) { note = n ?? ""; res = r; } }, (who, n, answer) => { lock (l) shown = n; answer(false); });
+            var pipe = TcpPipe.Connect("::1", lp.TcpPort);
+            if (pipe == null) bad.Add("older version: no connection");
+            else
+            {
+                try
+                {
+                    pipe.Send(C.Cat(new byte[] { 0x41 }, new byte[2 * Hold.Size]));
+                    var a = pipe.Recv(5);
+                    if (a.Length != 1 || a[0] != 0x44) bad.Add("older version: 41 wasn't answered 44");
+                }
+                catch (Exception ex) { bad.Add("older version: " + ex.Message); }
+                pipe.Close();
+            }
+            var end = DateTime.UtcNow.AddSeconds(15);
+            while (DateTime.UtcNow < end) { lock (l) if (res != "") break; Thread.Sleep(20); }
+            lock (l)
+            {
+                if (res != "miss" || !note.Contains("older version")) bad.Add("older version: " + res + " " + note);
+                if (shown != "") bad.Add("older version: a number was shown");
+            }
+            if (p.Members().Count != 0 || p.Group != null) bad.Add("older version: someone is in a group");
+            if (p.HoldOpen == null || p.HoldOpen.Tries != Hold.Tries) bad.Add("older version: the pairing screen closed, or a try was counted");
         }
 
         /// Two engines in one process over in-memory pipes: pair, copy both ways, refuse an outsider.
@@ -299,6 +438,8 @@ namespace ClipBridge
                 }
                 else bad.Add("IPv6: this machine has none");
                 OneKey(Make("one-p").Item1, Make("one-q").Item1, bad);
+                KeyNumber(tmp, Pair, bad);
+                OlderKey(Make("one-older").Item1, bad);
             }
             catch (Exception e) { bad.Add("exception: " + e.Message); }
             try { Directory.Delete(tmp, true); } catch { }

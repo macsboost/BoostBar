@@ -6,14 +6,13 @@ This is ClipBridge by itself. [BoostBar](https://github.com/macsboost/BoostBar/r
 - **Text, pictures, files and folders**, over your own network or Bluetooth, encrypted between your machines.
 - **Android**: a paperclip that floats over your apps. Tap it to send what you copied. Android 10 or later.
 
-New in 0.5.4:
+New in 0.5.5:
 
-- **One copy goes round once.** A copy that comes back by another road (Apple's Universal Clipboard, Windows' clipboard sync, Phone Link) is recognised and not sent again, so machines no longer flash the same picture over and over. **Update all your machines.**
-- **Copies from ClipBridge stay out of other sync**: Windows doesn't upload them to its cloud clipboard, and with several Macs only one hands them to Apple's clipboard (Settings: "Pass copies on to Apple's clipboard").
-- **A machine that goes wrong slows itself down**: more than 5 copies in 3 seconds and it sends at most one a second for 30 seconds.
-- **A preview of what you sent**, where the radar is, on Mac and Windows (text and pictures; text on Linux).
-- **The radar works like a radar**: one turn in 2 seconds, and a machine's dot changes only when the beam passes it. Green is the network, blue is Bluetooth alone, yellow is a machine that isn't paired.
-- **HEIC photos go across as they are**, not converted. Windows and Linux get one as a file, Photo.heic.
+- **Pairing is safer. Update all your machines.** The 6-digit number is now made so that neither machine can steer it. In earlier versions a machine that had guessed the key you pressed could make the two numbers agree. Because of that, 0.5.5 no longer pairs by a key with earlier versions: update the other machine, or pair with a code. Machines that are already paired stay paired.
+- **The paperclip says more.** Heavy green when a copy is ready to paste, filling from the bottom while one moves, and an amber **!** when the last copy didn't reach a machine. Its hover says which machine and why.
+- **Get an older copy.** Something copied more than 2 minutes ago isn't sent by itself. The other machine now says "Copied 6 min ago on Office PC" with **Get**, for up to an hour.
+- **Android: opening ClipBridge sends** what you just copied, with nothing to tap. The last copy wins.
+- **Radar**: who is away is said in words; a machine on Bluetooth alone is a ring, one on the network a filled dot.
 
 | | |
 |---|---|

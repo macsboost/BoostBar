@@ -22,6 +22,7 @@ abstract class Pipe {
     open val peerIp: String? get() = null
     @Volatile var peerId: String? = null          // set once a member session is up, for the transport
     @Volatile var pairing = false                 // a pairing attempt (it has its own limit on wrong tries)
+    @Volatile var older = false                   // key pairing failed here because the other machine has an older version
     @Volatile var remoteListen: Pair<String, Int>? = null
     abstract fun send(b: ByteArray)
     /** The next frame. `timeout` in seconds; null waits for ever. */
@@ -180,6 +181,18 @@ class Session(val pipe: Pipe, val peerId: String, private val kSend: ByteArray, 
 }
 
 object Proto {
+    /** Why key pairing ends with a version before 0.5.5 (PROTOCOL.md section 6a). */
+    const val OLDER = "the other machine has an older version"
+
+    // December 2026: the number in key pairing (section 6a). The 6-digit number is made from the two signing keys. Here
+    // both are fixed before the joiner opens its commitment (its own is inside the commitment, the inviter's comes in
+    // 4D), so neither side can choose a key afterwards to make the number come out as it likes.
+    fun keyCommit(ePub: ByteArray, n: ByteArray, signPub: ByteArray): ByteArray = C.sha256(C.ascii("CB1 key commit"), ePub, n, signPub)
+
+    fun keyTh(sidJ: ByteArray, sidV: ByteArray, commit: ByteArray, eV: ByteArray, nV: ByteArray, spV: ByteArray,
+              eJ: ByteArray, nJ: ByteArray, spJ: ByteArray): ByteArray =
+        C.sha256(C.ascii("CB1 pairing key"), sidJ, sidV, commit, eV, nV, spV, eJ, nJ, spJ)
+
     fun expect(pipe: Pipe, typ: Int, length: Int? = null, timeout: Double = HS_TIMEOUT): ByteArray {
         val f = pipe.recv(timeout)
         if (f.isEmpty() || f[0] != typ.toByte() || (length != null && f.size != 1 + length))
@@ -243,12 +256,12 @@ object Proto {
 }
 
 /** Joiner side. Call start(), show `sas`, then finish(), which blocks until the inviter approves. */
-class PairingJoiner(private val pipe: Pipe, private val ikey: ByteArray, private val me: JObj, private val sign: C.Key) {
+open class PairingJoiner(protected val pipe: Pipe, protected val ikey: ByteArray, protected val me: JObj, protected val sign: C.Key) {
     var sas: String? = null
     var peer: MutableMap<String, Any?>? = null
-    private lateinit var kV: ByteArray
+    protected lateinit var kV: ByteArray
 
-    fun start(): String {
+    open fun start(): String {
         val e = C.Key.generate()
         val n = C.randomBytes(16)
         val commit = C.sha256(e.pub, n)
@@ -270,7 +283,7 @@ class PairingJoiner(private val pipe: Pipe, private val ikey: ByteArray, private
         return C.sas(th, C.unb64(me.str("sign_pub")), C.unb64(p.str("sign_pub"))).also { sas = it }
     }
 
-    fun finish(timeout: Double = 180.0): MutableMap<String, Any?> {
+    open fun finish(timeout: Double = 180.0): MutableMap<String, Any?> {
         val f = pipe.recv(timeout)
         if (f.isEmpty() || f[0] != 0x25.toByte()) throw ProtoError("declined")
         val bundle = Json.obj(String(C.open(kV, 1, f.copyOfRange(1, f.size)), Charsets.UTF_8))
@@ -280,12 +293,12 @@ class PairingJoiner(private val pipe: Pipe, private val ikey: ByteArray, private
 }
 
 /** Inviter side. Call start() (throws on a wrong code), show `sas` and `peer`, then approve(bundle) or decline(). */
-class PairingInviter(private val pipe: Pipe, private val ikey: ByteArray, private val me: JObj, private val sign: C.Key) {
+open class PairingInviter(protected val pipe: Pipe, protected val ikey: ByteArray, protected val me: JObj, protected val sign: C.Key) {
     var sas: String? = null
     var peer: MutableMap<String, Any?>? = null
-    private lateinit var kV: ByteArray
+    protected lateinit var kV: ByteArray
 
-    fun start(): String {
+    open fun start(): String {
         val r = Proto.expect(pipe, 0x21, 64)
         val commit = r.copyOfRange(0, 32)
         val proof = r.copyOfRange(32, 64)
@@ -311,12 +324,99 @@ class PairingInviter(private val pipe: Pipe, private val ikey: ByteArray, privat
     }
 
     /** Send the group. True once the joiner says it has it (in one-key pairing, only after its person confirms). */
-    fun approve(bundle: Map<String, Any?>, timeout: Double = 10.0): Boolean {
+    open fun approve(bundle: Map<String, Any?>, timeout: Double = 10.0): Boolean {
         pipe.send(byteArrayOf(0x25) + C.seal(kV, 1, Json.write(bundle).toByteArray(Charsets.UTF_8)))
         return try { Proto.expect(pipe, 0x27, 0, timeout); true } catch (e: Exception) { false }
     }
 
     fun decline() {
         try { pipe.send(byteArrayOf(0x26)) } catch (e: Exception) { }
+    }
+}
+
+/** Joiner side after the key check (PROTOCOL.md section 6a, from 0.5.5). Call start(), show `sas`, then finish(), which
+ *  blocks until the inviter approves. Nothing of the code exchange above is used: both methods are replaced. */
+class KeyJoiner(pipe: Pipe, ikey: ByteArray, private val sidJ: ByteArray, private val sidV: ByteArray, me: JObj, sign: C.Key) :
+    PairingJoiner(pipe, ikey, me, sign) {
+    private lateinit var kJ: ByteArray
+
+    override fun start(): String {
+        val e = C.Key.generate()
+        val n = C.randomBytes(16)
+        val spJ = C.unb64(me.str("sign_pub"))
+        val commit = Proto.keyCommit(e.pub, n, spJ)
+        pipe.send(byteArrayOf(0x4F) + commit + C.hmac256(ikey, C.ascii("CB1 key"), commit))
+        // a version that expects the earlier exchange hangs up here
+        val r = try { Proto.expect(pipe, 0x4D, 65 + 16 + 65) } catch (x: Exception) { throw ProtoError(Proto.OLDER) }
+        val eV = r.copyOfRange(0, 65)
+        val nV = r.copyOfRange(65, 81)
+        val spV = r.copyOfRange(81, 146)
+        pipe.send(byteArrayOf(0x4E) + e.pub + n + spJ)
+        val th = Proto.keyTh(sidJ, sidV, commit, eV, nV, spV, e.pub, n, spJ)
+        val k = C.hkdf(e.dh(eV), ikey, th, 64)
+        kJ = k.copyOfRange(0, 32)
+        kV = k.copyOfRange(32, 64)
+        val mine = LinkedHashMap(me)
+        mine["sig"] = C.b64(sign.sign(C.ascii("CB1 key J") + th))
+        pipe.send(byteArrayOf(0x24) + C.seal(kJ, 0, Json.write(mine).toByteArray(Charsets.UTF_8)))
+        val theirs = Json.obj(String(C.open(kV, 0, Proto.expect(pipe, 0x24)), Charsets.UTF_8))
+        val p = Proto.checkEntry(theirs, C.ascii("CB1 key V") + th)
+        if (!C.same(C.unb64(p.str("sign_pub")), spV)) throw ProtoError("not the identity it showed first")
+        peer = p
+        return C.sas(th, spJ, spV).also { sas = it }
+    }
+
+    override fun finish(timeout: Double): MutableMap<String, Any?> {
+        val f = pipe.recv(timeout)
+        if (f.isEmpty() || f[0] != 0x25.toByte()) throw ProtoError("declined")
+        val bundle = Json.obj(String(C.open(kV, 1, f.copyOfRange(1, f.size)), Charsets.UTF_8))
+        pipe.send(byteArrayOf(0x27) + C.seal(kJ, 1, ByteArray(0)))      // sealed: only the joiner itself can say "received"
+        return bundle
+    }
+}
+
+/** Inviter side after the key check (section 6a, from 0.5.5). start(), show `sas` and `peer`, then approve(bundle) or
+ *  decline(). */
+class KeyInviter(pipe: Pipe, ikey: ByteArray, private val sidJ: ByteArray, private val sidV: ByteArray, me: JObj, sign: C.Key) :
+    PairingInviter(pipe, ikey, me, sign) {
+    private lateinit var kJ: ByteArray
+
+    override fun start(): String {
+        val f = pipe.recv(HS_TIMEOUT)
+        if (f.isNotEmpty() && f[0] == 0x21.toByte()) throw ProtoError(Proto.OLDER)
+        if (f.isEmpty() || f[0] != 0x4F.toByte() || f.size != 65) throw ProtoError("expected frame 0x4f")
+        val commit = f.copyOfRange(1, 33)
+        val proof = f.copyOfRange(33, 65)
+        if (!C.same(proof, C.hmac256(ikey, C.ascii("CB1 key"), commit))) throw ProtoError("wrong key")
+        val e = C.Key.generate()
+        val n = C.randomBytes(16)
+        val spV = C.unb64(me.str("sign_pub"))
+        pipe.send(byteArrayOf(0x4D) + e.pub + n + spV)
+        val r = Proto.expect(pipe, 0x4E, 65 + 16 + 65)
+        val eJ = r.copyOfRange(0, 65)
+        val nJ = r.copyOfRange(65, 81)
+        val spJ = r.copyOfRange(81, 146)
+        if (!C.same(Proto.keyCommit(eJ, nJ, spJ), commit)) throw ProtoError("commit mismatch")
+        val th = Proto.keyTh(sidJ, sidV, commit, e.pub, n, spV, eJ, nJ, spJ)
+        val k = C.hkdf(e.dh(eJ), ikey, th, 64)
+        kJ = k.copyOfRange(0, 32)
+        kV = k.copyOfRange(32, 64)
+        val theirs = Json.obj(String(C.open(kJ, 0, Proto.expect(pipe, 0x24)), Charsets.UTF_8))
+        val p = Proto.checkEntry(theirs, C.ascii("CB1 key J") + th)
+        if (!C.same(C.unb64(p.str("sign_pub")), spJ)) throw ProtoError("not the identity it committed to")
+        peer = p
+        val mine = LinkedHashMap(me)
+        mine["sig"] = C.b64(sign.sign(C.ascii("CB1 key V") + th))
+        pipe.send(byteArrayOf(0x24) + C.seal(kV, 0, Json.write(mine).toByteArray(Charsets.UTF_8)))
+        return C.sas(th, spJ, spV).also { sas = it }
+    }
+
+    /** As in section 6, but only a 27 sealed with the joiner's key counts. */
+    override fun approve(bundle: Map<String, Any?>, timeout: Double): Boolean {
+        pipe.send(byteArrayOf(0x25) + C.seal(kV, 1, Json.write(bundle).toByteArray(Charsets.UTF_8)))
+        return try {
+            val f = pipe.recv(timeout)
+            f.isNotEmpty() && f[0] == 0x27.toByte() && C.open(kJ, 1, f.copyOfRange(1, f.size)).isEmpty()
+        } catch (e: Exception) { false }
     }
 }

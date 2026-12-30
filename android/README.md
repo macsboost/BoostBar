@@ -9,7 +9,13 @@ The patterns are the desktop's: `lights/…/Engine.kt` is a line-for-line port o
 `Sources/BoostBar/Lights.swift`, and the self-test checks all nine against the numbers the Mac and Windows builds
 print in the **Holiday Lights Check** workflow.
 
-## What is in this version (0.6.11)
+## What is in this version (0.6.12)
+
+- **Pairing is safer. Update your other machines too.** The 6-digit number is now made so that neither machine can
+  steer it. Earlier versions are no longer paired by a key: update the other machine, or pair with a code. Machines
+  that are already paired stay paired.
+
+## 0.6.11
 
 - **The paperclip says more.** While a copy moves, the clip in the bar fills from the bottom: green for one coming
   in, the bar's colour for one going out (the ring round it is gone). When a copy didn't reach a machine, an amber

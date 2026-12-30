@@ -229,12 +229,13 @@ namespace ClipBridge
     {
         public sealed class Peer { public string Ip; public int Port; public byte Flag; public byte[] Sid; public double At; public bool Ble; public double? Rssi; }
         /// A machine that pressed with us and whose key and hold match ours: its connection, ready for the numbers.
-        public sealed class Fit { public Pipe Pipe; public byte[] IKey, Send, Recv; public string Role; public byte Flag; public bool Old; }
+        public sealed class Fit { public Pipe Pipe; public byte[] IKey, Send, Recv; public string Role; public byte Flag; public byte[][] Sids; }      // Sids: the joiner's screen id, then the inviter's
         public sealed class Attempt      // Out, Fits and Open are read and changed under a lock on the attempt itself
         {
             public byte[][] Cands; public double Down, Up, Wait = Hold.LaterSecs; public byte[] Near; public Action<D, string, Action<bool>> Ask;
             public volatile bool Open = true; public readonly Dictionary<string, string> Out = new Dictionary<string, string>();
             public readonly List<Fit> Fits = new List<Fit>(); public volatile Fit Chosen;
+            public volatile bool Older;      // a machine up to 0.5.2 called during this press (a first frame 0x41)
         }
         static readonly System.Diagnostics.Stopwatch watch = System.Diagnostics.Stopwatch.StartNew();
         public static double Clock() => watch.Elapsed.TotalSeconds;
@@ -1252,13 +1253,13 @@ namespace ClipBridge
             if (calls.Count == 0) { lock (att) att.Open = false; finish("closed", "too many misses", "Didn't pair. Open Pair again on both machines, or use a code."); return; }
             foreach (var c in calls.Where(q => HoldRole(h, q.Flag, q.Sid) == "J").Take(Hold.Crowd)) { var peer = c; T.Spawn(() => HoldCall(h, att, peer, calls.Count == 1)); }
             var end = att.Up + Math.Max(Hold.GatherSecs, att.Wait > Hold.LaterSecs ? att.Wait + 1 : 0);
-            List<HoldState.Fit> fits; bool missed;
+            List<HoldState.Fit> fits; bool missed, old;
             lock (att)
             {
                 while (HoldState.Clock() < end && !calls.All(p => att.Out.ContainsKey(C.Hex(p.Sid))))
                     Monitor.Wait(att, (int)Math.Max(10, Math.Min(250, (end - HoldState.Clock()) * 1000)));
                 att.Open = false;
-                fits = att.Fits.ToList(); missed = att.Out.Values.Contains("miss");
+                fits = att.Fits.ToList(); missed = att.Out.Values.Contains("miss"); old = att.Out.Values.Contains("old");
             }
             bool only = fits.Count == 1;
             var agreed = fits.Select(f => HoldVerdict(f, only, att.Wait)).ToList();
@@ -1268,6 +1269,7 @@ namespace ClipBridge
                 if (h.Tries <= 0) finish("closed", "too many wrong attempts", "Too many wrong tries here. Use a code instead.");
                 else if (fits.Count > 1 || (only && agreed[0] == false)) finish("miss", "more than one machine fits", "Someone nearby pressed the same key. Try another number.");
                 else if (only || missed) finish("miss", "no match", "Didn't match. Press the same key on both at the same moment, and let go together.");
+                else if (old || att.Older) finish("miss", KeyPair.Older, "The other machine has an older version of ClipBridge. Update it, or pair with a code.");
                 else finish("miss", "nobody pressed with us", "The other machine didn't press at the same time. Press both together.");
                 return;
             }
@@ -1277,6 +1279,7 @@ namespace ClipBridge
             catch (Exception e)
             {
                 fit.Pipe.Close();
+                if (e.Message == KeyPair.Older) { finish("closed", e.Message, "The other machine has an older version of ClipBridge. Update it, or pair with a code."); return; }
                 finish("closed", e.Message, "Not paired: the numbers were not confirmed on both machines. Open the pairing screen again to start over."); return;
             }
             finish("paired", name, null);
@@ -1327,11 +1330,9 @@ namespace ClipBridge
             try { what = HoldAsk(att, h, pipe, peer, out fit); }
             catch (OldHold)
             {
-                // up to 0.5.2: it knows only the older exchange, and only with one machine about
-                pipe.Close();
-                pipe = alone ? connect() : null; if (pipe == null) return;
-                try { fit = new HoldState.Fit { Pipe = pipe, IKey = HoldJoin(pipe, att.Cands), Role = "J", Flag = peer.Flag, Old = true }; what = "fit"; }
-                catch { what = "miss"; }
+                // A version up to 0.5.2, which knows only the first exchange. December 2026: that exchange leads to a number
+                // the other side could steer, so it is no longer used: the page says to update, or to use a code.
+                what = "old"; fit = null;
             }
             catch { what = "gone"; fit = null; }
             if (!HoldOut(h, att, peer.Sid, what, fit) || fit == null) pipe.Close();
@@ -1372,7 +1373,7 @@ namespace ClipBridge
                     pipe.Send(C.Cat(new byte[] { 0x47, (byte)i, (byte)j }, Hold.Tag(k, "J"), C.Seal(ks[0], 0, HoldAge(att))));
                     var b = pipe.Recv(5);
                     if (b.Length < 1 || b[0] != 0x48 || !HoldTogether(att, C.Open(ks[1], 0, C.Sub(b, 1)))) { try { pipe.Send(new byte[] { 0x44 }); } catch { } return "miss"; }
-                    fit = new HoldState.Fit { Pipe = pipe, IKey = Hold.InviteKey(k), Role = "J", Flag = peer.Flag, Send = ks[0], Recv = ks[1] };
+                    fit = new HoldState.Fit { Pipe = pipe, IKey = Hold.InviteKey(k), Role = "J", Flag = peer.Flag, Send = ks[0], Recv = ks[1], Sids = new[] { h.Sid, peer.Sid } };
                     return "fit";
                 }
             try { pipe.Send(new byte[] { 0x44 }); } catch { }
@@ -1407,7 +1408,7 @@ namespace ClipBridge
                     if (HoldTogether(att, C.Open(two[0], 0, C.Sub(r, 19))))
                     {
                         pipe.Send(C.Cat(new byte[] { 0x48 }, C.Seal(two[1], 0, HoldAge(att))));
-                        fit = new HoldState.Fit { Pipe = pipe, IKey = Hold.InviteKey(k), Role = "V", Flag = flag, Send = two[1], Recv = two[0] };
+                        fit = new HoldState.Fit { Pipe = pipe, IKey = Hold.InviteKey(k), Role = "V", Flag = flag, Send = two[1], Recv = two[0], Sids = new[] { sid, h.Sid } };
                         what = "fit";
                     }
                     else pipe.Send(new byte[] { 0x44 });
@@ -1421,7 +1422,6 @@ namespace ClipBridge
         /// when either has more than one, null when it is gone (or found the moment didn't match).
         static bool? HoldVerdict(HoldState.Fit f, bool only, double wait)
         {
-            if (f.Old) return only ? true : (bool?)null;
             try
             {
                 f.Pipe.Send(C.Cat(new byte[] { 0x49 }, C.Seal(f.Send, 1, new[] { (byte)(only ? 1 : 2) })));
@@ -1435,7 +1435,8 @@ namespace ClipBridge
 
         string HoldJoined(HoldState.Fit f, HoldState.Attempt att)
         {
-            if (!JoinWithPipe(f.Pipe, f.IKey, (a, b) => { }, (sas, who) => AskNumber(att.Ask, who, sas))) throw new ProtoError("joining failed");
+            if (!JoinWithPipe(f.Pipe, f.IKey, (a, b) => { }, (sas, who) => AskNumber(att.Ask, who, sas), f.Sids))
+                throw new ProtoError(f.Pipe.Older ? KeyPair.Older : "joining failed");
             var names = Members().Select(m => m.Str("name")).Where(n => n != "").ToList();
             return names.Count == 0 ? "the other machine" : string.Join(", ", names);
         }
@@ -1443,7 +1444,7 @@ namespace ClipBridge
         string HoldAdmitted(HoldState.Fit f, HoldState.Attempt att)
         {
             if (Group == null) CreateGroup();
-            var hs = new PairingInviter(f.Pipe, f.IKey, Me, Store.Sign);
+            var hs = new KeyInviter(f.Pipe, f.IKey, f.Sids[0], f.Sids[1], Me, Store.Sign);
             hs.Start();
             if (!AskNumber(att.Ask, hs.Peer, hs.Sas)) { hs.Decline(); throw new ProtoError("the numbers were not confirmed here"); }
             bool joined;
@@ -1473,53 +1474,15 @@ namespace ClipBridge
             lock (l) return answer ?? false;
         }
 
-        /// The exchange of 0.4.23 to 0.5.2, with one machine about: no check of when the key went down.
-        byte[] HoldJoin(Pipe pipe, byte[][] cands)
-        {
-            var mine = cands.Select(c => new Hold.Speke(c)).ToArray();
-            pipe.Send(C.Cat(new byte[] { 0x41 }, mine[0].Pub, mine[1].Pub));
-            var r = Handshake.Expect(pipe, 0x42, 2 * Hold.Size + 64);
-            var their = new[] { C.Sub(r, 0, Hold.Size), C.Sub(r, Hold.Size, Hold.Size) };
-            var tr = C.Cat(mine[0].Pub, mine[1].Pub, their[0], their[1]);
-            for (int i = 0; i < 2; i++)
-                for (int j = 0; j < 2; j++)
-                {
-                    var k = Hold.Key(tr, i, j, mine[i].Shared(their[j]));
-                    if (C.Eq(Hold.Tag(k, "V"), C.Sub(r, 2 * Hold.Size + (2 * i + j) * 16, 16)))
-                    {
-                        pipe.Send(C.Cat(new byte[] { 0x43, (byte)i, (byte)j }, Hold.Tag(k, "J")));
-                        return Hold.InviteKey(k);
-                    }
-                }
-            try { pipe.Send(new byte[] { 0x44 }); } catch { }
-            throw new ProtoError("the keys or the timing didn't match");
-        }
-
-        /// The same older exchange, called by a machine up to 0.5.2: a pipe whose first frame is 0x41. It doesn't say who it is,
-        /// so it is answered only while one other machine is about.
+        /// A pipe whose first frame is 0x41: a machine up to 0.5.2, which knows only the first exchange. December 2026: it is
+        /// no longer answered (its number could be steered by the other side); that machine's page shows a miss, and this
+        /// one's says to update it or use a code.
         public void HandleHoldPipe(Pipe pipe)
         {
-            var end = HoldState.Clock() + Hold.WaitSecs + Hold.BleExtra;
-            var h = HoldOpen; if (h == null) { pipe.Close(); return; }
-            while (h.Current == null && HoldState.Clock() < end && HoldOpen == h) Thread.Sleep(50);      // our own key may come up a moment after theirs
-            var att = h.Current; var ready = HoldReady();
-            if (att == null || !att.Open || ready.Count != 1 || HoldRole(h, ready[0].Flag, ready[0].Sid) != "V") { pipe.Close(); return; }
-            HoldState.Fit fit = null;
-            try
-            {
-                var r = Handshake.Expect(pipe, 0x41, 2 * Hold.Size);
-                var their = new[] { C.Sub(r, 0, Hold.Size), C.Sub(r, Hold.Size, Hold.Size) };
-                var mine = att.Cands.Select(c => new Hold.Speke(c)).ToArray();
-                var tr = C.Cat(their[0], their[1], mine[0].Pub, mine[1].Pub);
-                var ks = new byte[2, 2][]; var tags = new List<byte[]>();
-                for (int i = 0; i < 2; i++) for (int j = 0; j < 2; j++) { ks[i, j] = Hold.Key(tr, i, j, mine[j].Shared(their[i])); tags.Add(Hold.Tag(ks[i, j], "V")); }
-                pipe.Send(C.Cat(new[] { new byte[] { 0x42 }, mine[0].Pub, mine[1].Pub }.Concat(tags).ToArray()));
-                var a = pipe.Recv(Pipe.HsTimeout);
-                if (a.Length == 19 && a[0] == 0x43 && a[1] < 2 && a[2] < 2 && C.Eq(C.Sub(a, 3), Hold.Tag(ks[a[1], a[2]], "J")))
-                    fit = new HoldState.Fit { Pipe = pipe, IKey = Hold.InviteKey(ks[a[1], a[2]]), Role = "V", Flag = ready[0].Flag, Old = true };
-            }
-            catch { }
-            if (!HoldOut(h, att, ready[0].Sid, fit == null ? "miss" : "fit", fit) || fit == null) pipe.Close();
+            var att = HoldOpen?.Current;
+            if (att != null) att.Older = true;
+            try { pipe.Send(new byte[] { 0x44 }); } catch { }
+            pipe.Close();
         }
 
         bool Admit(PairingInviter hs, Pipe pipe, double timeout = 10)
@@ -1542,10 +1505,11 @@ namespace ClipBridge
             return true;
         }
 
-        /// Joiner side. `onSas` lets the shell show the number. Blocks until decided.
-        public bool JoinWithPipe(Pipe pipe, byte[] ikey, Action<string, D> onSas, Func<string, D, bool> confirm = null)
+        /// Joiner side. `onSas` lets the shell show the number. Blocks until decided. `sids` (the joiner's and the inviter's
+        /// screen ids): key pairing, whose number is made so that neither side can steer it.
+        public bool JoinWithPipe(Pipe pipe, byte[] ikey, Action<string, D> onSas, Func<string, D, bool> confirm = null, byte[][] sids = null)
         {
-            var hs = new PairingJoiner(pipe, ikey, Me, Store.Sign);
+            PairingJoiner hs = sids != null ? (PairingJoiner)new KeyJoiner(pipe, ikey, sids[0], sids[1], Me, Store.Sign) : new PairingJoiner(pipe, ikey, Me, Store.Sign);
             try
             {
                 var sas = hs.Start();
@@ -1560,7 +1524,7 @@ namespace ClipBridge
                 GroupDidChange();
                 return true;
             }
-            catch (Exception e) { Log(new D { ["what"] = "join failed", ["src"] = pipe.Kind, ["note"] = e.Message }); return false; }
+            catch (Exception e) { pipe.Older = e.Message == KeyPair.Older; Log(new D { ["what"] = "join failed", ["src"] = pipe.Kind, ["note"] = e.Message }); return false; }
             finally { pipe.Close(); }
         }
 

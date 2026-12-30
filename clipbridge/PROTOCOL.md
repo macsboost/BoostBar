@@ -335,8 +335,30 @@ that fits whether it was the only one, and waits for the same:
 both     49 ‖ seal(kJ or kV, 1, 01)             only you fit here        (02: more than one does)
 ```
 
-Only when both say 01 does section 6 run on the same connection with that invite key. Both machines then show the number of
-section 6 and ask their own person whether the two are the same. V sends 25 (or 26) only after its person answers; J reads
+Only when both say 01 does the number exchange run on the same connection, with that invite key (0.5.5; up to 0.5.4
+section 6 ran here as it stands):
+
+```
+J -> V   4F ‖ commit (32) ‖ proof (32)          commit = SHA-256("CB1 key commit" ‖ eJ ‖ nJ ‖ sign_pub_J)
+                                                proof = HMAC(invite_key, "CB1 key" ‖ commit)
+V -> J   4D ‖ eV (65) ‖ nV (16) ‖ sign_pub_V (65)                             only if the proof is right
+J -> V   4E ‖ eJ (65) ‖ nJ (16) ‖ sign_pub_J (65)                             V checks the commit
+th = SHA-256("CB1 pairing key" ‖ screen id of J ‖ screen id of V ‖ commit ‖ eV ‖ nV ‖ sign_pub_V ‖ eJ ‖ nJ ‖ sign_pub_J)
+kJ ‖ kV = hkdf(dh(e, e'), salt = invite_key, info = th, 64)
+J -> V   24 ‖ seal(kJ, 0, entry of J + {"sig": sign("CB1 key J" ‖ th)})       its sign_pub must be the one in 4E
+V -> J   24 ‖ seal(kV, 0, entry of V + {"sig": sign("CB1 key V" ‖ th)})       its sign_pub must be the one in 4D
+number = u32be(SHA-256("CB1 sas" ‖ th ‖ sign_pub_J ‖ sign_pub_V)[0..4]) mod 1,000,000
+V -> J   25 or 26 as in section 6
+J -> V   27 ‖ seal(kJ, 1, "")                   V counts no other 27
+```
+
+The number is made from the two signing keys, and a key press is easy to guess, so the number must hold even against a
+machine that guessed it. Both signing keys are therefore fixed before J opens its commitment: J's is inside the
+commitment, V's comes in 4D before V can know `nJ`. Neither side can choose a key afterwards to make the number come
+out as it likes, and a machine in the middle gets one blind guess in a million. An entry in 24 whose signing key is
+not the one shown before ends the exchange. 27 is sealed so that nobody on the path can say "received" for J.
+
+Both machines then show the number and ask their own person whether the two are the same. V sends 25 (or 26) only after its person answers; J reads
 25 and answers 27 only after its own person says yes, and otherwise closes the connection. Each person has 120 s, and each
 side waits at least 130 s for the other. If 27 doesn't come, V removes J from its members again. A no, or no answer, on
 either side pairs nobody and closes both pairing screens. If more than one fits, nobody is paired and the person tries
@@ -357,8 +379,13 @@ V -> J   42 ‖ AV0 ‖ AV1 ‖ tagV(0,0) ‖ tagV(0,1) ‖ tagV(1,0) ‖ tagV(1
 J -> V   43 ‖ i ‖ j ‖ tagJ(i,j)      or 44;     T = AJ0 ‖ AJ1 ‖ AV0 ‖ AV1, the rest as above
 ```
 
-then section 6 with the number. They close a connection that starts with 45 without a word. A machine that sees that, with
-only one machine ready, connects again and sends 41; one that receives 41 answers it only while one other machine is ready.
+then section 6 with the number. They close a connection that starts with 45 without a word.
+
+**From 0.5.5 these are not paired by a key any more**, and neither are 0.5.3 and 0.5.4 (which send 21 after 49): in all of
+them the number is made from signing keys exchanged after everything else is fixed, so the other side could steer it. A
+0.5.5 machine answers 41 with 44, does not send 41, and ends the exchange when it gets 21 where 4F belongs, or no 4D. Its
+page says: "The other machine has an older version of ClipBridge. Update it, or pair with a code." Code pairing
+(section 6) is unchanged: there the 8-character code keeps strangers out.
 
 Over Bluetooth, while the pairing screen is open a machine advertises the service id
 `prefix ‖ in a group with others (1 byte) ‖ screen id (7 bytes)`, prefix = first 8 bytes of SHA-256("CB1 hold ble"),

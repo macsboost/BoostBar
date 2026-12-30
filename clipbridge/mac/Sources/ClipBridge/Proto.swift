@@ -367,11 +367,11 @@ func checkEntry(_ e: [String: Any], signed: Data) throws -> [String: Any] {
             "added": intv(e["added"])]
 }
 
-final class PairingJoiner {
+class PairingJoiner {
     let pipe: Pipe, ikey: Data, me: [String: Any], sign: C.Key
     var sas = ""
     var peer: [String: Any] = [:]
-    private var kV = Data()
+    fileprivate var kV = Data()
 
     init(_ pipe: Pipe, _ ikey: Data, _ me: [String: Any], _ sign: C.Key) {
         self.pipe = pipe; self.ikey = ikey; self.me = me; self.sign = sign
@@ -406,11 +406,11 @@ final class PairingJoiner {
     }
 }
 
-final class PairingInviter {
+class PairingInviter {
     let pipe: Pipe, ikey: Data, me: [String: Any], sign: C.Key
     var sas = ""
     var peer: [String: Any] = [:]
-    private var kV = Data()
+    fileprivate var kV = Data()
 
     init(_ pipe: Pipe, _ ikey: Data, _ me: [String: Any], _ sign: C.Key) {
         self.pipe = pipe; self.ikey = ikey; self.me = me; self.sign = sign
@@ -447,4 +447,126 @@ final class PairingInviter {
     }
 
     func decline() { try? pipe.send(Data([0x26])) }
+}
+
+// MARK: December 2026: the number in key pairing (PROTOCOL.md section 6a)
+// The 6-digit number is made from the two signing keys. Here both are fixed before the joiner opens its commitment
+// (its own is inside the commitment, the inviter's comes in 4D), so neither side can choose a key afterwards to make
+// the number come out as it likes. The joiner's "received" is sealed, so nobody on the path can say it.
+
+/// Why key pairing failed when the other machine knows only the earlier exchanges.
+let pairOlder = "the other machine has an older version"
+
+/// Whether two byte strings are the same, without stopping at the first byte that differs.
+func sameBytes(_ a: Data, _ b: Data) -> Bool {
+    let x = [UInt8](a), y = [UInt8](b)
+    guard x.count == y.count else { return false }
+    var diff: UInt8 = 0
+    for i in 0..<x.count { diff |= x[i] ^ y[i] }
+    return diff == 0
+}
+
+func keyCommit(_ ePub: Data, _ n: Data, _ signPub: Data) -> Data {
+    C.sha256(Data("CB1 key commit".utf8) + ePub + n + signPub)
+}
+
+func keyTh(_ sidJ: Data, _ sidV: Data, _ commit: Data, _ eV: Data, _ nV: Data, _ spV: Data, _ eJ: Data, _ nJ: Data, _ spJ: Data) -> Data {
+    var all = Data("CB1 pairing key".utf8)
+    for part in [sidJ, sidV, commit, eV, nV, spV, eJ, nJ, spJ] { all.append(part) }
+    return C.sha256(all)
+}
+
+/// Joiner side after the key check. Call start(), show .sas, then finish() which blocks until the inviter approves.
+final class KeyJoiner: PairingJoiner {
+    let sids: (Data, Data)
+    private var kJ = Data()
+
+    init(_ pipe: Pipe, _ ikey: Data, _ sidJ: Data, _ sidV: Data, _ me: [String: Any], _ sign: C.Key) {
+        sids = (sidJ, sidV)
+        super.init(pipe, ikey, me, sign)
+    }
+
+    override func start() throws -> String {
+        let e = C.Key(), n = C.random(16)
+        guard let spJ = C.unb64(strv(me["sign_pub"])) else { throw ProtoError("bad identity") }
+        let commit = keyCommit(e.pub, n, spJ)
+        try pipe.send(Data([0x4F]) + commit + C.hmac256(ikey, Data("CB1 key".utf8) + commit))
+        // a version that expects the earlier exchange hangs up here
+        guard let r = try? expect(pipe, 0x4D, 65 + 16 + 65) else { throw ProtoError(pairOlder) }
+        let eV = r.subdata(in: 0..<65), nV = r.subdata(in: 65..<81), spV = r.subdata(in: 81..<146)
+        try pipe.send(Data([0x4E]) + e.pub + n + spJ)
+        let th = keyTh(sids.0, sids.1, commit, eV, nV, spV, e.pub, n, spJ)
+        let k = C.hkdf(try e.dh(eV), salt: ikey, info: th, 64)
+        kJ = k.subdata(in: 0..<32)
+        kV = k.subdata(in: 32..<64)
+        var mine = me
+        mine["sig"] = C.b64(sign.sign(Data("CB1 key J".utf8) + th))
+        try pipe.send(Data([0x24]) + C.seal(kJ, 0, jsonData(mine)))
+        let p = try jsonDict(try C.open(kV, 0, try expect(pipe, 0x24)))
+        let entry = try checkEntry(p, signed: Data("CB1 key V".utf8) + th)
+        guard let shown = C.unb64(strv(entry["sign_pub"])), sameBytes(shown, spV) else {
+            throw ProtoError("not the identity it showed first")
+        }
+        peer = entry
+        sas = C.sas(th, spJ, spV)
+        return sas
+    }
+
+    override func finish(timeout: TimeInterval = 180) throws -> [String: Any] {
+        let f = Data(try pipe.recv(timeout))
+        guard f.first == 0x25 else { throw ProtoError("declined") }
+        let bundle = try jsonDict(try C.open(kV, 1, Data(f.dropFirst())))
+        try pipe.send(Data([0x27]) + C.seal(kJ, 1, Data()))       // sealed: only the joiner itself can say "received"
+        return bundle
+    }
+}
+
+/// Inviter side after the key check. start(), show .sas and .peer, then approve(bundle) or decline().
+final class KeyInviter: PairingInviter {
+    let sids: (Data, Data)
+    private var kJ = Data()
+
+    init(_ pipe: Pipe, _ ikey: Data, _ sidJ: Data, _ sidV: Data, _ me: [String: Any], _ sign: C.Key) {
+        sids = (sidJ, sidV)
+        super.init(pipe, ikey, me, sign)
+    }
+
+    override func start() throws -> String {
+        let f = Data(try pipe.recv(hsTimeout))
+        if f.first == 0x21 { throw ProtoError(pairOlder) }
+        guard f.first == 0x4F, f.count == 65 else { throw ProtoError("expected frame 0x4f") }
+        let commit = f.subdata(in: 1..<33), proof = f.subdata(in: 33..<65)
+        guard sameBytes(proof, C.hmac256(ikey, Data("CB1 key".utf8) + commit)) else { throw ProtoError("wrong key") }
+        let e = C.Key(), n = C.random(16)
+        guard let spV = C.unb64(strv(me["sign_pub"])) else { throw ProtoError("bad identity") }
+        try pipe.send(Data([0x4D]) + e.pub + n + spV)
+        let r = try expect(pipe, 0x4E, 65 + 16 + 65)
+        let eJ = r.subdata(in: 0..<65), nJ = r.subdata(in: 65..<81), spJ = r.subdata(in: 81..<146)
+        guard sameBytes(keyCommit(eJ, nJ, spJ), commit) else { throw ProtoError("commit mismatch") }
+        let th = keyTh(sids.0, sids.1, commit, e.pub, n, spV, eJ, nJ, spJ)
+        let k = C.hkdf(try e.dh(eJ), salt: ikey, info: th, 64)
+        kJ = k.subdata(in: 0..<32)
+        kV = k.subdata(in: 32..<64)
+        let p = try jsonDict(try C.open(kJ, 0, try expect(pipe, 0x24)))
+        let entry = try checkEntry(p, signed: Data("CB1 key J".utf8) + th)
+        guard let committed = C.unb64(strv(entry["sign_pub"])), sameBytes(committed, spJ) else {
+            throw ProtoError("not the identity it committed to")
+        }
+        peer = entry
+        var mine = me
+        mine["sig"] = C.b64(sign.sign(Data("CB1 key V".utf8) + th))
+        try pipe.send(Data([0x24]) + C.seal(kV, 0, jsonData(mine)))
+        sas = C.sas(th, spJ, spV)
+        return sas
+    }
+
+    /// As in section 6, but only a 27 sealed with the joiner's key counts.
+    @discardableResult
+    override func approve(_ bundle: [String: Any], timeout: TimeInterval = 10) -> Bool {
+        guard let boxed = try? C.seal(kV, 1, jsonData(bundle)), (try? pipe.send(Data([0x25]) + boxed)) != nil,
+              let f = try? pipe.recv(timeout) else { return false }
+        let r = Data(f)
+        guard r.first == 0x27, let plain = try? C.open(kJ, 1, Data(r.dropFirst())) else { return false }
+        return plain.isEmpty
+    }
 }

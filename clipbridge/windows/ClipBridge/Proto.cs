@@ -21,6 +21,7 @@ namespace ClipBridge
         /// timeout in seconds; 0 or less waits forever
         public abstract byte[] Recv(double timeout);
         public abstract void Close();
+        public bool Older;                   // key pairing (0.5.5): the join on this pipe failed because the other machine has an older version
         public static byte[] Frame(byte[] b) => C.Cat(C.U32((uint)b.Length), b);
     }
 
@@ -292,14 +293,14 @@ namespace ClipBridge
         }
     }
 
-    sealed class PairingJoiner
+    class PairingJoiner
     {
-        readonly Pipe pipe; readonly byte[] ikey; readonly Dictionary<string, object> me; readonly Key sign;
-        byte[] kV;
+        protected readonly Pipe pipe; protected readonly byte[] ikey; protected readonly Dictionary<string, object> me; protected readonly Key sign;
+        protected byte[] kV;
         public string Sas = ""; public Dictionary<string, object> Peer;
         public PairingJoiner(Pipe pipe, byte[] ikey, Dictionary<string, object> me, Key sign) { this.pipe = pipe; this.ikey = ikey; this.me = me; this.sign = sign; }
 
-        public string Start()
+        public virtual string Start()
         {
             var e = new Key(); var n = C.Random(16);
             var commit = C.Sha256(C.Cat(e.Pub, n));
@@ -317,7 +318,7 @@ namespace ClipBridge
             return Sas;
         }
 
-        public Dictionary<string, object> Finish(double timeout = 180)
+        public virtual Dictionary<string, object> Finish(double timeout = 180)
         {
             var f = pipe.Recv(timeout);
             if (f.Length < 1 || f[0] != 0x25) throw new ProtoError("declined");
@@ -327,14 +328,14 @@ namespace ClipBridge
         }
     }
 
-    sealed class PairingInviter
+    class PairingInviter
     {
-        readonly Pipe pipe; readonly byte[] ikey; readonly Dictionary<string, object> me; readonly Key sign;
-        byte[] kV;
+        protected readonly Pipe pipe; protected readonly byte[] ikey; protected readonly Dictionary<string, object> me; protected readonly Key sign;
+        protected byte[] kV;
         public string Sas = ""; public Dictionary<string, object> Peer;
         public PairingInviter(Pipe pipe, byte[] ikey, Dictionary<string, object> me, Key sign) { this.pipe = pipe; this.ikey = ikey; this.me = me; this.sign = sign; }
 
-        public string Start()
+        public virtual string Start()
         {
             var r = Handshake.Expect(pipe, 0x21, 64);
             byte[] commit = C.Sub(r, 0, 32), proof = C.Sub(r, 32, 32);
@@ -355,11 +356,119 @@ namespace ClipBridge
         }
 
         /// Send the group. True once the joiner says it has it (in one-key pairing, only after its person confirms).
-        public bool Approve(Dictionary<string, object> bundle, double timeout = 10)
+        public virtual bool Approve(Dictionary<string, object> bundle, double timeout = 10)
         {
             try { pipe.Send(C.Cat(new byte[] { 0x25 }, C.Seal(kV, 1, J.Bytes(bundle)))); Handshake.Expect(pipe, 0x27, 0, timeout); return true; } catch { return false; }
         }
 
         public void Decline() { try { pipe.Send(new byte[] { 0x26 }); } catch { } }
+    }
+
+    // ---- December 2026: the number in key pairing (section 6a) ----------------------------------------------------
+    // The 6-digit number is made from the two signing keys. Here both are fixed before the joiner opens its commitment
+    // (its own is inside the commitment, the inviter's comes in 4D), so neither side can choose a key afterwards to make
+    // the number come out as it likes. The joiner's "received" is sealed, so nobody on the path can say it.
+    static class KeyPair
+    {
+        public const string Older = "the other machine has an older version";
+
+        public static byte[] Commit(byte[] ePub, byte[] n, byte[] signPub) => C.Sha256(C.Cat(C.U("CB1 key commit"), ePub, n, signPub));
+
+        public static byte[] Th(byte[] sidJ, byte[] sidV, byte[] commit, byte[] eV, byte[] nV, byte[] spV, byte[] eJ, byte[] nJ, byte[] spJ) =>
+            C.Sha256(C.Cat(C.U("CB1 pairing key"), sidJ, sidV, commit, eV, nV, spV, eJ, nJ, spJ));
+
+        /// Whether two byte strings are the same, in a time that doesn't depend on where they differ.
+        public static bool Same(byte[] a, byte[] b)
+        {
+            if (a == null || b == null || a.Length != b.Length) return false;
+            int diff = 0;
+            for (int i = 0; i < a.Length; i++) diff |= a[i] ^ b[i];
+            return diff == 0;
+        }
+    }
+
+    /// Joiner side after the key check. Start(), show Sas, then Finish() which blocks until the inviter approves.
+    sealed class KeyJoiner : PairingJoiner
+    {
+        readonly byte[] sidJ, sidV;
+        byte[] kJ;
+        public KeyJoiner(Pipe pipe, byte[] ikey, byte[] sidJ, byte[] sidV, Dictionary<string, object> me, Key sign) : base(pipe, ikey, me, sign) { this.sidJ = sidJ; this.sidV = sidV; }
+
+        public override string Start()
+        {
+            var e = new Key(); var n = C.Random(16);
+            var spJ = C.Unb64(me.Str("sign_pub"));
+            var commit = KeyPair.Commit(e.Pub, n, spJ);
+            pipe.Send(C.Cat(new byte[] { 0x4F }, commit, C.Hmac(ikey, C.Cat(C.U("CB1 key"), commit))));
+            byte[] r;
+            try { r = Handshake.Expect(pipe, 0x4D, 65 + 16 + 65); }
+            catch { throw new ProtoError(KeyPair.Older); }         // a version that expects the earlier exchange hangs up here
+            byte[] eV = C.Sub(r, 0, 65), nV = C.Sub(r, 65, 16), spV = C.Sub(r, 81, 65);
+            pipe.Send(C.Cat(new byte[] { 0x4E }, e.Pub, n, spJ));
+            var th = KeyPair.Th(sidJ, sidV, commit, eV, nV, spV, e.Pub, n, spJ);
+            var k = C.Hkdf(e.Dh(eV), ikey, th, 64);
+            kJ = C.Sub(k, 0, 32); kV = C.Sub(k, 32, 32);
+            var mine = new Dictionary<string, object>(me) { ["sig"] = C.B64(sign.Sign(C.Cat(C.U("CB1 key J"), th))) };
+            pipe.Send(C.Cat(new byte[] { 0x24 }, C.Seal(kJ, 0, J.Bytes(mine))));
+            var peer = Handshake.CheckEntry(J.Parse(C.Open(kV, 0, Handshake.Expect(pipe, 0x24))), C.Cat(C.U("CB1 key V"), th));
+            if (!KeyPair.Same(C.Unb64(peer.Str("sign_pub")), spV)) throw new ProtoError("not the identity it showed first");
+            Peer = peer;
+            Sas = C.Sas(th, spJ, spV);
+            return Sas;
+        }
+
+        public override Dictionary<string, object> Finish(double timeout = 180)
+        {
+            var f = pipe.Recv(timeout);
+            if (f.Length < 1 || f[0] != 0x25) throw new ProtoError("declined");
+            var bundle = J.Parse(C.Open(kV, 1, C.Sub(f, 1)));
+            pipe.Send(C.Cat(new byte[] { 0x27 }, C.Seal(kJ, 1, new byte[0])));      // sealed: only the joiner itself can say "received"; a failed send fails the join
+            return bundle;
+        }
+    }
+
+    /// Inviter side after the key check. Start(), show Sas and Peer, then Approve(bundle) or Decline().
+    sealed class KeyInviter : PairingInviter
+    {
+        readonly byte[] sidJ, sidV;
+        byte[] kJ;
+        public KeyInviter(Pipe pipe, byte[] ikey, byte[] sidJ, byte[] sidV, Dictionary<string, object> me, Key sign) : base(pipe, ikey, me, sign) { this.sidJ = sidJ; this.sidV = sidV; }
+
+        public override string Start()
+        {
+            var f = pipe.Recv(Pipe.HsTimeout);
+            if (f.Length > 0 && f[0] == 0x21) throw new ProtoError(KeyPair.Older);
+            if (f.Length != 65 || f[0] != 0x4F) throw new ProtoError("expected frame 0x4f");
+            byte[] commit = C.Sub(f, 1, 32), proof = C.Sub(f, 33, 32);
+            if (!KeyPair.Same(proof, C.Hmac(ikey, C.Cat(C.U("CB1 key"), commit)))) throw new ProtoError("wrong key");
+            var e = new Key(); var n = C.Random(16);
+            var spV = C.Unb64(me.Str("sign_pub"));
+            pipe.Send(C.Cat(new byte[] { 0x4D }, e.Pub, n, spV));
+            var r = Handshake.Expect(pipe, 0x4E, 65 + 16 + 65);
+            byte[] eJ = C.Sub(r, 0, 65), nJ = C.Sub(r, 65, 16), spJ = C.Sub(r, 81, 65);
+            if (!KeyPair.Same(KeyPair.Commit(eJ, nJ, spJ), commit)) throw new ProtoError("commit mismatch");
+            var th = KeyPair.Th(sidJ, sidV, commit, e.Pub, n, spV, eJ, nJ, spJ);
+            var k = C.Hkdf(e.Dh(eJ), ikey, th, 64);
+            kJ = C.Sub(k, 0, 32); kV = C.Sub(k, 32, 32);
+            var peer = Handshake.CheckEntry(J.Parse(C.Open(kJ, 0, Handshake.Expect(pipe, 0x24))), C.Cat(C.U("CB1 key J"), th));
+            if (!KeyPair.Same(C.Unb64(peer.Str("sign_pub")), spJ)) throw new ProtoError("not the identity it committed to");
+            Peer = peer;
+            var mine = new Dictionary<string, object>(me) { ["sig"] = C.B64(sign.Sign(C.Cat(C.U("CB1 key V"), th))) };
+            pipe.Send(C.Cat(new byte[] { 0x24 }, C.Seal(kV, 0, J.Bytes(mine))));
+            Sas = C.Sas(th, spJ, spV);
+            return Sas;
+        }
+
+        /// As in section 6, but only a 27 sealed with the joiner's key counts: a bare 27, a timeout or anything else is a no.
+        public override bool Approve(Dictionary<string, object> bundle, double timeout = 10)
+        {
+            try
+            {
+                pipe.Send(C.Cat(new byte[] { 0x25 }, C.Seal(kV, 1, J.Bytes(bundle))));
+                var f = pipe.Recv(timeout);
+                return f.Length >= 1 && f[0] == 0x27 && C.Open(kJ, 1, C.Sub(f, 1)).Length == 0;
+            }
+            catch { return false; }
+        }
     }
 }
