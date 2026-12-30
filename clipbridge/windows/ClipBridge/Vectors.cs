@@ -244,7 +244,11 @@ namespace ClipBridge
                 A.Item2.Text = "made a while ago"; a.ClipboardChanged("made a while ago");
                 Thread.Sleep(800);
                 Link();
-                if (!Wait(() => b.OlderOffer() != null && a.HasSession(b.MeId) && b.HasSession(a.MeId))) bad.Add("an older copy isn't told");
+                if (!Wait(() => b.OlderOffer() != null && a.HasSession(b.MeId) && b.HasSession(a.MeId)))
+                {
+                    string Tail(Engine e) { var ls = e.LogSnapshot(); return string.Join("; ", ls.Skip(Math.Max(0, ls.Count - 10)).Select(l => l.Str("what") + " " + l.Str("note"))); }
+                    bad.Add("an older copy isn't told [alpha: " + Tail(a) + "] [bravo: " + Tail(b) + "]");
+                }
                 var oo9 = b.OlderOffer();
                 if (oo9 != null && (oo9.Name != "alpha" || oo9.Kind != "text" || oo9.From != a.MeId || oo9.Size != 16 || oo9.Age < 0.5)) bad.Add("older copy: " + oo9.Name + " " + oo9.Kind + " " + oo9.Size);
                 Thread.Sleep(300);
