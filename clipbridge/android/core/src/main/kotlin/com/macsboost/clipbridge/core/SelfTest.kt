@@ -408,14 +408,6 @@ object SelfTest {
                 Thread.sleep(200)
                 said.startsWith("Too big to send") && b.count() == n
             }
-            step("what was just received is not sent back as a new copy") {
-                a.engine.clipboardText("ping")
-                val got = wait { b.last() == "ping" }
-                val na = a.count()
-                val said = b.engine.clipboardText("ping")
-                Thread.sleep(300)
-                got && said == "Already on your other machines." && a.count() == na
-            }
             step("a copy that didn't go across is said after the grace, by name, and no longer once it arrives or was looked at") {
                 // December 2026. The link goes; a copy made in the next moments names bravo once the grace is over (5 s,
                 // shortened here); when the link is back the copy catches up and nothing is wrong any more.
@@ -440,6 +432,14 @@ object SelfTest {
                 val ok = down && early == "" && named && caught && down2 && again && looked && back
                 if (!ok) lines.add("  down $down/$down2, early '$early', named $named, caught $caught, again $again, looked $looked, back $back, now '${said()}'")
                 ok
+            }
+            step("what was just received is not sent back as a new copy") {
+                a.engine.clipboardText("ping")
+                val got = wait { b.last() == "ping" }
+                val na = a.count()
+                val said = b.engine.clipboardText("ping")
+                Thread.sleep(300)
+                got && said == "Already on your other machines." && a.count() == na
             }
             step("an outsider is refused before any copy moves") {
                 out.engine.createGroup()
