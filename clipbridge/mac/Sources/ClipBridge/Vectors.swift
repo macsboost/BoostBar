@@ -215,6 +215,7 @@ enum Vectors {
         // the link is back. Bravo is only told that it exists; nothing is written there until Get is pressed.
         let window = a.catchUpWindow
         a.catchUpWindow = 0.5; b.catchUpWindow = 0.5
+        a.resumeItself()         // this test copies often enough to trip the breaker, which would hold the copy a moment
         unlink(s5, s6)
         ca.text = "made a while ago"; a.clipboardChanged("made a while ago")
         Thread.sleep(forTimeInterval: 0.8)
