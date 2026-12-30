@@ -52,9 +52,120 @@ enum ClipArt {
             ctx.restoreGState()
         }
     }
+
+    // December 2026: the paperclip's other drawings, in the same box and on the same grid as the wire above.
+    // Green is "paste works now"; amber is "the last copy didn't go across". Each has a tone for a light menu bar.
+    static func green(light: Bool) -> NSColor {
+        light ? NSColor(srgbRed: 31 / 255, green: 157 / 255, blue: 58 / 255, alpha: 1) : NSColor(srgbRed: 48 / 255, green: 209 / 255, blue: 88 / 255, alpha: 1)
+    }
+    static func amber(light: Bool) -> NSColor {
+        light ? NSColor(srgbRed: 194 / 255, green: 94 / 255, blue: 0, alpha: 1) : NSColor(srgbRed: 1, green: 159 / 255, blue: 10 / 255, alpha: 1)
+    }
+
+    /// The heavy clip: the outline filled, the inner loop left open (see-through, not painted in the bar's colour).
+    /// With `upTo` under 1 only that much of it shows, from the bottom (a transfer filling the clip).
+    static func ready(at origin: NSPoint, color: NSColor, upTo fraction: CGFloat = 1) {
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+        let f = max(0, min(1, fraction))
+        let cg = color.cgColor
+        ctx.saveGState()
+        ctx.translateBy(x: origin.x, y: origin.y)
+        ctx.scaleBy(x: 18.0 / 24.0, y: 18.0 / 24.0)
+        ctx.translateBy(x: 0, y: -0.9)
+        ctx.clip(to: CGRect(x: 0, y: 0, width: 24, height: 3.6 + 18.55 * f))     // the ink spans y 3.6 to 22.15
+        ctx.setAlpha(cg.alpha)                        // the fill and its outline overlap: drawn solid, faded as one
+        ctx.beginTransparencyLayer(auxiliaryInfo: nil)
+        let solid = cg.copy(alpha: 1) ?? cg
+        let p = CGMutablePath()                       // the outer loop, closed across the top of the slot
+        p.move(to: CGPoint(x: 8, y: 17))
+        p.addLine(to: CGPoint(x: 8, y: 8.5))
+        p.addArc(center: CGPoint(x: 12, y: 8.5), radius: 4, startAngle: .pi, endAngle: 0, clockwise: false)
+        p.addLine(to: CGPoint(x: 16, y: 18.5))
+        p.addArc(center: CGPoint(x: 13.25, y: 18.5), radius: 2.75, startAngle: 0, endAngle: .pi, clockwise: false)
+        p.addLine(to: CGPoint(x: 10.5, y: 17))
+        p.closeSubpath()
+        ctx.addPath(p)
+        ctx.setFillColor(solid)
+        ctx.setStrokeColor(solid)
+        ctx.setLineWidth(1.8)
+        ctx.setLineCap(.round)
+        ctx.setLineJoin(.round)
+        ctx.drawPath(using: .fillStroke)
+        let cut = CGMutablePath()                     // the inner loop, taken out again
+        cut.move(to: CGPoint(x: 10.5, y: 16.3))
+        cut.addLine(to: CGPoint(x: 10.5, y: 9.5))
+        cut.addArc(center: CGPoint(x: 12, y: 9.5), radius: 1.5, startAngle: .pi, endAngle: 0, clockwise: false)
+        cut.addLine(to: CGPoint(x: 13.5, y: 16))
+        ctx.addPath(cut)
+        ctx.setBlendMode(.destinationOut)
+        ctx.setStrokeColor(CGColor(gray: 0, alpha: 1))
+        ctx.setLineWidth(1.5)
+        ctx.strokePath()
+        ctx.endTransparencyLayer()
+        ctx.restoreGState()
+    }
+
+    /// The "!" that stands in the clip's place, as tall as the clip, when the last copy didn't go across.
+    static func bang(at origin: NSPoint, color: NSColor) {
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+        ctx.saveGState()
+        ctx.translateBy(x: origin.x, y: origin.y)
+        ctx.scaleBy(x: 18.0 / 24.0, y: 18.0 / 24.0)
+        ctx.translateBy(x: 0, y: -0.9)
+        ctx.setStrokeColor(color.cgColor)
+        ctx.setFillColor(color.cgColor)
+        ctx.setLineWidth(4)
+        ctx.setLineCap(.round)
+        ctx.move(to: CGPoint(x: 12, y: 20))
+        ctx.addLine(to: CGPoint(x: 12, y: 11))
+        ctx.strokePath()
+        ctx.fillEllipse(in: CGRect(x: 9.75, y: 3.65, width: 4.5, height: 4.5))
+        ctx.restoreGState()
+    }
 }
 
 #if !APPSTORE
+
+/// December 2026: the hover's first line when the last copy didn't go across: the reason, and what to do. Machines
+/// with the same reason share a sentence; two reasons at most, then "and N more". The same words on every system.
+func clipNotDeliveredText(_ n: Engine.NotDelivered) -> String {
+    guard let first = n.peers.first else { return "" }
+    if n.direction == "in" { return "A copy from \(first.name) broke off before it arrived. Copy it again there." }
+    let size = human(Double(n.size))
+    var order: [String] = []
+    for p in n.peers where !order.contains(p.why) { order.append(p.why) }
+    var out: [String] = []
+    for why in order.prefix(2) {
+        let who = n.peers.filter { $0.why == why }.map { $0.name }
+        let many = who.count > 1
+        let tail: String
+        switch why {
+        case "too big for bluetooth": tail = "\(size) is too big for Bluetooth. Put both on the same network."
+        case "needs the network": tail = "files this size need the network. Put both on the same network."
+        case "over the limit": tail = "\(size) is over the copy limit. Raise it in ClipBridge's settings."
+        case "failed": tail = "the transfer broke off. Copy it again."
+        case "gone": tail = many ? "they aren't connected now. They get the copy if they are back within 2 minutes."
+            : "it isn't connected now. It gets the copy if it is back within 2 minutes."
+        default: tail = why + "."
+        }
+        out.append("Didn't reach \(who.joined(separator: ", ")): \(tail)")
+    }
+    if order.count > 2 { out.append("and \(order.count - 2) more") }
+    return out.joined(separator: " ")
+}
+
+/// December 2026: the line above the radar: how many machines are linked, and who is missing ("Shop PC away",
+/// "Shop PC and Den Mac away", "Shop PC and 2 more away"). `machines` is each member's name and whether it is linked.
+func clipLinkedText(_ machines: [(name: String, linked: Bool)]) -> String {
+    if machines.isEmpty { return "On" }
+    let up = machines.filter { $0.linked }.count
+    let away = machines.filter { !$0.linked }.map { $0.name }
+    var s = "On \u{00B7} \(up) of \(machines.count) linked"
+    if !away.isEmpty && up > 0 {
+        s += " \u{00B7} " + (away.count <= 2 ? away.joined(separator: " and ") : "\(away[0]) and \(away.count - 1) more") + " away"
+    }
+    return s
+}
 
 func clipRate(_ v: Double?) -> String {
     guard let v = v, v > 0 else { return "-" }
@@ -128,7 +239,10 @@ final class ClipBridgeHost: NSObject, EngineUI {
     var anchor: (() -> NSRect?)?
     /// The hover is open on the paperclip: redraw it (the radar's sweep, a transfer's progress).
     var hoverFrame: (() -> Void)?
-    var hoverOpen = false { didSet { if hoverOpen != oldValue { setHoverTimer() } } }
+    var hoverOpen = false { didSet { if hoverOpen != oldValue { missedHeld = nil; setHoverTimer() } } }
+    /// December 2026: why the last copy didn't go across, kept while the hover that showed it stays open (the engine
+    /// forgets it once it has been seen).
+    private var missedHeld: String?
     /// December 2026: the paperclip's hover opening and closing in ClipBridge's log, with why (the pointer, the
     /// transfer pop-up, a click), so a hover that comes and goes on its own can be told apart from one that lags.
     func noteHover(_ note: String) { engine?.log(["what": "hover", "note": note]) }
@@ -307,6 +421,17 @@ final class ClipBridgeHost: NSObject, EngineUI {
         return kinds.contains("network") ? "network" : kinds.contains("bluetooth") ? "bluetooth" : nil
     }
 
+    /// December 2026: the last copy didn't go across (Engine.notDelivered): an amber "!" stands in the paperclip's
+    /// place until its hover has been opened.
+    var pieceMissed: Bool { running && engine?.notDelivered() != nil }
+
+    /// December 2026: a transfer that has run for more than 0.3 s fills the paperclip from the bottom. Not when
+    /// Settings shows its bar beside the paperclip.
+    var pieceFill: (fraction: Double, direction: String)? {
+        guard !Self.progressInBar, let t = shownTransfer(), t.state == "active" else { return nil }
+        return (t.fraction, t.direction)
+    }
+
     /// The transfer the bar shows: one running for more than 0.3 s, or one that ended in the last second.
     private func shownTransfer() -> Transfer? {
         guard running, let e = engine else { return nil }
@@ -345,8 +470,10 @@ final class ClipBridgeHost: NSObject, EngineUI {
         if pop != autoShown { autoShown = pop; autoHover?(pop) }
         let bar = pieceBar
         let size = "\(showsPiece)|\(bar == nil)"        // what changes the piece's width
-        let look = size + "|\(pieceState)|\(pieceGlow)|\(pieceLink ?? "")|"
-            + (bar.map { "\(Int($0.fraction * 200))|\($0.direction)|\($0.state)|\(Int($0.rate / 10240))" } ?? "")
+        // (the clip fills over about 28 pixels: drawn again only when it has moved by one, and this runs 10 times a second)
+        let fill = pieceFill.map { "|\(Int($0.fraction * 28))|\($0.direction)" } ?? ""
+        let look = size + "|\(pieceState)|\(pieceGlow)|\(pieceLink ?? "")|\(pieceMissed)|"
+            + (bar.map { "\(Int($0.fraction * 200))|\($0.direction)|\($0.state)|\(Int($0.rate / 10240))" } ?? "") + fill
         if look != lastLook {
             let layout = size != lastSize
             lastLook = look
@@ -413,7 +540,14 @@ final class ClipBridgeHost: NSObject, EngineUI {
             return c
         }
         let rows = idleStats(e)
-        var c = HoverContent(title: "ClipBridge", lines: [subtitle(e)], top: Self.none, bottom: Self.none, timespan: "")
+        // December 2026: why the last copy didn't go across comes first. Read here, the "!" in the bar goes
+        // (Engine.notDeliveredSeen); the words stay while this hover is open.
+        var missed = e.notDelivered().map { clipNotDeliveredText($0) }
+        if hoverOpen {
+            if missed != nil { missedHeld = missed; e.notDeliveredSeen() } else { missed = missedHeld }
+        }
+        let first = missed.map { Self.wrapped($0, width: 368) } ?? []
+        var c = HoverContent(title: "ClipBridge", lines: first + [subtitle(e)], top: Self.none, bottom: Self.none, timespan: "")
         c.showsChart = false
         let radarH: CGFloat = 190
         c.custom = .init(height: radarH + 10 + CGFloat(rows.count) * 17) { [weak self] r in
@@ -427,6 +561,21 @@ final class ClipBridgeHost: NSObject, EngineUI {
             Self.drawStats(rows, x: r.minX, y: &y, width: r.width)
         }
         return c
+    }
+
+    /// A long line as several that fit the hover (its lines are drawn on one row each).
+    private static func wrapped(_ s: String, width: CGFloat) -> [String] {
+        let at: [NSAttributedString.Key: Any] = [.font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular)]
+        var out: [String] = [], line = ""
+        for word in s.split(separator: " ").map({ String($0) }) {
+            let next = line.isEmpty ? word : line + " " + word
+            if !line.isEmpty && (next as NSString).size(withAttributes: at).width > width {
+                out.append(line)
+                line = word
+            } else { line = next }
+        }
+        if !line.isEmpty { out.append(line) }
+        return out
     }
 
     private var offText: String {
@@ -453,9 +602,7 @@ final class ClipBridgeHost: NSObject, EngineUI {
         switch e.status() {
         case "off": s = "No machines yet. Add one in Settings ▸ ClipBridge."
         case "paused": s = "Paused"
-        default:
-            let up = info.filter { !$0.links.isEmpty }.count
-            s = "On \u{00B7} \(up) of \(info.count) \(info.count == 1 ? "machine" : "machines") linked"
+        default: s = clipLinkedText(info.map { (name: $0.name, linked: !$0.links.isEmpty) })     // and who is away
         }
         if e.networkOff { s = "Local Network is off: Privacy & Security in System Settings" }
         if let inv = e.inviteOpen() { s += " \u{00B7} code \(inv.code.prefix(4)) \(inv.code.suffix(4))" }
@@ -975,7 +1122,9 @@ final class ClipRadar {
         return img
     }
 
-    private struct Blip { let key: String, label: String, a: CGFloat, r: CGFloat, color: NSColor, cap: CGFloat, away: Bool }
+    /// `ring` (December 2026): linked by Bluetooth alone. Drawn as a ring, the network as a filled dot, so the
+    /// difference doesn't rest on colour alone.
+    private struct Blip { let key: String, label: String, a: CGFloat, r: CGFloat, color: NSColor, cap: CGFloat, away: Bool, ring: Bool }
 
     private func blips(_ found: [RadarBlip], pairing: Bool) -> [Blip] {
         found.map { b in
@@ -983,7 +1132,8 @@ final class ClipRadar {
             for c in b.key.utf8 { h = (h ^ UInt32(c)) &* 16777619 }
             let color = b.kind != "member" ? Self.amber : b.link == "bluetooth" ? Self.blue : Self.green
             return Blip(key: b.key, label: b.label, a: CGFloat(h % 3600) / 3600 * 2 * .pi, r: b.radius, color: color,
-                        cap: pairing && b.kind == "member" ? 0.22 : 1, away: b.link == nil)
+                        cap: pairing && b.kind == "member" ? 0.22 : 1, away: b.link == nil,
+                        ring: b.kind == "member" && b.link == "bluetooth")
         }
     }
 
@@ -1128,8 +1278,15 @@ final class ClipRadar {
                 b.color.withAlphaComponent(0.3 * max(0, 1 - CGFloat(Date().timeIntervalSince(old.at)) / Self.turn)).setFill()
                 NSBezierPath(ovalIn: NSRect(x: q.x - 3, y: q.y - 3, width: 6, height: 6)).fill()
             }
-            (b.away ? white : b.color).withAlphaComponent(k).setFill()
-            NSBezierPath(ovalIn: NSRect(x: p.x - 4.5, y: p.y - 4.5, width: 9, height: 9)).fill()
+            if b.ring && !b.away {
+                b.color.withAlphaComponent(k).setStroke()
+                let o = NSBezierPath(ovalIn: NSRect(x: p.x - 3.6, y: p.y - 3.6, width: 7.2, height: 7.2))
+                o.lineWidth = 1.8
+                o.stroke()
+            } else {
+                (b.away ? white : b.color).withAlphaComponent(k).setFill()
+                NSBezierPath(ovalIn: NSRect(x: p.x - 4.5, y: p.y - 4.5, width: 9, height: 9)).fill()
+            }
             if !b.away && age < 0.4 && b.cap == 1 {                       // a ring flares as the beam passes
                 let g = 4.5 + CGFloat(age) * 22
                 b.color.withAlphaComponent(0.5 * (1 - CGFloat(age) / 0.4)).setStroke()

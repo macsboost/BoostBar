@@ -211,6 +211,8 @@ class Readings {
     var armed = false                            // the switch is held, waiting for a flick
     var clip = 0                                 // ClipBridge: 0 off or no machines, 1 on, 2 paused
     var clipProgress = -1f                       // a copy on its way, 0...1; below 0: none
+    var clipSending = false                      // that copy is going out from here (it fills in the bar's ink, not green)
+    var clipBang = false                         // December 2026: the last copy didn't go across (an amber "!")
     var clipOn = false                           // ClipBridge is switched on (the paperclip shows only then)
     var battery = -1                             // percent; below 0 unknown
     var charging = true

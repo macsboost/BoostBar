@@ -555,18 +555,51 @@ class Scene(seed: Long = 42) {
             fun arc(cx: Double, cyy: Double, rad: Double, from: Double, to: Double) {
                 for (k in 0..8) { val t = from + (to - from) * k / 8; pt(cx + Math.cos(t) * rad, cyy + Math.sin(t) * rad) }
             }
-            pt(8.0, 7.9)
-            arc(12.0, 16.4, 4.0, Math.PI, 0.0)               // round the bottom
-            arc(13.25, 6.4, 2.75, 0.0, -Math.PI)             // over the top
-            arc(12.0, 15.4, 1.5, Math.PI, 0.0)               // the inner loop
-            pt(13.5, 8.9)
-            p.polyline(clipPts, n, 1.8f * u, col)
-            if (r.clip == 2) p.line(ox + 5 * u, oy + 21 * u, ox + 19 * u, oy + 3 * u, 1.6f * u, 0xFFFF453A.toInt())    // paused
-            if (r.clipProgress >= 0f) {                      // a copy on its way: a ring that fills
+            fun wire(argb: Int) {
                 n = 0
-                val end = (r.clipProgress.coerceIn(0.02f, 1f) * 32).toInt()
-                for (k in 0..end) { val t = -Math.PI / 2 + 2 * Math.PI * k / 32; clipPts[n * 2] = x + wClip / 2 + (Math.cos(t) * 9.5 * dp).toFloat(); clipPts[n * 2 + 1] = cy + (Math.sin(t) * 9.5 * dp).toFloat(); n++ }
-                if (n >= 2) p.polyline(clipPts, n, 1.6f * dp, 0xFF3D8BFD.toInt())
+                pt(8.0, 7.9)
+                arc(12.0, 16.4, 4.0, Math.PI, 0.0)               // round the bottom
+                arc(13.25, 6.4, 2.75, 0.0, -Math.PI)             // over the top
+                arc(12.0, 15.4, 1.5, Math.PI, 0.0)               // the inner loop
+                pt(13.5, 8.9)
+                p.polyline(clipPts, n, 1.8f * u, argb)
+            }
+            fun ln(x0: Double, y0: Double, x1: Double, y1: Double, w: Double, argb: Int) =
+                p.line(ox + (x0 * u).toFloat(), oy + (y0 * u).toFloat(), ox + (x1 * u).toFloat(), oy + (y1 * u).toFloat(), (w * u).toFloat(), argb)
+            // December 2026: the heavy clip: the outline filled, the inner loop left open. Built from bands, so
+            // the loop is really see-through: the outer band, the tongue between the loop's two lines, and the top.
+            fun heavy(argb: Int) {
+                n = 0
+                pt(8.425, 7.9)
+                arc(12.0, 16.4, 3.575, Math.PI, 0.0)
+                arc(13.25, 6.4, 2.325, 0.0, -Math.PI)
+                p.polyline(clipPts, n, 2.65f * u, argb)
+                ln(12.0, 15.4, 12.0, 6.4, 1.5, argb)
+                ln(10.5, 6.4, 10.5, 7.1, 1.5, argb)
+                ln(13.5, 6.4, 13.5, 7.4, 1.5, argb)
+                p.circle(ox + 13.25f * u, oy + 6.4f * u, 1.3f * u, argb)
+            }
+            val lightBar = cfg.plate > 0.35
+            val green = if (lightBar) 0xFF1F9D3A.toInt() else 0xFF30D158.toInt()
+            when {
+                r.clip == 2 -> {                                 // paused
+                    wire(col)
+                    p.line(ox + 5 * u, oy + 21 * u, ox + 19 * u, oy + 3 * u, 1.6f * u, 0xFFFF453A.toInt())
+                }
+                r.clipBang -> {                                  // the last copy didn't go across: an amber "!"
+                    val amber = if (lightBar) 0xFFC25E00.toInt() else 0xFFFF9F0A.toInt()
+                    ln(12.0, 4.9, 12.0, 13.9, 4.0, amber)
+                    p.circle(ox + 12 * u, oy + 19 * u, 2.25f * u, amber)
+                }
+                r.clipProgress >= 0f -> {                        // a copy on its way: the dim clip fills from the bottom
+                    wire(fade(col, 0.45))
+                    val top = 21.3 - 18.55 * r.clipProgress.coerceIn(0f, 1f)
+                    val big = 200f * u                           // a very large oval: its top edge is the fill line
+                    p.clipOval(ox + 12 * u, oy + (top * u).toFloat() + big, big, big)
+                    heavy(if (r.clipSending) col else green)
+                    p.unclip()
+                }
+                else -> wire(col)
             }
         }
     }

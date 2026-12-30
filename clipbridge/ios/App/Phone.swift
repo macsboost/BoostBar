@@ -782,6 +782,21 @@ final class Phone: NSObject, ObservableObject, EngineUI, ClipboardWriter, UNUser
 
     // MARK: EngineUI
     func stateChanged() { spawn { self.tellPaperclip() }; DispatchQueue.main.async { self.tick += 1 } }
+
+    /// December 2026: why the last copy didn't go across, for the card. The card showing it is the person looking, so
+    /// the core is told; the words stay for 2 minutes, or until this phone sends or gets something newer.
+    private var didntSaid = ""
+    private var didntAt = Date.distantPast
+    func didntWords() -> String? {
+        if let nd = engine.notDelivered() {
+            didntSaid = DidntGo.text(nd); didntAt = Date()
+            spawn { self.engine.notDeliveredSeen() }
+        }
+        if didntSaid.isEmpty || Date().timeIntervalSince(didntAt) >= 120 { return nil }
+        if let m = mine, m.at > didntAt { return nil }
+        if let a = arrived, a.at > didntAt { return nil }
+        return didntSaid
+    }
     func transfer(_ t: Transfer) {
         DispatchQueue.main.async { self.tick += 1 }
         if t.direction == "send" { lock.lock(); sends[t.id] = t; lock.unlock() }

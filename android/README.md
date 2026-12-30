@@ -9,7 +9,15 @@ The patterns are the desktop's: `lights/…/Engine.kt` is a line-for-line port o
 `Sources/BoostBar/Lights.swift`, and the self-test checks all nine against the numbers the Mac and Windows builds
 print in the **Holiday Lights Check** workflow.
 
-## What is in this version (0.6.10)
+## What is in this version (0.6.11)
+
+- **The paperclip says more.** While a copy moves, the clip in the bar fills from the bottom: green for one coming
+  in, the bar's colour for one going out (the ring round it is gone). When a copy didn't reach a machine, an amber
+  **!** stands in its place, and the notification and ClipBridge setup say which machine and why. Opening ClipBridge
+  setup takes the **!** away.
+- **Radar**: a machine linked by Bluetooth alone is a ring; one on the network is a filled dot.
+
+## 0.6.10
 
 - **Opening ClipBridge sends what you copied.** Copy something in any app and open ClipBridge setup: it goes to your
   other machines, with nothing to tap, and the page says where it went. The last copy wins. A copy from another

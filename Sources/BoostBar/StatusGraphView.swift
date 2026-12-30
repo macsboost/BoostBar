@@ -193,6 +193,10 @@ final class StatusGraphView: NSView {
     var clipGlow = false
     /// How the other machines are linked: "network" (the clip rests white), "bluetooth" alone (blue), or nil.
     var clipLink: String?
+    /// December 2026: the last copy didn't go across: an amber "!" stands in the clip's place.
+    var clipMissed = false
+    /// December 2026: a transfer fills the clip from the bottom (nil: none, or its bar is shown beside the clip).
+    var clipFill: (fraction: Double, direction: String)?
     /// During a transfer, when Settings shows it in the bar: how far along, "send" or "recv", "active", "done",
     /// "failed" or "cancelled", and bytes a second.
     var clipBar: (fraction: Double, direction: String, state: String, rate: Double)?
@@ -1813,12 +1817,28 @@ final class StatusGraphView: NSView {
     /// dim with none, green while a copy from another machine is ready to paste, struck through while paused. With
     /// "Show transfer progress in the menu bar" on, a transfer's bar sits beside it, filling left to right, with the
     /// speed under it.
+    ///
+    /// December 2026: the first of these shows. Paused: dim, with the slash. The last copy didn't go across: an amber
+    /// "!" in the clip's place. A transfer: the dim clip fills from the bottom, green for one coming here and the
+    /// bar's ink for one going out. A copy ready to paste: the heavy green clip. Then the link, as before.
     private func drawClip(in r: NSRect, label: NSColor) {
-        let color = clipGlow ? NSColor.systemGreen
-            : clipState != "ready" ? label.withAlphaComponent(0.45)
-            : clipLink == "bluetooth" ? NSColor(srgbRed: 0.24, green: 0.76, blue: 1, alpha: 1) : label
         // the clip's 18-point box has 5 points of air each side: start the ink at the piece's left edge
-        ClipArt.paperclip(at: NSPoint(x: r.minX - 5, y: (r.height - 18) / 2), color: color, slashed: clipState == "paused")
+        let at = NSPoint(x: r.minX - 5, y: (r.height - 18) / 2)
+        let light = barIsLight, dim = label.withAlphaComponent(0.45)
+        if clipState == "paused" {
+            ClipArt.paperclip(at: at, color: dim, slashed: true)
+        } else if clipMissed {
+            ClipArt.bang(at: at, color: ClipArt.amber(light: light))
+        } else if let f = clipFill {
+            ClipArt.paperclip(at: at, color: dim, slashed: false)
+            ClipArt.ready(at: at, color: f.direction == "send" ? label : ClipArt.green(light: light), upTo: CGFloat(f.fraction))
+        } else if clipGlow {
+            ClipArt.ready(at: at, color: ClipArt.green(light: light))
+        } else {
+            let color = clipState != "ready" ? dim
+                : clipLink == "bluetooth" ? NSColor(srgbRed: 0.24, green: 0.76, blue: 1, alpha: 1) : label
+            ClipArt.paperclip(at: at, color: color, slashed: false)
+        }
         guard let b = clipBar else { return }
         let bad = b.state == "failed" || b.state == "cancelled"
         // the bar in the upper half, the speed under it

@@ -323,4 +323,201 @@ namespace ClipBridge
 
         protected override void OnDpiChanged(DpiChangedEventArgs e) { base.OnDpiChanged(e); fontDpi = 0; }
     }
+
+    /// December 2026: the paperclip's states and the words that go with them, the same on every system (both Windows
+    /// shells draw from here). The clip stands upright on a 24-point grid, y down; the caller sets the grid up.
+    ///   Wire    today's clip, a line of 1.8: linked (ink), Bluetooth only (blue), not connected (45%)
+    ///   Heavy   the outline filled, the inner loop left open: a copy is ready to paste. Drawn from the bottom up to a
+    ///           fraction over the dim wire, it is a transfer filling the clip
+    ///   Bang    an amber "!" of the same height in the same slot: the last copy didn't go across
+    static class ClipArt
+    {
+        public static Color Green(bool lightBar) => lightBar ? Color.FromArgb(0x1F, 0x9D, 0x3A) : Color.FromArgb(0x30, 0xD1, 0x58);
+        public static Color Amber(bool lightBar) => lightBar ? Color.FromArgb(0xC2, 0x5E, 0x00) : Color.FromArgb(0xFF, 0x9F, 0x0A);
+
+        public static void Wire(Graphics g, Color c)
+        {
+            using (var pen = new Pen(c, 1.8f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
+            using (var path = new GraphicsPath())
+            {
+                path.AddLine(8, 7.9f, 8, 16.4f);                  // the long outer loop, then the inner one
+                path.AddArc(8, 12.4f, 8, 8, 180, -180);
+                path.AddLine(16, 16.4f, 16, 6.4f);
+                path.AddArc(10.5f, 3.65f, 5.5f, 5.5f, 0, -180);
+                path.AddLine(10.5f, 6.4f, 10.5f, 15.4f);
+                path.AddArc(10.5f, 13.9f, 3, 3, 180, -180);
+                path.AddLine(13.5f, 15.4f, 13.5f, 8.9f);
+                g.DrawPath(pen, path);
+            }
+        }
+
+        /// The heavy clip on a bitmap of its own, `w` by `h` pixels, because its inner loop is cut out of it
+        /// (see-through, not painted in the bar's colour). `scale` is pixels per grid unit and (dx, dy) the grid's
+        /// origin in pixels. With `fraction` under 1 only that much of it shows, from the bottom.
+        public static Bitmap Heavy(int w, int h, float scale, float dx, float dy, Color c, double fraction = 1)
+        {
+            var bmp = new Bitmap(Math.Max(1, w), Math.Max(1, h), System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+            using (var g = Graphics.FromImage(bmp))
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                g.TranslateTransform(dx, dy);
+                g.ScaleTransform(scale, scale);
+                float f = (float)Math.Max(0, Math.Min(1, fraction));
+                g.SetClip(new RectangleF(0, 21.3f - 18.55f * f, 24, 18.55f * f + 3));     // the ink spans 2.75 to 21.3
+                using (var path = new GraphicsPath())
+                using (var b = new SolidBrush(c))
+                using (var pen = new Pen(c, 1.8f) { LineJoin = LineJoin.Round })
+                {
+                    path.AddLine(8, 7.9f, 8, 16.4f);              // the outer loop, closed across the top of the slot
+                    path.AddArc(8, 12.4f, 8, 8, 180, -180);
+                    path.AddLine(16, 16.4f, 16, 6.4f);
+                    path.AddArc(10.5f, 3.65f, 5.5f, 5.5f, 0, -180);
+                    path.AddLine(10.5f, 6.4f, 10.5f, 7.9f);
+                    path.CloseFigure();
+                    g.FillPath(b, path);
+                    g.DrawPath(pen, path);
+                }
+                g.CompositingMode = CompositingMode.SourceCopy;   // the inner loop, taken out again
+                using (var path = new GraphicsPath())
+                using (var pen = new Pen(Color.Transparent, 1.5f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
+                {
+                    path.AddLine(10.5f, 8.6f, 10.5f, 15.4f);
+                    path.AddArc(10.5f, 13.9f, 3, 3, 180, -180);
+                    path.AddLine(13.5f, 15.4f, 13.5f, 8.9f);
+                    g.DrawPath(pen, path);
+                }
+            }
+            return bmp;
+        }
+
+        public static void Bang(Graphics g, Color c)
+        {
+            using (var pen = new Pen(c, 4f) { StartCap = LineCap.Round, EndCap = LineCap.Round }) g.DrawLine(pen, 12, 4.9f, 12, 13.9f);
+            using (var b = new SolidBrush(c)) g.FillEllipse(b, 9.75f, 16.75f, 4.5f, 4.5f);
+        }
+
+        // ---- the words ----
+
+        /// The hover's first line when the last copy didn't go across: the reason, and what to do. Machines with the
+        /// same reason share a sentence; two reasons at most, then "and N more".
+        public static string NotDeliveredText(Engine.NotDeliveredInfo n)
+        {
+            if (n == null || n.Peers == null || n.Peers.Count == 0) return "";
+            if (n.Direction == "in") return $"A copy from {n.Peers[0].Name} broke off before it arrived. Copy it again there.";
+            var size = Art.Human(n.Size);
+            var order = new List<string>();
+            foreach (var p in n.Peers) if (!order.Contains(p.Why)) order.Add(p.Why);
+            var o = new List<string>();
+            foreach (var why in order.Take(2))
+            {
+                var who = n.Peers.Where(p => p.Why == why).Select(p => p.Name).ToList();
+                bool many = who.Count > 1;
+                string tail;
+                switch (why)
+                {
+                    case "too big for bluetooth": tail = size + " is too big for Bluetooth. Put both on the same network."; break;
+                    case "needs the network": tail = "files this size need the network. Put both on the same network."; break;
+                    case "over the limit": tail = size + " is over the copy limit. Raise it in ClipBridge's settings."; break;
+                    case "failed": tail = "the transfer broke off. Copy it again."; break;
+                    case "gone":
+                        tail = many ? "they aren't connected now. They get the copy if they are back within 2 minutes."
+                                    : "it isn't connected now. It gets the copy if it is back within 2 minutes.";
+                        break;
+                    default: tail = why + "."; break;
+                }
+                o.Add("Didn't reach " + string.Join(", ", who) + ": " + tail);
+            }
+            if (order.Count > 2) o.Add("and " + (order.Count - 2) + " more");
+            return string.Join(" ", o);
+        }
+
+        /// The line above the radar: how many machines are linked, and who is missing ("Shop PC away", "Shop PC and
+        /// Den Mac away", "Shop PC and 2 more away"). Each machine is its name and whether it is linked.
+        public static string LinkedText(IEnumerable<Tuple<string, bool>> machines)
+        {
+            var all = machines.ToList();
+            if (all.Count == 0) return "On";
+            int up = all.Count(m => m.Item2);
+            var away = all.Where(m => !m.Item2).Select(m => m.Item1).ToList();
+            var s = "On \u00b7 " + up + " of " + all.Count + " linked";
+            if (away.Count > 0 && up > 0)
+                s += " \u00b7 " + (away.Count <= 2 ? string.Join(" and ", away) : away[0] + " and " + (away.Count - 1) + " more") + " away";
+            return s;
+        }
+
+        /// A long line as several that fit `width` (the hover's lines are drawn on one row each).
+        public static List<string> Wrap(string s, Font font, float width)
+        {
+            var o = new List<string>(); var line = "";
+            foreach (var word in (s ?? "").Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                var next = line.Length == 0 ? word : line + " " + word;
+                if (line.Length > 0 && TextRenderer.MeasureText(next, font).Width > width) { o.Add(line); line = word; }
+                else line = next;
+            }
+            if (line.Length > 0) o.Add(line);
+            return o;
+        }
+
+        /// For the self-tests: the words, and that the heavy clip's inner loop is see-through and the "!" has nothing
+        /// of the clip's left side. Points are on the grid, drawn at 4 pixels a unit.
+        public static List<string> SelfTest()
+        {
+            var bad = new List<string>();
+            Func<string, long, string[], string> said = (direction, size, peers) =>
+            {
+                var n = new Engine.NotDeliveredInfo { Direction = direction, Id = "c", Kind = "files", Size = size, At = 0, Peers = new List<Engine.NotDeliveredPeer>() };
+                for (int i = 0; i + 1 < peers.Length; i += 2) n.Peers.Add(new Engine.NotDeliveredPeer { Id = peers[i], Name = peers[i], Why = peers[i + 1] });
+                return NotDeliveredText(n);
+            };
+            Action<string, string> check = (got, want) => { if (got != want) bad.Add("words: " + got); };
+            const long mb62 = 6501171, mb300 = 300L * 1048576;
+            string s62 = Art.Human(mb62), s300 = Art.Human(mb300);      // "6.2 MB" and "300.0 MB" where the decimal mark is a point
+            check(said("out", mb62, new[] { "Shop PC", "too big for bluetooth" }), "Didn't reach Shop PC: " + s62 + " is too big for Bluetooth. Put both on the same network.");
+            check(said("out", mb62, new[] { "Shop PC", "needs the network" }), "Didn't reach Shop PC: files this size need the network. Put both on the same network.");
+            check(said("out", mb300, new[] { "Shop PC", "over the limit" }), "Didn't reach Shop PC: " + s300 + " is over the copy limit. Raise it in ClipBridge's settings.");
+            check(said("out", mb62, new[] { "Shop PC", "failed" }), "Didn't reach Shop PC: the transfer broke off. Copy it again.");
+            check(said("out", mb62, new[] { "Shop PC", "gone" }), "Didn't reach Shop PC: it isn't connected now. It gets the copy if it is back within 2 minutes.");
+            check(said("in", mb62, new[] { "Shop PC", "broke off" }), "A copy from Shop PC broke off before it arrived. Copy it again there.");
+            check(said("out", mb62, new[] { "Shop PC", "failed", "Den Mac", "gone", "Phone", "failed" }),
+                  "Didn't reach Shop PC, Phone: the transfer broke off. Copy it again. Didn't reach Den Mac: it isn't connected now. It gets the copy if it is back within 2 minutes.");
+            check(said("out", mb62, new[] { "A", "failed", "B", "gone", "C", "over the limit", "D", "needs the network" }).EndsWith(" and 2 more") ? "ok" : "no", "ok");
+            check(said("out", mb62, new[] { "A", "gone", "B", "gone" }), "Didn't reach A, B: they aren't connected now. They get the copy if they are back within 2 minutes.");
+            check(said("out", mb62, new string[0]), "");
+            check(NotDeliveredText(null), "");
+            Func<object[], string> linked = m =>
+            {
+                var l = new List<Tuple<string, bool>>();
+                for (int i = 0; i + 1 < m.Length; i += 2) l.Add(Tuple.Create((string)m[i], (bool)m[i + 1]));
+                return LinkedText(l);
+            };
+            check(linked(new object[0]), "On");
+            check(linked(new object[] { "Shop PC", true, "Den Mac", true }), "On \u00b7 2 of 2 linked");
+            check(linked(new object[] { "Shop PC", false, "Den Mac", true, "Phone", true }), "On \u00b7 2 of 3 linked \u00b7 Shop PC away");
+            check(linked(new object[] { "Shop PC", false, "Den Mac", false, "Phone", true }), "On \u00b7 1 of 3 linked \u00b7 Shop PC and Den Mac away");
+            check(linked(new object[] { "Shop PC", false, "Den Mac", false, "Phone", false, "Pad", true }), "On \u00b7 1 of 4 linked \u00b7 Shop PC and 2 more away");
+            check(linked(new object[] { "Shop PC", false }), "On \u00b7 0 of 1 linked");
+
+            using (var heavy = Heavy(96, 96, 4, 0, 0, Green(false)))
+            {
+                if (heavy.GetPixel(32, 48).A < 128 || heavy.GetPixel(48, 48).A < 128) bad.Add("icon: the heavy clip is filled");
+                if (heavy.GetPixel(42, 48).A != 0 || heavy.GetPixel(54, 48).A != 0) bad.Add("icon: the heavy clip's inner loop is see-through");
+            }
+            using (var half = Heavy(96, 96, 4, 0, 0, Green(false), 0.5))
+                if (half.GetPixel(48, 72).A < 128 || half.GetPixel(32, 40).A != 0) bad.Add("icon: half filled");
+            using (var bmp = new Bitmap(96, 96, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
+            {
+                using (var g = Graphics.FromImage(bmp)) { g.SmoothingMode = SmoothingMode.AntiAlias; g.ScaleTransform(4, 4); Bang(g, Amber(false)); }
+                if (bmp.GetPixel(32, 48).A != 0) bad.Add("icon: the ! has nothing of the clip");
+                if (bmp.GetPixel(48, 40).A < 128 || bmp.GetPixel(48, 76).A < 128) bad.Add("icon: the !");
+            }
+            using (var bmp = new Bitmap(96, 96, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
+            {
+                using (var g = Graphics.FromImage(bmp)) { g.SmoothingMode = SmoothingMode.AntiAlias; g.ScaleTransform(4, 4); Wire(g, Color.White); }
+                if (bmp.GetPixel(32, 48).A < 128 || bmp.GetPixel(48, 48).A != 0) bad.Add("icon: the wire");
+            }
+            return bad;
+        }
+    }
 }

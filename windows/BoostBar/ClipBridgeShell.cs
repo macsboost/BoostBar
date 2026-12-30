@@ -750,7 +750,9 @@ namespace ClipBridge
             return bmp;
         }
 
-        sealed class Blip { public string Key, Label; public double A, R, Cap; public Color Color; public bool Away; }
+        /// Ring (December 2026): linked by Bluetooth alone. Drawn as a ring, the network as a filled dot, so the
+        /// difference doesn't rest on colour alone.
+        sealed class Blip { public string Key, Label; public double A, R, Cap; public Color Color; public bool Away, Ring; }
 
         List<Blip> Blips()
         {
@@ -761,7 +763,8 @@ namespace ClipBridge
                 uint h = 2166136261; foreach (var c in Encoding.UTF8.GetBytes(b.Key)) h = (h ^ c) * 16777619;
                 o.Add(new Blip { Key = b.Key, Label = b.Label, A = (h % 3600) / 3600.0 * 2 * Math.PI, R = b.Radius,
                                  Color = b.Kind != "member" ? Amber : b.Link == "bluetooth" ? Blue : Green,     // Bluetooth alone blue, the network green
-                                 Cap = Pairing && b.Kind == "member" ? 0.22 : 1, Away = b.Link == null });
+                                 Cap = Pairing && b.Kind == "member" ? 0.22 : 1, Away = b.Link == null,
+                                 Ring = b.Kind == "member" && b.Link == "bluetooth" });
             }
             return o;
         }
@@ -879,7 +882,8 @@ namespace ClipBridge
                     float qx = cx + R * (float)(was.Key * Math.Cos(bl.A)), qy = cy + R * (float)(was.Key * Math.Sin(bl.A));
                     using (var gb = new SolidBrush(Color.FromArgb((int)(76 * Math.Max(0, 1 - (now - was.Value) / Turn)), bl.Color))) g.FillEllipse(gb, qx - 3, qy - 3, 6, 6);
                 }
-                using (var b = new SolidBrush(Color.FromArgb((int)(255 * k), bl.Away ? Color.White : bl.Color))) g.FillEllipse(b, x - 4.5f, y - 4.5f, 9, 9);
+                if (bl.Ring && !bl.Away) using (var p = new Pen(Color.FromArgb((int)(255 * k), bl.Color), 1.8f)) g.DrawEllipse(p, x - 3.6f, y - 3.6f, 7.2f, 7.2f);
+                else using (var b = new SolidBrush(Color.FromArgb((int)(255 * k), bl.Away ? Color.White : bl.Color))) g.FillEllipse(b, x - 4.5f, y - 4.5f, 9, 9);
                 if (!bl.Away && age < 0.4 && bl.Cap >= 1)
                 {
                     float gr = 4.5f + (float)age * 22;

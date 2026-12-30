@@ -662,7 +662,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         #if !APPSTORE
         if graphView.showClip {
             let cb = ClipBridgeHost.shared
-            parts.append("ClipBridge " + (cb.pieceGlow ? "copy ready to paste" : cb.pieceState == "alone" ? "no machine linked" : cb.pieceState)
+            parts.append("ClipBridge " + (cb.pieceMissed ? "the last copy didn't go across" : cb.pieceGlow ? "copy ready to paste" : cb.pieceState == "alone" ? "no machine linked" : cb.pieceState)
                          + (cb.pieceBar.map { ", transfer \(Int($0.fraction * 100)) percent" } ?? ""))
         }
         #endif
@@ -1866,6 +1866,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         graphView.clipGlow = cb.pieceGlow
         graphView.clipLink = cb.pieceLink
         graphView.clipBar = cb.pieceBar
+        graphView.clipMissed = cb.pieceMissed
+        graphView.clipFill = cb.pieceFill
         #endif
     }
 
