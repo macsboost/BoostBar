@@ -240,6 +240,7 @@ namespace ClipBridge
                 // December 2026 (PROTOCOL.md section 9b): a copy older than the 2 minutes (half a second here) isn't sent
                 // when the link comes back. Bravo is only told that it exists, and Get brings it.
                 a.CatchUpSecs = 0.5; b.CatchUpSecs = 0.5;
+                a.ResumeItself();        // this test copies often enough to trip the breaker, which would hold the copy a moment
                 Unlink(again);
                 A.Item2.Text = "made a while ago"; a.ClipboardChanged("made a while ago");
                 Thread.Sleep(800);
