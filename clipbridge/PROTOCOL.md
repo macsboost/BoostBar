@@ -366,6 +366,57 @@ first among its ids, and scans for every advertisement so it sees the others' id
 switch to the pair id of the ready machine heard loudest, first 16 bytes of SHA-256("CB1 hold pair" ‖ lower screen id ‖ higher screen id), and treat it
 like an invitation id (section 3): both advertise and scan for it, the joiner speaks first whichever end connected.
 
+## 6b. Pairing with one machine ready (December 2026; types 0x4A to 0x4E)
+
+The key press of section 6a picks the right machine out of several. When each of two machines sees exactly one
+machine ready (section 6a's type 3 beacons), and that is the other, there is nothing to pick: the person presses
+**Pair** on either one, both show a 6-digit number at once, and both people say whether the two are the same. Network
+only: a machine seen by Bluetooth alone keeps the keys.
+
+```
+A -> B   4A ‖ A in a group (1) ‖ screen id of A (7) ‖ screen id of B (7)      Pair was pressed on A
+B -> A   4B                                     B's pairing screen is open, it sees exactly one ready machine, that is
+                                                A, the two can pair (section 6a), and nothing is being tried on B
+         44                                     otherwise
+```
+
+J and V are as in section 6a (the one in a group with others is V; if neither, the larger screen id). J speaks next,
+whichever end connected:
+
+```
+J -> V   4C ‖ commit (32)                       commit = SHA-256("CB1 one commit" ‖ eJ ‖ nJ ‖ sign_pub_J)
+V -> J   4D ‖ eV (65) ‖ nV (16) ‖ sign_pub_V (65)
+J -> V   4E ‖ eJ (65) ‖ nJ (16) ‖ sign_pub_J (65)                             V checks the commit
+th = SHA-256("CB1 pairing one" ‖ screen id of J ‖ screen id of V ‖ commit ‖ eV ‖ nV ‖ sign_pub_V ‖ eJ ‖ nJ ‖ sign_pub_J)
+kJ ‖ kV = hkdf(dh(e, e'), salt = 32 zero bytes, info = th, 64)
+J -> V   24 ‖ seal(kJ, 0, entry of J + {"sig": sign("CB1 one J" ‖ th)})       its sign_pub must be the one in 4E
+V -> J   24 ‖ seal(kV, 0, entry of V + {"sig": sign("CB1 one V" ‖ th)})       its sign_pub must be the one in 4D
+number = u32be(SHA-256("CB1 sas" ‖ th ‖ sign_pub_J ‖ sign_pub_V)[0..4]) mod 1,000,000
+```
+
+then 25, 26 and 27 exactly as in section 6a after its number: V sends 25 only after its own person says the numbers
+match, J answers 27 only after its own person does, each has 120 s, and a no or no answer on either side pairs nobody
+and closes both pairing screens.
+
+**Why the exchange differs from section 6.** No key was pressed, so there is no invite key and anyone on the network
+can take part: the number alone has to prove the machine. So everything the number is made from, the two signing keys
+included, is fixed before J opens its commitment: V shows its key in 4D before it can know J's `nJ`, and J's key is
+inside the commitment. A machine in the middle must therefore commit to everything towards each
+side before it can work out either number, and the two numbers then match by chance: one in a million for each
+attempt, and every attempt needs both people to press They Match.
+
+Rules:
+- A machine that sent 4A and then receives 4A from the same machine (Pair pressed on both at once): the call from the
+  larger screen id goes ahead; the other machine abandons its own.
+- If a second machine becomes ready on either side before the number is shown, nothing is paired and the page shows
+  the keys of section 6a.
+- A run that ends without both people confirming counts as a wrong attempt against that screen id, with section 6a's
+  limits (5 from one screen id, 20 in all).
+- The page must keep saying, with the number: "<name> must show this same number now. If it doesn't, press They
+  Don't." A stranger could be the only machine seen; its number then appears on a machine the person isn't looking at.
+- Versions without this section close a connection that starts with 4A without a word; the calling page then says to
+  use the keys.
+
 ## 7. Sealed messages (type 0x31): no longer used
 
 Up to 0.4.10 copies and member lists could go through the biz-cord relay as sealed messages. 0.4.11 removed the

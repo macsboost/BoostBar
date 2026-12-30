@@ -460,13 +460,20 @@ class HoldWindow:
         # December 2026: one line and the radar; the number keys are drawn on the phone only.
         steps.set_max_width_chars(52)
         steps.set_markup("<span size='large' weight='bold'>Open Pair on both machines and put them side by side.</span>\n\n"
-                         "<span size='large'>Press the same number key on both at the same moment, one finger on each. Hold a second "
-                         "or two, then let go of both together. Then check that both show the same number.</span>")
+                         "<span size='large'>With one other machine ready, press Pair on either one. With several, press the "
+                         "same number key on both at the same moment, hold a second or two, and let go of both together. "
+                         "Then check that both show the same number.</span>")
         box.pack_start(steps, False, False, 0)
         self.radar = Radar(self.e, pairing=True)        # 0.4.21: what's in range: pairing screens and codes bright
         box.pack_start(self.radar, False, False, 0)
         self.ready = Gtk.Label(xalign=0)
         box.pack_start(self.ready, False, False, 0)
+        # December 2026 (section 6b): with exactly one other machine ready, Pair goes straight to the number
+        self.pair = Gtk.Button(label="Pair")
+        self.pair.set_can_focus(False)                  # a key still held must not press it
+        self.pair.set_no_show_all(True)
+        self.pair.connect("clicked", self._pair_one)
+        box.pack_start(self.pair, False, False, 0)
         self.result = Gtk.Label(xalign=0)
         self.result.set_line_wrap(True)
         box.pack_start(self.result, False, False, 0)
@@ -493,8 +500,20 @@ class HoldWindow:
         self.win.connect("key-release-event", self._up)
         self.win.connect("destroy", lambda *a: (self._answer(False), self.e.close_hold()))
         self.e.open_hold()
+        self._listen()
         self.win.show_all()
         GLib.timeout_add(500, self._tick)
+
+    def _listen(self):
+        """The other machine's person may press Pair: this page shows the number then, with nothing pressed here."""
+        self.e.hold_listen(lambda r, n: GLib.idle_add(self._done, r, n),
+                           lambda peer, sas, respond: GLib.idle_add(self._ask, peer, sas, respond))
+
+    def _pair_one(self, *_):
+        self.pair.hide()
+        self._say("Pairing...")
+        self.e.hold_pair_one(lambda r, n: GLib.idle_add(self._done, r, n),
+                             lambda peer, sas, respond: GLib.idle_add(self._ask, peer, sas, respond))
 
     def _tick(self):
         if self.win.get_window() is None:
@@ -503,7 +522,10 @@ class HoldWindow:
             self.win.destroy()
             return False
         n = len(self.e.hold_ready())
+        one = self.e.hold_one() is not None
+        self.pair.set_visible(one and self.respond is None)
         t = ("Waiting for the other machine to open its pairing screen..." if n == 0 else
+             "1 other machine is ready. Press Pair, here or there." if one else
              "1 other machine is ready." if n == 1 else f"{n} other machines are ready. Only the one you press together with counts.")
         inv = self.e.invite_open()
         if inv:
@@ -534,6 +556,7 @@ class HoldWindow:
             respond(False)
             return False
         self.respond = respond
+        self.pair.hide()
         name = GLib.markup_escape_text(peer.get("name") or "the other machine")
         note = self.e.hold_note()
         self.result.set_markup(f"<span size='large'><b>{name}</b> must show this same number now. If it doesn't, press They don't."

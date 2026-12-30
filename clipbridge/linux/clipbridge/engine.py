@@ -984,7 +984,8 @@ class Engine:
             return None
 
     def _hold_joined(self, f, att):
-        if not self.join_with_pipe(f["pipe"], f["ikey"], lambda sas, p: None, lambda sas, p: self._ask_number(att["ask"], p, sas)):
+        if not self.join_with_pipe(f["pipe"], f.get("ikey"), lambda sas, p: None, lambda sas, p: self._ask_number(att["ask"], p, sas),
+                                   one=f.get("one")):
             raise P.ProtoError("joining failed")
         names = [m.get("name") for m in (self.group or {}).get("members", {}).values() if m["id"] != self.me["id"]]
         return ", ".join(n for n in names if n) or "the other machine"
@@ -992,7 +993,10 @@ class Engine:
     def _hold_admitted(self, f, att):
         if not self.group:
             self.create_group()
-        hs = P.PairingInviter(f["pipe"], f["ikey"], self.me, self.store.sign)
+        if f.get("one"):
+            hs = P.OneInviter(f["pipe"], f["one"][0], f["one"][1], self.me, self.store.sign)
+        else:
+            hs = P.PairingInviter(f["pipe"], f["ikey"], self.me, self.store.sign)
         hs.start()
         if not self._ask_number(att["ask"], hs.peer, hs.sas):
             hs.decline()
@@ -1007,6 +1011,162 @@ class Engine:
             raise P.ProtoError("the numbers were not confirmed on the other machine")
         f["pipe"].close()
         return hs.peer.get("name") or "the other machine"
+
+    # ---- December 2026 (section 6b): only one machine is ready: Pair, then the number ---------------------------
+    # With exactly one other machine on its pairing screen, and that on both screens, the person presses Pair on
+    # either one. Both show the 6-digit number at once and both people must say it matches; the key press, which
+    # only ever served to pick the right machine out of several, is skipped. Over the network only: a machine seen
+    # by Bluetooth alone keeps the keys.
+
+    def hold_listen(self, done, ask):
+        """The pairing screen says how it shows a number when the OTHER machine's person presses Pair:
+        `ask(peer, number, respond)` and `done(result, note)` as for hold_release. Without this, Pair from the other
+        machine is refused and its page shows the keys."""
+        h = self.hold
+        if h is not None:
+            h["listen"] = (done, ask)
+
+    def hold_one(self):
+        """The one machine Pair would pair with, or None: exactly one other machine is ready, it was seen on the
+        network, and nothing is being tried."""
+        h = self.hold
+        if h is None or h["busy"]:
+            return None
+        ready = self.hold_ready()
+        if len(ready) != 1 or not ready[0].get("addr") or h["wrong"].get(ready[0]["sid"], 0) >= H.PEER_TRIES:
+            return None
+        return ready[0]
+
+    def _one_finish(self, h, done, result, why, note=""):
+        h["busy"], h["attempt"] = False, None
+        h["pair"], h["role"] = None, None
+        h["used"] = time.monotonic()
+        self._invite_changed()
+        if result != "paired":
+            self._log(what="hold pairing", note=why)
+        if result in ("paired", "closed") and self.hold is h:
+            self.close_hold()
+        if done:
+            done(result, note or why)
+
+    def _one_pair(self, h, att, pipe, peer, done):
+        """Both sides, once Pair was asked and answered: the number, both people, and the group."""
+        role = self._hold_role(h, peer["flag"], peer["sid"])
+        sids = (h["sid"], peer["sid"]) if role == "J" else (peer["sid"], h["sid"])
+        f = att["fit"] = {"pipe": pipe, "role": role, "flag": peer["flag"], "one": sids}
+        try:
+            if len(self.hold_ready()) != 1:
+                raise _Crowd()
+            name = self._hold_joined(f, att) if role == "J" else self._hold_admitted(f, att)
+        except _Crowd:
+            pipe.close()
+            return self._one_finish(h, done, "miss", "a second machine became ready", "Another machine is ready too. Press the same number key on both instead.")
+        except Exception as e:
+            pipe.close()
+            h["wrong"][peer["sid"]] = h["wrong"].get(peer["sid"], 0) + 1
+            h["tries"] -= 1
+            return self._one_finish(h, done, "closed", str(e), "Not paired: the numbers were not confirmed on both machines. "
+                                                                "Open the pairing screen again to start over.")
+        self._one_finish(h, done, "paired", name)
+
+    def hold_pair_one(self, done, ask):
+        """Pair was pressed here. `done(result, note)` and `ask(peer, number, respond)` as for hold_release."""
+        h = self.hold
+        if h is None:
+            return done("refused", "The pairing screen is closed.")
+        if h["busy"]:
+            return
+        peer = self.hold_one()
+        if peer is None:
+            return done("refused", "Press the same number key on both machines instead.")
+        h["used"] = time.monotonic()
+        att = {"ask": ask, "done": done, "open": False, "out": {}, "fits": [], "one": peer["sid"], "calling": True, "taken": False}
+        h["attempt"], h["busy"] = att, True
+        self._invite_changed()
+        threading.Thread(target=self._one_call, args=(h, att, peer, done), daemon=True).start()
+
+    def _one_call(self, h, att, peer, done):
+        keys = "The other machine didn't answer Pair. Press the same number key on both instead."
+        pipe, end = None, time.monotonic() + H.WAIT_SECS
+        while pipe is None and time.monotonic() < end and not att["taken"]:
+            for t in self.transports:
+                if getattr(t, "dial", None):
+                    pipe = t.dial(peer["addr"])
+                    if pipe:
+                        break
+            if pipe is None:
+                time.sleep(0.3)
+        if att["taken"]:                                # the other person pressed Pair too, and theirs goes ahead
+            if pipe:
+                pipe.close()
+            return
+        if pipe is None:
+            return self._one_finish(h, done, "miss", "could not connect for Pair", keys)
+        try:
+            pipe.send(b"\x4a" + bytes([self.hold_flag()]) + h["sid"] + peer["sid"])
+            r = pipe.recv(5)
+        except Exception:
+            r = b""                                     # closed without a word: a version that doesn't know Pair
+        if r != b"\x4b":
+            pipe.close()
+            # Pair may have been pressed on both at the same moment: then the larger screen id's call goes ahead, and
+            # it reaches this machine within a moment of refusing ours
+            end = time.monotonic() + 2.0
+            while h["sid"] < peer["sid"] and not att["taken"] and time.monotonic() < end:
+                time.sleep(0.02)
+            att["calling"] = False
+            if att["taken"]:
+                return
+            return self._one_finish(h, done, "miss", "Pair was not answered", keys)
+        att["calling"] = False
+        if att["taken"]:                                # (their call was taken while ours was being answered)
+            pipe.close()
+            return
+        self._one_pair(h, att, pipe, peer, done)
+
+    def handle_one_call(self, pipe, first):
+        """A pipe whose first frame is 0x4a: the other machine's person pressed Pair, and says this is the only
+        machine it sees. Answered only when this one sees only that machine too."""
+        h = self.hold
+        peer = None
+        try:
+            if len(first) != 16:
+                raise P.ProtoError("bad Pair call")
+            flag, sid, me = first[1], first[2:9], first[9:16]
+            if h is None or me != h["sid"] or self._hold_role(h, flag, sid) is None or h["wrong"].get(sid, 0) >= H.PEER_TRIES:
+                raise P.ProtoError("not for this pairing screen")
+            ready = self.hold_ready()
+            if len(ready) != 1 or ready[0]["sid"] != sid:
+                raise P.ProtoError("not the only machine seen here")
+            peer = ready[0]
+            att = h.get("attempt")
+            if h["busy"]:
+                # Pair was pressed on both at the same moment: the larger screen id's call goes ahead
+                if not (att and att.get("one") == sid and att.get("calling") and h["sid"] < sid):
+                    raise P.ProtoError("busy")
+                att["taken"] = True
+                done, ask = att.get("done"), att["ask"]
+            else:
+                if not h.get("listen"):
+                    raise P.ProtoError("this screen can't show a number unasked")
+                done, ask = h["listen"]
+            att = {"ask": ask, "open": False, "out": {}, "fits": [], "one": sid, "calling": False, "taken": False}
+            h["attempt"], h["busy"] = att, True
+            h["used"] = time.monotonic()
+        except Exception:
+            try:
+                pipe.send(b"\x44")
+            except Exception:
+                pass
+            pipe.close()
+            return
+        self._invite_changed()
+        try:
+            pipe.send(b"\x4b")
+        except Exception:
+            pipe.close()
+            return self._one_finish(h, done, "miss", "the caller went away")
+        self._one_pair(h, att, pipe, peer, done)
 
     def _ask_number(self, ask, peer, sas) -> bool:
         """One-key pairing: whether this machine's person says the other machine shows the same number."""
@@ -1122,10 +1282,11 @@ class Engine:
         finally:
             pipe.close()
 
-    def join_with_pipe(self, pipe: P.Pipe, ikey: bytes, on_sas, confirm=None) -> bool:
+    def join_with_pipe(self, pipe: P.Pipe, ikey: bytes, on_sas, confirm=None, one=None) -> bool:
         """Joiner side. `on_sas(sas, peer)` is called so the shell can show the number. Blocks until decided.
-        With `confirm(sas, peer)` (one-key pairing) nothing is joined unless it returns True."""
-        hs = P.PairingJoiner(pipe, ikey, self.me, self.store.sign)
+        With `confirm(sas, peer)` (one-key pairing) nothing is joined unless it returns True. `one`: the two screen
+        ids (joiner's, inviter's) for section 6b, where there is no invite key."""
+        hs = P.OneJoiner(pipe, one[0], one[1], self.me, self.store.sign) if one else P.PairingJoiner(pipe, ikey, self.me, self.store.sign)
         try:
             sas = hs.start()
             on_sas(sas, hs.peer)
@@ -1194,6 +1355,9 @@ class Engine:
             if first[:1] == b"\x41":
                 orig.pairing = True              # pairing by holding a key has its own limits
                 return self.handle_hold_pipe(replay)
+            if first[:1] == b"\x4a":                    # December 2026: Pair with one machine ready (section 6b)
+                orig.pairing = True
+                return self.handle_one_call(pipe, first)
             if first[:1] == b"\x45":
                 orig.pairing = True
                 return self.handle_hold_call(pipe, first)
@@ -3786,6 +3950,10 @@ def _echo_keys(meta, data):
 
 def _image_key(meta):
     return f"img:{meta.get('width', 0)}x{meta.get('height', 0)}"
+
+
+class _Crowd(Exception):
+    """A second machine became ready while Pair was under way."""
 
 
 class _OldHold(Exception):

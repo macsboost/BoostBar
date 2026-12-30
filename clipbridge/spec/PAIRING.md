@@ -30,6 +30,13 @@ Both end the same way: the new machine receives the group (id, secret, members) 
    **both** machines.
 5. Both screens say **"Paired with <name>"** and close.
 
+**With only one machine ready (December 2026).** When each of the two screens sees exactly one other machine, and
+they are on the same network, step 3 is one press: **Pair**, on either machine. Both go straight to step 4. The key
+press only ever served to pick the right machine out of several, and here there is one. If a second machine becomes
+ready, or the other machine is an older version, the page says to use the number keys. How it works: PROTOCOL.md
+section 6b. The number is then the only check, so read it on both screens: a stranger could be the one machine seen,
+and its number would not appear on your other machine.
+
 | What went wrong | What the screen says |
 |---|---|
 | Nobody else pressed at that moment | "The other machine didn't press at the same time. Press both together." |

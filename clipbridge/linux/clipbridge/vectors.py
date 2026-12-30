@@ -65,6 +65,16 @@ def build() -> dict:
     pk = C.hkdf(eI.dh(eR.pub), ik, pth, 64)
     v["pairing"] = {"commit": commit.hex(), "proof": C.hmac256(ik, b"CB1 pair" + commit).hex(), "th": pth.hex(),
                     "kJ": pk[:32].hex(), "kV": pk[32:].hex(), "sas": C.sas(pth, sA.pub, sB.pub)}
+    # December 2026 (section 6b): pairing with one machine ready. A joins B: no invite key, and both signing keys are
+    # fixed before the joiner opens its commitment
+    from . import proto as Pr
+    sidJ, sidV = C.sha256(b"sid J")[:7], C.sha256(b"sid V")[:7]
+    oc = Pr._one_commit(eI.pub, nI, sA.pub)
+    oth = Pr._one_th(sidJ, sidV, oc, eR.pub, nR, sB.pub, eI.pub, nI, sA.pub)
+    ok_ = C.hkdf(eI.dh(eR.pub), b"\x00" * 32, oth, 64)
+    v["pair_one"] = {"sidJ": sidJ.hex(), "sidV": sidV.hex(), "commit": oc.hex(), "th": oth.hex(),
+                     "kJ": ok_[:32].hex(), "kV": ok_[32:].hex(), "sas": C.sas(oth, sA.pub, sB.pub),
+                     "signed_J": (b"CB1 one J" + oth).hex(), "signed_V": (b"CB1 one V" + oth).hex()}
     plain = b'{"t":"copy","data":"aGk="}'
     v["sealed"] = {"from": "A", "to": "B", "eph": "ephSeal", "plain": plain.hex(),
                    "boxed": C.seal_to(aA, idA, aB.pub, idB, plain, eph=eph).hex()}
@@ -129,6 +139,17 @@ def check(v: dict) -> list:
     eq("pair kJ", pk[:32].hex(), p["kJ"])
     eq("pair kV", pk[32:].hex(), p["kV"])
     eq("pair sas", C.sas(pth, K["signA"].pub, K["signB"].pub), p["sas"])
+    from . import proto as Pr
+    po = v["pair_one"]
+    oc = Pr._one_commit(K["ephI"].pub, nI, K["signA"].pub)
+    eq("pair one commit", oc.hex(), po["commit"])
+    oth = Pr._one_th(H(po["sidJ"]), H(po["sidV"]), oc, K["ephR"].pub, nR, K["signB"].pub, K["ephI"].pub, nI, K["signA"].pub)
+    eq("pair one th", oth.hex(), po["th"])
+    ok_ = C.hkdf(K["ephI"].dh(K["ephR"].pub), b"\x00" * 32, oth, 64)
+    eq("pair one kJ", ok_[:32].hex(), po["kJ"])
+    eq("pair one kV", ok_[32:].hex(), po["kV"])
+    eq("pair one sas", C.sas(oth, K["signA"].pub, K["signB"].pub), po["sas"])
+    eq("pair one signed", (b"CB1 one J" + oth).hex() + (b"CB1 one V" + oth).hex(), po["signed_J"] + po["signed_V"])
     sl = v["sealed"]
     eq("seal_to", C.seal_to(K["agreeA"], idA, K["agreeB"].pub, idB, H(sl["plain"]), eph=K["ephSeal"]).hex(), sl["boxed"])
     try:

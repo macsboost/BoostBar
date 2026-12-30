@@ -350,6 +350,85 @@ class PairingInviter:
             pass
 
 
+# ---- December 2026 (section 6b): pairing when only one machine is ready ----------------------------------------
+# No key is pressed, so there is no invite key: anyone on the network can take part. The 6-digit number alone has to
+# prove the machine, and for that everything it is made from, both signing keys included, is fixed BEFORE the joiner
+# opens its commitment. A machine in the middle then has one blind guess in a million per attempt.
+
+def _one_commit(e_pub: bytes, n: bytes, sign_pub: bytes) -> bytes:
+    return C.sha256(b"CB1 one commit" + e_pub + n + sign_pub)
+
+
+def _one_th(sid_j: bytes, sid_v: bytes, commit: bytes, eV: bytes, nV: bytes, spV: bytes, eJ: bytes, nJ: bytes, spJ: bytes) -> bytes:
+    return C.sha256(b"CB1 pairing one" + sid_j + sid_v + commit + eV + nV + spV + eJ + nJ + spJ)
+
+
+class OneJoiner:
+    """Joiner side of section 6b. Call start(), show .sas, then finish() which blocks until the inviter approves."""
+
+    def __init__(self, pipe: Pipe, sid_j: bytes, sid_v: bytes, me_entry: dict, sign: C.Key):
+        self.pipe, self.sids, self.me, self.sign = pipe, (sid_j, sid_v), me_entry, sign
+        self.sas = None
+        self.peer = None
+
+    def start(self, eph: C.Key | None = None, nonce: bytes | None = None):
+        e, n = eph or C.Key(), nonce or os.urandom(16)
+        spJ = C.unb64(self.me["sign_pub"])
+        commit = _one_commit(e.pub, n, spJ)
+        self.pipe.send(b"\x4c" + commit)
+        r = _expect(self.pipe, 0x4D, 65 + 16 + 65)
+        eV, nV, spV = r[:65], r[65:81], r[81:]
+        self.pipe.send(b"\x4e" + e.pub + n + spJ)
+        th = _one_th(self.sids[0], self.sids[1], commit, eV, nV, spV, e.pub, n, spJ)
+        k = C.hkdf(e.dh(eV), b"\x00" * 32, th, 64)
+        self.kJ, self.kV = k[:32], k[32:]
+        me = dict(self.me, sig=C.b64(self.sign.sign(b"CB1 one J" + th)))
+        self.pipe.send(b"\x24" + C.seal(self.kJ, 0, json.dumps(me, separators=(",", ":")).encode()))
+        peer = json.loads(C.open_(self.kV, 0, _expect(self.pipe, 0x24)))
+        self.peer = check_entry(peer, b"CB1 one V" + th)
+        if C.unb64(self.peer["sign_pub"]) != spV:
+            raise ProtoError("not the identity it showed first")
+        self.sas = C.sas(th, spJ, spV)
+        return self.sas
+
+    def finish(self, timeout=180) -> dict:
+        f = self.pipe.recv(timeout)
+        if not f or f[0] != 0x25:
+            raise ProtoError("declined")
+        bundle = json.loads(C.open_(self.kV, 1, f[1:]))
+        self.pipe.send(b"\x27")
+        return bundle
+
+
+class OneInviter(PairingInviter):
+    """Inviter side of section 6b. start(), show .sas and .peer, then approve(bundle) or decline() as in section 6."""
+
+    def __init__(self, pipe: Pipe, sid_j: bytes, sid_v: bytes, me_entry: dict, sign: C.Key):
+        super().__init__(pipe, b"", me_entry, sign)
+        self.sids = (sid_j, sid_v)
+
+    def start(self, eph: C.Key | None = None, nonce: bytes | None = None):
+        commit = _expect(self.pipe, 0x4C, 32)
+        e, n = eph or C.Key(), nonce or os.urandom(16)
+        spV = C.unb64(self.me["sign_pub"])
+        self.pipe.send(b"\x4d" + e.pub + n + spV)
+        r = _expect(self.pipe, 0x4E, 65 + 16 + 65)
+        eJ, nJ, spJ = r[:65], r[65:81], r[81:]
+        if _one_commit(eJ, nJ, spJ) != commit:
+            raise ProtoError("commit mismatch")
+        th = _one_th(self.sids[0], self.sids[1], commit, e.pub, n, spV, eJ, nJ, spJ)
+        k = C.hkdf(e.dh(eJ), b"\x00" * 32, th, 64)
+        self.kJ, self.kV = k[:32], k[32:]
+        peer = json.loads(C.open_(self.kJ, 0, _expect(self.pipe, 0x24)))
+        self.peer = check_entry(peer, b"CB1 one J" + th)
+        if C.unb64(self.peer["sign_pub"]) != spJ:
+            raise ProtoError("not the identity it committed to")
+        me = dict(self.me, sig=C.b64(self.sign.sign(b"CB1 one V" + th)))
+        self.pipe.send(b"\x24" + C.seal(self.kV, 0, json.dumps(me, separators=(",", ":")).encode()))
+        self.sas = C.sas(th, spJ, spV)
+        return self.sas
+
+
 def check_entry(e: dict, signed: bytes) -> dict:
     """Validates a member entry received during pairing and returns it without the signature."""
     try:
