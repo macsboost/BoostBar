@@ -2,15 +2,15 @@
 import Foundation
 import UIKit
 
-enum Way: String { case get, send, ask, nothing }
+enum Way: String { case get, send, nothing }
 
-/// What one press does. The phone's clipboard says only that it changed, not when, so when both sides have something
-/// new the person is asked: a wrong guess would replace something they wanted.
+/// What one press does. The last copy wins (Mac, December 29, 2026). The phone's clipboard says only that it changed,
+/// not when, so what is on it is taken for the last thing copied: when both sides have something new the phone's goes
+/// across, and the computer's is kept for the Get line on the card.
 func decide(phoneChanged: Bool, otherHasNew: Bool) -> Way {
     switch (phoneChanged, otherHasNew) {
+    case (true, _): return .send
     case (false, true): return .get
-    case (true, false): return .send
-    case (true, true): return .ask
     case (false, false): return .nothing
     }
 }
@@ -22,11 +22,13 @@ struct Outcome {
 }
 
 extension Phone {
-    /// `ask` gets the other machine's name and answers true for its copy, false for the phone's.
     /// With `putItself` the app writes the clipboard; otherwise the caller (a shortcut) does.
-    /// December 2026: `ask` is no longer called: with something new on both sides the computer's copy wins. `auto`: the app
-    /// was opened, nobody pressed anything, so a copy that went round before isn't sent again.
-    func across(_ mine: PhoneClip, route: String, putItself: Bool, auto: Bool = false, ask: (String) async throws -> Bool) async throws -> Outcome {
+    /// December 2026: `ask` is no longer called. With something new on both sides the phone's copy wins (December 29; for
+    /// one day before, the computer's did), and the computer's is set aside for Get. `auto`: the app was opened and nobody
+    /// pressed anything, so what is the group's newest copy already isn't sent again. `waitedSince`: the phone's copy was
+    /// read then and has waited for a machine to link; a computer's copy made after that is the last one, and wins.
+    func across(_ mine: PhoneClip, route: String, putItself: Bool, auto: Bool = false, waitedSince: TimeInterval? = nil,
+                ask: (String) async throws -> Bool) async throws -> Outcome {
         let t0 = Date()
         begin("Copy Across, \(route)")
         defer { end() }
@@ -44,16 +46,20 @@ extension Phone {
         await background { self.waitForIncoming(15) }
         let theirs = incoming()
         if let i = theirs, same(mine, i.clip) { seen(mine); handled(i); return done(.nothing, "Already on both") }
-        var way = decide(phoneChanged: !isOld(mine), otherHasNew: theirs != nil)
-        if way == .ask, let i = theirs {
-            way = .get
-            note("copy across", "\(i.from) and this phone both have something new: the computer's copy wins")
+        var new = !isOld(mine)
+        if new, let t = waitedSince, let i = theirs, i.at > t {
+            new = false
+            seen(mine)
+            note("copy across", "\(i.from) made a copy while this phone's waited for a machine: that one is the last, and wins")
         }
-        if way == .send, auto, let why = known(mine) {
+        if new, auto, let why = known(mine) {       // opened, and the group has it: nothing to send, but a computer's copy still comes
+            new = false
             seen(mine)
             note("copy across", "not sent: \(why)")
-            return done(.nothing, why.contains("earlier") ? "This went across before. Copy Across sends it again." : "Already on your machines")
+            if theirs == nil { return done(.nothing, why.contains("earlier") ? "This went across before. Copy Across sends it again." : "Already on your machines") }
         }
+        let way = decide(phoneChanged: new, otherHasNew: theirs != nil)
+        if way == .send, let i = theirs { note("copy across", "\(i.from) and this phone both have something new: the phone's copy is taken for the last one, and wins") }
         switch way {
         case .get:
             let i = theirs!
@@ -73,7 +79,7 @@ extension Phone {
             guard n > 0 else { return done(.send, "It couldn't be sent.") }
             show(mine, "Sent \u{00B7} \(n) machine\(n == 1 ? "" : "s")")
             seen(mine, sent: putItself)             // a shortcut puts the clipboard back itself, which looks like copying again
-            if let i = theirs { handled(i) }        // the person chose the phone's
+            if let i = theirs { setAside(i) }       // the phone's was the last copy; the computer's can still be got
             if let r = largeReady(mine) { return done(.send, r) }
             return done(.send, "Sent to \(n) machine\(n == 1 ? "" : "s")")
         default:
@@ -97,13 +103,15 @@ extension Phone {
             note("opened", "the copy came from another Apple device: not sent back")
             return nil
         }
-        let end = now() + 120
+        let end = now() + 120, readAt = now()
+        var waited = false
         while true {
-            let r = try? await across(mine, route: "the app was opened", putItself: true, auto: true, ask: ask)
+            let r = try? await across(mine, route: "the app was opened", putItself: true, auto: true, waitedSince: waited ? readAt : nil, ask: ask)
             guard let r, r.message == Phone.nobody else { lastSent = r?.way == .send; return r }
             if driven { return r }
             show(mine, "This phone")
             show("Not connected. It goes across if a machine answers in the next 2 minutes.")
+            waited = true
             while engine.linkInfo().allSatisfy({ $0.links.isEmpty }) {
                 let go = await MainActor.run { UIPasteboard.general.changeCount == count && self.inFront }
                 if !go || now() > end { return r }
@@ -113,13 +121,41 @@ extension Phone {
     }
     static let nobody = "None of your machines answered."
 
-    /// Why this isn't a new copy for the group (it is the newest one, or one that went round before), or nil.
+    /// Why this isn't a new copy for the group, or nil. It is the group's newest copy; or, only when iOS says the clipboard's
+    /// content came from another Apple device, one that went round in the last day. Anything else found on the phone's
+    /// clipboard is taken for the last thing copied (December 29, 2026), also an earlier copy made again on purpose.
     func known(_ c: PhoneClip) -> String? {
+        let round = fromApple
         switch c {
-        case .text(let s): return engine.knownCopy(kind: "text", data: Data(s.utf8))
-        case .picture(let d, let m, let w, let h): return engine.knownCopy(kind: "image", data: d, summary: ["mime": m, "width": w, "height": h])
+        case .text(let s): return engine.knownCopy(kind: "text", data: Data(s.utf8), round: round)
+        case .picture(let d, let m, let w, let h): return engine.knownCopy(kind: "image", data: d, summary: ["mime": m, "width": w, "height": h], round: round)
         default: return nil
         }
+    }
+
+    /// The phone's copy went across over a computer's newer-looking one. That one is kept, in memory only, for the card's
+    /// line "Office PC had a copy too" with Get, for 2 minutes and while the phone's clipboard stays as it is.
+    func setAside(_ i: OtherCopy) {
+        handled(i)
+        if case .other = i.clip { return }
+        note("set aside", "the copy from \(i.from), for Get")
+        onMain { self.aside = (i, Date(), UIPasteboard.general.changeCount) }
+    }
+
+    /// The copy Get would bring, while the line shows.
+    var asideNow: OtherCopy? {
+        guard let a = aside, Date().timeIntervalSince(a.at) < CopyPreview.seconds, a.count == UIPasteboard.general.changeCount else { return nil }
+        return a.copy
+    }
+
+    /// Get on the card: the computer's copy that was set aside goes on this phone's clipboard. The computers keep the phone's.
+    @discardableResult
+    func getAside() -> Bool {
+        guard let i = onMain({ self.asideNow }) else { return false }
+        let ok = write(i.clip, "Get on the card", tag: i.id)
+        if ok { seen(i.clip); show("From \(i.from)") } else { show("iOS didn't let \(Phone.appName) write the clipboard.") }
+        DispatchQueue.main.async { self.aside = nil; if ok { self.mine = nil } }
+        return ok
     }
 
     /// The card shows what this phone is sending, where the radar is, for 2 minutes.

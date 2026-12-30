@@ -8,8 +8,10 @@
 Each step is something a person does: copies on a computer or the phone, holds the button, pastes, opens ClipBridge or
 goes to another app, lets time pass, closes a laptop. The person knows what they copied where, and so what should come
 out when they paste. After every step all three clipboards must hold exactly that. Since December 2026 no question comes:
-when the computer and the phone both have something new, the computer's copy wins; and opening the app doesn't send a
-copy that went round before. A failure prints the story so far and the seed that repeats it."""
+the last copy wins. What is on the phone's clipboard is taken for the last thing copied, so when the computer and the
+phone both have something new the phone's goes across, and the computer's can still be had with Get for 2 minutes.
+Opening the app doesn't send what is the group's newest copy already. A failure prints the story so far and the seed
+that repeats it."""
 import argparse
 import base64
 import hashlib
@@ -100,16 +102,23 @@ class Person:
         self.did, self.fresh = {}, []
         self.mac, self.data = ("MacBook" if "MacBook" in self.pcs else None), {}
         self.knows = {m: set() for m in self.all}       # the copies each ClipBridge has seen go round (it keeps their marks)
+        self.seen_at = 0.0                              # when the phone's ClipBridge last saw its newest copy
+        self.again = None                               # something copied on the phone a second time, not sent yet
+        self.also, self.also_at = None, 0.0             # a computer's copy the phone's went across over: Get brings it
 
     # ---- Apple's Universal Clipboard, between the MacBook and the phone ----
-    def apple(self, frm):
-        """What was just copied on one turns up on the other by itself, if both are on."""
+    def apple(self, frm, first=False):
+        """What was just copied on one turns up on the other by itself, if both are on. `first`: on the phone before
+        ClipBridge brings it; otherwise after. (Until December 29, 2026 the order was left to chance, 20 ms apart, and
+        the person couldn't know which it had been: then a copy from the MacBook was either taken or still waiting.)"""
         if not self.mac or self.mac not in self.awake or frm not in ("phone", self.mac): return
         clip = self.clip[frm]
-        time.sleep(self.rnd.choice([0.02, 0.2, 0.6]))       # before ClipBridge, about the same time, or after it
+        if not first:
+            if frm == self.mac and self.clip["phone"] == clip: wait(lambda: self.read("phone") == clip, 5, 0.02)     # ClipBridge was there first
+            time.sleep(self.rnd.choice([0.05, 0.2, 0.6]))
         if frm == self.mac:
             self.put_on("phone", self.data[clip], clip)
-            self.clip["phone"], self.touched = clip, True
+            self.clip["phone"], self.touched, self.also = clip, True, None
         elif self.clip[self.mac] != clip:
             self.pcs[self.mac].apple_brings(clip, self.data[clip])
             self.clip[self.mac] = clip
@@ -131,15 +140,26 @@ class Person:
         self.ctr[m] = max(self.ctr[m], c.ctr)
         if m != "phone":
             self.clip[m] = c.clip
-        elif c.origin != "phone" and c.id not in self.handled:
-            self.waiting = c
+            return
+        self.seen_at = time.time()
+        if c.origin != "phone" and c.id not in self.handled:
+            self.waiting, self.also = c, None
             if self.front and not self.touched:
                 self.take(c)
 
     def take(self, c):
         self.clip["phone"] = self.known = c.clip
-        self.touched, self.waiting = False, None
+        self.touched, self.waiting, self.also = False, None, None
         self.handled.add(c.id)
+
+    def sent(self, c):
+        """The phone's copy went across. A computer's copy that was waiting (c) is set aside for Get."""
+        self.known, self.touched = self.clip["phone"], False
+        if self.clip["phone"] == self.again: self.did["an earlier copy again"] = self.did.get("an earlier copy again", 0) + 1
+        self.again = None
+        self.made("phone", self.clip["phone"], self.names[self.clip["phone"]])
+        if c: self.handled.add(c.id)
+        self.waiting, self.also, self.also_at = None, c, time.time()
 
     def reachable(self, m): return [x for x in self.all if x != m and (x in self.awake or x == "phone" and self.front)]
 
@@ -149,6 +169,7 @@ class Person:
         c = Copy(clip, name, m, self.ctr[m])
         self.last[m] = c
         self.knows[m].add(clip)
+        if m == "phone": self.seen_at = time.time()
         for x in (self.reachable(m) if m != "phone" else sorted(self.awake)):
             self.arrive(x, c)
         return c
@@ -180,9 +201,11 @@ class Person:
         d, clip, name = self.something()
         self.tell(f"copies {name} on {m}")
         self.clip[m] = clip
+        early = m == self.mac and self.rnd.random() < 0.3      # Apple's clipboard has it on the phone before ClipBridge does
+        if early: self.apple(m, first=True)
         self.put_on(m, d, clip)
         self.made(m, clip, name)
-        self.apple(m)
+        if not early: self.apple(m)
 
     def copy_on_both(self):
         """Copies on one computer, turns to the other and copies there at once."""
@@ -200,8 +223,22 @@ class Person:
         d, clip, name = self.something()
         self.tell(f"copies {name} on the phone")
         self.put_on("phone", d, clip)
-        self.clip["phone"], self.touched = clip, True
+        self.clip["phone"], self.touched, self.also = clip, True, None
         self.apple("phone")
+
+    def copy_again_on_phone(self):
+        """Copies again, on the phone, something that went across earlier. It is the last thing copied now, so the button
+        and opening the app send it again (until December 29, 2026 opening left it: the group had seen it that day).
+        Not with a MacBook, whose own ClipBridge may take what Apple's clipboard brings it for an earlier copy coming round."""
+        if self.mac: return
+        newest = {c.clip for c in self.last.values() if c}
+        old = sorted(k for k in self.knows["phone"] if k[0] == "text" and k in self.data and k not in newest and k not in (self.clip["phone"], self.known))
+        if not old: return
+        clip = self.rnd.choice(old)
+        self.tell(f"copies {self.names[clip]} on the phone again")
+        self.put_on("phone", self.data[clip], clip)
+        self.clip["phone"], self.touched, self.also = clip, True, None
+        self.again = clip
 
     def hold_button(self):
         want = self.rnd.choice(["get", "send"])
@@ -210,8 +247,8 @@ class Person:
             for m in sorted(self.awake): self.link("phone", m)
         c = self.waiting if self.waiting and self.waiting.age < FRESH and self.awake else None
         new = self.clip["phone"] is not None and self.clip["phone"] != self.known
-        # both new: the computer's copy wins, with no question (December 2026)
-        way = "nothing" if not self.awake else {(False, True): "get", (True, False): "send", (True, True): "get", (False, False): "nothing"}[(new, bool(c))]
+        # the last copy wins, with no question: the phone's when it has something new (December 29, 2026)
+        way = "nothing" if not self.awake else "send" if new else "get" if c else "nothing"
         already = bool(c) and self.clip["phone"] == c.clip      # Apple's clipboard was there first: nothing to do
         if already: way = "nothing"
         ask = False
@@ -225,11 +262,23 @@ class Person:
             self.known, self.touched, self.waiting = c.clip, False, None
             self.handled.add(c.id)
         elif way == "get": self.take(c)
-        elif way == "send":
-            self.known, self.touched = self.clip["phone"], False
-            self.made("phone", self.clip["phone"], self.names[self.clip["phone"]])
-            if c: self.handled.add(c.id)
-            self.waiting = None
+        elif way == "send": self.sent(c)
+
+    def get_other(self):
+        """Taps Get beside "Office PC had a copy too": the computer's copy comes onto the phone. The computers keep the phone's."""
+        if not self.front: return
+        c = self.also if self.also and time.time() - self.also_at < FRESH else None
+        self.tell("taps Get for the computer's copy" if c else "looks for Get: nothing was set aside")
+        r = self.phone(do="also")
+        if r["got"] != bool(c): self.fail(f"Get {'did nothing' if c else 'brought something'}, a person expects {'the copy from ' + c.origin if c else 'nothing'}")
+        self.did["get the other"] = self.did.get("get the other", 0) + bool(c)
+        if c: self.clip["phone"] = self.known = c.clip; self.touched = False
+        self.also = None
+
+    def look_also(self):
+        """The line with Get is on the card exactly when a person expects it."""
+        want = bool(self.also) and time.time() - self.also_at < FRESH
+        if not wait(lambda: self.phone(do="state").get("also") == want, 10, 0.05): self.fail(f"the card {'does not show' if want else 'shows'} the Get line")
 
     def take_photo(self):
         """Takes a photo and holds the button in the Camera app: it goes to the computers. What is on the phone's own
@@ -288,7 +337,7 @@ class Person:
         self.phone(do="open")
 
     def open_and_send(self):
-        """Copies something and just opens ClipBridge: that sends it, or asks when a computer has a new copy too."""
+        """Copies something and just opens ClipBridge: that sends it, also when a computer has a new copy too."""
         if self.front: self.leave_app()
         want = self.rnd.choice(["get", "send"])
         self.tell("opens ClipBridge, which sends by itself")
@@ -299,9 +348,11 @@ class Person:
         c = self.waiting if self.waiting and self.waiting.age < FRESH and self.awake else None
         new = changed and self.clip["phone"] is not None and self.clip["phone"] != self.known
         already = changed and bool(c) and self.clip["phone"] == c.clip
-        # the computer's copy wins; and a copy that went round before isn't sent again by opening (the button still sends it)
-        went = self.clip["phone"] in self.knows["phone"]
-        way = "nothing" if not changed or not self.awake or already else "get" if c else "send" if new and not went else "nothing"
+        # the phone's copy wins; only what is the group's newest copy already isn't sent again by opening (the button
+        # still sends it), and then a computer's copy comes as usual
+        lp = self.last["phone"]
+        went = bool(lp) and lp.clip == self.clip["phone"] and time.time() - self.seen_at < FRESH
+        way = "nothing" if not changed or not self.awake or already else "send" if new and not went else "get" if c else "nothing"
         ask = False
         r = self.phone(do="opened", choice=want)
         said, meant = r["way"] + (" after asking" if r["asked"] else ""), way + (" after asking" if ask else "")
@@ -312,13 +363,10 @@ class Person:
             self.known, self.touched, self.waiting = c.clip, False, None
             self.handled.add(c.id)
         elif way == "get": self.take(c)
-        elif way == "send":
-            self.known, self.touched = self.clip["phone"], False
-            self.made("phone", self.clip["phone"], self.names[self.clip["phone"]])
-            if c: self.handled.add(c.id)
-            self.waiting = None
+        elif way == "send": self.sent(c)
         elif changed and self.awake and new and went:
             self.known, self.touched = self.clip["phone"], False       # looked at, and not new to the group
+            self.seen_at = time.time()
 
     def leave_app(self):
         if not self.front: return
@@ -328,7 +376,7 @@ class Person:
 
     def restart_app(self):
         self.tell("throws ClipBridge away and opens it again")
-        self.last["phone"], self.waiting, self.front = None, None, True
+        self.last["phone"], self.waiting, self.front, self.also = None, None, True, None
         self.knows["phone"] = set()                 # the marks are kept in memory only
         for m in sorted(self.awake): self.link("phone", m)
         self.phone.restart()
@@ -338,6 +386,7 @@ class Person:
         self.tell(f"does something else for {s} s")
         for c in {id(c): c for c in list(self.last.values()) + [self.waiting] if c}.values(): c.at -= s
         for p in self.pcs.values(): p.age(s)
+        self.seen_at -= s; self.also_at -= s
         self.phone(do="age", secs=s)
 
     def laptop(self):
@@ -374,6 +423,7 @@ class Person:
         if ok:
             time.sleep(0.12)                        # and nothing changes it afterwards
             ok = right()
+        if ok: self.look_also()
         if not ok:
             self.fail("; ".join(f"{m} has {self.names.get(self.read(m), 'something else')}, a person expects {self.names.get(self.clip[m])}"
                                 for m in self.all if self.read(m) != self.clip[m]))
@@ -395,17 +445,19 @@ class Person:
         raise SystemExit(1)
 
     def live(self, steps):
-        habits = [(self.copy_on_pc, 22), (self.copy_on_both, 5), (self.copy_on_phone, 17), (self.hold_button, 4), (self.take_photo, 6), (self.control_center, 9), (self.paste, 10),
+        habits = [(self.copy_on_pc, 22), (self.copy_on_both, 5), (self.copy_on_phone, 17), (self.copy_again_on_phone, 5), (self.hold_button, 4), (self.get_other, 1), (self.take_photo, 6), (self.control_center, 9), (self.paste, 10),
                   (self.open_app, 3), (self.open_and_send, 7), (self.leave_app, 12), (self.time_passes, 8), (self.laptop, 4), (self.restart_app, 1)]
         self.check()
         while len(self.story) < steps:
             # too close to the 2 minutes to say which side of them the machines will find themselves on
             if any(c and FRESH - 12 < c.age < FRESH + 2 for c in list(self.last.values()) + [self.waiting]): self.time_passes(20)
+            if any(FRESH - 12 < time.time() - t < FRESH + 2 for t in ([self.seen_at] + ([self.also_at] if self.also else []))): self.time_passes(20)
             self.fresh = [c for c in list(self.last.values()) + [self.waiting] if c and c.age < FRESH - 12]
             STILL[0] = 0
             # mostly the button is held for a reason: something was copied that isn't across yet
             reason = self.touched or any(c and c.origin != "phone" and c.id not in self.handled for c in self.last.values())
-            self.rnd.choices([h for h, _ in habits], [40 if reason and h == self.hold_button else w for h, w in habits])[0]()
+            other = self.front and self.also and time.time() - self.also_at < FRESH        # and Get, mostly while the line is there
+            self.rnd.choices([h for h, _ in habits], [40 if reason and h == self.hold_button else 25 if other and h == self.get_other else w for h, w in habits])[0]()
             self.check()
 
 

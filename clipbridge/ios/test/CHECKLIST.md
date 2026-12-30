@@ -24,7 +24,7 @@ more, note both, and go on. Don't sign in to anything or change code. Only ever 
 | 5 | In Terminal: `copy hello from the office` | "From Office PC" in the app |
 | 6 | Go to the Home Screen, open Notes, New Note, paste. No Notes on this simulator: use the title of a new Reminder, and for steps 7 and 8 too | hello from the office |
 | 7 | In Notes, type `hello from the phone`, select it, Copy. Go back to ClipBridge, press Copy Across, and Allow Paste if it asks | "Sent to" and a number. In Terminal, `paste` prints it |
-| 8 | In Notes, copy other words. In Terminal, `copy both of us`. In ClipBridge, press Copy Across | It asks which one. Each answer does what it says |
+| 8 | In Notes, copy other words. In Terminal, `copy both of us`. In ClipBridge, press Copy Across | No question: the phone's words go across ("Sent to"), and `paste` in Terminal prints them. The card says the computer "had a copy too". Press Get: pasting on the phone gives `both of us`, and `paste` in Terminal still prints the phone's words |
 | 9 | Do what you like for five minutes: copy on the PCs and the phone in any order, and paste when you want something | Every paste is what you expect. Write down each one that surprised you, and why |
 | 10 | Settings, Accessibility, Larger Text, the largest. Open ClipBridge | Everything can be read and pressed |
 | 11 | On iPhone 15 (no Action button): steps 1 to 7 | The same |

@@ -18,6 +18,7 @@ enum Side: String, AppEnum {
     ]
 }
 
+// (Not asked since December 2026: the last copy wins, and the app's card offers the other one.)
 private func question(_ from: String) -> IntentDialog { "\(from) and this phone both have a new copy. Which one?" }
 
 struct CopyAcross: AppIntent {

@@ -2,7 +2,7 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// What the pages share, and the question asked when both sides have something new.
+/// What the pages share. (The question of which copy to keep is no longer asked: the last copy wins.)
 @MainActor
 final class Pages: ObservableObject {
     static let shared = Pages()
@@ -25,7 +25,7 @@ final class Pages: ObservableObject {
     @Published var offerAllow = UserDefaults.standard.integer(forKey: "allowHint") == 1
 
     /// ClipBridge came to the screen: that alone sends what was copied on the phone (Mac, December 27). A computer's copy
-    /// arrives by itself; with something new on both sides it asks.
+    /// arrives by itself; with something new on both sides the phone's goes, and the card offers the computer's (December 29).
     func onScreen() {
         guard away else { return }
         away = false
