@@ -573,6 +573,12 @@ def snapshot_ui(out):
         def invite_open(self):
             return {'code': '48217730', 'until': _t.time() + 118}
 
+        def hold_listen(self, done, ask):
+            pass
+
+        def hold_one(self):
+            return None
+
         def open_hold(self):
             pass
         close_hold = open_hold
