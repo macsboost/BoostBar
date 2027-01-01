@@ -457,6 +457,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 #endif
 
         sleep.keepDisplayAwake = Prefs.keepDisplayAwake
+        sleep.restoreSaved()      // Keep Awake left on comes back after an update, a crash or a restart
         #if !APPSTORE
         syncLid()      // lid-closed mode outlives a restart, and it is part of Keep Awake
         sleep.onExpire = { [weak self] in self?.keepAwakeTimeUp() }
@@ -507,7 +508,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        sleep.allow()
+        sleep.releaseForQuit()    // not allow(): Keep Awake is remembered for the next launch
         #if !APPSTORE
         ClipBridgeHost.shared.willTerminate()
         scroll.stop()

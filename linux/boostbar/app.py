@@ -493,6 +493,10 @@ class App(Gtk.Application):
         self.eyes_still = 0
         self.last_pointer = None
         self.schedule_eyes(33)
+        # Keep Awake left on comes back after a restart, a crash or an update, with whatever time it had left
+        on, minutes = power.resume(self.prefs['keep_awake_on'], self.prefs['keep_awake_until'], time.time())
+        if on or self.prefs['keep_awake_on']:
+            self.set_keep_awake(on, minutes)
         self.state.weather.refresh_if_due()
         if self.prefs.fresh or not self.prefs['welcome_shown']:
             GLib.timeout_add(1200, self.welcome)
@@ -602,6 +606,7 @@ class App(Gtk.Application):
             if ka.on:
                 left = (ka.until - time.time()) / 60 if ka.until else None
                 ka.start(max(1, int(left)) if left else None)
+                self.prefs['keep_awake_until'] = ka.until
         if key in ('lights_on', 'keep_display_awake'):
             self.sync_menu()
         if key == 'show_desktop_bar':
@@ -729,6 +734,9 @@ class App(Gtk.Application):
             ka.start(minutes)
         else:
             ka.stop()
+        # remembered, so it comes back the next time BoostBar starts (quitting doesn't come through here)
+        self.prefs['keep_awake_on'] = bool(ka.on)
+        self.prefs['keep_awake_until'] = ka.until
         self.sync_menu()
         self.bar.relayout()
         self.redraw()

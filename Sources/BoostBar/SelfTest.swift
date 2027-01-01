@@ -25,6 +25,16 @@ enum SelfTest {
         for (body, want) in notes { expect(Updater.plainNotes(body) == want, "plainNotes(\(body ?? "nil")) = \"\(Updater.plainNotes(body))\", wanted \"\(want)\"") }
         expect(Updater.plainNotes(String(repeating: "word ", count: 200)).count <= 281, "plainNotes is capped")
 
+        // Keep Awake comes back after a restart of BoostBar: on stays on, a timer keeps what it has left, and a timer
+        // that ran out in the meantime (or Keep Awake turned off) stays off.
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        expect(SleepManager.resume(on: false, until: nil, now: t0) == .off, "Keep Awake off stays off")
+        expect(SleepManager.resume(on: false, until: t0.addingTimeInterval(600), now: t0) == .off, "off stays off even with a time saved")
+        expect(SleepManager.resume(on: true, until: nil, now: t0) == .untilTurnedOff, "Keep Awake on comes back on")
+        expect(SleepManager.resume(on: true, until: t0.addingTimeInterval(600), now: t0) == .forSeconds(600), "a timer keeps its time left")
+        expect(SleepManager.resume(on: true, until: t0.addingTimeInterval(-5), now: t0) == .off, "a timer that ran out stays off")
+        expect(SleepManager.resume(on: true, until: t0, now: t0) == .off, "a timer ending now is off")
+
         print(failures == 0 ? "self-test: all \(checks) checks passed" : "self-test: \(failures) of \(checks) checks FAILED")
         exit(failures == 0 ? 0 : 1)
     }

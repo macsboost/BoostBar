@@ -103,6 +103,7 @@ namespace BoostBar
             window.Start();
 
             Sleep.KeepDisplayAwake = Prefs.KeepDisplayAwake;
+            Sleep.RestoreSaved();     // Keep Awake left on comes back after an update, a crash or a restart
             Sleep.OnExpire = () => { if (!EndKeepAwake()) Sleep.Prevent(null); };
             Sleep.Changed += () => { ApplySettings(); SettingsForm.RefreshOpen(); };
             corners.OnCorner += HotCorner;
@@ -209,7 +210,7 @@ namespace BoostBar
             ClipBridgeHost.Shared.Shutdown();
             tray.Visible = false;
             Scroll.Stop();
-            if (Sleep.IsPreventing) Sleep.Allow();
+            Sleep.ReleaseForQuit();   // not Allow(): Keep Awake is remembered for the next start
             window?.Dispose();
             Disk.Dispose();
             Thermal.Dispose();

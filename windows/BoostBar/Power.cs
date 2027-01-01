@@ -5,7 +5,8 @@ using System.Windows.Forms;
 namespace BoostBar
 {
     /// "Keep Awake": tells Windows the system (and optionally the display) is in use. No admin needed.
-    /// Ends when turned off, when the timer runs out, or when BoostBar quits.
+    /// Ends when turned off or when the timer runs out. Quitting ends Windows' request, but Keep Awake itself is
+    /// remembered and comes back on at the next start (an update installing itself, a crash, a restart of the PC).
     class KeepAwake
     {
         readonly Timer expiry = new Timer();
@@ -37,16 +38,48 @@ namespace BoostBar
                 expiry.Start();
             }
             else Until = null;
+            Prefs.SaveKeepAwake(true, Until?.ToUniversalTime());
             Changed?.Invoke();
         }
 
+        /// Keep Awake is turned off (by hand, or its time ran out): it stays off at the next start too.
         public void Allow()
         {
             expiry.Stop();
             Until = null;
             IsPreventing = false;
+            Prefs.SaveKeepAwake(false, null);
             Native.SetThreadExecutionState(Native.ES_CONTINUOUS);
             Changed?.Invoke();
+        }
+
+        /// BoostBar is quitting: Windows' request goes, but Keep Awake stays saved for the next start. The idle timer
+        /// is reset first, so the PC can't fall asleep in the moment an update takes to put the new copy in place.
+        public void ReleaseForQuit()
+        {
+            expiry.Stop();
+            if (!IsPreventing) return;
+            Native.SetThreadExecutionState(Native.ES_SYSTEM_REQUIRED);
+            Native.SetThreadExecutionState(Native.ES_CONTINUOUS);
+        }
+
+        /// At the start: turn Keep Awake back on if it was on when BoostBar last stopped, with the time it had left.
+        public void RestoreSaved()
+        {
+            if (IsPreventing) return;
+            var r = Resume(Prefs.KeepAwakeOn, Prefs.KeepAwakeUntilUtc, DateTime.UtcNow);
+            if (!r.On) { if (Prefs.KeepAwakeOn) Prefs.SaveKeepAwake(false, null); return; }
+            Prevent(r.Left);
+        }
+
+        /// What a saved Keep Awake means now: off if it wasn't on or its time ran out while BoostBar wasn't running;
+        /// otherwise on, with the time left (null: until it is turned off).
+        public static (bool On, TimeSpan? Left) Resume(bool on, DateTime? untilUtc, DateTime nowUtc)
+        {
+            if (!on) return (false, null);
+            if (!untilUtc.HasValue) return (true, null);
+            var left = untilUtc.Value - nowUtc;
+            return left.TotalSeconds > 1 ? (true, (TimeSpan?)left) : (false, (TimeSpan?)null);
         }
 
         void Apply()

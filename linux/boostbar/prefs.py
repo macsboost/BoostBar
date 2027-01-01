@@ -46,6 +46,10 @@ DEFAULTS = {
     'alert_notify': False,
     # keep awake and hot corners (corner -> action); the corners are set per desktop below
     'keep_display_awake': True,
+    # Keep Awake as it was left, so it comes back on when BoostBar starts again (a restart, a crash, an update):
+    # on or off, and when a timed one ends (time.time(), or None for "until I turn it off")
+    'keep_awake_on': False,
+    'keep_awake_until': None,
     'corners': None,
     # the order of the pieces, left to right (the cup and the lights switch keep their places at the ends)
     'order': ['eyes', 'network', 'disk', 'battery', 'cpu', 'gpu', 'memory', 'temperature', 'gauge', 'weather'],
