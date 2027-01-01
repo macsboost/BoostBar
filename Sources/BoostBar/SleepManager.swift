@@ -2,7 +2,9 @@ import Foundation
 import IOKit.pwr_mgt
 
 /// "Keep Awake": blocks idle sleep with an IOKit power assertion (no admin needed).
-/// Released automatically when the app quits.
+/// The assertion ends when the app quits, but Keep Awake itself is remembered: it is saved when turned on and comes
+/// back on at the next launch (an update installing itself, a crash, a restart of the Mac), until it is turned off
+/// or its time runs out.
 final class SleepManager {
     private var systemAssertion: IOPMAssertionID = 0
     private var displayAssertion: IOPMAssertionID = 0
@@ -39,16 +41,50 @@ final class SleepManager {
         } else {
             until = nil
         }
+        Prefs.keepAwakeOn = true
+        Prefs.keepAwakeUntil = until
         onChange?()
     }
 
+    /// Keep Awake is turned off (by hand, or its time ran out): it stays off at the next launch too.
     func allow() {
         expiryTimer?.invalidate()
         expiryTimer = nil
         until = nil
         isPreventing = false
+        Prefs.keepAwakeOn = false
+        Prefs.keepAwakeUntil = nil
         releaseAssertions()
         onChange?()
+    }
+
+    /// BoostBar is quitting: the assertions go, but Keep Awake stays saved and comes back at the next launch.
+    func releaseForQuit() {
+        expiryTimer?.invalidate()
+        expiryTimer = nil
+        releaseAssertions()
+    }
+
+    /// At launch: turn Keep Awake back on if it was on when BoostBar last stopped, with whatever time it had left.
+    func restoreSaved() {
+        guard !isPreventing else { return }
+        switch Self.resume(on: Prefs.keepAwakeOn, until: Prefs.keepAwakeUntil, now: Date()) {
+        case .off:
+            Prefs.keepAwakeOn = false
+            Prefs.keepAwakeUntil = nil
+        case .untilTurnedOff: prevent(for: nil)
+        case .forSeconds(let s): prevent(for: s)
+        }
+    }
+
+    enum Resume: Equatable { case off, untilTurnedOff, forSeconds(TimeInterval) }
+
+    /// What a saved Keep Awake means now: off if it wasn't on or its time ran out while BoostBar wasn't running.
+    static func resume(on: Bool, until: Date?, now: Date) -> Resume {
+        guard on else { return .off }
+        guard let until else { return .untilTurnedOff }
+        let left = until.timeIntervalSince(now)
+        return left > 1 ? .forSeconds(left) : .off
     }
 
     private func applyAssertions() {

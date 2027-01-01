@@ -250,6 +250,15 @@ namespace BoostBar
             })
                 Expect(PlainNotes(body) == want, "PlainNotes(" + (body ?? "null") + ") = \"" + PlainNotes(body) + "\", wanted \"" + want + "\"");
             Expect(PlainNotes(string.Concat(Enumerable.Repeat("word ", 200))).Length <= 281, "PlainNotes is capped");
+            // Keep Awake comes back after a restart of BoostBar: on stays on, a timer keeps what it has left, and a
+            // timer that ran out in the meantime (or Keep Awake turned off) stays off.
+            var t0 = new DateTime(2027, 1, 1, 12, 0, 0, DateTimeKind.Utc);
+            Expect(KeepAwake.Resume(false, null, t0) == (false, (TimeSpan?)null), "Keep Awake off stays off");
+            Expect(!KeepAwake.Resume(false, t0.AddMinutes(10), t0).On, "off stays off even with a time saved");
+            Expect(KeepAwake.Resume(true, null, t0) == (true, (TimeSpan?)null), "Keep Awake on comes back on");
+            Expect(KeepAwake.Resume(true, t0.AddMinutes(10), t0) == (true, (TimeSpan?)TimeSpan.FromMinutes(10)), "a timer keeps its time left");
+            Expect(!KeepAwake.Resume(true, t0.AddSeconds(-5), t0).On, "a timer that ran out stays off");
+            Expect(!KeepAwake.Resume(true, t0, t0).On, "a timer ending now is off");
             log.AppendLine(failures == 0 ? "self-test: all " + checks + " checks passed" : "self-test: " + failures + " of " + checks + " checks FAILED");
             if (path != null) File.WriteAllText(path, log.ToString());
             return failures == 0 ? 0 : 1;

@@ -3,6 +3,8 @@
 Keep awake asks the desktop not to sleep (and, with "Keep the display on too", not to blank or lock the screen),
 the polite way: GTK's inhibit (GNOME's session manager or the desktop portal), the freedesktop ScreenSaver inhibit
 (KDE, Xfce, Cinnamon, MATE) and a systemd-logind sleep lock. Nothing needs root, and it all ends when BoostBar quits.
+Keep Awake itself is remembered (the app saves it): it comes back on the next time BoostBar starts, until it is turned
+off or its time runs out.
 
 The screen saver controls start the desktop's own screen saver or lock, since Linux has no one screen saver."""
 import os
@@ -37,6 +39,20 @@ def _dbus(bus_name, path, iface, method, args=None, reply='()'):
                              Gio.DBusCallFlags.NONE, 3000, None)
     except Exception:
         return None
+
+
+def resume(on, until, now):
+    """What a saved Keep Awake means now: (on, minutes left or None for "until I turn it off"). Off if it wasn't on,
+    or its time ran out while BoostBar wasn't running."""
+    if not on:
+        return False, None
+    if not until:
+        return True, None
+    try:
+        left = float(until) - now
+    except (TypeError, ValueError):
+        return True, None
+    return (True, left / 60) if left > 1 else (False, None)
 
 
 class KeepAwake:

@@ -225,6 +225,14 @@ enum Prefs {
     static var checkOnLaunch: Bool { get { bool(K.checkOnLaunch) } set { set(newValue, K.checkOnLaunch) } }
     static var autoUpdate: Bool { get { bool(K.autoUpdate) } set { set(newValue, K.autoUpdate) } }
     static var keepDisplayAwake: Bool { get { bool(K.keepDisplayAwake) } set { set(newValue, K.keepDisplayAwake) } }
+    /// Keep Awake as it was left, so it comes back on when BoostBar starts again (an update installing itself, a crash,
+    /// a restart of the Mac). Cleared when it is turned off or its time runs out.
+    static var keepAwakeOn: Bool { get { d.bool(forKey: "keepAwakeOn") } set { d.set(newValue, forKey: "keepAwakeOn") } }
+    /// When a timed Keep Awake ends (nil: until it is turned off).
+    static var keepAwakeUntil: Date? {
+        get { d.object(forKey: "keepAwakeUntil") as? Date }
+        set { if let newValue { d.set(newValue, forKey: "keepAwakeUntil") } else { d.removeObject(forKey: "keepAwakeUntil") } }
+    }
     static var reverseScroll: Bool { get { bool(K.reverseScroll) } set { set(newValue, K.reverseScroll) } }
     static var reverseTrackpad: Bool { get { bool(K.reverseTrackpad) } set { set(newValue, K.reverseTrackpad) } }
     static var reverseHorizontal: Bool { get { bool(K.reverseHorizontal) } set { set(newValue, K.reverseHorizontal) } }

@@ -18,6 +18,17 @@ def selftest():
         if not ok:
             fails.append(what)
 
+    # Keep Awake comes back after a restart of BoostBar: on stays on, a timer keeps what it has left, and a timer that
+    # ran out in the meantime (or Keep Awake turned off) stays off.
+    from . import power
+    expect(power.resume(False, None, 1000.0) == (False, None), 'Keep Awake off stays off')
+    expect(power.resume(False, 1600.0, 1000.0) == (False, None), 'off stays off even with a time saved')
+    expect(power.resume(True, None, 1000.0) == (True, None), 'Keep Awake on comes back on')
+    expect(power.resume(True, 1600.0, 1000.0) == (True, 10.0), 'a timer keeps its time left')
+    expect(power.resume(True, 995.0, 1000.0) == (False, None), 'a timer that ran out stays off')
+    expect(power.resume(True, 1000.0, 1000.0) == (False, None), 'a timer ending now is off')
+    expect(prefs.DEFAULTS['keep_awake_on'] is False and prefs.DEFAULTS['keep_awake_until'] is None, 'Keep Awake starts off')
+
     a = monitors.CPU.parse('cpu  100 0 50 800 50 0 0 0 0 0\ncpu0 1 2 3 4\n')
     expect(a == dict(user=100, system=50, idle=850, steal=0), 'CPU.parse')
     expect(abs(sum(v for k, v in monitors.CPU.parse('cpu  200 0 100 900 50 0 0 0').items()) - 1250) < 1e-9, 'CPU totals')

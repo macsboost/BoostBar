@@ -358,6 +358,20 @@ namespace BoostBar
 
         // Sleep
         public static bool KeepDisplayAwake { get => GetBool("keepDisplayAwake", false); set => SetBool("keepDisplayAwake", value); }
+        /// Keep Awake as it was left, so it comes back on when BoostBar starts again (an update installing itself, a
+        /// crash, a restart of the PC). Cleared when it is turned off or its time runs out.
+        public static bool KeepAwakeOn => GetBool("keepAwakeOn", false);
+        /// When a timed Keep Awake ends, in UTC (null: until it is turned off).
+        public static DateTime? KeepAwakeUntilUtc
+        {
+            get { return long.TryParse(GetString("keepAwakeUntil", ""), NumberStyles.Integer, C, out var t) && t > 0 && t <= DateTime.MaxValue.Ticks ? new DateTime(t, DateTimeKind.Utc) : (DateTime?)null; }
+        }
+        /// Saved without telling the listeners: the bar already follows Keep Awake itself.
+        public static void SaveKeepAwake(bool on, DateTime? untilUtc)
+        {
+            Write("keepAwakeOn", on ? 1 : 0, RegistryValueKind.DWord);
+            Write("keepAwakeUntil", on && untilUtc.HasValue ? untilUtc.Value.Ticks.ToString(C) : "", RegistryValueKind.String);
+        }
         public static Corner CornerAwake { get => (Corner)GetInt("hotCornerKeepAwake", 0); set => SetInt("hotCornerKeepAwake", (int)value); }
         public static Corner CornerSleep { get => (Corner)GetInt("hotCornerSleepNow", 0); set => SetInt("hotCornerSleepNow", (int)value); }
         public static Corner CornerSaver { get => (Corner)GetInt("hotCornerScreenSaver", 0); set => SetInt("hotCornerScreenSaver", (int)value); }

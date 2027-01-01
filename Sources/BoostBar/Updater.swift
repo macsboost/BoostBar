@@ -178,6 +178,9 @@ final class Updater {
     private static func swapAndRelaunch(newApp: URL, scratch: URL, version: String) {
         let dest = Bundle.main.bundleURL.path
         let pid = ProcessInfo.processInfo.processIdentifier
+        // With Keep Awake on, the swap runs under caffeinate so the Mac can't fall asleep in the moment between this
+        // copy quitting and the new one starting (which turns Keep Awake back on); 15 s covers the new copy's launch.
+        let keepAwake = Prefs.keepAwakeOn && FileManager.default.isExecutableFile(atPath: "/usr/bin/caffeinate")
         let script = """
         #!/bin/sh
         while kill -0 \(pid) 2>/dev/null; do sleep 0.3; done
@@ -193,14 +196,15 @@ final class Updater {
         /usr/bin/open "$DEST"
         rm -rf \(Shell.quote(scratch.path))
         rm -f "$0"
+        \(keepAwake ? "sleep 15" : "")
         """
         let scriptURL = FileManager.default.temporaryDirectory.appendingPathComponent("boostbar-update-\(pid).sh")
         // (the script removes itself and the download when it's done)
         do {
             try script.write(to: scriptURL, atomically: true, encoding: .utf8)
             let p = Process()
-            p.executableURL = URL(fileURLWithPath: "/bin/sh")
-            p.arguments = [scriptURL.path]
+            p.executableURL = URL(fileURLWithPath: keepAwake ? "/usr/bin/caffeinate" : "/bin/sh")
+            p.arguments = keepAwake ? ["-i", "-s", "/bin/sh", scriptURL.path] : [scriptURL.path]
             p.standardOutput = FileHandle.nullDevice
             p.standardError = FileHandle.nullDevice
             try p.run()
