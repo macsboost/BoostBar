@@ -80,6 +80,15 @@ still talks to one with it over IPv4 or Bluetooth.
   minutes (counted per address, scope ignored), pairing, and the `where` note's meaning (section 5).
 
 ### Bonjour (0.5.3, still version 1)
+
+**IANA registration (January 1, 2027).** The [IANA Service Name and Transport Protocol Port Number Registry](https://www.iana.org/assignments/service-names-port-numbers?search=clipbridge)
+records `clipbridge` for UDP, assigned to MACSBOOST, with the description "ClipBridge clipboard peer discovery" and
+no defined TXT keys. The DNS-SD service type is `_clipbridge._udp`; in the local mDNS domain it is
+`_clipbridge._udp.local.`. This is a service-name registration only: IANA did not assign a numeric port, TCP service
+name or multicast address. Port 47866 remains the existing ClipBridge UDP discovery port; the beacon carries the
+separate TCP listening port. No clipboard content travels in discovery beacons, and discovery does not authenticate
+peers. The existing wire format and session rules are unchanged.
+
 iOS lets an app neither send nor hear multicast and broadcast without a permission Apple gives app by app, so an iPhone or
 iPad can't use the beacon to find anyone. It can use the system's own Bonjour (mDNS and DNS-SD, RFC 6762 and 6763), and
 send to one address at a time. So Bonjour serves as an address book, and the beacon still does the talking:
