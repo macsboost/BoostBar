@@ -14,6 +14,7 @@ and Python) and a shared set of test vectors, so anyone can read it, check it an
 | Implementations | macOS (Swift), Windows (C#, .NET Framework 4.8), Linux (Python, the reference), Android (Kotlin) |
 | Shipping in | [BoostBar](../../README.md#clipbridge-) for Mac, Windows, Linux and Android, and by itself |
 | Steward | macsboost incorporated, <https://macsboost.com> |
+| IANA service name | [`clipbridge` (UDP)](https://www.iana.org/assignments/service-names-port-numbers?search=clipbridge), registered to MACSBOOST January 1, 2027; DNS-SD `_clipbridge._udp.local.`; no port assigned |
 | Licence | Free for noncommercial use; commercial licences from macsboost incorporated ([NOTICE.md](../NOTICE.md)) |
 
 ## Why another clipboard standard
