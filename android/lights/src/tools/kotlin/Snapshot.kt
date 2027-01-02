@@ -110,7 +110,7 @@ fun main(a: Array<String>) {
     picture(File(dir, "home-offline-gauge.png"), cfg.home.copy().also { it.cpu = 3; it.net = 2; it.lights = 1 }, cfg, "home", online = 2)
     picture(File(dir, "apps-top.png"), Pieces(lights = 1, net = 2, cpu = 2), cfg, "apps")
     eyeSheet(File(dir, "eyes-moods.png"))
-    picture(File(dir, "lock.png"), cfg.of(Place.lock), cfg, "lock")
+    picture(File(dir, "lock.png"), cfg.of(Place.lock, 12), cfg, "lock")
     println("wrote " + dir.listFiles()!!.size + " pictures to " + dir)
 }
 
