@@ -35,6 +35,10 @@ Then IPv6 (section 3, IPv6), which IPv6-only networks such as phone hotspots nee
 answer every beacon you hear with your own sent straight back to its sender (at most once in 2 s per address), and
 dial the address a beacon came from with its scope (`fe80::1%en0`). Test it with two instances over `::1`.
 
+Bonjour/DNS-SD uses the IANA-registered UDP service name `clipbridge` as `_clipbridge._udp.local.` (section 3, Bonjour).
+Registrations publish the UDP discovery endpoint, not the TCP transfer endpoint; use the normal beacon and member
+session rules. IANA assigned the name, not port 47866; no TXT keys are defined.
+
 Pitfalls: a link-local address without its interface can't be dialed; a dual-stack socket reports IPv4 peers as
 `::ffff:a.b.c.d` (convert them, or the same member looks like two addresses); `192.0.0.0/24` is a 464XLAT stand-in,
 never dial or advertise it; an IPv6 entry in `where` is `[addr]:port`, so split on the last `:`.
