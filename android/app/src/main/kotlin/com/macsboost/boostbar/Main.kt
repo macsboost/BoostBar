@@ -858,7 +858,7 @@ class MainActivity : Activity(), Hub.Listener {
         check("draws every place on this phone's canvas") {
             val bmp = Bitmap.createBitmap(360, 760, Bitmap.Config.ARGB_8888)
             val painter = CanvasPainter(); painter.canvas = Canvas(bmp)
-            val cfg = LightsConfig(); cfg.apps = Pieces(lights = 1, sw = true, eyes = true, net = 2, cpu = 3)
+            val cfg = LightsConfig(); cfg.holiday = 1; cfg.apps = Pieces(lights = 1, sw = true, eyes = true, net = 2, cpu = 3)   // on in any month
             val rd = Readings(); rd.cores = floatArrayOf(0.2f, 0.9f, 0.4f, 0.6f)
             var lit = 0
             for (p in Place.values()) {

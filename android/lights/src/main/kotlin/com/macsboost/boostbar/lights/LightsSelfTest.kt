@@ -202,10 +202,10 @@ object LightsSelfTest {
             b.toMap() == a.toMap() && b.palette == LightPalette.warm && b.apps.cpu == 3 && !b.power && LightsConfig.fromMap(mapOf("home" to "junk")).home.lights == 2
         }
         check("the lock screen follows home, dimmer and without eyes or meters, until it is set up on its own") {
-            val c = LightsConfig(); val l = c.of(Place.lock)
+            val c = LightsConfig(); val l = c.of(Place.lock, 12)          // in December: outside it Holiday mode takes the lights down
             val same = l.lights == c.home.lights && !l.eyes && l.net == 0 && l.cpu == 0 && !l.sw && l.brightness < c.home.brightness
             c.lockSame = false; c.lock = Pieces(lights = 1, eyes = true)
-            same && c.of(Place.lock).eyes && c.of(Place.lock).lights == 1
+            same && c.of(Place.lock, 12).eyes && c.of(Place.lock, 12).lights == 1
         }
         check("Holiday mode: on in December by this phone's clock (30 Nov 23:59 off, 1 Dec 00:00 on), or on or off all year") {
             val cal = java.util.Calendar.getInstance(); cal.clear(); cal.set(2026, java.util.Calendar.NOVEMBER, 30, 23, 59, 0)
